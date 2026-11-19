@@ -164,11 +164,25 @@ describe('filmstrip rate modes', () => {
     const voiceSend = signalsSendTimings.timeSend(
       'voice', 300, () => now, new Promise<void>(r => (release = r)),
     );
-    now += 61;
+    now += 121;
     release();
     await voiceSend;
     await Promise.resolve();
     stats();
     expect(logs.some(l => l.includes('reason=congested-voice'))).toBe(true);
+  });
+
+  test('final review F3: voice timings from before a capture do not reach its first window', async () => {
+    await filmstripController.stopCapture();
+    const stale = signalsSendTimings.timeSend('voice', 300, () => now, new Promise<void>(r => setTimeout(r, 0)));
+    now += 500; // a slow voice send while video is off
+    await stale;
+    await filmstripController.startCapture();
+    clip();
+    pending.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+    stats();
+    expect(logs.some(l => l.includes('reason=congested-voice'))).toBe(false);
   });
 });

@@ -599,6 +599,10 @@ class FilmstripController {
   private _sendingFps = Math.round(1000 / DEFAULT_CAPTURE_PERIOD_MS);
 
   private _resetRateForNewCapture(): void {
+    // Timings from before this capture (voice while video was off, late
+    // clip settles of the previous capture) describe no window of it
+    // (final review F3).
+    signalsSendTimings.drain();
     const m = this._rateMode;
     if (m.mode === 'auto') {
       this._rateState = initialRateState(m.maxFps, m.maxSide);
@@ -677,6 +681,7 @@ class FilmstripController {
     this.seq = 0;
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
+    signalsSendTimings.drain();
   }
 
 

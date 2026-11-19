@@ -100,10 +100,10 @@ describe('decideFilmstripRate', () => {
     expect(d.reason).toBe('congested-busy');
   });
 
-  test('a voice send slower than one voice batch is congestion', () => {
+  test('a voice send slower than two voice batches is congestion', () => {
     const d = run(
       initialRateState(15, 384),
-      win({ voice: [{ bytes: 300, awaitMs: 61 }] }),
+      win({ voice: [{ bytes: 300, awaitMs: 121 }] }),
     );
     expect(d.reason).toBe('congested-voice');
   });
@@ -219,5 +219,60 @@ describe('replays of the 2026-11-19 field runs', () => {
       }).state;
     }
     expect([s.fps, s.side]).toEqual([15, 384]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Final-review fixes (2026-11-19). Each block failed before its fix.
+
+/** A link that takes `perSendMs + bytes / capBytesPerSec` per send. */
+function linkWindow(state: RateState, capBytesPerSec: number, perSendMs: number, voice: boolean): RateWindow {
+  const bytes = clipBytesModel(state.side, null);
+  const awaitMs = perSendMs + (bytes / capBytesPerSec) * 1000;
+  const fit = Math.max(1, Math.floor(1000 / awaitMs));
+  const sent = Math.min(state.fps, fit);
+  return {
+    clips: samples(sent, bytes, awaitMs),
+    voice: voice ? samples(17, 300, perSendMs + 2) : [],
+    dropped: state.fps - sent,
+    windowMs: 1000,
+  };
+}
+
+describe('final review F1: the capacity estimate forms on a steady link', () => {
+  test('a steady 400 kbps link converges within 30% and enforces the voice budget', () => {
+    let s = initialRateState(15, 384);
+    for (let i = 0; i < 20; i++) {
+      s = decideFilmstripRate({ window: linkWindow(s, 50_000, 6, true), state: s, maxFps: 15, maxSide: 384 }).state;
+    }
+    const cap = s.estimate.capacityBytesPerSec;
+    expect(cap).not.toBeNull();
+    expect(Math.abs(cap! - 50_000) / 50_000).toBeLessThan(0.3);
+    expect(s.side).toBe(128);
+  });
+});
+
+describe('final review F2: a successful probe resets the backoff', () => {
+  test('three clean windows after a probe clear the backoff', () => {
+    let s = at(6, 192, { windowsSinceProbe: 0, probeBackoff: 4 });
+    for (let i = 0; i < 3; i++) s = decideFilmstripRate({ window: win(), state: s, maxFps: 15, maxSide: 384 }).state;
+    expect(s.probeBackoff).toBe(0);
+  });
+});
+
+describe('final review F4: the slow-voice threshold has headroom over one clip', () => {
+  test('a voice send behind one in-budget clip is not congestion', () => {
+    const d = decideFilmstripRate({
+      window: win({ voice: [{ bytes: 300, awaitMs: 70 }] }),
+      state: initialRateState(15, 384), maxFps: 15, maxSide: 384,
+    });
+    expect(d.reason).not.toBe('congested-voice');
+  });
+  test('a voice send slower than two budgets is congestion', () => {
+    const d = decideFilmstripRate({
+      window: win({ voice: [{ bytes: 300, awaitMs: 121 }] }),
+      state: initialRateState(15, 384), maxFps: 15, maxSide: 384,
+    });
+    expect(d.reason).toBe('congested-voice');
   });
 });

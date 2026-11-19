@@ -14,6 +14,13 @@ import type { SendSample } from './filmstrip-rate-policy';
 
 export type SendKind = 'voice' | 'filmstrip';
 
+/**
+ * Most samples kept per kind between drains. Voice sends about 17 times
+ * a second with video off, and only the filmstrip stats handler drains,
+ * so the store must be bounded (final review F3). The newest are kept.
+ */
+export const SEND_TIMINGS_MAX_SAMPLES = 200;
+
 export class SendTimings {
   private samples: Record<SendKind, SendSample[]> = { voice: [], filmstrip: [] };
 
@@ -21,7 +28,9 @@ export class SendTimings {
   timeSend(kind: SendKind, bytes: number, now: () => number, p: Promise<unknown>): Promise<void> {
     const startedAt = now();
     const record = () => {
-      this.samples[kind].push({ bytes, awaitMs: now() - startedAt });
+      const list = this.samples[kind];
+      list.push({ bytes, awaitMs: now() - startedAt });
+      if (list.length > SEND_TIMINGS_MAX_SAMPLES) list.splice(0, list.length - SEND_TIMINGS_MAX_SAMPLES);
     };
     return p.then(record, record);
   }

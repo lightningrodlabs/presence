@@ -175,7 +175,11 @@ Large clips at a low fps hold our voice back longer per clip.
 
 Voice also goes through `sendModuleData`. The controller times voice
 sends the same way as clips. If any voice send in a window took
-longer than the clip delay budget, the window is congested. Video then
+longer than `FILMSTRIP_VOICE_SLOW_MS` (two clip delay budgets, 120 ms),
+the window is congested. Landed with amendment: a voice send behind one
+in-budget clip waits up to one budget plus its own send, so the first
+cut at one budget fired at the design's own operating points (final
+review). Video then
 steps down, also with no dropped clip. Video never delays the step
 down for voice.
 
@@ -281,7 +285,20 @@ adoption round carries the cap and the policy into the package.
   message carries its measured window length (`windowMs`).
 - D4 landed with the logging amendment above, in
   `ui/src/room/room-view.ts` (`_renderFilmstripRateControls`).
+- Final-review amendments to D2. The per-send cost estimate is capped
+  at `FILMSTRIP_PER_SEND_MAX_MS` (15 ms). Without the cap, a steady
+  link read every await as per-send cost, and capacity never formed. A
+  clip size over the voice budget is now cut on any window with an
+  estimate (reason `over-budget`), not only on a congested one. A probe
+  that survives three windows clears the probe backoff. Send timings
+  keep at most `SEND_TIMINGS_MAX_SAMPLES` (200) per kind, and each
+  capture start and stop discards them.
 - D5 landed as declared.
+- Deferred minors from the final review: two clamp implementations
+  (`setRateMode` and the policy's `max-lowered` arm); the "now" readout
+  is not reactive; `_renderCarrierSelector`'s doc comment now sits
+  above the new method; the measured clip-size reference resets on each
+  size change.
 - The field test was not run at landing.
 
 ## Testing

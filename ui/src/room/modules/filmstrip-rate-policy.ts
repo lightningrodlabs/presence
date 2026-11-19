@@ -36,6 +36,19 @@ export const FILMSTRIP_CLIP_DELAY_BUDGET_MS = 60;
 export const FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS = 150;
 /** Bandwidth kept for voice while we send it, in bits per second. */
 export const FILMSTRIP_VOICE_RESERVE_BPS = 64_000;
+/**
+ * Upper bound on the per-send cost estimate. Healthy awaits were 3 to 13
+ * ms on both machines (2026-11-19). Without the bound, a steady link
+ * whose every await is one clip's transmit time reads that whole time
+ * as per-send cost, and capacity never forms (final review F1).
+ */
+export const FILMSTRIP_PER_SEND_MAX_MS = 15;
+/**
+ * A voice send slower than this marks the window congested. A voice
+ * send behind one in-budget clip waits up to one budget plus its own
+ * send, so the threshold is two budgets (final review F4).
+ */
+export const FILMSTRIP_VOICE_SLOW_MS = 2 * FILMSTRIP_CLIP_DELAY_BUDGET_MS;
 /** Most fraction of each second the sender may spend sending clips. */
 export const FILMSTRIP_BUSY_TARGET = 0.8;
 /** A window with summed clip awaits at or above this is congested. */
@@ -94,6 +107,7 @@ export type RateDecision = {
     | 'congested-busy'
     | 'congested-voice'
     | 'max-lowered'
+    | 'over-budget'
     | 'estimate-allows'
     | 'probe-size'
     | 'probe-fps'
@@ -177,7 +191,10 @@ function updateEstimate(est: LinkEstimate, clips: SendSample[], side: number): L
   const recentAwaits = [...est.recentAwaits, ...clips.map(c => c.awaitMs)].slice(
     -FILMSTRIP_AWAIT_HISTORY,
   );
-  const perSendMs = recentAwaits.length > 0 ? Math.min(...recentAwaits) : est.perSendMs;
+  const perSendMs =
+    recentAwaits.length > 0
+      ? Math.min(FILMSTRIP_PER_SEND_MAX_MS, ...recentAwaits)
+      : est.perSendMs;
   let cap = est.capacityBytesPerSec;
   let clipBytes = est.clipBytes && est.clipBytes.side === side ? est.clipBytes : null;
   for (const c of clips) {
@@ -232,7 +249,7 @@ export function decideFilmstripRate(input: {
   const estimate = updateEstimate(prev.estimate, w.clips, prev.side);
   const voiceSending = w.voice.length > 0;
   const busy = windowBusyFraction(w);
-  const slowVoice = w.voice.some(v => v.awaitMs > FILMSTRIP_CLIP_DELAY_BUDGET_MS);
+  const slowVoice = w.voice.some(v => v.awaitMs > FILMSTRIP_VOICE_SLOW_MS);
   const sinceProbe = prev.windowsSinceProbe === null ? null : prev.windowsSinceProbe + 1;
 
   const congestedReason: RateDecision['reason'] | null =
@@ -273,20 +290,50 @@ export function decideFilmstripRate(input: {
     };
   }
 
+  // Voice first: a clip larger than the size budget allows is cut at
+  // once, not only when the window congests (final review F1).
+  const budgetTarget = chooseByEstimate(estimate, voiceSending, maxFps, maxSide);
+  if (budgetTarget !== null && budgetTarget.side < prev.side) {
+    const failedProbe =
+      prev.windowsSinceProbe !== null &&
+      prev.windowsSinceProbe < FILMSTRIP_CLEAN_WINDOWS_TO_PROBE;
+    return {
+      action: 'down',
+      reason: 'over-budget',
+      state: {
+        fps: budgetTarget.fps,
+        side: budgetTarget.side,
+        estimate,
+        cleanWindows: 0,
+        probeBackoff: failedProbe
+          ? Math.min(FILMSTRIP_PROBE_BACKOFF_MAX, prev.probeBackoff + 1)
+          : prev.probeBackoff,
+        windowsSinceProbe: null,
+      },
+    };
+  }
+
+  // A probe that survived its watch windows succeeded: clear the backoff
+  // (final review F2), so one bad stretch does not slow every later ramp.
+  const probeSucceeded =
+    sinceProbe !== null && sinceProbe >= FILMSTRIP_CLEAN_WINDOWS_TO_PROBE;
+  const probeBackoff = probeSucceeded ? 0 : prev.probeBackoff;
+  const windowsSinceProbe = probeSucceeded ? null : sinceProbe;
+
   if (busy >= FILMSTRIP_BUSY_CLEAN) {
     return {
       action: 'hold',
       reason: 'steady',
-      state: { ...prev, estimate, cleanWindows: 0, windowsSinceProbe: sinceProbe },
+      state: { ...prev, estimate, cleanWindows: 0, probeBackoff, windowsSinceProbe },
     };
   }
 
   const cleanWindows = prev.cleanWindows + 1;
-  const held = { ...prev, estimate, cleanWindows, windowsSinceProbe: sinceProbe };
+  const held = { ...prev, estimate, cleanWindows, probeBackoff, windowsSinceProbe };
   if (prev.fps >= maxFps && prev.side >= maxSide) {
     return { action: 'hold', reason: 'at-max', state: held };
   }
-  const wait = FILMSTRIP_CLEAN_WINDOWS_TO_PROBE * 2 ** prev.probeBackoff;
+  const wait = FILMSTRIP_CLEAN_WINDOWS_TO_PROBE * 2 ** probeBackoff;
   if (cleanWindows < wait) {
     return { action: 'hold', reason: 'clean-wait', state: held };
   }
@@ -299,7 +346,7 @@ export function decideFilmstripRate(input: {
     windowsSinceProbe: 0,
   });
   const rate = (fps: number, side: number) => fps * clipBytesModel(side, estimate.clipBytes);
-  const target = chooseByEstimate(estimate, voiceSending, maxFps, maxSide);
+  const target = budgetTarget;
   if (target !== null && rate(target.fps, target.side) > rate(prev.fps, prev.side)) {
     return { action: 'up', reason: 'estimate-allows', state: moved(target.fps, target.side) };
   }

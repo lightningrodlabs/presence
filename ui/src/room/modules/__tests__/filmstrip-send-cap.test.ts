@@ -15,7 +15,7 @@ import {
   __setMaxSendsInFlightForTest,
 } from '../video-filmstrip';
 import { voiceController } from '../voice';
-import { SendTimings, signalsSendTimings } from '../send-timing';
+import { SendTimings, signalsSendTimings, SEND_TIMINGS_MAX_SAMPLES } from '../send-timing';
 import type { StreamsStore } from '../../../streams-store';
 
 const PEER = 'uhCAkFakePeerPubKeyB64_____________________________';
@@ -159,5 +159,15 @@ describe('voice sends are timed', () => {
     fake.pending[0].resolve();
     await flush();
     expect(signalsSendTimings.drain().voice).toHaveLength(1);
+  });
+});
+
+describe('final review F3: send timings stay bounded and do not leak across captures', () => {
+  test('SendTimings keeps at most SEND_TIMINGS_MAX_SAMPLES per kind', async () => {
+    const t = new SendTimings();
+    for (let i = 0; i < SEND_TIMINGS_MAX_SAMPLES + 50; i++) {
+      await t.timeSend('voice', 1, () => 0, Promise.resolve());
+    }
+    expect(t.drain().voice).toHaveLength(SEND_TIMINGS_MAX_SAMPLES);
   });
 });
