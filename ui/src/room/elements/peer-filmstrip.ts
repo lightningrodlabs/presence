@@ -302,7 +302,9 @@ export class PeerFilmstrip extends LitElement {
       image.src = frame.url;
       await image.decode();
     } catch {
-      // Decode rejected (rare — corrupt JPEG, revoked URL). Fall through.
+      // A clip that cannot be decoded is skipped: drawing a broken image
+      // throws, which would stop playback until the next clip.
+      return;
     }
     // The element may have been unmounted while we awaited decode.
     if (!this._unsubscribe) return;

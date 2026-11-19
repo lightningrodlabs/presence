@@ -21,7 +21,7 @@ import '../room/elements/peer-filmstrip';
 import type { PeerFilmstrip } from '../room/elements/peer-filmstrip';
 import { filmstripController } from '../room/modules/video-filmstrip';
 
-let decoding: Array<{ img: HTMLImageElement; resolve: () => void }> = [];
+let decoding: Array<{ img: HTMLImageElement; resolve: () => void; reject: () => void }> = [];
 let drawn: unknown[] = [];
 let clears = 0;
 let blobCounter = 0;
@@ -33,7 +33,8 @@ beforeAll(() => {
     configurable: true,
     writable: true,
     value: function decode(this: HTMLImageElement): Promise<void> {
-      return new Promise<void>(resolve => decoding.push({ img: this, resolve }));
+      return new Promise<void>((resolve, reject) =>
+        decoding.push({ img: this, resolve, reject: () => reject(new Error('bad jpeg')) }));
     },
   });
   Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
@@ -108,4 +109,19 @@ describe('peer-filmstrip canvas display', () => {
     expect(clears).toBeGreaterThan(before);
     el.remove();
   });
+
+  it('a clip whose decode fails is skipped, and the next clip still plays (review minor)', async () => {
+    const peer = 'canvas-peer-bad-decode';
+    const { el } = await mount(peer);
+    filmstripController.receiveFrame(peer, clip(1));
+    decoding[0].reject();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn).toEqual([]);
+    filmstripController.receiveFrame(peer, clip(2));
+    decoding[1].resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawn).toEqual([decoding[1].img]);
+    el.remove();
+  });
 });
+
