@@ -401,6 +401,75 @@ What feedback does not fix, recorded:
     s, from the start to the maximums.
 - The field test was not run at landing.
 
+### D7. An acknowledgement window (added 2026-11-19, after the mobile run)
+
+Evidence. On the 2026-11-19 mobile run the laptop's upload carried
+about 25 kbps. Every clip the desktop received between 17:33:14 and
+17:34:37 had a capture time between 17:32:41 and 17:32:52. The laptop
+logged `SignalCarrierDown` at 17:32:51.0, and the existing cadence
+pause (`decideSignalsMediaCadence`) stopped its clips there. Detection
+worked. But 11 s at the start rate had queued about 250 KB, and nothing
+can withdraw queued data. The queue took two minutes to drain, and the
+laptop's voice and pings waited behind it.
+
+Decision. The sender bounds what is unacknowledged, before the send.
+
+1. Each report carries `seq`, the highest clip seq received
+   (`RxReport`, `filmstrip-feedback-policy.ts`). If no arrival closes
+   a window, a timer closes it at its end (`closeIdleWindow`). A sender
+   that holds clips back then still gets its ack.
+2. `decideClipAdmission` (`filmstrip-ack-window.ts`) admits a clip if
+   every target we wait for has it inside its window. A target with
+   nothing outstanding always takes one clip. Per target, the window
+   starts at `FILMSTRIP_INITIAL_WINDOW_BYTES` (4000). It doubles on a
+   clean report that leaves half the window or less unacknowledged, up
+   to `FILMSTRIP_MAX_WINDOW_BYTES` (1,000,000, under the QUIC stream
+   window). A rise past the clean bound sets it to
+   `FILMSTRIP_MAX_QUEUE_MS` (2000 ms) of what arrived. A target that
+   has not acked within `FILMSTRIP_ACK_GRACE_MS` (10 s) of our first
+   clip predates D7 and is not waited for.
+3. A held-back clip consumes no seq and is not a policy drop. The rate
+   policy gets the count (`RateWindow.heldBack`). Held-back clips with
+   a fresh rise of 150 ms or more are congestion (`congested-window`):
+   what arrived becomes the capacity estimate, and the draining hold
+   does not apply. Any held-back clip blocks a step up
+   (`window-limited`).
+4. The receiver does not show a clip whose transit exceeds the lowest
+   recent transit by more than `FILMSTRIP_STALE_DISPLAY_MS` (2000 ms,
+   `clipStaleMs`). It still counts and acknowledges the clip, and the
+   last shown frame stays up.
+
+Coordination. The cadence pause stays the authority for turning
+signals video off on a collapsed carrier. D7 bounds the damage before
+that pause, or any report, can react. Both read the same carrier: the
+pause reads the pong RTT, and D7 reads the receivers' acks.
+
+Checked in `filmstrip-ack-link-sim.test.ts`, the same closed loop with
+admission. Measured over 120 s, peak and settled queue:
+
+| Video link | With the window | Without |
+|---|---|---|
+| 20 kbps | 5.6 s, 3.5 s | 158 s, 158 s |
+| 40 kbps | 4.6 s, 1.0 s | 27 s, 23 s |
+| 200 kbps | 1.4 s, 0.5 s | 2.2 s, 0.6 s |
+
+The 5 Mbps link keeps 95% of its throughput (1395 against 1467 kbps).
+
+Rulings made while landing it. These are not reviewed.
+- The window first took its size from the reported rate. On an idle
+  link that rate is only what we sent, so the simulation held a 5 Mbps
+  link at 43 kbps, one clip per report. The window now grows per report.
+- The first growth rule doubled on every clean report. Reports lag the
+  queue by the queue's own length. The window grew while the queue was
+  already 5 s deep, and the queue peaked at 10 s at 20 kbps. Growth now
+  also requires that the pipe kept up.
+- At 20 kbps one 128 px clip is 1.5 s of link time, so on such a link
+  the clip size bounds the queue, not the window.
+
+Interop. An older receiver sends no `seq`, so after the grace period
+it is not waited for. An older sender ignores `seq` and reads an idle
+report like any other report.
+
 ## Testing
 
 - `filmstrip-rate-policy.test.ts`: table-driven, no mocks.
