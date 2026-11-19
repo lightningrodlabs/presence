@@ -141,6 +141,9 @@ const PINNED_FILES: Array<{
     relPath: '../room/modules/filmstrip-sampling-policy.ts',
     patterns: FULL_PATTERNS,
   },
+  // Filmstrip rate policy (spec 2026-11-19): durations arrive in the
+  // window; the policy reads no time at all.
+  { relPath: '../room/modules/filmstrip-rate-policy.ts', patterns: FULL_PATTERNS },
   // The overlay element: the stroke id reads the store's injected clock.
   { relPath: '../room/modules/annotations.ts', patterns: FULL_PATTERNS },
 ];
