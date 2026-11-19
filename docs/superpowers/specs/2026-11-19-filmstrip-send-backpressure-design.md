@@ -113,40 +113,71 @@ time that clip takes to leave. The policy models one send as:
 A fixed await threshold cannot do this job. A 16 KB clip takes about
 330 ms on a 400 kbps upload. The link need not be overloaded for that.
 
-#### Two constraints, one per dimension
+#### One resource, two choices
 
-Links differ in two ways, and each limits a different dimension.
+The link has one limited resource, bytes per second on one ordered
+stream. The 2026-11-19 runs support this. The cellular upload overloaded
+at about 500 to 600 kbps on the wire in two shapes. One was 15 clips
+per second of 6.5 KB. The other drained 4.5 clips per second of 16 KB. The message rate differed by a
+factor of three, and the byte limit did not change.
 
-- **Size** is limited by capacity. A clip's transmit time,
-  `bytes / capacity`, is the delay it adds in front of voice and pings,
-  which wait behind it in the shared queue. The size is the largest one
-  whose transmit time is at most `FILMSTRIP_CLIP_DELAY_BUDGET_MS`
-  (150 ms).
-- **Fps** is limited by the whole await, the per-send cost included.
-  The fps is the highest one with `fps × awaitMs` at most
-  `FILMSTRIP_BUSY_TARGET` (0.8). The sender is then idle at least 20
-  percent of the time, so the shared queue does not fill.
+The per-send cost does not limit fps on any measured link. Healthy
+awaits were 3 to 13 ms on both machines. At 13 ms, the fps limit from
+that cost alone is above 60, four times the 15 fps maximum. No measured link
+limited fps for a reason other than bytes. The design does not plan
+for such a link.
 
-One preference joins them. Sometimes the fps at the chosen size
-is below `FILMSTRIP_PREFERRED_MIN_FPS` (6). Then the policy tries
-smaller sizes, down to the 128 px floor. It takes the first size that
-reaches 6 fps. Below 6 fps motion reads as a slideshow, so 6 fps is
-kept before sharpness above it.
+The fps and size still both change, because they share the one byte
+budget. Two rules pick the point:
 
-Worked examples, with clip sizes from the measured model (D3) and a
-per-send cost of 6 ms:
+- **Size: voice comes first.** Every frame on a connection goes onto
+  one ordered QUIC stream (kitsune2 `transport_iroh`,
+  `connection_context.rs`: `send_data_frame` writes each frame onto the
+  connection's single send stream, under a mutex). A voice frame thus
+  waits behind the whole clip in front of it. The clip's transmit time,
+  `bytes / capacity`, is added to our outgoing voice delay. While we
+  send voice, the size is the largest whose transmit time is at most
+  `FILMSTRIP_CLIP_DELAY_BUDGET_MS` = 60 ms. That is one voice batch,
+  `VOICE_BATCH_FRAMES` 3 × 20 ms (`ui/src/room/modules/voice.ts`). A
+  clip thus delays at most one batch, by at most one batch interval. If
+  we send no voice (mic muted or off), the budget is
+  `FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS` = 150 ms. It bounds the
+  delay for pings and the video itself. Our clips never delay a remote
+  peer's voice, because that voice travels on the peer's own stream.
+- **Fps: fill what is left.** Voice gets its share first. If we send
+  voice, the policy subtracts `FILMSTRIP_VOICE_RESERVE_BPS` from the
+  capacity for video. That is 64 kbps:
+  the 24 kbps Opus stream with JSON and base64 overhead, rounded up.
+  The fps is the highest with `fps × awaitMs` at most
+  `FILMSTRIP_BUSY_TARGET` (0.8), with the await computed from that
+  reduced capacity.
 
-| Link | Size rule | Fps at that size | Result |
-|---|---|---|---|
-| 400 kbps | 192 px (128 ms) | 5, below 6 | 6 fps · 160 px |
-| 1 Mbps | 384 px (128 ms) | 5, below 6 | 6 fps · 320 px |
-| 1.5 Mbps | 384 px (85 ms) | 8 | 8 fps · 384 px |
-| 3 Mbps | 384 px (43 ms) | 15 | 15 fps · 384 px |
-| wired LAN | 384 px (3 ms) | 15 | 15 fps · 384 px |
+The preference from before stays: if the fps at the chosen size is
+below `FILMSTRIP_PREFERRED_MIN_FPS` (6), the policy tries smaller sizes,
+down to the 128 px floor. With the voice budget, this rarely applies,
+because the budget already keeps clips small.
 
-A link with a large per-send cost and good capacity keeps 384 px at a
-lower fps. A link with little capacity gets a smaller size first, then
-a lower fps. The policy never goes above either of the user's maximums.
+Worked examples, while sending voice, with clip sizes from the measured
+model (D3) and a per-send cost of 6 ms:
+
+| Link | Size rule (60 ms) | Result |
+|---|---|---|
+| 400 kbps | none fits, 128 px floor (75 ms) | 8 fps · 128 px |
+| 1 Mbps | 192 px (51 ms) | 12 fps · 192 px |
+| 1.5 Mbps | 256 px (50 ms) | 12 fps · 256 px |
+| 3 Mbps | 384 px (43 ms) | 15 fps · 384 px |
+| wired LAN | 384 px (3 ms) | 15 fps · 384 px |
+
+With voice first, the policy prefers smaller clips at a higher fps.
+Large clips at a low fps hold our voice back longer per clip.
+
+#### Voice sends are a congestion input
+
+Voice also goes through `sendModuleData`. The controller times voice
+sends the same way as clips. If any voice send in a window took
+longer than the clip delay budget, the window is congested. Video then
+steps down, also with no dropped clip. Video never delays the step
+down for voice.
 
 #### When it moves
 
@@ -195,8 +226,8 @@ the measured bytes of recent clips, because scene and lighting change
 JPEG size.
 
 The start is 6 fps at 192 px, the present default. On the cellular
-upload of 2026-11-19 (300 to 600 kbps), the rules give 6 fps at 128
-to 256 px.
+upload of 2026-11-19 (300 to 600 kbps), the rules give 6 to 12 fps at
+128 px while sending voice.
 
 ### D4. The menu
 
@@ -243,10 +274,10 @@ adoption round carries the cap and the policy into the package.
   - The link model: `perSendMs` follows the minimum of recent awaits.
     Sends whose transmit part is under 50 ms leave `capacity`
     unchanged.
-  - The two constraints: one row per line of the D2 worked-examples
-    table, plus a large per-send cost with high capacity, which must
-    keep 384 px at a low fps. Rows for the user's maximums and for the
-    128 px and 1 fps floors.
+  - The two rules: one row per line of the D2 worked-examples table,
+    the same links with voice off (150 ms budget), the voice reserve,
+    and a slow voice send that marks the window congested. Rows for the
+    user's maximums and for the 128 px and 1 fps floors.
   - The moves: congested by drops, congested by busy fraction, the
     no-sample fallback, clean, hold, the step up, the probe order (size
     before fps), a failed probe that doubles the wait, and the backoff
@@ -288,11 +319,7 @@ adoption round carries the cap and the policy into the package.
 
 ## Open questions for the room owner
 
-1. The preferred minimum of 6 fps (D2). It makes the policy give up
-   size before it lets fps fall below 6. A higher value favors
-   smoothness, a lower one favors sharpness.
-2. The clip delay budget of 150 ms (D2). It is the maximum delay that one
-   clip adds in front of voice. A smaller budget gives smaller
-   clips at a higher fps.
-3. Ramp speed (D2): three clean windows per step, about 21 s from the
+1. The 150 ms clip delay budget while not sending voice (D2). It is a
+   judgment, not derived from a measurement.
+2. Ramp speed (D2): three clean windows per step, about 21 s from the
    start to the default maximums.
