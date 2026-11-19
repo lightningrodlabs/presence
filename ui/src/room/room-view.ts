@@ -1686,7 +1686,7 @@ export class RoomView extends LitElement {
       border: 1px solid rgba(255,255,255,0.15);
       background: transparent;
       color: #c3c9eb;
-      font-family: inherit;
+      font-family: system-ui, sans-serif;
     `;
     const label = (text: string) =>
       html`<span class="secondary-font" style="opacity: 0.7; margin-left: 8px;">${text}</span>`;
@@ -1697,7 +1697,6 @@ export class RoomView extends LitElement {
       onChange: (v: string) => void,
     ) => html`
       <select
-        class="secondary-font"
         title=${title}
         style=${selectStyle}
         .value=${String(value)}

@@ -71,4 +71,12 @@ describe('filmstrip quality controls', () => {
     choose(byTitle('Most frames'), '8');
     expect(spy).toHaveBeenLastCalledWith({ mode: 'auto', maxFps: 8, maxSide: 384 });
   });
+
+  it('the selects use a plain UI font, not the decorative secondary font', () => {
+    const { selects } = renderControls();
+    for (const s of selects) {
+      expect(s.classList.contains('secondary-font')).toBe(false);
+      expect(s.style.fontFamily).toContain('system-ui');
+    }
+  });
 });
