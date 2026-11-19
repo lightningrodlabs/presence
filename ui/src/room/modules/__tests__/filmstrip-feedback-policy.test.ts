@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest';
 import {
   initialRxWindow,
   parseRxReport,
+  combineFeedback,
+  FILMSTRIP_FEEDBACK_STALE_MS,
   recordClipArrival,
   type RxReport,
   type RxWindowState,
@@ -82,5 +84,36 @@ describe('parseRxReport', () => {
   });
   test('rejects text that is not JSON', () => {
     expect(parseRxReport('not json')).toBeNull();
+  });
+});
+
+describe('combineFeedback', () => {
+  const r = (rxBps: number, delayRiseMs: number) => ({ v: 1 as const, rxBps, delayRiseMs, windowMs: 1000 });
+
+  test('every target fresh gives the worst values', () => {
+    const f = combineFeedback(['a', 'b'], new Map([
+      ['a', { report: r(500, 10), atMs: 9000 }],
+      ['b', { report: r(300, 80), atMs: 9500 }],
+    ]), 10_000);
+    expect(f).toEqual({ status: 'fresh', rxBps: 300, delayRiseMs: 80 });
+  });
+
+  test('a target silent for FILMSTRIP_FEEDBACK_STALE_MS is stale', () => {
+    const f = combineFeedback(['a'], new Map([['a', { report: r(500, 0), atMs: 0 }]]), FILMSTRIP_FEEDBACK_STALE_MS + 1);
+    expect(f).toEqual({ status: 'stale' });
+  });
+
+  test('a target that never reported gives none', () => {
+    const f = combineFeedback(['a', 'b'], new Map([['a', { report: r(500, 0), atMs: 9000 }]]), 10_000);
+    expect(f).toEqual({ status: 'none' });
+  });
+
+  test('stale wins over none', () => {
+    const f = combineFeedback(['a', 'b'], new Map([['a', { report: r(500, 0), atMs: 0 }]]), 10_000);
+    expect(f).toEqual({ status: 'stale' });
+  });
+
+  test('no targets gives none', () => {
+    expect(combineFeedback([], new Map(), 0)).toEqual({ status: 'none' });
   });
 });

@@ -13,6 +13,18 @@ import {
   FILMSTRIP_AUTO_SIDES,
   type RateState,
 } from './filmstrip-rate-policy';
+import {
+  combineFeedback,
+  initialRxWindow,
+  parseRxReport,
+  recordClipArrival,
+  type RxReport,
+  type RxWindowState,
+} from './filmstrip-feedback-policy';
+
+/** Module id of the receiver feedback reports (spec D6). Older builds
+ *  register no such module, so they ignore the reports. */
+export const FILMSTRIP_FEEDBACK_MODULE_ID = 'video-filmstrip-rx';
 
 /**
  * Video-filmstrip module — sends low-fps JPEG video frames over Holochain
@@ -258,6 +270,10 @@ class FilmstripController {
   private _nextSendToken = 0;
   /** Clips dropped by the cap (and abandoned stalls) this stats window. */
   private _droppedThisWindow = 0;
+  /** Receive-side feedback window per sender we receive clips from. */
+  private _rxWindows = new Map<string, RxWindowState>();
+  /** Latest feedback report per target we send clips to. */
+  private _feedbackByPeer = new Map<string, { report: RxReport; atMs: number }>();
 
   /**
    * Inter-frame period in ms for the capture loop. Settable via
@@ -370,6 +386,8 @@ class FilmstripController {
     this.peerLastRecvMs.clear();
     this.lastRxLogMs.clear();
     this.signalsVideoStats.clear();
+    this._rxWindows.clear();
+    this._feedbackByPeer.clear();
     this.store = null;
     this._clock = systemClock;
   }
@@ -559,6 +577,7 @@ class FilmstripController {
       voice: timings.voice,
       dropped: this._droppedThisWindow,
       windowMs,
+      feedback: this._currentFeedback(),
     };
     this._droppedThisWindow = 0;
     if (this._rateMode.mode !== 'auto') return;
@@ -580,6 +599,36 @@ class FilmstripController {
       `capacityBps=${est.capacityBytesPerSec === null ? '-' : Math.round(est.capacityBytesPerSec * 8)} ` +
       `busyFraction=${windowBusyFraction(window).toFixed(2)} dropped=${window.dropped}`,
     );
+  }
+
+  /** Our current signals targets' feedback, combined for the policy. */
+  private _currentFeedback() {
+    const targets = this.store ? get(this.store._signalsTargets) : new Set<string>();
+    return combineFeedback(targets, this._feedbackByPeer, this._clock.now());
+  }
+
+  /** A receiver's report on the clips we sent it (spec D6). Reports
+   *  from peers we do not send to are ignored. */
+  receiveFeedback(agentPubKeyB64: string, chunk: string): void {
+    if (!this.store) return;
+    if (!get(this.store._signalsTargets).has(agentPubKeyB64)) return;
+    const report = parseRxReport(chunk);
+    if (!report) return;
+    this._feedbackByPeer.set(agentPubKeyB64, { report, atMs: this._clock.now() });
+  }
+
+  /** Records one received clip and, once per window, reports back to its sender. */
+  private _recordArrival(agentPubKeyB64: string, bytes: number, transitMs: number): void {
+    const { state, report } = recordClipArrival(
+      this._rxWindows.get(agentPubKeyB64) ?? initialRxWindow(),
+      { nowMs: this._clock.now(), bytes, transitMs },
+    );
+    this._rxWindows.set(agentPubKeyB64, state);
+    if (report && this.store) {
+      void this.store
+        .sendModuleData(FILMSTRIP_FEEDBACK_MODULE_ID, JSON.stringify(report), [agentPubKeyB64])
+        .catch(() => {});
+    }
   }
 
   /** Sets the worker's fps and size, posting only the dimensions that changed. */
@@ -681,6 +730,7 @@ class FilmstripController {
     this.seq = 0;
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
+    this._feedbackByPeer.clear();
     signalsSendTimings.drain();
   }
 
@@ -762,6 +812,7 @@ class FilmstripController {
 
     const bytes = base64ToBytes(payload.data);
     state.bytesReceived += bytes.byteLength;
+    this._recordArrival(agentPubKeyB64, bytes.byteLength, transit);
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     const url = URL.createObjectURL(blob);
 
@@ -980,3 +1031,18 @@ const filmstripModule: ModuleDefinition = {
 };
 
 registerModule(filmstripModule);
+
+/** Receiver feedback reports (spec D6): no UI, data only. */
+const filmstripFeedbackModule: ModuleDefinition = {
+  id: FILMSTRIP_FEEDBACK_MODULE_ID,
+  type: 'agent',
+  label: 'Filmstrip feedback',
+  icon: mdiVideo,
+  activationControl: 'sender',
+
+  onData(agentPubKeyB64, chunk) {
+    controller.receiveFeedback(agentPubKeyB64, chunk);
+  },
+};
+
+registerModule(filmstripFeedbackModule);

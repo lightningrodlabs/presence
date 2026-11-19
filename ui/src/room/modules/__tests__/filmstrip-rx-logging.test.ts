@@ -21,6 +21,9 @@ function makeFakeStore() {
   const store = {
     logger: { logCustomMessage },
     clock: { now: () => Date.now() },
+    // The receive path reports back to the sender (spec D6).
+    sendModuleData: vi.fn(async () => {}),
+    _signalsTargets: { subscribe: (fn: (v: Set<string>) => void) => { fn(new Set()); return () => {}; } },
   } as unknown as StreamsStore;
   return { store, logCustomMessage };
 }

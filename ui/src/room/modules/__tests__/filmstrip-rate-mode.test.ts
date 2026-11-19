@@ -140,8 +140,13 @@ describe('filmstrip rate modes', () => {
   });
 
   test('a new capture starts at the start point', async () => {
-    // Three clean windows of one fast clip each probe the size up.
+    // Three clean windows of one fast clip each, with the receiver
+    // reporting full rate and no delay rise, probe the size up.
     for (let i = 0; i < 3; i++) {
+      filmstripController.receiveFeedback(
+        PEER,
+        JSON.stringify({ v: 1, rxBps: 1e9, delayRiseMs: 0, windowMs: 1000 }),
+      );
       clip();
       pending.shift()!();
       await Promise.resolve();
