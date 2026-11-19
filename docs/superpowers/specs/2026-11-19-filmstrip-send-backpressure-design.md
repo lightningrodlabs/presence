@@ -373,6 +373,11 @@ What feedback does not fix, recorded:
   is not reactive; `_renderCarrierSelector`'s doc comment now sits
   above the new method; the measured clip-size reference resets on each
   size change.
+- D6 landed as written: `ui/src/room/modules/filmstrip-feedback-policy.ts`
+  (`recordClipArrival`, `combineFeedback`), the feedback rules in
+  `decideFilmstripRate`, and the `video-filmstrip-rx` module in
+  `ui/src/room/modules/video-filmstrip.ts`. Not field-verified at
+  landing.
 - The field test was not run at landing.
 
 ## Testing
