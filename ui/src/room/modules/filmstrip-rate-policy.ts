@@ -108,6 +108,12 @@ export type RateWindow = {
   windowMs: number;
   /** What the receivers reported (spec D6), combined over the targets. */
   feedback: Feedback;
+  /**
+   * Clips the ack window (D7, `filmstrip-ack-window.ts`) held back. Not
+   * drops: on a fast link the window holds clips for a few seconds while
+   * it grows, so they count as congestion only with a delay rise.
+   */
+  heldBack?: number;
 };
 
 /**
@@ -163,6 +169,8 @@ export type RateDecision = {
     | 'estimate-allows'
     | 'probe-size'
     | 'probe-fps'
+    | 'congested-window'
+    | 'window-limited'
     | 'no-sends'
     | 'clean-wait'
     | 'steady'
@@ -298,7 +306,8 @@ export function decideFilmstripRate(input: {
     };
   }
 
-  if (w.clips.length === 0 && w.dropped === 0) {
+  const heldBack = w.heldBack ?? 0;
+  if (w.clips.length === 0 && w.dropped === 0 && heldBack === 0) {
     return { action: 'hold', reason: 'no-sends', state: prev };
   }
 
@@ -311,13 +320,17 @@ export function decideFilmstripRate(input: {
     !fb.unreported &&
     fb.delayRiseMs < FILMSTRIP_DELAY_RISE_CLEAN_MS &&
     fb.rxBps >= FILMSTRIP_FEEDBACK_RX_RATIO_MIN * sentBps;
+  // The ack window holds clips while the queue is past its bound, so we
+  // send less than arrives; what arrived is then the link (D7).
+  const windowCongested =
+    heldBack > 0 && fb.status === 'fresh' && fb.delayRiseMs >= FILMSTRIP_DELAY_RISE_CLEAN_MS;
   const measured = updateEstimate(prev.estimate, w.clips, prev.side);
   let capacity = measured.capacityBytesPerSec;
   let capacityAgeWindows =
     capacity !== prev.estimate.capacityBytesPerSec ? 0 : prev.capacityAgeWindows + 1;
   if (fb.status === 'fresh') {
     const rxBytesPerSec = fb.rxBps / 8;
-    if (delayCongested && fb.rxBps < FILMSTRIP_SATURATED_RX_RATIO * sentBps) {
+    if (windowCongested || (delayCongested && fb.rxBps < FILMSTRIP_SATURATED_RX_RATIO * sentBps)) {
       // The queue is growing, so what arrived is the link's capacity (D6).
       capacity = rxBytesPerSec;
       capacityAgeWindows = 0;
@@ -344,7 +357,9 @@ export function decideFilmstripRate(input: {
       ? 'congested-drops'
       : slowVoice
         ? 'congested-voice'
-        : delayCongested
+        : windowCongested
+          ? 'congested-window'
+          : delayCongested
           ? 'congested-delay'
           : fb.status === 'stale'
             ? 'congested-silence'
@@ -484,6 +499,25 @@ export function decideFilmstripRate(input: {
     return {
       action: 'hold',
       reason: 'steady',
+      state: {
+        ...prev,
+        estimate,
+        capacityAgeWindows,
+        cleanWindows: 0,
+        probeBackoff,
+        windowsSinceProbe,
+        probeFrom,
+        draining,
+        lastDelayRiseMs,
+      },
+    };
+  }
+
+  // We cannot send what we already capture: no step up (D7).
+  if (heldBack > 0) {
+    return {
+      action: 'hold',
+      reason: 'window-limited',
       state: {
         ...prev,
         estimate,

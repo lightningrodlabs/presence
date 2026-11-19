@@ -30,17 +30,81 @@ export const FILMSTRIP_FEEDBACK_WINDOW_MAX_MS = 2 * FILMSTRIP_FEEDBACK_WINDOW_MS
 /** Window medians older than this leave the delay baseline. */
 export const FILMSTRIP_DELAY_BASELINE_MS = 60_000;
 
-export type RxReport = { v: 1; rxBps: number; delayRiseMs: number; windowMs: number };
+/**
+ * `seq` (D7) acknowledges the highest clip seq received so far; the
+ * sender bounds its unacknowledged bytes with it. Absent from a receiver
+ * that predates D7.
+ */
+export type RxReport = { v: 1; rxBps: number; delayRiseMs: number; windowMs: number; seq?: number };
 
 export type RxWindowState = {
   windowStartMs: number | null;
   bytes: number;
   transits: number[];
   medians: Array<{ atMs: number; medianMs: number }>;
+  /** Highest clip seq received; survives window closes (D7). */
+  highestSeq?: number;
 };
 
 export function initialRxWindow(): RxWindowState {
   return { windowStartMs: null, bytes: 0, transits: [], medians: [] };
+}
+
+/**
+ * A clip whose transit exceeds the lowest recent transit by more than
+ * this is not shown (D7): it waited in a queue, and showing it puts the
+ * picture seconds behind the voice. A paint threshold on the filmstrip
+ * clock, declared NOT liveness.
+ */
+export const FILMSTRIP_STALE_DISPLAY_MS = 2000;
+
+/** Transit of a clip above the lowest transit in the delay baseline and
+ *  the open window. Call after recording the clip; 0 with no history. */
+export function clipStaleMs(s: RxWindowState, transitMs: number): number {
+  const all = [...s.medians.map(m => m.medianMs), ...s.transits];
+  if (all.length === 0) return 0;
+  return Math.max(0, transitMs - Math.min(...all));
+}
+
+function withSeq(report: Omit<RxReport, 'seq'>, seq: number | undefined): RxReport {
+  return seq === undefined ? report : { ...report, seq };
+}
+
+function windowReport(s: RxWindowState, nowMs: number, elapsed: number) {
+  const windowMedian = median(s.transits);
+  const medians = [...s.medians, { atMs: nowMs, medianMs: windowMedian }].filter(
+    m => m.atMs >= nowMs - FILMSTRIP_DELAY_BASELINE_MS,
+  );
+  const baseline = Math.min(...medians.map(m => m.medianMs));
+  return {
+    medians,
+    report: {
+      v: 1 as const,
+      rxBps: (s.bytes * 8 * 1000) / elapsed,
+      delayRiseMs: windowMedian - baseline,
+      windowMs: elapsed,
+    },
+  };
+}
+
+/**
+ * Closes a window that no arrival closed (D7). A sender that holds clips
+ * back for want of an ack sends nothing that would close the window, so
+ * without this the ack never comes. The controller calls it from a timer
+ * armed at the window's end.
+ */
+export function closeIdleWindow(
+  s: RxWindowState,
+  nowMs: number,
+): { state: RxWindowState; report: RxReport | null } {
+  if (s.windowStartMs === null) return { state: s, report: null };
+  const elapsed = nowMs - s.windowStartMs;
+  if (elapsed < FILMSTRIP_FEEDBACK_WINDOW_MS) return { state: s, report: null };
+  const { medians, report } = windowReport(s, nowMs, elapsed);
+  return {
+    state: { ...s, windowStartMs: null, bytes: 0, transits: [], medians },
+    report: withSeq(report, s.highestSeq),
+  };
 }
 
 function median(values: number[]): number {
@@ -51,41 +115,37 @@ function median(values: number[]): number {
 
 export function recordClipArrival(
   s: RxWindowState,
-  input: { nowMs: number; bytes: number; transitMs: number },
+  input: { nowMs: number; bytes: number; transitMs: number; seq?: number },
 ): { state: RxWindowState; report: RxReport | null } {
   const { nowMs, bytes, transitMs } = input;
+  const highestSeq =
+    input.seq === undefined
+      ? s.highestSeq
+      : Math.max(s.highestSeq ?? input.seq, input.seq);
+  const seqField = highestSeq === undefined ? {} : { highestSeq };
   if (s.windowStartMs === null) {
     return {
-      state: { ...s, windowStartMs: nowMs, bytes, transits: [transitMs] },
+      state: { ...s, ...seqField, windowStartMs: nowMs, bytes, transits: [transitMs] },
       report: null,
     };
   }
   const elapsed = nowMs - s.windowStartMs;
   if (elapsed > FILMSTRIP_FEEDBACK_WINDOW_MAX_MS) {
     return {
-      state: { ...s, windowStartMs: nowMs, bytes, transits: [transitMs] },
+      state: { ...s, ...seqField, windowStartMs: nowMs, bytes, transits: [transitMs] },
       report: null,
     };
   }
   if (elapsed < FILMSTRIP_FEEDBACK_WINDOW_MS) {
     return {
-      state: { ...s, bytes: s.bytes + bytes, transits: [...s.transits, transitMs] },
+      state: { ...s, ...seqField, bytes: s.bytes + bytes, transits: [...s.transits, transitMs] },
       report: null,
     };
   }
-  const windowMedian = median(s.transits);
-  const medians = [...s.medians, { atMs: nowMs, medianMs: windowMedian }].filter(
-    m => m.atMs >= nowMs - FILMSTRIP_DELAY_BASELINE_MS,
-  );
-  const baseline = Math.min(...medians.map(m => m.medianMs));
+  const { medians, report } = windowReport(s, nowMs, elapsed);
   return {
-    state: { windowStartMs: nowMs, bytes, transits: [transitMs], medians },
-    report: {
-      v: 1,
-      rxBps: (s.bytes * 8 * 1000) / elapsed,
-      delayRiseMs: windowMedian - baseline,
-      windowMs: elapsed,
-    },
+    state: { ...seqField, windowStartMs: nowMs, bytes, transits: [transitMs], medians },
+    report: withSeq(report, highestSeq),
   };
 }
 
@@ -101,7 +161,8 @@ export function parseRxReport(chunk: unknown): RxReport | null {
   const r = raw as Record<string, unknown>;
   const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
   if (r.v !== 1 || !finite(r.rxBps) || !finite(r.delayRiseMs) || !finite(r.windowMs)) return null;
-  return { v: 1, rxBps: r.rxBps, delayRiseMs: r.delayRiseMs, windowMs: r.windowMs };
+  if (r.seq !== undefined && !finite(r.seq)) return null;
+  return withSeq({ v: 1, rxBps: r.rxBps, delayRiseMs: r.delayRiseMs, windowMs: r.windowMs }, r.seq);
 }
 
 /** A target that reported before and then sent nothing for this long is

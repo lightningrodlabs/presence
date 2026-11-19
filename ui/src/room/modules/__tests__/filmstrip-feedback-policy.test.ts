@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import {
+  clipStaleMs,
+  closeIdleWindow,
+  FILMSTRIP_STALE_DISPLAY_MS,
   initialRxWindow,
   parseRxReport,
   combineFeedback,
@@ -12,7 +15,7 @@ import {
 
 /** Feeds arrivals in order and returns every report produced. */
 function feed(
-  arrivals: Array<{ nowMs: number; bytes: number; transitMs: number }>,
+  arrivals: Array<{ nowMs: number; bytes: number; transitMs: number; seq?: number }>,
   start: RxWindowState = initialRxWindow(),
 ): { reports: RxReport[]; state: RxWindowState } {
   let state = start;
@@ -125,5 +128,57 @@ describe('combineFeedback', () => {
 
   test('no targets gives none', () => {
     expect(combineFeedback([], new Map(), 0, STALE)).toEqual({ status: 'none' });
+  });
+});
+
+describe('acknowledgements (D7)', () => {
+  test('a report acknowledges the highest clip seq received, the closing clip included', () => {
+    const { reports } = feed([
+      { nowMs: 0, bytes: 100, transitMs: 50, seq: 1 },
+      { nowMs: 500, bytes: 100, transitMs: 50, seq: 3 },
+      { nowMs: 1000, bytes: 100, transitMs: 50, seq: 4 },
+    ]);
+    expect(reports.map(r => r.seq)).toEqual([4]);
+  });
+
+  test('a window with no closing arrival is closed by the idle timer, so a sender holding clips back still gets its ack', () => {
+    const { state } = feed([
+      { nowMs: 0, bytes: 1000, transitMs: 50, seq: 1 },
+      { nowMs: 300, bytes: 1000, transitMs: 50, seq: 2 },
+    ]);
+    expect(closeIdleWindow(state, 900).report).toBeNull();
+    const closed = closeIdleWindow(state, 1100);
+    expect(closed.report).toEqual({ v: 1, rxBps: 16000 * 1000 / 1100, delayRiseMs: 0, windowMs: 1100, seq: 2 });
+    expect(closed.state.windowStartMs).toBeNull();
+    // The next arrival opens a fresh window; the seq high-water survives.
+    const next = recordClipArrival(closed.state, { nowMs: 3000, bytes: 1, transitMs: 50, seq: 3 });
+    expect(next.report).toBeNull();
+    expect(next.state.windowStartMs).toBe(3000);
+  });
+
+  test('closeIdleWindow on no open window does nothing', () => {
+    expect(closeIdleWindow(initialRxWindow(), 5000)).toEqual({ state: initialRxWindow(), report: null });
+  });
+
+  test('parseRxReport keeps a finite seq and rejects a non-finite one', () => {
+    expect(parseRxReport(JSON.stringify({ v: 1, rxBps: 1, delayRiseMs: 0, windowMs: 1000, seq: 7 }))?.seq).toBe(7);
+    expect(parseRxReport(JSON.stringify({ v: 1, rxBps: 1, delayRiseMs: 0, windowMs: 1000, seq: 'x' }))).toBeNull();
+  });
+});
+
+describe('clipStaleMs (D7)', () => {
+  test('is the transit above the lowest recent transit', () => {
+    const { state } = feed([
+      { nowMs: 0, bytes: 1, transitMs: 80 },
+      { nowMs: 1000, bytes: 1, transitMs: 90 },
+      { nowMs: 2000, bytes: 1, transitMs: 3000 },
+    ]);
+    expect(clipStaleMs(state, 3000)).toBe(2920);
+  });
+  test('the first clip is never stale', () => {
+    expect(clipStaleMs(initialRxWindow(), 99_000)).toBe(0);
+  });
+  test('FILMSTRIP_STALE_DISPLAY_MS is 2 s', () => {
+    expect(FILMSTRIP_STALE_DISPLAY_MS).toBe(2000);
   });
 });

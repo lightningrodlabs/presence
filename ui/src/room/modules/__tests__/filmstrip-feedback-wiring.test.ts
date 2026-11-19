@@ -22,7 +22,7 @@ let logs: string[];
 function makeFakeStore(): StreamsStore {
   return {
     logger: { logCustomMessage: (m: string) => logs.push(m) },
-    clock: { now: () => now },
+    clock: { now: () => now, setTimeout: () => 0, clearTimeout: () => {} },
     _signalsTargets: { subscribe: targets.subscribe },
     signalsCadence: () => ({ mode: 'full' }),
     sendModuleData: async (moduleId: string, body: string, t?: Iterable<string>) => {

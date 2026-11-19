@@ -468,3 +468,51 @@ describe('second review: one unreported peer does not blind the room (F5)', () =
   });
 });
 
+
+describe('clips held back by the ack window (D7)', () => {
+  const decide = (w: RateWindow, s: RateState) =>
+    decideFilmstripRate({ window: w, state: s, maxFps: 15, maxSide: 384 });
+  const fresh = (rxBps: number, delayRiseMs: number): Feedback =>
+    ({ status: 'fresh', rxBps, delayRiseMs, unreported: false });
+
+  test('held back with the delay over the clean bound is congestion, sized from what arrived', () => {
+    // The 20 kbps replay: one 6.4 KB clip a window gets through, five held.
+    const d = decide(
+      win({ clips: samples(1, 6400, 3), heldBack: 5, feedback: fresh(40_000, 1190) }),
+      at(6, 192),
+    );
+    expect(d.reason).toBe('congested-window');
+    expect(d.state.estimate.capacityBytesPerSec).toBe(5000);
+    expect(d.state.fps * clipBytesModel(d.state.side, null)).toBeLessThan(6 * clipBytesModel(192, null));
+  });
+
+  test('the draining hold does not mask it: we send less than arrives only because the window holds clips', () => {
+    const d = decide(
+      win({ clips: samples(1, 6400, 3), heldBack: 5, feedback: fresh(48_000, 2900) }),
+      at(6, 192, { draining: true, lastDelayRiseMs: 3000 }),
+    );
+    expect(d.reason).toBe('congested-window');
+  });
+
+  test('held back with a clean delay is not congestion (a fast link while the window grows)', () => {
+    const d = decide(
+      win({ clips: samples(3, 6400, 3), heldBack: 3, feedback: fresh(160_000, 0) }),
+      at(6, 192),
+    );
+    expect(d.action).not.toBe('down');
+  });
+
+  test('no step up while clips are held back, however clean', () => {
+    const d = decide(
+      win({ clips: samples(3, 6400, 3), heldBack: 3, feedback: fresh(160_000, 0) }),
+      at(6, 192, { cleanWindows: 50 }),
+    );
+    expect(d).toMatchObject({ action: 'hold', reason: 'window-limited' });
+    expect(d.state.cleanWindows).toBe(0);
+  });
+
+  test('a window where every clip was held back is still decided', () => {
+    const d = decide(win({ clips: [], heldBack: 6, feedback: fresh(20_000, 1500) }), at(6, 192));
+    expect(d.reason).toBe('congested-window');
+  });
+});
