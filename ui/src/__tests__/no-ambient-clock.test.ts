@@ -146,6 +146,8 @@ const PINNED_FILES: Array<{
   { relPath: '../room/modules/filmstrip-rate-policy.ts', patterns: FULL_PATTERNS },
   // Send timings: each caller passes its bound clock's `now`.
   { relPath: '../room/modules/send-timing.ts', patterns: FULL_PATTERNS },
+  // Receiver feedback: each arrival carries its own nowMs.
+  { relPath: '../room/modules/filmstrip-feedback-policy.ts', patterns: FULL_PATTERNS },
   // The overlay element: the stroke id reads the store's injected clock.
   { relPath: '../room/modules/annotations.ts', patterns: FULL_PATTERNS },
 ];
