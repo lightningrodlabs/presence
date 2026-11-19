@@ -99,6 +99,11 @@ const ROWS: Row[] = [
     { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing' }],
   ['2e voice + filmstrip', { webrtcExpected: false, audioLink: 'signals', filmstripLive: true, peerCameraOn: true },
     { background: 'filmstrip', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing' }],
+  // The 2026-11-19 field report: the peer turned the camera off, the strip
+  // went black at once (the stop clears it), and the avatar came back only
+  // when the last clip aged past MEDIA_LIVE_WINDOW_MS. The declaration wins.
+  ['2e-off camera turned off, last clip still inside the media window', { webrtcExpected: false, audioLink: 'signals', filmstripLive: true, peerCameraOn: false },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing' }],
   ['2f voice flowing, camera on, no filmstrip >= grace', { webrtcExpected: false, audioLink: 'signals', peerCameraOn: true, videoSilentSince: NOW - INTENT_DIFF_GRACE_MS },
     { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: VIDEO_PACED_COPY, attention: 'none', reason: 'video-paced' }],
   ['1d+camera: WebRTC expected but not connected, camera on, no filmstrip >= grace → paced', { webrtcExpected: true, audioLink: 'signals', peerCameraOn: true, slot: { connected: false, video: false }, videoSilentSince: NOW - INTENT_DIFF_GRACE_MS },
