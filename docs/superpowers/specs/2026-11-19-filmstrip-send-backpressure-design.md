@@ -245,11 +245,12 @@ The present fps and px selectors become one quality control:
 
 The selection is not persisted across sessions, the same as today.
 
-A change of fps or size logs one `FilmstripRateChange` event. Its
+A change of fps or size logs one `FilmstripRateChange` line. Its
 fields are `from`, `to`, `reason`, `perSendMs`, `capacityBps`,
-`busyFraction` and `dropped`. The event
-is declared `emitted` in `SIMPLE_EVENT_TAXONOMY` (`ui/src/logging.ts`).
-It reaches peers in `DiagnosticResponse`. Field exports thus show the
+`busyFraction` and `dropped`. Landed with amendment: the line is a
+custom log through `logCustomMessage`, like `FilmstripRx`, not a
+`SIMPLE_EVENT_TAXONOMY` event. Custom logs reach peers in
+`DiagnosticResponse` too. Field exports thus show the
 time and the reason of each move.
 
 This replaces the 1–7 fps and 48–256 px menus. The comment on
@@ -267,6 +268,21 @@ as a third declared divergence, beside clip-geometry validation and the
 capture path. The wire format is unchanged, so
 `scripts/check-signals-media-drift.mjs` is unaffected. The Presence
 adoption round carries the cap and the policy into the package.
+
+## Landing status (2026-11-19, branch `feat/filmstrip-send-backpressure`)
+
+- D1 landed with an amendment: `FILMSTRIP_SEND_STALL_MS` (5000 ms,
+  `ui/src/room/modules/video-filmstrip.ts`) abandons a send that has
+  not settled, so a send that never settles cannot hold the slot for
+  the session. The abandoned send counts as a drop.
+- D2 and D3 landed in `ui/src/room/modules/filmstrip-rate-policy.ts`
+  (`decideFilmstripRate`). Send timings for voice and video have one
+  home, `ui/src/room/modules/send-timing.ts`. The worker's stats
+  message carries its measured window length (`windowMs`).
+- D4 landed with the logging amendment above, in
+  `ui/src/room/room-view.ts` (`_renderFilmstripRateControls`).
+- D5 landed as declared.
+- The field test was not run at landing.
 
 ## Testing
 
