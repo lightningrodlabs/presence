@@ -20,7 +20,7 @@ function makeFakeStore() {
   const logCustomMessage = vi.fn();
   const store = {
     logger: { logCustomMessage },
-    clock: { now: () => Date.now() },
+    clock: { now: () => Date.now(), setTimeout: () => 0, clearTimeout: () => {} },
     // The receive path reports back to the sender (spec D6).
     sendModuleData: vi.fn(async () => {}),
     _signalsTargets: { subscribe: (fn: (v: Set<string>) => void) => { fn(new Set()); return () => {}; } },

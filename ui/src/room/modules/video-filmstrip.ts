@@ -16,12 +16,23 @@ import {
 import {
   combineFeedback,
   feedbackStaleMs,
+  clipStaleMs,
+  closeIdleWindow,
+  FILMSTRIP_FEEDBACK_WINDOW_MS,
+  FILMSTRIP_STALE_DISPLAY_MS,
   initialRxWindow,
   parseRxReport,
   recordClipArrival,
   type RxReport,
   type RxWindowState,
 } from './filmstrip-feedback-policy';
+import {
+  decideClipAdmission,
+  initialAckLedger,
+  recordReport,
+  recordSent,
+  type AckLedger,
+} from './filmstrip-ack-window';
 
 /** Module id of the receiver feedback reports (spec D6). Older builds
  *  register no such module, so they ignore the reports. */
@@ -275,6 +286,12 @@ class FilmstripController {
   private _rxWindows = new Map<string, RxWindowState>();
   /** Latest feedback report per target we send clips to. */
   private _feedbackByPeer = new Map<string, { report: RxReport; atMs: number }>();
+  /** Unacknowledged clips per target (D7). */
+  private _ackLedgers = new Map<string, AckLedger>();
+  /** Clips the ack window held back this stats window (D7); not policy drops. */
+  private _heldBackThisWindow = 0;
+  /** Timer that closes a sender's report window no arrival closed (D7). */
+  private _rxIdleTimers = new Map<string, number>();
 
   /**
    * Inter-frame period in ms for the capture loop. Settable via
@@ -389,6 +406,10 @@ class FilmstripController {
     this.signalsVideoStats.clear();
     this._rxWindows.clear();
     this._feedbackByPeer.clear();
+    this._ackLedgers.clear();
+    this._heldBackThisWindow = 0;
+    for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
+    this._rxIdleTimers.clear();
     this.store = null;
     this._clock = systemClock;
   }
@@ -497,7 +518,7 @@ class FilmstripController {
           `bw=${msg.kbps.toFixed(1)}kbps cycle=${msg.cycleMs.toFixed(0)}ms ` +
           `reads=${msg.reads.toFixed(1)}/s ` +
           `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms ` +
-          `dropped=${this._droppedThisWindow}`
+          `dropped=${this._droppedThisWindow} held=${this._heldBackThisWindow}`
         );
         this._onStatsWindow(typeof msg.windowMs === 'number' ? msg.windowMs : 1000);
         break;
@@ -538,7 +559,20 @@ class FilmstripController {
       this._droppedThisWindow++;
     }
 
+    // Ack window (D7): hold the clip back while the bytes our targets
+    // have not acknowledged would exceed the window. Checked before
+    // `seq` is consumed; not a policy drop, because the receivers'
+    // delay and rate reports already show the link the window protects.
     const buf = new Uint8Array(msg.bytes);
+    const admission = decideClipAdmission({
+      ledgers: [...targets].map(t => this._ackLedgers.get(t) ?? initialAckLedger()),
+      clipBytes: Math.ceil(buf.byteLength / 3) * 4 + 120,
+      nowMs: now,
+    });
+    if (!admission.admit) {
+      this._heldBackThisWindow++;
+      return;
+    }
     const payload: FilmstripClipPayload = {
       seq: this.seq++,
       ts: msg.capturedAt,
@@ -553,6 +587,12 @@ class FilmstripController {
       this.peerLastSentMs.set(peer, sentAt);
     }
     const body = JSON.stringify(payload);
+    for (const peer of targets) {
+      this._ackLedgers.set(
+        peer,
+        recordSent(this._ackLedgers.get(peer) ?? initialAckLedger(), payload.seq, body.length, now),
+      );
+    }
     const token = this._nextSendToken++;
     this._sendsInFlight.set(token, now);
     void signalsSendTimings
@@ -577,13 +617,18 @@ class FilmstripController {
       clips: timings.filmstrip,
       voice: timings.voice,
       dropped: this._droppedThisWindow,
+      heldBack: this._heldBackThisWindow,
       windowMs,
       feedback: this._currentFeedback(),
     };
     this._droppedThisWindow = 0;
+    this._heldBackThisWindow = 0;
     // We sent nothing, so receivers had nothing to report on: their last
-    // reports no longer describe the link (second review F6).
-    if (window.clips.length === 0 && window.dropped === 0) this._feedbackByPeer.clear();
+    // reports no longer describe the link (second review F6). A window
+    // whose clips were all held back is waiting on those reports (D7).
+    if (window.clips.length === 0 && window.dropped === 0 && window.heldBack === 0) {
+      this._feedbackByPeer.clear();
+    }
     if (this._rateMode.mode !== 'auto') return;
     const from = this._rateState;
     const decision = decideFilmstripRate({
@@ -601,7 +646,7 @@ class FilmstripController {
       `to=${decision.state.fps}fps/${decision.state.side}px reason=${decision.reason} ` +
       `perSendMs=${est.perSendMs === null ? '-' : Math.round(est.perSendMs)} ` +
       `capacityBps=${est.capacityBytesPerSec === null ? '-' : Math.round(est.capacityBytesPerSec * 8)} ` +
-      `busyFraction=${windowBusyFraction(window).toFixed(2)} dropped=${window.dropped}`,
+      `busyFraction=${windowBusyFraction(window).toFixed(2)} dropped=${window.dropped} held=${window.heldBack}`,
     );
   }
 
@@ -612,6 +657,9 @@ class FilmstripController {
     // (second review F6).
     for (const peer of [...this._feedbackByPeer.keys()]) {
       if (!targets.has(peer)) this._feedbackByPeer.delete(peer);
+    }
+    for (const peer of [...this._ackLedgers.keys()]) {
+      if (!targets.has(peer)) this._ackLedgers.delete(peer);
     }
     return combineFeedback(
       targets,
@@ -629,20 +677,53 @@ class FilmstripController {
     const report = parseRxReport(chunk);
     if (!report) return;
     this._feedbackByPeer.set(agentPubKeyB64, { report, atMs: this._clock.now() });
+    this._ackLedgers.set(
+      agentPubKeyB64,
+      recordReport(this._ackLedgers.get(agentPubKeyB64) ?? initialAckLedger(), report),
+    );
   }
 
   /** Records one received clip and, once per window, reports back to its sender. */
-  private _recordArrival(agentPubKeyB64: string, bytes: number, transitMs: number): void {
+  private _recordArrival(agentPubKeyB64: string, bytes: number, transitMs: number, seq: number): void {
     const { state, report } = recordClipArrival(
       this._rxWindows.get(agentPubKeyB64) ?? initialRxWindow(),
-      { nowMs: this._clock.now(), bytes, transitMs },
+      { nowMs: this._clock.now(), bytes, transitMs, seq },
     );
     this._rxWindows.set(agentPubKeyB64, state);
-    if (report && this.store) {
-      void this.store
-        .sendModuleData(FILMSTRIP_FEEDBACK_MODULE_ID, JSON.stringify(report), [agentPubKeyB64])
-        .catch(() => {});
-    }
+    if (report) this._sendReport(agentPubKeyB64, report);
+    this._armRxIdleTimer(agentPubKeyB64);
+  }
+
+  private _sendReport(agentPubKeyB64: string, report: RxReport): void {
+    if (!this.store) return;
+    void this.store
+      .sendModuleData(FILMSTRIP_FEEDBACK_MODULE_ID, JSON.stringify(report), [agentPubKeyB64])
+      .catch(() => {});
+  }
+
+  /** Arms the timer that closes this sender's open report window at its
+   *  end, so a sender holding clips back still gets its ack (D7). */
+  private _armRxIdleTimer(agentPubKeyB64: string): void {
+    this._clearRxIdleTimer(agentPubKeyB64);
+    const start = this._rxWindows.get(agentPubKeyB64)?.windowStartMs;
+    if (start === null || start === undefined) return;
+    const delay = Math.max(0, start + FILMSTRIP_FEEDBACK_WINDOW_MS - this._clock.now()) + 50;
+    const id = this._clock.setTimeout(() => {
+      this._rxIdleTimers.delete(agentPubKeyB64);
+      const w = this._rxWindows.get(agentPubKeyB64);
+      if (!w) return;
+      const { state, report } = closeIdleWindow(w, this._clock.now());
+      this._rxWindows.set(agentPubKeyB64, state);
+      if (report) this._sendReport(agentPubKeyB64, report);
+    }, delay);
+    this._rxIdleTimers.set(agentPubKeyB64, id);
+  }
+
+  private _clearRxIdleTimer(agentPubKeyB64: string): void {
+    const id = this._rxIdleTimers.get(agentPubKeyB64);
+    if (id === undefined) return;
+    this._clock.clearTimeout(id);
+    this._rxIdleTimers.delete(agentPubKeyB64);
   }
 
   /** Sets the worker's fps and size, posting only the dimensions that changed. */
@@ -744,7 +825,9 @@ class FilmstripController {
     this.seq = 0;
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
+    this._heldBackThisWindow = 0;
     this._feedbackByPeer.clear();
+    this._ackLedgers.clear();
     signalsSendTimings.drain();
   }
 
@@ -828,9 +911,11 @@ class FilmstripController {
     state.bytesReceived += bytes.byteLength;
     // The chunk is exactly the sender's `body`, the basis of its send
     // timings; the decoded JPEG is about 3/4 of it (second review F1).
-    this._recordArrival(agentPubKeyB64, chunk.length, transit);
-    const blob = new Blob([bytes], { type: 'image/jpeg' });
-    const url = URL.createObjectURL(blob);
+    this._recordArrival(agentPubKeyB64, chunk.length, transit, payload.seq);
+    // A clip that waited in a queue is counted and acknowledged but not
+    // shown (D7): showing it puts the picture seconds behind the voice.
+    const rxWindow = this._rxWindows.get(agentPubKeyB64);
+    const stale = rxWindow !== undefined && clipStaleMs(rxWindow, transit) > FILMSTRIP_STALE_DISPLAY_MS;
 
     // Publish stats on a ~1 s cadence (one window per ~fps clip
     // arrivals with per-frame clips).
@@ -883,6 +968,17 @@ class FilmstripController {
       state.clipsLost = 0;
       state.windowStartMs = now;
     }
+
+    if (stale) {
+      // Keep the last shown frame up rather than letting the inactivity
+      // TTL blank the strip while clips are still arriving.
+      if (state.inactivityTimer !== null) window.clearTimeout(state.inactivityTimer);
+      state.inactivityTimer = window.setTimeout(() => {
+        this._clearPeerDisplay(agentPubKeyB64);
+      }, RECEIVE_INACTIVITY_TTL_MS);
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
 
     // Revoke prior URL after a short delay (in case any consumer is
     // mid-read on the old one).
@@ -940,6 +1036,7 @@ class FilmstripController {
   private _clearPeerDisplay(agentPubKeyB64: string): void {
     // A gap ends the feedback window too (second review F6).
     this._rxWindows.delete(agentPubKeyB64);
+    this._clearRxIdleTimer(agentPubKeyB64);
     const state = this.peers.get(agentPubKeyB64);
     if (!state) return;
     if (state.inactivityTimer !== null) {
