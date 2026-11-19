@@ -95,16 +95,15 @@ messages (`setFps`, `setCaptureSide`).
 The policy measures capacity, not a fixed await threshold. With the D1
 cap, one clip is in flight at a time. Its await is the time that clip
 needs to cross the link, so `clipBytes / awaitMs` is a direct sample of
-the sustainable rate. A fixed threshold fails here: on a 400 kbps
-upload, a 16 KB clip takes about 330 ms even when the link is not
-overloaded.
+the sustainable rate. A fixed threshold fails here: a 16 KB clip takes about 330 ms on a 400 kbps upload. That is true
+even if the link is not overloaded.
 
 Inputs, one stats window (the worker's one-second window):
 
 - `sends`: each resolved send's `bytes` and `awaitMs`.
 - `dropped`: clips dropped by D1 in the window.
 - `busyFraction`: the summed await time divided by the window length.
-  It is near 1 when the sender always has a send waiting.
+  If the sender always has a send waiting, it is near 1.
 - `capacityBps`: the policy's running estimate, carried between
   windows. It is updated only from sends whose await is at least
   `FILMSTRIP_CAPACITY_SAMPLE_MIN_MS` (50 ms). A faster send shows only
@@ -137,9 +136,9 @@ All constants are send-pacing controls on the filmstrip send-await
 clock, declared NOT liveness (working agreement 2). They decide what to
 send, never whether a peer is present.
 
-One send reaches every signals target (`sendModuleData` takes the whole
-target set), so the await covers every copy, and the slowest link sets
-the rate for the room. This is declared. See Not planned.
+One send reaches every signals target, because `sendModuleData` takes
+the whole target set. The await thus covers every copy, and the slowest
+link sets the rate for the room. This is declared. See Not planned.
 
 ### D3. The ladder: size first, then fps
 
@@ -211,8 +210,8 @@ The selection is not persisted across sessions, the same as today.
 A change of level logs one `FilmstripRateChange` event with `from`,
 `to`, `reason`, `capacityBps`, `busyFraction` and `dropped`. The event
 is declared `emitted` in `SIMPLE_EVENT_TAXONOMY` (`ui/src/logging.ts`).
-It reaches peers in `DiagnosticResponse`. Field exports thus show when
-and why the rate moved.
+It reaches peers in `DiagnosticResponse`. Field exports thus show the
+time and the reason of each move.
 
 This replaces the 1–7 fps and 48–256 px menus. The comment on
 `FILMSTRIP_FPS_OPTIONS` that calls 8 fps unreliable is deleted. It
