@@ -5,6 +5,7 @@ import type { ModuleDefinition } from './types';
 import type { StreamsStore } from '../../streams-store';
 import type { CameraAcquireResult } from '../../camera-source';
 import { Clock, systemClock } from '../../clock';
+import { signalsSendTimings } from './send-timing';
 
 /**
  * Video-filmstrip module — sends low-fps JPEG video frames over Holochain
@@ -35,6 +36,29 @@ import { Clock, systemClock } from '../../clock';
  */
 
 const DEFAULT_CAPTURE_PERIOD_MS = 167; // 6 fps
+
+/**
+ * Most filmstrip sends in flight at once (spec 2026-11-19, D1). A clip
+ * that arrives while a send is unresolved is dropped, not queued: the
+ * conductor writes every frame onto one ordered stream, so a queue of
+ * clips delays voice and grows the receiver's delay without limit.
+ * Send-pacing control, declared NOT liveness (working agreement 2).
+ */
+export const FILMSTRIP_MAX_SENDS_IN_FLIGHT = 1;
+
+/**
+ * A send unresolved this long is abandoned so it cannot hold the slot
+ * for the session; the window counts it as a drop (congested).
+ * Send-pacing control, declared NOT liveness (working agreement 2).
+ */
+export const FILMSTRIP_SEND_STALL_MS = 5000;
+
+let maxSendsInFlight: number = FILMSTRIP_MAX_SENDS_IN_FLIGHT;
+
+/** Test seam for the cap's negative control. */
+export function __setMaxSendsInFlightForTest(n: number): void {
+  maxSendsInFlight = n;
+}
 
 /**
  * Sender frame rates the UI exposes via setFps(). 8 fps was tested but
@@ -218,6 +242,11 @@ class FilmstripController {
    */
   private worker: Worker | null = null;
   private seq = 0;
+  /** Start times of the filmstrip sends still unresolved, by token. */
+  private _sendsInFlight = new Map<number, number>();
+  private _nextSendToken = 0;
+  /** Clips dropped by the cap (and abandoned stalls) this stats window. */
+  private _droppedThisWindow = 0;
 
   /**
    * Inter-frame period in ms for the capture loop. Settable via
@@ -432,8 +461,10 @@ class FilmstripController {
           `[filmstrip tx] clips/s=${msg.clipsPerSec.toFixed(2)} ` +
           `bw=${msg.kbps.toFixed(1)}kbps cycle=${msg.cycleMs.toFixed(0)}ms ` +
           `reads=${msg.reads.toFixed(1)}/s ` +
-          `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms`
+          `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms ` +
+          `dropped=${this._droppedThisWindow}`
         );
+        this._droppedThisWindow = 0;
         break;
       case 'trackSettings':
         console.log('[filmstrip tx] track settings:', msg.settings);
@@ -459,6 +490,19 @@ class FilmstripController {
     // only: capture teardown stays owned by the reconcilers.
     if (this.store.signalsCadence().mode !== 'full') return;
 
+    // One-in-flight cap (D1). Checked before `seq` is consumed, so a
+    // deliberate drop leaves no seq gap at the receiver.
+    const now = this._clock.now();
+    if (this._sendsInFlight.size >= maxSendsInFlight) {
+      const oldest = Math.min(...this._sendsInFlight.values());
+      if (now - oldest < FILMSTRIP_SEND_STALL_MS) {
+        this._droppedThisWindow++;
+        return;
+      }
+      this._sendsInFlight.clear();
+      this._droppedThisWindow++;
+    }
+
     const buf = new Uint8Array(msg.bytes);
     const payload: FilmstripClipPayload = {
       seq: this.seq++,
@@ -473,9 +517,19 @@ class FilmstripController {
     for (const peer of targets) {
       this.peerLastSentMs.set(peer, sentAt);
     }
-    this.store
-      .sendModuleData('video-filmstrip', JSON.stringify(payload), targets)
-      .catch(() => {});
+    const body = JSON.stringify(payload);
+    const token = this._nextSendToken++;
+    this._sendsInFlight.set(token, now);
+    void signalsSendTimings
+      .timeSend(
+        'filmstrip',
+        body.length,
+        () => this._clock.now(),
+        this.store.sendModuleData('video-filmstrip', body, targets),
+      )
+      .then(() => {
+        this._sendsInFlight.delete(token);
+      });
   }
 
   /**
@@ -566,6 +620,8 @@ class FilmstripController {
       this.cameraHandle = null;
     }
     this.seq = 0;
+    this._sendsInFlight.clear();
+    this._droppedThisWindow = 0;
   }
 
 

@@ -8,6 +8,7 @@ import type { ModuleDefinition } from './types';
 import type { StreamsStore } from '../../streams-store';
 import type { MicAcquireResult } from '../../mic-source';
 import { Clock, systemClock } from '../../clock';
+import { signalsSendTimings } from './send-timing';
 
 /**
  * How long a playout anchor stays projectable after it was set. NOT a
@@ -553,7 +554,7 @@ class VoiceController {
       const packed = packVoiceFrames(this.batchBuffer);
       this.batchBuffer = [];
       this.stampSent(targets);
-      this.store.sendModuleData('voice', packed, targets).catch(() => {});
+      this._sendVoice(packed, targets);
       return;
     }
 
@@ -565,7 +566,7 @@ class VoiceController {
       const buffered = this.batchBuffer;
       this.batchBuffer = [];
       for (const p of buffered) {
-        this.store.sendModuleData('voice', JSON.stringify(p), targets).catch(() => {});
+        this._sendVoice(JSON.stringify(p), targets);
       }
     }
     const payload: VoiceFramePayload =
@@ -574,7 +575,20 @@ class VoiceController {
         : frame;
     this.retainForRed(frame);
     this.stampSent(targets);
-    this.store.sendModuleData('voice', JSON.stringify(payload), targets).catch(() => {});
+    this._sendVoice(JSON.stringify(payload), targets);
+  }
+
+  /** Sends one voice payload and times its await for the filmstrip rate
+   *  policy, which steps video down when voice sends slow (spec
+   *  2026-11-19, voice first). */
+  private _sendVoice(body: string, targets: Set<string>): void {
+    if (!this.store) return;
+    void signalsSendTimings.timeSend(
+      'voice',
+      body.length,
+      () => this._clock.now(),
+      this.store.sendModuleData('voice', body, targets),
+    );
   }
 
   /** Retain a frame to piggyback redundantly on subsequent packets. */
