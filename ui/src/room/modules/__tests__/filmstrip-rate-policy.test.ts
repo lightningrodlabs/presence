@@ -8,6 +8,7 @@ import {
   type RateState,
   type RateWindow,
   type SendSample,
+  type Feedback,
 } from '../filmstrip-rate-policy';
 
 function est(capKbps: number | null, perSendMs = 6): LinkEstimate {
@@ -23,8 +24,15 @@ function samples(n: number, bytes: number, awaitMs: number): SendSample[] {
   return Array.from({ length: n }, () => ({ bytes, awaitMs }));
 }
 
+/** Feedback saying the receiver got everything sent, with no delay rise. */
+function fullRate(clips: SendSample[], windowMs = 1000): Feedback {
+  const sentBps = (clips.reduce((a, c) => a + c.bytes, 0) * 8 * 1000) / windowMs;
+  return { status: 'fresh', rxBps: sentBps, delayRiseMs: 0 };
+}
+
 function win(over: Partial<RateWindow> = {}): RateWindow {
-  return { clips: samples(6, 6400, 5), voice: [], dropped: 0, windowMs: 1000, ...over };
+  const base = { clips: samples(6, 6400, 5), voice: [], dropped: 0, windowMs: 1000, ...over };
+  return { feedback: fullRate(base.clips, base.windowMs), ...base, ...over } as RateWindow;
 }
 
 function at(fps: number, side: number, over: Partial<RateState> = {}): RateState {
@@ -231,11 +239,13 @@ function linkWindow(state: RateState, capBytesPerSec: number, perSendMs: number,
   const awaitMs = perSendMs + (bytes / capBytesPerSec) * 1000;
   const fit = Math.max(1, Math.floor(1000 / awaitMs));
   const sent = Math.min(state.fps, fit);
+  const clips = samples(sent, bytes, awaitMs);
   return {
-    clips: samples(sent, bytes, awaitMs),
+    clips,
     voice: voice ? samples(17, 300, perSendMs + 2) : [],
     dropped: state.fps - sent,
     windowMs: 1000,
+    feedback: fullRate(clips),
   };
 }
 
@@ -276,3 +286,81 @@ describe('final review F4: the slow-voice threshold has headroom over one clip',
     expect(d.reason).toBe('congested-voice');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Receiver feedback (spec D6).
+
+describe('receiver feedback', () => {
+  const run = (state: RateState, window: RateWindow) =>
+    decideFilmstripRate({ window, state, maxFps: 15, maxSide: 384 });
+  const ready = (over: Partial<RateState> = {}) => at(6, 192, { cleanWindows: 2, ...over });
+
+  test('a delay rise of 400 ms is congestion, and the rate drops under 80% of what arrived', () => {
+    const d = run(at(12, 384), win({ feedback: { status: 'fresh', rxBps: 300_000, delayRiseMs: 400 } }));
+    expect(d.reason).toBe('congested-delay');
+    expect(d.state.estimate.capacityBytesPerSec).toBe(300_000 / 8);
+    const nominalBps = d.state.fps * clipBytesModel(d.state.side, d.state.estimate.clipBytes) * 8;
+    expect(nominalBps).toBeLessThanOrEqual(0.8 * 300_000);
+  });
+
+  test('a target gone silent steps each dimension down once', () => {
+    const d = run(at(6, 192), win({ feedback: { status: 'stale' } }));
+    expect(d.reason).toBe('congested-silence');
+    expect([d.state.fps, d.state.side]).toEqual([5, 160]);
+  });
+
+  test('with no feedback, no step goes above the start level', () => {
+    const d = run(ready(), win({ feedback: { status: 'none' } }));
+    expect(d.action).toBe('hold');
+    expect(d.reason).toBe('unconfirmed');
+  });
+
+  test('with no feedback, a step up to the start level is allowed', () => {
+    const d = run(at(5, 160, { cleanWindows: 2 }), win({ feedback: { status: 'none' } }));
+    expect(d.action).toBe('up');
+    expect(d.state.fps).toBeLessThanOrEqual(6);
+    expect(d.state.side).toBeLessThanOrEqual(192);
+  });
+
+  test('a delay rise over 150 ms blocks the step up', () => {
+    const w = win();
+    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 1e9, delayRiseMs: 200 } });
+    expect(d.reason).toBe('unconfirmed');
+  });
+
+  test('a received rate under 85% of the sent rate blocks the step up', () => {
+    const w = win();
+    const sent = (w.feedback as { rxBps: number }).rxBps;
+    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 0.8 * sent, delayRiseMs: 0 } });
+    expect(d.reason).toBe('unconfirmed');
+  });
+
+  test('full rate and no rise lets the probe go ahead', () => {
+    const d = run(ready(), win());
+    expect(d.reason).toBe('probe-size');
+  });
+
+  test('a size step the estimate rules out becomes an fps step', () => {
+    // 264 kbps: 128 px fits the 60 ms voice budget, 160 px does not.
+    const s = at(4, 128, { cleanWindows: 2, estimate: est(264) });
+    const d = run(s, win({ clips: samples(4, 3740, 20), voice: samples(17, 300, 8) }));
+    expect(d.reason).not.toBe('probe-size');
+    expect(d.state.side).toBe(128);
+  });
+
+  test('replay of the 2026-11-19 hotspot climb steps down at the first 900 ms rise', () => {
+    let s = at(10, 384);
+    const rises = [0, 300, 900, 2500];
+    const reasons: string[] = [];
+    for (const rise of rises) {
+      const clips = samples(10, 16000, 3); // sends finish in 3 ms: the sender sees nothing
+      const d = run(s, win({ clips, feedback: { status: 'fresh', rxBps: 264_000, delayRiseMs: rise } }));
+      reasons.push(d.reason);
+      s = d.state;
+    }
+    expect(reasons[2]).toBe('congested-delay');
+    expect(reasons.slice(0, 2)).not.toContain('probe-size');
+    expect(reasons.slice(0, 2)).not.toContain('probe-fps');
+  });
+});
+

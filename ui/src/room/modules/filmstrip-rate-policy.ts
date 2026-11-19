@@ -66,6 +66,13 @@ export const FILMSTRIP_PROBE_BACKOFF_MAX = 4;
 const MODEL_BYTES_AT_192 = 6400;
 /** Bytes grow as side^1.32 (192 → 384 px gave 2.5 times the bytes). */
 const MODEL_EXPONENT = 1.32;
+/** A receiver-reported delay rise at or above this is congestion (D6). */
+export const FILMSTRIP_DELAY_RISE_CONGESTED_MS = 400;
+/** A step up needs the reported delay rise under this (D6). */
+export const FILMSTRIP_DELAY_RISE_CLEAN_MS = 150;
+/** A step up needs the received rate at least this share of the sent rate (D6). */
+export const FILMSTRIP_FEEDBACK_RX_RATIO_MIN = 0.85;
+
 /** Weight of the old value in the running averages. */
 const AVERAGE_KEEP = 0.7;
 
@@ -80,7 +87,19 @@ export type RateWindow = {
   dropped: number;
   /** The worker's stats window length. */
   windowMs: number;
+  /** What the receivers reported (spec D6), combined over the targets. */
+  feedback: Feedback;
 };
+
+/**
+ * Receiver feedback over the current signals targets. `fresh`: every
+ * target reported recently, worst values kept. `stale`: a target that
+ * reported before went silent. `none`: some target never reported.
+ */
+export type Feedback =
+  | { status: 'fresh'; rxBps: number; delayRiseMs: number }
+  | { status: 'stale' }
+  | { status: 'none' };
 
 export type LinkEstimate = {
   recentAwaits: number[];
@@ -106,6 +125,10 @@ export type RateDecision = {
     | 'congested-drops'
     | 'congested-busy'
     | 'congested-voice'
+    | 'congested-delay'
+    | 'congested-silence'
+    | 'unconfirmed'
+    | 'estimate-limit'
     | 'max-lowered'
     | 'over-budget'
     | 'estimate-allows'
@@ -246,7 +269,16 @@ export function decideFilmstripRate(input: {
     return { action: 'hold', reason: 'no-sends', state: prev };
   }
 
-  const estimate = updateEstimate(prev.estimate, w.clips, prev.side);
+  const fb = w.feedback;
+  const delayCongested =
+    fb.status === 'fresh' && fb.delayRiseMs >= FILMSTRIP_DELAY_RISE_CONGESTED_MS;
+  const measured = updateEstimate(prev.estimate, w.clips, prev.side);
+  // When the receiver's delay rises, the link is saturated, so what
+  // arrived is the link's capacity (D6).
+  const estimate =
+    delayCongested && fb.status === 'fresh'
+      ? { ...measured, capacityBytesPerSec: fb.rxBps / 8 }
+      : measured;
   const voiceSending = w.voice.length > 0;
   const busy = windowBusyFraction(w);
   const slowVoice = w.voice.some(v => v.awaitMs > FILMSTRIP_VOICE_SLOW_MS);
@@ -257,13 +289,20 @@ export function decideFilmstripRate(input: {
       ? 'congested-drops'
       : slowVoice
         ? 'congested-voice'
-        : busy >= FILMSTRIP_BUSY_CONGESTED
-          ? 'congested-busy'
-          : null;
+        : delayCongested
+          ? 'congested-delay'
+          : fb.status === 'stale'
+            ? 'congested-silence'
+            : busy >= FILMSTRIP_BUSY_CONGESTED
+              ? 'congested-busy'
+              : null;
 
   if (congestedReason !== null) {
     const rate = (fps: number, side: number) => fps * clipBytesModel(side, estimate.clipBytes);
-    const target = chooseByEstimate(estimate, voiceSending, maxFps, maxSide);
+    const target =
+      congestedReason === 'congested-silence'
+        ? null
+        : chooseByEstimate(estimate, voiceSending, maxFps, maxSide);
     const next =
       target !== null && rate(target.fps, target.side) < rate(prev.fps, prev.side)
         ? target
@@ -338,28 +377,40 @@ export function decideFilmstripRate(input: {
     return { action: 'hold', reason: 'clean-wait', state: held };
   }
 
-  const moved = (fps: number, side: number): RateState => ({
-    ...held,
-    fps,
-    side,
-    cleanWindows: 0,
-    windowsSinceProbe: 0,
-  });
   const rate = (fps: number, side: number) => fps * clipBytesModel(side, estimate.clipBytes);
-  const target = budgetTarget;
-  if (target !== null && rate(target.fps, target.side) > rate(prev.fps, prev.side)) {
-    return { action: 'up', reason: 'estimate-allows', state: moved(target.fps, target.side) };
-  }
-  if (prev.side < maxSide) {
+  // A step up needs the receivers to show headroom (D6). With no
+  // feedback at all, steps stop at the start level.
+  const sentBps = (w.clips.reduce((sum, c) => sum + c.bytes, 0) * 8 * 1000) / w.windowMs;
+  const confirmed =
+    fb.status === 'fresh' &&
+    fb.delayRiseMs < FILMSTRIP_DELAY_RISE_CLEAN_MS &&
+    fb.rxBps >= FILMSTRIP_FEEDBACK_RX_RATIO_MIN * sentBps;
+  const upTo = (fps: number, side: number, reason: RateDecision['reason']): RateDecision => {
+    const withinStart = fps <= FILMSTRIP_START.fps && side <= FILMSTRIP_START.side;
+    if (!confirmed && !(fb.status === 'none' && withinStart)) {
+      return { action: 'hold', reason: 'unconfirmed', state: held };
+    }
     return {
       action: 'up',
-      reason: 'probe-size',
-      state: moved(prev.fps, stepUp(FILMSTRIP_AUTO_SIDES, prev.side, maxSide)),
+      reason,
+      state: { ...held, fps, side, cleanWindows: 0, windowsSinceProbe: 0 },
     };
-  }
-  return {
-    action: 'up',
-    reason: 'probe-fps',
-    state: moved(stepUp(FILMSTRIP_FPS_STEPS, prev.fps, maxFps), prev.side),
   };
+
+  const target = budgetTarget;
+  if (target !== null && rate(target.fps, target.side) > rate(prev.fps, prev.side)) {
+    return upTo(target.fps, target.side, 'estimate-allows');
+  }
+  const nextSide = stepUp(FILMSTRIP_AUTO_SIDES, prev.side, maxSide);
+  // A size the estimate already rules out is not probed: the hotspot run
+  // showed probe-size then over-budget every 8 to 13 s at 128 px (D6).
+  const sideRuledOut = target !== null && nextSide > target.side;
+  if (nextSide > prev.side && !sideRuledOut) {
+    return upTo(prev.fps, nextSide, 'probe-size');
+  }
+  const nextFps = stepUp(FILMSTRIP_FPS_STEPS, prev.fps, maxFps);
+  if (nextFps > prev.fps) {
+    return upTo(nextFps, prev.side, 'probe-fps');
+  }
+  return { action: 'hold', reason: 'estimate-limit', state: held };
 }
