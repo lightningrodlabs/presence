@@ -66,7 +66,7 @@ describe('receiver feedback wiring', () => {
 
   test("a current target's report reaches the policy as fresh", () => {
     filmstripController.receiveFeedback(A, report(5e6, 0));
-    expect(ctl._currentFeedback()).toEqual({ status: 'fresh', rxBps: 5e6, delayRiseMs: 0 });
+    expect(ctl._currentFeedback()).toEqual({ status: 'fresh', rxBps: 5e6, delayRiseMs: 0, unreported: false });
   });
 
   test('a report from a peer we do not send to is ignored', () => {
@@ -80,10 +80,41 @@ describe('receiver feedback wiring', () => {
     expect(ctl._currentFeedback()).toEqual({ status: 'stale' });
   });
 
-  test('a new target with no report gives none', () => {
+  test('a new target with no report is flagged unreported', () => {
     filmstripController.receiveFeedback(A, report(5e6, 0));
     targets.set(new Set([A, B]));
+    expect(ctl._currentFeedback()).toMatchObject({ status: 'fresh', unreported: true });
+  });
+
+  test('the report counts the bytes the sender sent (second review F1)', () => {
+    const chunk = clipFrom(1);
+    filmstripController.receiveFrame(A, chunk);
+    now += 1000;
+    filmstripController.receiveFrame(A, clipFrom(2));
+    const r = JSON.parse(sent.find(s => s.moduleId === 'video-filmstrip-rx')!.body);
+    // The sender times `body.length`, the whole JSON chunk; the report
+    // must use the same basis or the two rates never agree.
+    expect(r.rxBps).toBe(chunk.length * 8);
+  });
+
+  test('a peer that leaves the targets and returns starts unreported (second review F6)', () => {
+    filmstripController.receiveFeedback(A, report(5e6, 0));
+    targets.set(new Set([B]));
+    ctl._currentFeedback();
+    targets.set(new Set([A]));
     expect(ctl._currentFeedback()).toEqual({ status: 'none' });
+  });
+
+  test('a window with no sends forgets the feedback (second review F6)', () => {
+    filmstripController.receiveFeedback(A, report(5e6, 0));
+    ctl._onStatsWindow(1000);
+    expect(ctl._feedbackByPeer.size).toBe(0);
+  });
+
+  test('a stop resets the receive window for that peer (second review F6)', () => {
+    filmstripController.receiveFrame(A, clipFrom(1));
+    filmstripController.receiveFrame(A, JSON.stringify({ kind: 'stop', seq: 2, ts: Date.now() }));
+    expect(ctl._rxWindows.has(A)).toBe(false);
   });
 
   test('the feedback module is registered with no UI', () => {

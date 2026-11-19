@@ -4,6 +4,7 @@ import {
   parseRxReport,
   combineFeedback,
   FILMSTRIP_FEEDBACK_STALE_MS,
+  feedbackStaleMs,
   recordClipArrival,
   type RxReport,
   type RxWindowState,
@@ -57,16 +58,15 @@ describe('recordClipArrival', () => {
     expect(reports[reports.length - 1].delayRiseMs).toBe(0); // the 10 ms median aged out
   });
 
-  test('a burst after a 4 s gap closes the window once', () => {
-    const { reports } = feed([
-      { nowMs: 0, bytes: 1000, transitMs: 50 },
+  test('a window left open across a gap is dropped, not reported (second review F6)', () => {
+    const { reports, state } = feed([
+      { nowMs: 0, bytes: 1000, transitMs: 900 },
       { nowMs: 4000, bytes: 1000, transitMs: 50 },
       { nowMs: 4010, bytes: 1000, transitMs: 50 },
       { nowMs: 4020, bytes: 1000, transitMs: 50 },
     ]);
-    expect(reports).toHaveLength(1);
-    expect(reports[0].windowMs).toBe(4000);
-    expect(reports[0].rxBps).toBe(2000);
+    expect(reports).toEqual([]);
+    expect(state.windowStartMs).toBe(4000);
   });
 });
 
@@ -89,31 +89,41 @@ describe('parseRxReport', () => {
 
 describe('combineFeedback', () => {
   const r = (rxBps: number, delayRiseMs: number) => ({ v: 1 as const, rxBps, delayRiseMs, windowMs: 1000 });
+  const STALE = FILMSTRIP_FEEDBACK_STALE_MS;
 
   test('every target fresh gives the worst values', () => {
     const f = combineFeedback(['a', 'b'], new Map([
       ['a', { report: r(500, 10), atMs: 9000 }],
       ['b', { report: r(300, 80), atMs: 9500 }],
-    ]), 10_000);
-    expect(f).toEqual({ status: 'fresh', rxBps: 300, delayRiseMs: 80 });
+    ]), 10_000, STALE);
+    expect(f).toEqual({ status: 'fresh', rxBps: 300, delayRiseMs: 80, unreported: false });
   });
 
   test('a target silent for FILMSTRIP_FEEDBACK_STALE_MS is stale', () => {
-    const f = combineFeedback(['a'], new Map([['a', { report: r(500, 0), atMs: 0 }]]), FILMSTRIP_FEEDBACK_STALE_MS + 1);
+    const f = combineFeedback(['a'], new Map([['a', { report: r(500, 0), atMs: 0 }]]), STALE + 1, STALE);
     expect(f).toEqual({ status: 'stale' });
   });
 
-  test('a target that never reported gives none', () => {
-    const f = combineFeedback(['a', 'b'], new Map([['a', { report: r(500, 0), atMs: 9000 }]]), 10_000);
-    expect(f).toEqual({ status: 'none' });
+  test('a target that never reported is flagged, and the others still count (second review F5)', () => {
+    const f = combineFeedback(['a', 'b'], new Map([['a', { report: r(500, 4000), atMs: 9000 }]]), 10_000, STALE);
+    expect(f).toEqual({ status: 'fresh', rxBps: 500, delayRiseMs: 4000, unreported: true });
+  });
+
+  test('no target reported gives none', () => {
+    expect(combineFeedback(['a', 'b'], new Map(), 10_000, STALE)).toEqual({ status: 'none' });
+  });
+
+  test('feedbackStaleMs scales with our clip interval (second review F7)', () => {
+    expect(feedbackStaleMs(15)).toBe(FILMSTRIP_FEEDBACK_STALE_MS);
+    expect(feedbackStaleMs(1)).toBe(5000);
   });
 
   test('stale wins over none', () => {
-    const f = combineFeedback(['a', 'b'], new Map([['a', { report: r(500, 0), atMs: 0 }]]), 10_000);
+    const f = combineFeedback(['a', 'b'], new Map([['a', { report: r(500, 0), atMs: 0 }]]), 10_000, STALE);
     expect(f).toEqual({ status: 'stale' });
   });
 
   test('no targets gives none', () => {
-    expect(combineFeedback([], new Map(), 0)).toEqual({ status: 'none' });
+    expect(combineFeedback([], new Map(), 0, STALE)).toEqual({ status: 'none' });
   });
 });

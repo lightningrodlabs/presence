@@ -21,6 +21,12 @@ import type { Feedback } from './filmstrip-rate-policy';
 
 /** A window closes on the first arrival at least this long after it opened. */
 export const FILMSTRIP_FEEDBACK_WINDOW_MS = 1000;
+/**
+ * A window still open this long is dropped, not reported: it spans a gap
+ * (a stop, an inactivity clear, a stall), and its rate and median would
+ * describe the gap, not the link (second review F6).
+ */
+export const FILMSTRIP_FEEDBACK_WINDOW_MAX_MS = 2 * FILMSTRIP_FEEDBACK_WINDOW_MS;
 /** Window medians older than this leave the delay baseline. */
 export const FILMSTRIP_DELAY_BASELINE_MS = 60_000;
 
@@ -55,6 +61,12 @@ export function recordClipArrival(
     };
   }
   const elapsed = nowMs - s.windowStartMs;
+  if (elapsed > FILMSTRIP_FEEDBACK_WINDOW_MAX_MS) {
+    return {
+      state: { ...s, windowStartMs: nowMs, bytes, transits: [transitMs] },
+      report: null,
+    };
+  }
   if (elapsed < FILMSTRIP_FEEDBACK_WINDOW_MS) {
     return {
       state: { ...s, bytes: s.bytes + bytes, transits: [...s.transits, transitMs] },
@@ -92,35 +104,50 @@ export function parseRxReport(chunk: unknown): RxReport | null {
   return { v: 1, rxBps: r.rxBps, delayRiseMs: r.delayRiseMs, windowMs: r.windowMs };
 }
 
-/** A target that reported before and then sent nothing for this long is stale. */
+/** A target that reported before and then sent nothing for this long is
+ *  stale, at our higher frame rates. */
 export const FILMSTRIP_FEEDBACK_STALE_MS = 3000;
+
+/**
+ * The stale threshold at our send rate: at least four of our clip
+ * intervals plus one report window, so one missing clip at a low rate
+ * does not read as silence (second review F7).
+ */
+export function feedbackStaleMs(sendFps: number): number {
+  const clipIntervalMs = 1000 / Math.max(1, sendFps);
+  return Math.max(FILMSTRIP_FEEDBACK_STALE_MS, 4 * clipIntervalMs + FILMSTRIP_FEEDBACK_WINDOW_MS);
+}
 
 /**
  * Combines the latest report of each current signals target into the
  * policy's feedback input (spec D6). Any stale target makes the result
- * stale; otherwise any target with no report makes it none; otherwise
- * the worst values count: the lowest received rate, the highest rise.
+ * stale. Otherwise the worst values over the targets that reported
+ * count, the lowest received rate and the highest rise, with
+ * `unreported` set if some target has not reported yet (second review
+ * F5: one silent newcomer must not hide another peer's rising delay).
+ * No report from any target gives none.
  */
 export function combineFeedback(
   targets: Iterable<string>,
   latest: Map<string, { report: RxReport; atMs: number }>,
   nowMs: number,
+  staleMs: number,
 ): Feedback {
-  let anyNone = false;
+  let unreported = false;
   let rxBps = Infinity;
   let delayRiseMs = -Infinity;
-  let count = 0;
+  let reported = 0;
   for (const t of targets) {
-    count++;
     const entry = latest.get(t);
     if (!entry) {
-      anyNone = true;
+      unreported = true;
       continue;
     }
-    if (nowMs - entry.atMs > FILMSTRIP_FEEDBACK_STALE_MS) return { status: 'stale' };
+    if (nowMs - entry.atMs > staleMs) return { status: 'stale' };
+    reported++;
     rxBps = Math.min(rxBps, entry.report.rxBps);
     delayRiseMs = Math.max(delayRiseMs, entry.report.delayRiseMs);
   }
-  if (count === 0 || anyNone) return { status: 'none' };
-  return { status: 'fresh', rxBps, delayRiseMs };
+  if (reported === 0) return { status: 'none' };
+  return { status: 'fresh', rxBps, delayRiseMs, unreported };
 }

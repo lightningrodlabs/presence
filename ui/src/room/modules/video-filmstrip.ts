@@ -15,6 +15,7 @@ import {
 } from './filmstrip-rate-policy';
 import {
   combineFeedback,
+  feedbackStaleMs,
   initialRxWindow,
   parseRxReport,
   recordClipArrival,
@@ -580,6 +581,9 @@ class FilmstripController {
       feedback: this._currentFeedback(),
     };
     this._droppedThisWindow = 0;
+    // We sent nothing, so receivers had nothing to report on: their last
+    // reports no longer describe the link (second review F6).
+    if (window.clips.length === 0 && window.dropped === 0) this._feedbackByPeer.clear();
     if (this._rateMode.mode !== 'auto') return;
     const from = this._rateState;
     const decision = decideFilmstripRate({
@@ -604,7 +608,17 @@ class FilmstripController {
   /** Our current signals targets' feedback, combined for the policy. */
   private _currentFeedback() {
     const targets = this.store ? get(this.store._signalsTargets) : new Set<string>();
-    return combineFeedback(targets, this._feedbackByPeer, this._clock.now());
+    // A peer that left the targets returns unreported, not stale
+    // (second review F6).
+    for (const peer of [...this._feedbackByPeer.keys()]) {
+      if (!targets.has(peer)) this._feedbackByPeer.delete(peer);
+    }
+    return combineFeedback(
+      targets,
+      this._feedbackByPeer,
+      this._clock.now(),
+      feedbackStaleMs(this._sendingFps),
+    );
   }
 
   /** A receiver's report on the clips we sent it (spec D6). Reports
@@ -812,7 +826,9 @@ class FilmstripController {
 
     const bytes = base64ToBytes(payload.data);
     state.bytesReceived += bytes.byteLength;
-    this._recordArrival(agentPubKeyB64, bytes.byteLength, transit);
+    // The chunk is exactly the sender's `body`, the basis of its send
+    // timings; the decoded JPEG is about 3/4 of it (second review F1).
+    this._recordArrival(agentPubKeyB64, chunk.length, transit);
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     const url = URL.createObjectURL(blob);
 
@@ -922,6 +938,8 @@ class FilmstripController {
    * from the stop.
    */
   private _clearPeerDisplay(agentPubKeyB64: string): void {
+    // A gap ends the feedback window too (second review F6).
+    this._rxWindows.delete(agentPubKeyB64);
     const state = this.peers.get(agentPubKeyB64);
     if (!state) return;
     if (state.inactivityTimer !== null) {

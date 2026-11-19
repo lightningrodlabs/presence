@@ -73,6 +73,25 @@ export const FILMSTRIP_DELAY_RISE_CLEAN_MS = 150;
 /** A step up needs the received rate at least this share of the sent rate (D6). */
 export const FILMSTRIP_FEEDBACK_RX_RATIO_MIN = 0.85;
 
+/**
+ * Windows a capacity estimate lives without a new sample. A stale low
+ * estimate otherwise rules out every larger step for the session
+ * (second review F3, F4).
+ */
+export const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30;
+/**
+ * Windows after a probe in which congestion counts as the probe failing.
+ * Covers the feedback lag: a report arrives one window late, and a small
+ * overload needs a few windows to show (second review F4).
+ */
+export const FILMSTRIP_PROBE_WATCH_WINDOWS = 6;
+/**
+ * A delay rise takes what arrived as a capacity sample only if it is
+ * under this share of what we sent: then the queue is growing. While an
+ * old queue drains, what arrives is our own reduced rate (second review F3).
+ */
+export const FILMSTRIP_SATURATED_RX_RATIO = 0.95;
+
 /** Weight of the old value in the running averages. */
 const AVERAGE_KEEP = 0.7;
 
@@ -97,7 +116,7 @@ export type RateWindow = {
  * reported before went silent. `none`: some target never reported.
  */
 export type Feedback =
-  | { status: 'fresh'; rxBps: number; delayRiseMs: number }
+  | { status: 'fresh'; rxBps: number; delayRiseMs: number; unreported: boolean }
   | { status: 'stale' }
   | { status: 'none' };
 
@@ -117,6 +136,14 @@ export type RateState = {
   probeBackoff: number;
   /** Windows since the last probe; null when the last move was not a probe. */
   windowsSinceProbe: number | null;
+  /** Windows since the capacity estimate last took a sample. */
+  capacityAgeWindows: number;
+  /** A delay step-down was made and its queue is still draining. */
+  draining: boolean;
+  /** The delay rise at the last delay step-down, while draining. */
+  lastDelayRiseMs: number | null;
+  /** The level the last probe started from, while its watch runs. */
+  probeFrom: { fps: number; side: number } | null;
 };
 
 export type RateDecision = {
@@ -128,6 +155,8 @@ export type RateDecision = {
     | 'congested-delay'
     | 'congested-silence'
     | 'unconfirmed'
+    | 'draining'
+    | 'probe-failed'
     | 'estimate-limit'
     | 'max-lowered'
     | 'over-budget'
@@ -165,6 +194,10 @@ export function initialRateState(maxFps: number, maxSide: number): RateState {
     cleanWindows: 0,
     probeBackoff: 0,
     windowsSinceProbe: null,
+    capacityAgeWindows: 0,
+    draining: false,
+    lastDelayRiseMs: null,
+    probeFrom: null,
   };
 }
 
@@ -270,15 +303,37 @@ export function decideFilmstripRate(input: {
   }
 
   const fb = w.feedback;
+  const sentBps = (w.clips.reduce((sum, c) => sum + c.bytes, 0) * 8 * 1000) / w.windowMs;
   const delayCongested =
     fb.status === 'fresh' && fb.delayRiseMs >= FILMSTRIP_DELAY_RISE_CONGESTED_MS;
+  const confirmed =
+    fb.status === 'fresh' &&
+    !fb.unreported &&
+    fb.delayRiseMs < FILMSTRIP_DELAY_RISE_CLEAN_MS &&
+    fb.rxBps >= FILMSTRIP_FEEDBACK_RX_RATIO_MIN * sentBps;
   const measured = updateEstimate(prev.estimate, w.clips, prev.side);
-  // When the receiver's delay rises, the link is saturated, so what
-  // arrived is the link's capacity (D6).
-  const estimate =
-    delayCongested && fb.status === 'fresh'
-      ? { ...measured, capacityBytesPerSec: fb.rxBps / 8 }
-      : measured;
+  let capacity = measured.capacityBytesPerSec;
+  let capacityAgeWindows =
+    capacity !== prev.estimate.capacityBytesPerSec ? 0 : prev.capacityAgeWindows + 1;
+  if (fb.status === 'fresh') {
+    const rxBytesPerSec = fb.rxBps / 8;
+    if (delayCongested && fb.rxBps < FILMSTRIP_SATURATED_RX_RATIO * sentBps) {
+      // The queue is growing, so what arrived is the link's capacity (D6).
+      capacity = rxBytesPerSec;
+      capacityAgeWindows = 0;
+    } else if (confirmed && capacity !== null && rxBytesPerSec > capacity) {
+      // Everything sent arrived, so capacity is at least that. Only an
+      // existing estimate is raised: our own rate is a lower bound, not
+      // a capacity (second review F3).
+      capacity = rxBytesPerSec;
+      capacityAgeWindows = 0;
+    }
+  }
+  if (capacityAgeWindows >= FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS) {
+    capacity = null;
+    capacityAgeWindows = 0;
+  }
+  const estimate = { ...measured, capacityBytesPerSec: capacity };
   const voiceSending = w.voice.length > 0;
   const busy = windowBusyFraction(w);
   const slowVoice = w.voice.some(v => v.awaitMs > FILMSTRIP_VOICE_SLOW_MS);
@@ -297,6 +352,67 @@ export function decideFilmstripRate(input: {
               ? 'congested-busy'
               : null;
 
+  const failedProbe =
+    prev.windowsSinceProbe !== null && prev.windowsSinceProbe < FILMSTRIP_PROBE_WATCH_WINDOWS;
+
+  // After a delay step-down the old queue keeps the rise high for a few
+  // windows. Hold while it falls; step down again only if it grows
+  // (second review F2: the drain otherwise cascaded to 1 fps).
+  // Also hold whenever we already send less than arrives: the queue is
+  // then shrinking, whatever made the last step down.
+  const queueShrinking =
+    fb.status === 'fresh' && sentBps < FILMSTRIP_SATURATED_RX_RATIO * fb.rxBps;
+  const riseFalling =
+    prev.draining &&
+    prev.lastDelayRiseMs !== null &&
+    fb.status === 'fresh' &&
+    fb.delayRiseMs <= prev.lastDelayRiseMs;
+  // A probe whose watch sees the delay rise past the clean bound failed:
+  // go straight back to where it started, before the queue grows to the
+  // congestion bound (closed-loop simulation, 2026-11-19).
+  if (
+    congestedReason !== 'congested-drops' &&
+    congestedReason !== 'congested-voice' &&
+    prev.probeFrom !== null &&
+    prev.windowsSinceProbe !== null &&
+    prev.windowsSinceProbe < FILMSTRIP_PROBE_WATCH_WINDOWS &&
+    fb.status === 'fresh' &&
+    fb.delayRiseMs >= FILMSTRIP_DELAY_RISE_CLEAN_MS
+  ) {
+    return {
+      action: 'down',
+      reason: 'probe-failed',
+      state: {
+        ...prev,
+        fps: prev.probeFrom.fps,
+        side: prev.probeFrom.side,
+        estimate,
+        capacityAgeWindows,
+        cleanWindows: 0,
+        probeBackoff: Math.min(FILMSTRIP_PROBE_BACKOFF_MAX, prev.probeBackoff + 1),
+        windowsSinceProbe: null,
+        probeFrom: null,
+        draining: true,
+        lastDelayRiseMs: fb.delayRiseMs,
+      },
+    };
+  }
+
+  if (congestedReason === 'congested-delay' && (queueShrinking || riseFalling)) {
+    return {
+      action: 'hold',
+      reason: 'draining',
+      state: {
+        ...prev,
+        estimate,
+        capacityAgeWindows,
+        cleanWindows: 0,
+        windowsSinceProbe: null,
+        lastDelayRiseMs: fb.delayRiseMs,
+      },
+    };
+  }
+
   if (congestedReason !== null) {
     const rate = (fps: number, side: number) => fps * clipBytesModel(side, estimate.clipBytes);
     const target =
@@ -310,9 +426,7 @@ export function decideFilmstripRate(input: {
             fps: stepDown(FILMSTRIP_FPS_STEPS, prev.fps),
             side: stepDown(FILMSTRIP_AUTO_SIDES, prev.side),
           };
-    const failedProbe =
-      prev.windowsSinceProbe !== null &&
-      prev.windowsSinceProbe < FILMSTRIP_CLEAN_WINDOWS_TO_PROBE;
+    const isDelay = congestedReason === 'congested-delay' && fb.status === 'fresh';
     return {
       action: 'down',
       reason: congestedReason,
@@ -320,11 +434,15 @@ export function decideFilmstripRate(input: {
         fps: next.fps,
         side: next.side,
         estimate,
+        capacityAgeWindows,
         cleanWindows: 0,
         probeBackoff: failedProbe
           ? Math.min(FILMSTRIP_PROBE_BACKOFF_MAX, prev.probeBackoff + 1)
           : prev.probeBackoff,
         windowsSinceProbe: null,
+        probeFrom: null,
+        draining: isDelay,
+        lastDelayRiseMs: isDelay ? fb.delayRiseMs : null,
       },
     };
   }
@@ -333,16 +451,15 @@ export function decideFilmstripRate(input: {
   // once, not only when the window congests (final review F1).
   const budgetTarget = chooseByEstimate(estimate, voiceSending, maxFps, maxSide);
   if (budgetTarget !== null && budgetTarget.side < prev.side) {
-    const failedProbe =
-      prev.windowsSinceProbe !== null &&
-      prev.windowsSinceProbe < FILMSTRIP_CLEAN_WINDOWS_TO_PROBE;
     return {
       action: 'down',
       reason: 'over-budget',
       state: {
+        ...prev,
         fps: budgetTarget.fps,
         side: budgetTarget.side,
         estimate,
+        capacityAgeWindows,
         cleanWindows: 0,
         probeBackoff: failedProbe
           ? Math.min(FILMSTRIP_PROBE_BACKOFF_MAX, prev.probeBackoff + 1)
@@ -354,21 +471,45 @@ export function decideFilmstripRate(input: {
 
   // A probe that survived its watch windows succeeded: clear the backoff
   // (final review F2), so one bad stretch does not slow every later ramp.
-  const probeSucceeded =
-    sinceProbe !== null && sinceProbe >= FILMSTRIP_CLEAN_WINDOWS_TO_PROBE;
+  const probeSucceeded = sinceProbe !== null && sinceProbe >= FILMSTRIP_PROBE_WATCH_WINDOWS;
   const probeBackoff = probeSucceeded ? 0 : prev.probeBackoff;
   const windowsSinceProbe = probeSucceeded ? null : sinceProbe;
+  const probeFrom = probeSucceeded ? null : prev.probeFrom;
+  // The drain is over once the rise is back under the clean bound.
+  const draining =
+    prev.draining && fb.status === 'fresh' && fb.delayRiseMs >= FILMSTRIP_DELAY_RISE_CLEAN_MS;
+  const lastDelayRiseMs = draining ? prev.lastDelayRiseMs : null;
 
   if (busy >= FILMSTRIP_BUSY_CLEAN) {
     return {
       action: 'hold',
       reason: 'steady',
-      state: { ...prev, estimate, cleanWindows: 0, probeBackoff, windowsSinceProbe },
+      state: {
+        ...prev,
+        estimate,
+        capacityAgeWindows,
+        cleanWindows: 0,
+        probeBackoff,
+        windowsSinceProbe,
+        probeFrom,
+        draining,
+        lastDelayRiseMs,
+      },
     };
   }
 
   const cleanWindows = prev.cleanWindows + 1;
-  const held = { ...prev, estimate, cleanWindows, probeBackoff, windowsSinceProbe };
+  const held = {
+    ...prev,
+    estimate,
+    capacityAgeWindows,
+    cleanWindows,
+    probeBackoff,
+    windowsSinceProbe,
+    probeFrom,
+    draining,
+    lastDelayRiseMs,
+  };
   if (prev.fps >= maxFps && prev.side >= maxSide) {
     return { action: 'hold', reason: 'at-max', state: held };
   }
@@ -380,12 +521,12 @@ export function decideFilmstripRate(input: {
   const rate = (fps: number, side: number) => fps * clipBytesModel(side, estimate.clipBytes);
   // A step up needs the receivers to show headroom (D6). With no
   // feedback at all, steps stop at the start level.
-  const sentBps = (w.clips.reduce((sum, c) => sum + c.bytes, 0) * 8 * 1000) / w.windowMs;
-  const confirmed =
-    fb.status === 'fresh' &&
-    fb.delayRiseMs < FILMSTRIP_DELAY_RISE_CLEAN_MS &&
-    fb.rxBps >= FILMSTRIP_FEEDBACK_RX_RATIO_MIN * sentBps;
   const upTo = (fps: number, side: number, reason: RateDecision['reason']): RateDecision => {
+    // One probe at a time: the next waits until the last one has outlived
+    // its watch windows, so reports can catch a failed one first.
+    if (prev.windowsSinceProbe !== null && prev.windowsSinceProbe < FILMSTRIP_PROBE_WATCH_WINDOWS) {
+      return { action: 'hold', reason: 'clean-wait', state: held };
+    }
     const withinStart = fps <= FILMSTRIP_START.fps && side <= FILMSTRIP_START.side;
     if (!confirmed && !(fb.status === 'none' && withinStart)) {
       return { action: 'hold', reason: 'unconfirmed', state: held };
@@ -393,7 +534,14 @@ export function decideFilmstripRate(input: {
     return {
       action: 'up',
       reason,
-      state: { ...held, fps, side, cleanWindows: 0, windowsSinceProbe: 0 },
+      state: {
+        ...held,
+        fps,
+        side,
+        cleanWindows: 0,
+        windowsSinceProbe: 0,
+        probeFrom: { fps: prev.fps, side: prev.side },
+      },
     };
   };
 
@@ -409,7 +557,11 @@ export function decideFilmstripRate(input: {
     return upTo(prev.fps, nextSide, 'probe-size');
   }
   const nextFps = stepUp(FILMSTRIP_FPS_STEPS, prev.fps, maxFps);
-  if (nextFps > prev.fps) {
+  // The same rule for fps: a rate the estimate rules out is not probed
+  // (second review F4: an fps probe above known capacity oscillated).
+  const fpsRuledOut =
+    target !== null && rate(nextFps, prev.side) > rate(target.fps, target.side);
+  if (nextFps > prev.fps && !fpsRuledOut) {
     return upTo(nextFps, prev.side, 'probe-fps');
   }
   return { action: 'hold', reason: 'estimate-limit', state: held };

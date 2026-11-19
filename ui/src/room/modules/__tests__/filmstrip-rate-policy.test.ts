@@ -9,6 +9,8 @@ import {
   type RateWindow,
   type SendSample,
   type Feedback,
+  FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
+  FILMSTRIP_PROBE_WATCH_WINDOWS,
 } from '../filmstrip-rate-policy';
 
 function est(capKbps: number | null, perSendMs = 6): LinkEstimate {
@@ -27,7 +29,7 @@ function samples(n: number, bytes: number, awaitMs: number): SendSample[] {
 /** Feedback saying the receiver got everything sent, with no delay rise. */
 function fullRate(clips: SendSample[], windowMs = 1000): Feedback {
   const sentBps = (clips.reduce((a, c) => a + c.bytes, 0) * 8 * 1000) / windowMs;
-  return { status: 'fresh', rxBps: sentBps, delayRiseMs: 0 };
+  return { status: 'fresh', rxBps: sentBps, delayRiseMs: 0, unreported: false };
 }
 
 function win(over: Partial<RateWindow> = {}): RateWindow {
@@ -218,7 +220,8 @@ describe('replays of the 2026-11-19 field runs', () => {
 
   test('wired: the rate climbs to the maximums and stays there', () => {
     let s = initialRateState(15, 384);
-    for (let i = 0; i < 40; i++) {
+    // One probe per watch period: about 42 windows from the start.
+    for (let i = 0; i < 60; i++) {
       s = decideFilmstripRate({
         window: win({ clips: samples(15, 16000, 3 + (i % 6)) }),
         state: s,
@@ -263,9 +266,9 @@ describe('final review F1: the capacity estimate forms on a steady link', () => 
 });
 
 describe('final review F2: a successful probe resets the backoff', () => {
-  test('three clean windows after a probe clear the backoff', () => {
+  test('a probe that survives its watch windows clears the backoff', () => {
     let s = at(6, 192, { windowsSinceProbe: 0, probeBackoff: 4 });
-    for (let i = 0; i < 3; i++) s = decideFilmstripRate({ window: win(), state: s, maxFps: 15, maxSide: 384 }).state;
+    for (let i = 0; i < FILMSTRIP_PROBE_WATCH_WINDOWS; i++) s = decideFilmstripRate({ window: win(), state: s, maxFps: 15, maxSide: 384 }).state;
     expect(s.probeBackoff).toBe(0);
   });
 });
@@ -296,7 +299,7 @@ describe('receiver feedback', () => {
   const ready = (over: Partial<RateState> = {}) => at(6, 192, { cleanWindows: 2, ...over });
 
   test('a delay rise of 400 ms is congestion, and the rate drops under 80% of what arrived', () => {
-    const d = run(at(12, 384), win({ feedback: { status: 'fresh', rxBps: 300_000, delayRiseMs: 400 } }));
+    const d = run(at(12, 384), win({ clips: samples(12, 16000, 3), feedback: { status: 'fresh', rxBps: 300_000, delayRiseMs: 400, unreported: false } }));
     expect(d.reason).toBe('congested-delay');
     expect(d.state.estimate.capacityBytesPerSec).toBe(300_000 / 8);
     const nominalBps = d.state.fps * clipBytesModel(d.state.side, d.state.estimate.clipBytes) * 8;
@@ -324,14 +327,14 @@ describe('receiver feedback', () => {
 
   test('a delay rise over 150 ms blocks the step up', () => {
     const w = win();
-    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 1e9, delayRiseMs: 200 } });
+    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 1e9, delayRiseMs: 200, unreported: false } });
     expect(d.reason).toBe('unconfirmed');
   });
 
   test('a received rate under 85% of the sent rate blocks the step up', () => {
     const w = win();
     const sent = (w.feedback as { rxBps: number }).rxBps;
-    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 0.8 * sent, delayRiseMs: 0 } });
+    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 0.8 * sent, delayRiseMs: 0, unreported: false } });
     expect(d.reason).toBe('unconfirmed');
   });
 
@@ -354,13 +357,114 @@ describe('receiver feedback', () => {
     const reasons: string[] = [];
     for (const rise of rises) {
       const clips = samples(10, 16000, 3); // sends finish in 3 ms: the sender sees nothing
-      const d = run(s, win({ clips, feedback: { status: 'fresh', rxBps: 264_000, delayRiseMs: rise } }));
+      const d = run(s, win({ clips, feedback: { status: 'fresh', rxBps: 264_000, delayRiseMs: rise, unreported: false } }));
       reasons.push(d.reason);
       s = d.state;
     }
     expect(reasons[2]).toBe('congested-delay');
     expect(reasons.slice(0, 2)).not.toContain('probe-size');
     expect(reasons.slice(0, 2)).not.toContain('probe-fps');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Second review (2026-11-19). Each block failed before its fix.
+
+describe('second review: the delay path drains instead of cascading (F2)', () => {
+  const fb = (rxBps: number, delayRiseMs: number): Feedback =>
+    ({ status: 'fresh', rxBps, delayRiseMs, unreported: false });
+  const run = (state: RateState, window: RateWindow) =>
+    decideFilmstripRate({ window, state, maxFps: 15, maxSide: 384 });
+
+  test('after a delay move, a high but falling rise holds while the queue drains', () => {
+    let s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
+    const after = [s.fps, s.side];
+    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 1500) }));
+    expect(d.reason).toBe('draining');
+    expect([d.state.fps, d.state.side]).toEqual(after);
+  });
+
+  test('a growing rise with less arriving than we send steps down again', () => {
+    const s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
+    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(50_000, 2600) }));
+    expect(d.action).toBe('down');
+  });
+
+  test('sending less than arrives holds even while a stale report still shows the rise growing', () => {
+    const s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
+    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 2600) }));
+    expect(d.reason).toBe('draining');
+  });
+
+  test('a rise back under 150 ms ends the drain', () => {
+    let s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
+    s = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 1500) })).state;
+    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 100) }));
+    expect(d.state.draining).toBe(false);
+  });
+});
+
+describe('second review: capacity samples and expiry (F3, F4)', () => {
+  const run = (state: RateState, window: RateWindow) =>
+    decideFilmstripRate({ window, state, maxFps: 15, maxSide: 384 });
+
+  test('a delay rise with everything we sent arriving takes no capacity sample', () => {
+    const s = at(6, 192, { estimate: est(400) });
+    const clips = samples(6, 6400, 5);
+    const sent = (fullRate(clips) as { rxBps: number }).rxBps;
+    const d = run(s, win({ clips, feedback: { status: 'fresh', rxBps: sent, delayRiseMs: 500, unreported: false } }));
+    expect(d.state.estimate.capacityBytesPerSec).toBe(50_000);
+  });
+
+  test('a confirmed window raises capacity to at least what arrived', () => {
+    const s = at(6, 192, { estimate: est(100) });
+    const d = run(s, win());
+    const rx = (win().feedback as { rxBps: number }).rxBps;
+    expect(d.state.estimate.capacityBytesPerSec).toBeGreaterThanOrEqual(rx / 8);
+  });
+
+  test('an fps step the estimate rules out is not made', () => {
+    // 264 kbps with voice: 8 fps at 128 px is the most that fits.
+    const s = at(8, 128, { cleanWindows: 2, estimate: est(264) });
+    const d = run(s, win({ clips: samples(8, 3740, 20), voice: samples(17, 300, 8) }));
+    expect(d.reason).toBe('estimate-limit');
+  });
+
+  test('a capacity estimate expires, so probing resumes', () => {
+    let s = at(8, 128, { estimate: est(264) });
+    let reason = '';
+    for (let i = 0; i < FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS + 4; i++) {
+      const d = run(s, win({ clips: samples(8, 3740, 5), voice: samples(17, 300, 8) }));
+      s = d.state;
+      reason = d.reason;
+      if (d.action === 'up') break;
+    }
+    expect(reason).toMatch(/^probe-|estimate-allows/);
+  });
+
+  test('a probe that fails within the feedback lag doubles the backoff', () => {
+    const s = at(6, 192, { windowsSinceProbe: 4 });
+    const d = run(s, win({ feedback: { status: 'fresh', rxBps: 1, delayRiseMs: 500, unreported: false } }));
+    expect(d.state.probeBackoff).toBe(1);
+  });
+});
+
+describe('second review: one unreported peer does not blind the room (F5)', () => {
+  test('a reporting peer with a large rise still steps the room down', () => {
+    const d = decideFilmstripRate({
+      window: win({ feedback: { status: 'fresh', rxBps: 100_000, delayRiseMs: 5000, unreported: true } }),
+      state: at(6, 192), maxFps: 15, maxSide: 384,
+    });
+    expect(d.reason).toBe('congested-delay');
+  });
+
+  test('an unreported peer blocks steps above the start', () => {
+    const w = win();
+    const d = decideFilmstripRate({
+      window: { ...w, feedback: { ...(w.feedback as any), unreported: true } },
+      state: at(6, 192, { cleanWindows: 2 }), maxFps: 15, maxSide: 384,
+    });
+    expect(d.reason).toBe('unconfirmed');
   });
 });
 
