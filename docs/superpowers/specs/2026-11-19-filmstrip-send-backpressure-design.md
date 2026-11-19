@@ -83,53 +83,94 @@ seq gaps, so a gap must mean a loss on the path, not a deliberate drop.
 ### D2. Rate adaptation: Auto, on by default
 
 The sender's quality setting gets an Auto mode, and Auto is the
-default. In Auto, the policy picks the level (D3) all the time, within a
-maximum the user sets. The user can turn Auto off and force a fixed fps
-and size (D4).
+default. In Auto, the policy picks fps and size all the time, each
+within a maximum the user sets. The user can turn Auto off and force a
+fixed fps and size (D4).
 
 A pure policy, `decideFilmstripRate`, in a new file
 `ui/src/room/modules/filmstrip-rate-policy.ts`, runs once per stats
-window. The controller applies its result through the existing worker
-messages (`setFps`, `setCaptureSide`).
+window (the worker's one-second window). The controller applies its
+result through the existing worker messages (`setFps`,
+`setCaptureSide`).
 
-The policy measures capacity, not a fixed await threshold. With the D1
-cap, one clip is in flight at a time. Its await is the time that clip
-needs to cross the link, so `clipBytes / awaitMs` is a direct sample of
-the sustainable rate. A fixed threshold fails here: a 16 KB clip takes about 330 ms on a 400 kbps upload. That is true
-even if the link is not overloaded.
+#### The link model
 
-Inputs, one stats window (the worker's one-second window):
+With the D1 cap, one clip is in flight at a time, and its await is the
+time that clip takes to leave. The policy models one send as:
 
-- `sends`: each resolved send's `bytes` and `awaitMs`.
-- `dropped`: clips dropped by D1 in the window.
-- `busyFraction`: the summed await time divided by the window length.
-  If the sender always has a send waiting, it is near 1.
-- `capacityBps`: the policy's running estimate, carried between
-  windows. It is updated only from sends whose await is at least
-  `FILMSTRIP_CAPACITY_SAMPLE_MIN_MS` (50 ms). A faster send shows only
-  that the link has room, not how much.
-- `level`, `maxLevel`, `cleanWindows`, `probeBackoff`.
+    awaitMs = perSendMs + bytes / capacity
 
-Rules:
+- `perSendMs` is the fixed cost of one send, whatever its size: the
+  conductor call, framing, and anything else per message. The policy
+  estimates it from the low end of recent awaits, the minimum over the
+  last `FILMSTRIP_AWAIT_HISTORY` (20) sends.
+- `capacity` is the sustainable rate in bytes per second. The policy
+  updates it as a running average of `bytes / (awaitMs - perSendMs)`,
+  using only sends whose transmit part is at least
+  `FILMSTRIP_CAPACITY_SAMPLE_MIN_MS` (50 ms). A faster send shows that
+  the link has room, not how much.
 
-- **Congested window:** `dropped > 0` or `busyFraction >=
-  FILMSTRIP_BUSY_CONGESTED` (0.9). The policy moves at once to the
-  highest level whose nominal rate is at most
-  `FILMSTRIP_CAPACITY_HEADROOM` (0.8) times `capacityBps`. This can skip
-  several levels. With no capacity sample, it steps down one level.
-- **Clean window:** `dropped === 0` and `busyFraction <
-  FILMSTRIP_BUSY_CLEAN` (0.5).
+A fixed await threshold cannot do this job. A 16 KB clip takes about
+330 ms on a 400 kbps upload. The link need not be overloaded for that.
+
+#### Two constraints, one per dimension
+
+Links differ in two ways, and each limits a different dimension.
+
+- **Size** is limited by capacity. A clip's transmit time,
+  `bytes / capacity`, is the delay it adds in front of voice and pings,
+  which wait behind it in the shared queue. The size is the largest one
+  whose transmit time is at most `FILMSTRIP_CLIP_DELAY_BUDGET_MS`
+  (150 ms).
+- **Fps** is limited by the whole await, the per-send cost included.
+  The fps is the highest one with `fps × awaitMs` at most
+  `FILMSTRIP_BUSY_TARGET` (0.8). The sender is then idle at least 20
+  percent of the time, so the shared queue does not fill.
+
+One preference joins them. Sometimes the fps at the chosen size
+is below `FILMSTRIP_PREFERRED_MIN_FPS` (6). Then the policy tries
+smaller sizes, down to the 128 px floor. It takes the first size that
+reaches 6 fps. Below 6 fps motion reads as a slideshow, so 6 fps is
+kept before sharpness above it.
+
+Worked examples, with clip sizes from the measured model (D3) and a
+per-send cost of 6 ms:
+
+| Link | Size rule | Fps at that size | Result |
+|---|---|---|---|
+| 400 kbps | 192 px (128 ms) | 5, below 6 | 6 fps · 160 px |
+| 1 Mbps | 384 px (128 ms) | 5, below 6 | 6 fps · 320 px |
+| 1.5 Mbps | 384 px (85 ms) | 8 | 8 fps · 384 px |
+| 3 Mbps | 384 px (43 ms) | 15 | 15 fps · 384 px |
+| wired LAN | 384 px (3 ms) | 15 | 15 fps · 384 px |
+
+A link with a large per-send cost and good capacity keeps 384 px at a
+lower fps. A link with little capacity gets a smaller size first, then
+a lower fps. The policy never goes above either of the user's maximums.
+
+#### When it moves
+
+- **Congested window:** `dropped > 0`, or the summed await time is at
+  least `FILMSTRIP_BUSY_CONGESTED` (0.9) of the window. The policy
+  moves at once to the result of the two constraints with the current
+  estimates. A congested window has slow sends, so it nearly always
+  has capacity samples. With no sample, it steps fps and size each one
+  step down.
+- **Clean window:** no drops, and the summed await is under
+  `FILMSTRIP_BUSY_CLEAN` (0.5) of the window.
 - **Step up:** after `FILMSTRIP_CLEAN_WINDOWS_TO_PROBE` (3) clean
-  windows in a row, move one level up, never above `maxLevel`. Each
-  failed probe from the same level doubles the wait, up to 16 times
-  the base. From the 6 fps, 192 px start, an open link reaches 15 fps,
-  384 px in about 21 s.
+  windows in a row. If the estimates allow a higher result, the policy
+  moves to it. If the sends are too fast to give a capacity sample,
+  the link has room the policy cannot measure, so it probes: one size
+  step up to the maximum size, then one fps step up. From the 6 fps,
+  192 px start, an open link reaches 15 fps, 384 px in about 21 s.
 - **Probe failure:** a congested window within three windows after a
-  step up.
+  step up. Each failed probe from the same result doubles the wait
+  before the next one, up to 16 times the base.
 - **Hold:** anything else.
 
-Output: a tagged union `{ action: 'down' | 'up' | 'hold', reason,
-level, capacityBps, cleanWindows, probeBackoff }`, in the shape of
+Output: a tagged union `{ action: 'down' | 'up' | 'hold', reason, fps,
+side, estimates, cleanWindows, probeBackoff }`, in the shape of
 `ui/src/transport/media-event-policy.ts`.
 
 All constants are send-pacing controls on the filmstrip send-await
@@ -140,64 +181,30 @@ One send reaches every signals target, because `sendModuleData` takes
 the whole target set. The await thus covers every copy, and the slowest
 link sets the rate for the room. This is declared. See Not planned.
 
-### D3. The ladder: size first, then fps
+### D3. The steps and the clip-size model
 
-The rate in bytes per second is fps times bytes per clip. Both factors
-cut it by similar amounts per step. Measured clip sizes, as JSON on the
-wire: 6.4 KB at 192 px, 16 KB at 384 px. Doubling the side gives 2.5
-times the bytes, not 4 times, so bytes per clip grow about as
-side^1.32. One step down in size (384 → 320 → 256 → 192) saves 21 to 32
-percent. One step down in fps (15 → 12 → 10 → 8 → 6) saves 17 to 25
-percent.
+Fps steps: 1, 2, 3, 4, 5, 6, 8, 10, 12, 15. Size steps: 128, 160, 192,
+256, 320, 384 px. The policy moves only on these steps. The Fixed mode
+of the menu offers the same values, plus the present 48, 64 and 96 px.
 
-So both factors help the throughput problem by about the same amount.
-Size goes first for two reasons that fps does not share:
+Measured clip sizes, as JSON on the wire: 6.4 KB at 192 px, 16 KB at
+384 px. Doubling the side gives 2.5 times the bytes, not 4 times, so
+the model is `bytes ≈ 6.4 KB × (side / 192)^1.32`. The model ranks the
+sizes and gives the size rule a starting value. The policy scales it by
+the measured bytes of recent clips, because scene and lighting change
+JPEG size.
 
-1. A smaller clip holds the shared queue for less time. Voice and
-   pings wait behind the one clip in flight, so the clip's transmit
-   time is their added delay. At 400 kbps that is 330 ms at 384 px and
-   130 ms at 192 px. Halving fps leaves that delay unchanged.
-2. A smaller clip has a shorter transmit time, so each frame arrives
-   sooner after capture.
-
-The order also has a perceptual side: smoothness against sharpness.
-That is a judgment call, not a measurement, so it is listed in Open
-questions. The ladder keeps fps at 10 or more until size reaches 192
-px, and keeps 128 px as the size floor.
-
-The ladder, with nominal wire rates from the size model:
-
-| Level | fps | px | ~kbps on the wire |
-|---|---|---|---|
-| 12 | 15 | 384 | 1920 |
-| 11 | 15 | 320 | 1510 |
-| 10 | 15 | 256 | 1130 |
-| 9 | 12 | 256 | 900 |
-| 8 | 10 | 256 | 750 |
-| 7 | 10 | 192 | 510 |
-| 6 | 8 | 192 | 410 |
-| 5 | 6 | 192 | 310 |
-| 4 | 6 | 160 | 240 |
-| 3 | 4 | 160 | 160 |
-| 2 | 4 | 128 | 120 |
-| 1 | 2 | 128 | 60 |
-
-Level 5 (6 fps, 192 px) is the start level, the present default. The
-nominal rates only rank the levels and give the congested rule a
-target. The policy scales them by the measured bytes of recent clips at
-the current size, because scene and lighting change JPEG size.
-
-On the cellular uplink of 2026-11-19 (300 to 600 kbps), the 0.8
-headroom gives a target of 240 to 480 kbps. The ladder settles at level
-4 to 6.
+The start is 6 fps at 192 px, the present default. On the cellular
+upload of 2026-11-19 (300 to 600 kbps), the rules give 6 fps at 128
+to 256 px.
 
 ### D4. The menu
 
 The present fps and px selectors become one quality control:
 
-- **Auto** (default): a "max" selector lists the ladder levels. The
-  default max is level 12 (15 fps, 384 px). The room owner judged that
-  level close to WebRTC video in the 2026-11-19 wired run. A user on a
+- **Auto** (default): two "max" selectors, one for fps and one for
+  px, on the D3 steps. The default maximums are 15 fps and 384 px. The room owner judged that
+  quality close to WebRTC video in the 2026-11-19 wired run. A user on a
   metered link lowers the max. Beside it, the row shows the current
   level, for example "now 8 fps · 192 px".
 - **Fixed**: fps (1 to 15) and px (48 to 384) selectors, as today. The
@@ -207,8 +214,9 @@ The present fps and px selectors become one quality control:
 
 The selection is not persisted across sessions, the same as today.
 
-A change of level logs one `FilmstripRateChange` event with `from`,
-`to`, `reason`, `capacityBps`, `busyFraction` and `dropped`. The event
+A change of fps or size logs one `FilmstripRateChange` event. Its
+fields are `from`, `to`, `reason`, `perSendMs`, `capacityBps`,
+`busyFraction` and `dropped`. The event
 is declared `emitted` in `SIMPLE_EVENT_TAXONOMY` (`ui/src/logging.ts`).
 It reaches peers in `DiagnosticResponse`. Field exports thus show the
 time and the reason of each move.
@@ -231,17 +239,22 @@ adoption round carries the cap and the policy into the package.
 
 ## Testing
 
-- `filmstrip-rate-policy.test.ts`: table-driven, no mocks. Each rule
-  gets rows: congested by drops, congested by busy fraction, the jump to
-  the capacity target, the one-step fallback with no sample, clean,
-  hold, and the step up. More rows cover `maxLevel`, the floor, a failed
-  probe that doubles the wait, and the backoff cap. A capacity row shows
-  that fast sends (under 50 ms) leave the estimate unchanged.
-- Replay rows feed the 2026-11-19 data. Cellular (`receiver5.txt`): the
-  level falls below 384 px within two windows of the first overloaded
-  window. Wired: the level climbs to the max and stays there.
-- The ladder table: nominal rates strictly decrease with the level, and
-  level 5 is 6 fps at 192 px.
+- `filmstrip-rate-policy.test.ts`: table-driven, no mocks.
+  - The link model: `perSendMs` follows the minimum of recent awaits.
+    Sends whose transmit part is under 50 ms leave `capacity`
+    unchanged.
+  - The two constraints: one row per line of the D2 worked-examples
+    table, plus a large per-send cost with high capacity, which must
+    keep 384 px at a low fps. Rows for the user's maximums and for the
+    128 px and 1 fps floors.
+  - The moves: congested by drops, congested by busy fraction, the
+    no-sample fallback, clean, hold, the step up, the probe order (size
+    before fps), a failed probe that doubles the wait, and the backoff
+    cap.
+- Replay rows feed the 2026-11-19 data. Cellular (`receiver5.txt`):
+  the result falls below 384 px within two windows of the first
+  overloaded window. Wired: the result climbs to the maximums and
+  stays there.
 - Controller wiring (`video-filmstrip` tests): with a send that never
   resolves, a second clip is dropped and consumes no `seq`. Negative
   control: with the cap disabled, the same fake queues both clips. With
@@ -275,8 +288,11 @@ adoption round carries the cap and the policy into the package.
 
 ## Open questions for the room owner
 
-1. The ladder's perceptual order (D3): size first down to 192 px with
-   fps at 10 or more, then fps. Throughput gives no reason to prefer
-   either. The queue-delay argument favors size first.
-2. Ramp speed (D2): three clean windows per step, about 21 s from the
-   start level to the default max.
+1. The preferred minimum of 6 fps (D2). It makes the policy give up
+   size before it lets fps fall below 6. A higher value favors
+   smoothness, a lower one favors sharpness.
+2. The clip delay budget of 150 ms (D2). It is the maximum delay that one
+   clip adds in front of voice. A smaller budget gives smaller
+   clips at a higher fps.
+3. Ramp speed (D2): three clean windows per step, about 21 s from the
+   start to the default maximums.
