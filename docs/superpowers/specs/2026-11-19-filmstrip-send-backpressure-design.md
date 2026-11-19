@@ -273,6 +273,80 @@ capture path. The wire format is unchanged, so
 `scripts/check-signals-media-drift.mjs` is unaffected. The Presence
 adoption round carries the cap and the policy into the package.
 
+### D6. Receiver feedback (added 2026-11-19, after the hotspot run)
+
+The hotspot run disproved evidence item 1 for the start of an
+overload. The laptop climbed from 6 fps at 192 px to 15 fps at 384 px
+over about 35 s. Every send finished in 2 to 3 ms, and the window was 2
+to 4 percent busy. Meanwhile the desktop's receive delay grew to about
+12 s. Sends block only once the QUIC stream's flow-control window is
+used up. kitsune2 keeps iroh's defaults, and noq 1.4.0's default
+per-stream window is 1.25 MB. At the measured 264 kbps that is about 38
+s of queue. The send await is a backstop, not an early signal.
+
+The receiver sees the overload first. Each receiver of our clips
+reports, once per second, what it received from us. The sender uses
+the reports to step down early and to confirm each step up.
+
+The report:
+
+- Module id `video-filmstrip-rx`, sent only to the clip's sender. Older
+  builds register no such module, so they ignore it. A separate id is
+  required: an older receiver of the `video-filmstrip` module treats
+  any payload that is not a stop as a clip.
+- Fields: `rxBps` (bits per second of clip payload received in the
+  window), `delayRiseMs` (the window's median transit minus the
+  lowest window median of the last 60 s), `windowMs`. Transit is
+  `receivedAt - payload.ts`, across two clocks. The clock offset is
+  constant, so the rise is valid while the absolute value is not.
+- A window closes on the first clip that arrives one second or more
+  after it started. The receiver sends the report then. No clips means
+  no report.
+
+The sender, per stats window, combines the reports of its current
+signals targets:
+
+- `fresh`: every target reported in the last 3 s. The worst values
+  count: the lowest `rxBps` and the highest `delayRiseMs`.
+- `stale`: a target that reported before sent nothing for 3 s.
+- `none`: some target never reported (an older build, or the first
+  seconds of a call).
+
+Policy changes in `decideFilmstripRate`:
+
+- Congested by delay: `delayRiseMs` of at least
+  `FILMSTRIP_DELAY_RISE_CONGESTED_MS` (400 ms). The received rate is
+  then the link's capacity: it becomes a capacity sample, and the
+  policy moves to the result of the two rules at 80 percent of it, so
+  the queue drains.
+- Congested by silence: `stale` steps fps and size down one step each.
+- Steps up need confirmation: feedback `fresh`, `delayRiseMs` under
+  `FILMSTRIP_DELAY_RISE_CLEAN_MS` (150 ms), and `rxBps` at least 85
+  percent of the rate sent in the window. With `none`, the policy does
+  not step above the start level (6 fps, 192 px). Drops, slow sends and
+  slow voice still step down.
+- A size step up that the capacity estimate already rules out is not
+  made (the hotspot run showed `probe-size` then `over-budget` every 8
+  to 13 s at 128 px). The policy tries fps instead, or holds.
+
+All these constants are send-pacing controls on the filmstrip clock,
+declared NOT liveness (working agreement 2).
+
+What feedback does not fix, recorded:
+
+1. Data already queued cannot be withdrawn. It drains at capacity minus
+   the new rate. A modest overload takes 2 to 3 s to show through
+   cellular jitter. The backlog after a failed step is thus about the
+   excess rate times 3 s.
+2. The report travels on the receiver's own upload, behind its own
+   video. With both sides on slow links, each side's feedback waits
+   behind the other side's queue.
+3. Voice shares the ordered stream, so voice delay equals the queue
+   depth during any transient. Only transport priority (a separate
+   QUIC stream for voice in kitsune2) removes that. Not planned here.
+   Trigger: an upstream kitsune2 change.
+4. Rooms with an older peer get no probing above the start level.
+
 ## Landing status (2026-11-19, branch `feat/filmstrip-send-backpressure`)
 
 - D1 landed with an amendment: `FILMSTRIP_SEND_STALL_MS` (5000 ms,
