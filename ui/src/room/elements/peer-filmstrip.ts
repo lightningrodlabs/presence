@@ -30,6 +30,15 @@ import { framePaceMs } from '../modules/av-sync';
  * Positioned `position: absolute; inset: 0` so the parent video-container
  * mounts it as an overlay; the .strip is transparent until the first
  * frame is displayed, so the avatar shows through until then.
+ *
+ * Display is a `<canvas>` drawn from the image decoded when the frame
+ * arrived (2026-11-19). It replaces a CSS `background-image` swap per
+ * frame: a frame that waited in the queue was shown after its decoded
+ * image had lost its last reference, the browser could drop the pixels,
+ * and the swap painted nothing for a frame (black, with the avatar
+ * hidden). The canvas keeps the previous picture until the next draw,
+ * and the queue entry holds its decoded image until it is drawn. Pinned
+ * in `peer-filmstrip-canvas.test.ts`.
  */
 
 /**
@@ -53,6 +62,10 @@ const MAX_BUFFER_CLIPS = 4;
 
 interface QueuedFrame {
   url: string;
+  /** The image decoded on arrival; held until the frame is drawn. */
+  image: HTMLImageElement;
+  /** Per-frame edge height (px) in the source strip. */
+  height: number;
   index: number;
   count: number;
   periodMs: number;
@@ -76,7 +89,7 @@ export class PeerFilmstrip extends LitElement {
    * Callback invoked when filmstrip activity transitions. Parent uses
    * this to hide the avatar (which sits behind the filmstrip) while a
    * clip is being displayed — keeps the avatar from flashing through
-   * any transparent moment in the bg-image swap.
+   * any transparent moment in the display.
    */
   @property({ attribute: false })
   onActiveChange?: (active: boolean) => void;
@@ -109,6 +122,8 @@ export class PeerFilmstrip extends LitElement {
    * controller's inactivity TTL is armed only on clip arrival.
    */
   private _clearEpoch = 0;
+  /** URL of the clip last drawn; null while nothing is painted. */
+  private _paintedUrl: string | null = null;
 
   private _setActive(active: boolean): void {
     if (active === this._active) return;
@@ -152,16 +167,14 @@ export class PeerFilmstrip extends LitElement {
          size (slider=100). Width is derived from aspect-ratio so the
          strip stays square in any pane shape — in 16:9 panes a
          width-based calc would make the strip a rectangle (asymmetric
-         "100%" in width vs height) and distort the bg-image. */
+         "100%" in width vs height) and distort the picture. */
       height: 100%;
       aspect-ratio: 1 / 1;
       max-width: 100%;
-      background-repeat: no-repeat;
-      background-position: 0 0;
-      /* background-size set inline as 100% × (N*100)% so each of the N
-         frames fills the strip when its background-position-y is at
-         that frame's offset. Source frames are square so this matches
-         the strip box without aspect distortion. */
+      display: block;
+      /* The canvas's own pixel size is the frame size (set in
+         _applyFrame); CSS scales it to the box. Source frames are
+         square, so this matches the box without distortion. */
     }
     /* Match the pane shape — circle in circle view, slightly rounded
        in square view. :host-context lets us peek at the .video-container
@@ -192,7 +205,7 @@ export class PeerFilmstrip extends LitElement {
       cursor: pointer;
       /* Sit above the .strip — both are siblings inside the host;
          document order alone (slider first) puts the strip on top
-         when it has a bg-image, hiding the slider. */
+         when it has a picture, hiding the slider. */
       z-index: 1;
       /* Hidden by default — shown only when a clip is being displayed.
          Visibility toggled imperatively in _applyFrame / null callback. */
@@ -251,11 +264,10 @@ export class PeerFilmstrip extends LitElement {
     }
     this._queue = [];
     this._started = false;
-    // Clear the imperative bg-image so a stale image from a previous
+    // Clear the canvas so a stale image from a previous
     // peer doesn't linger if `agentPubKeyB64` is reassigned without an
     // immediate replay-subscribe. Also hide the slider.
-    const el = this.renderRoot?.querySelector?.('.strip') as HTMLDivElement | null;
-    if (el) el.style.backgroundImage = '';
+    this._clearCanvas();
     const slider = this.renderRoot?.querySelector?.('.size-slider') as HTMLInputElement | null;
     if (slider) slider.style.display = 'none';
     this._lastFrameWidth = 0;
@@ -264,7 +276,7 @@ export class PeerFilmstrip extends LitElement {
 
   private async _onFrame(frame: FilmstripFrame | null): Promise<void> {
     // null = sender stopped (explicit stop signal or inactivity TTL).
-    // Drain the queue, stop animation, clear bg-image so the avatar
+    // Drain the queue, stop animation, clear the canvas so the avatar
     // shows through, hide the size slider.
     if (frame === null) {
       this._clearEpoch++;
@@ -274,8 +286,7 @@ export class PeerFilmstrip extends LitElement {
       }
       this._queue = [];
       this._started = false;
-      const el = this.renderRoot.querySelector('.strip') as HTMLDivElement | null;
-      if (el) el.style.backgroundImage = '';
+      this._clearCanvas();
       const slider = this.renderRoot.querySelector('.size-slider') as HTMLInputElement | null;
       if (slider) slider.style.display = 'none';
       filmstripController.setBufferDepth(this.agentPubKeyB64, 0);
@@ -283,15 +294,13 @@ export class PeerFilmstrip extends LitElement {
       return;
     }
 
-    // Pre-decode the new JPEG so when we swap the bg-image the browser
-    // already has the pixel data ready and the swap is atomic. Without
-    // this, the swap can paint an empty bg for one frame while the new
-    // image decodes (visible as an avatar-flash through the host).
+    // Decode the JPEG on arrival. The queue entries keep this image, so
+    // its pixels stay available until the frame is drawn.
     const epoch = this._clearEpoch;
+    const image = new Image();
     try {
-      const probe = new Image();
-      probe.src = frame.url;
-      await probe.decode();
+      image.src = frame.url;
+      await image.decode();
     } catch {
       // Decode rejected (rare — corrupt JPEG, revoked URL). Fall through.
     }
@@ -306,6 +315,8 @@ export class PeerFilmstrip extends LitElement {
     for (let i = 0; i < frame.frameCount; i++) {
       this._queue.push({
         url: frame.url,
+        image,
+        height: frame.height,
         index: i,
         count: frame.frameCount,
         periodMs: frame.periodMs,
@@ -387,17 +398,25 @@ export class PeerFilmstrip extends LitElement {
   }
 
   private _applyFrame(f: QueuedFrame): void {
-    const el = this.renderRoot.querySelector('.strip') as HTMLDivElement | null;
-    if (!el) return;
-    // Only update bg-image when the source clip changes — avoids
-    // unnecessary style writes when stepping through frames within the
-    // same clip. Size is set by _applyScale based on the slider.
-    const desiredBg = `url("${f.url}")`;
-    if (el.style.backgroundImage !== desiredBg) {
-      el.style.backgroundImage = `url(${f.url})`;
-      el.style.backgroundSize = `100% ${f.count * 100}%`;
+    const canvas = this.renderRoot.querySelector('.strip') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    // Resizing clears the canvas; the draw below follows in the same
+    // task, so no paint sees it empty.
+    if (canvas.width !== f.width || canvas.height !== f.height) {
+      canvas.width = f.width;
+      canvas.height = f.height;
+    }
+    const srcW = f.image.naturalWidth || f.width;
+    const srcH = (f.image.naturalHeight || f.height * f.count) / f.count;
+    ctx.drawImage(f.image, 0, f.index * srcH, srcW, srcH, 0, 0, canvas.width, canvas.height);
+    canvas.dataset.src = f.url;
+    if (this._paintedUrl === null || f.width !== this._lastFrameWidth) {
       this._lastFrameWidth = f.width;
       this._applyScale();
+    }
+    if (this._paintedUrl === null) {
       // Show the slider — a clip is now being displayed. Need an
       // explicit value (not '') to override the stylesheet's
       // `display: none` default.
@@ -405,8 +424,16 @@ export class PeerFilmstrip extends LitElement {
       if (slider) slider.style.display = 'block';
       this._setActive(true);
     }
-    el.style.backgroundPositionY =
-      f.count > 1 ? `${(f.index / (f.count - 1)) * 100}%` : '0%';
+    this._paintedUrl = f.url;
+  }
+
+  /** Blank the canvas so the avatar shows through again. */
+  private _clearCanvas(): void {
+    this._paintedUrl = null;
+    const canvas = this.renderRoot?.querySelector?.('.strip') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+    delete canvas.dataset.src;
   }
 
   /**
@@ -420,7 +447,7 @@ export class PeerFilmstrip extends LitElement {
    * width, keeps it square (paneHeight × paneHeight) and centered.
    */
   private _applyScale(): void {
-    const el = this.renderRoot.querySelector('.strip') as HTMLDivElement | null;
+    const el = this.renderRoot.querySelector('.strip') as HTMLCanvasElement | null;
     if (!el) return;
     // Clear any inline width so the stylesheet's aspect-ratio drives it.
     el.style.width = '';
@@ -434,12 +461,10 @@ export class PeerFilmstrip extends LitElement {
   }
 
   render() {
-    // Static template — always renders an empty .strip div and the
-    // size slider. _applyFrame sets bg-image imperatively. Until the
-    // first clip is displayed the .strip is transparent, so the
-    // parent's avatar shows through; once playback starts, the .strip
-    // stays painted with the current bg-image until the host is
-    // unmounted.
+    // Static template — always renders an empty .strip canvas and the
+    // size slider. _applyFrame draws imperatively. Until the first clip
+    // is displayed the canvas is transparent, so the parent's avatar
+    // shows through; a clear blanks it again.
     return html`
       <input
         type="range"
@@ -451,7 +476,7 @@ export class PeerFilmstrip extends LitElement {
         .value=${String(this._scalePercent)}
         @input=${(e: Event) => this._onSlider(e)}
       />
-      <div class="strip"></div>
+      <canvas class="strip"></canvas>
     `;
   }
 
