@@ -6,6 +6,13 @@ import type { StreamsStore } from '../../streams-store';
 import type { CameraAcquireResult } from '../../camera-source';
 import { Clock, systemClock } from '../../clock';
 import { signalsSendTimings } from './send-timing';
+import {
+  decideFilmstripRate,
+  initialRateState,
+  windowBusyFraction,
+  FILMSTRIP_AUTO_SIDES,
+  type RateState,
+} from './filmstrip-rate-policy';
 
 /**
  * Video-filmstrip module — sends low-fps JPEG video frames over Holochain
@@ -61,23 +68,27 @@ export function __setMaxSendsInFlightForTest(n: number): void {
 }
 
 /**
- * Sender frame rates the UI exposes via setFps(). 8 fps was tested but
- * proved unreliable (the encode pipeline can't keep up consistently
- * once you add receiver-side decode + display); 6 is the tested
- * reliable ceiling and the default. 7 is exposed as a single step
- * above it for experimentation, staying below the known-bad 8.
+ * Sender frame rates: the Fixed menu's choices and the Auto policy's
+ * steps (`FILMSTRIP_FPS_STEPS` in `filmstrip-rate-policy.ts`).
  */
-export const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 7] as const;
+export const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const;
 export type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number];
 
 /**
- * Sender capture resolutions (square, in pixels per frame). Larger =
- * crisper image but more bytes/sec on the wire. The receiver's size
- * slider interpolates display size between the capture size and the
- * full pane, so larger captures stay crisp when scaled up.
+ * Sender capture resolutions (square, in pixels per frame) for the
+ * Fixed menu. Auto uses `FILMSTRIP_AUTO_SIDES`, from 128 px up. The
+ * receiver's size slider interpolates display size between the capture
+ * size and the full pane, so larger captures stay crisp when scaled up.
  */
-export const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256] as const;
+export const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as const;
 export type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number];
+
+/** The sender's quality setting (spec 2026-11-19, D4). Auto is the default. */
+export type FilmstripRateMode =
+  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
+  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize };
+
+const DEFAULT_RATE_MODE: FilmstripRateMode = { mode: 'auto', maxFps: 15, maxSide: 384 };
 
 const DEFAULT_CAPTURE_SIDE = 192;
 
@@ -263,6 +274,10 @@ class FilmstripController {
    */
   private _captureSide: number = DEFAULT_CAPTURE_SIDE;
 
+  private _rateMode: FilmstripRateMode = DEFAULT_RATE_MODE;
+  /** Auto-mode policy state; reset to the start point on each capture start. */
+  private _rateState: RateState = initialRateState(15, 384);
+
   // ----- receive side -----
   private peers = new Map<string, PeerFilmstripState>();
   /**
@@ -365,6 +380,7 @@ class FilmstripController {
     if (!this.store) return false;
     if (this.cameraHandle) return true;
 
+    this._resetRateForNewCapture();
     const handle = await this.store.cameraSource.acquire({
       id: 'video-filmstrip',
       onTrackChanged: (newTrack) => {
@@ -464,7 +480,7 @@ class FilmstripController {
           `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms ` +
           `dropped=${this._droppedThisWindow}`
         );
-        this._droppedThisWindow = 0;
+        this._onStatsWindow(typeof msg.windowMs === 'number' ? msg.windowMs : 1000);
         break;
       case 'trackSettings':
         console.log('[filmstrip tx] track settings:', msg.settings);
@@ -533,11 +549,100 @@ class FilmstripController {
   }
 
   /**
+   * One stats window ended: in Auto mode, run the rate policy over the
+   * window's send timings and apply what it decides (spec 2026-11-19, D2).
+   */
+  private _onStatsWindow(windowMs: number): void {
+    const timings = signalsSendTimings.drain();
+    const window = {
+      clips: timings.filmstrip,
+      voice: timings.voice,
+      dropped: this._droppedThisWindow,
+      windowMs,
+    };
+    this._droppedThisWindow = 0;
+    if (this._rateMode.mode !== 'auto') return;
+    const from = this._rateState;
+    const decision = decideFilmstripRate({
+      window,
+      state: from,
+      maxFps: this._rateMode.maxFps,
+      maxSide: this._rateMode.maxSide,
+    });
+    this._rateState = decision.state;
+    if (decision.state.fps === from.fps && decision.state.side === from.side) return;
+    this._applyRate(decision.state.fps, decision.state.side);
+    const est = decision.state.estimate;
+    this.store?.logger.logCustomMessage(
+      `FilmstripRateChange from=${from.fps}fps/${from.side}px ` +
+      `to=${decision.state.fps}fps/${decision.state.side}px reason=${decision.reason} ` +
+      `perSendMs=${est.perSendMs === null ? '-' : Math.round(est.perSendMs)} ` +
+      `capacityBps=${est.capacityBytesPerSec === null ? '-' : Math.round(est.capacityBytesPerSec * 8)} ` +
+      `busyFraction=${windowBusyFraction(window).toFixed(2)} dropped=${window.dropped}`,
+    );
+  }
+
+  /** Sets the worker's fps and size, posting only the dimensions that changed. */
+  private _applyRate(fps: number, side: number): void {
+    const periodMs = Math.round(1000 / fps);
+    if (periodMs !== this._capturePeriodMs) {
+      this._capturePeriodMs = periodMs;
+      this.worker?.postMessage({ type: 'setFps', capturePeriodMs: periodMs });
+    }
+    if (side !== this._captureSide) {
+      this._captureSide = side;
+      this.worker?.postMessage({ type: 'setCaptureSide', captureSide: side });
+    }
+    this._sendingFps = fps;
+  }
+
+  private _sendingFps = Math.round(1000 / DEFAULT_CAPTURE_PERIOD_MS);
+
+  private _resetRateForNewCapture(): void {
+    const m = this._rateMode;
+    if (m.mode === 'auto') {
+      this._rateState = initialRateState(m.maxFps, m.maxSide);
+      this._applyRate(this._rateState.fps, this._rateState.side);
+    } else {
+      this._applyRate(m.fps, m.side);
+    }
+  }
+
+  /** Sets Auto (with maximums) or Fixed. A lowered maximum applies at once. */
+  setRateMode(m: FilmstripRateMode): void {
+    const prev = this._rateMode;
+    this._rateMode = m;
+    if (m.mode === 'fixed') {
+      this._applyRate(m.fps, m.side);
+      return;
+    }
+    if (prev.mode !== 'auto') {
+      this._rateState = initialRateState(m.maxFps, m.maxSide);
+    } else {
+      const fps = Math.min(this._rateState.fps, m.maxFps);
+      const side = Math.min(this._rateState.side, m.maxSide);
+      const autoSide = [...FILMSTRIP_AUTO_SIDES].reverse().find(s => s <= side) ?? FILMSTRIP_AUTO_SIDES[0];
+      const autoFps = [...FILMSTRIP_FPS_OPTIONS].reverse().find(f => f <= fps) ?? 1;
+      this._rateState = { ...this._rateState, fps: autoFps, side: autoSide };
+    }
+    this._applyRate(this._rateState.fps, this._rateState.side);
+  }
+
+  getRateMode(): FilmstripRateMode {
+    return this._rateMode;
+  }
+
+  /** The fps and size the worker is set to now. */
+  getSendingRate(): { fps: number; side: number } {
+    return { fps: this._sendingFps, side: this._captureSide };
+  }
+
+  /**
    * Get the current sender frame rate in fps. Reciprocal of the
    * inter-frame period.
    */
   getFps(): FilmstripFps {
-    const fps = Math.round(1000 / this._capturePeriodMs) as FilmstripFps;
+    const fps = this._sendingFps as FilmstripFps;
     return (FILMSTRIP_FPS_OPTIONS as readonly number[]).includes(fps)
       ? fps
       : 6;
@@ -551,13 +656,7 @@ class FilmstripController {
    */
   setFps(fps: FilmstripFps): void {
     if (!(FILMSTRIP_FPS_OPTIONS as readonly number[]).includes(fps)) return;
-    this._capturePeriodMs = Math.round(1000 / fps);
-    if (this.worker) {
-      this.worker.postMessage({
-        type: 'setFps',
-        capturePeriodMs: this._capturePeriodMs,
-      });
-    }
+    this.setRateMode({ mode: 'fixed', fps, side: this.getCaptureSide() });
   }
 
   getCaptureSide(): FilmstripCaptureSize {
@@ -573,13 +672,7 @@ class FilmstripController {
    */
   setCaptureSide(side: FilmstripCaptureSize): void {
     if (!(FILMSTRIP_CAPTURE_SIZES as readonly number[]).includes(side)) return;
-    this._captureSide = side;
-    if (this.worker) {
-      this.worker.postMessage({
-        type: 'setCaptureSide',
-        captureSide: side,
-      });
-    }
+    this.setRateMode({ mode: 'fixed', fps: this.getFps(), side });
   }
 
   async stopCapture(): Promise<void> {

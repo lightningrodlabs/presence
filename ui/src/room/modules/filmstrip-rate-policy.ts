@@ -197,6 +197,11 @@ function updateEstimate(est: LinkEstimate, clips: SendSample[], side: number): L
   return { recentAwaits, perSendMs, capacityBytesPerSec: cap, clipBytes };
 }
 
+/** Summed clip await time over the window length. */
+export function windowBusyFraction(w: RateWindow): number {
+  return w.clips.reduce((sum, c) => sum + c.awaitMs, 0) / w.windowMs;
+}
+
 export function decideFilmstripRate(input: {
   window: RateWindow;
   state: RateState;
@@ -226,7 +231,7 @@ export function decideFilmstripRate(input: {
 
   const estimate = updateEstimate(prev.estimate, w.clips, prev.side);
   const voiceSending = w.voice.length > 0;
-  const busy = w.clips.reduce((sum, c) => sum + c.awaitMs, 0) / w.windowMs;
+  const busy = windowBusyFraction(w);
   const slowVoice = w.voice.some(v => v.awaitMs > FILMSTRIP_CLIP_DELAY_BUDGET_MS);
   const sinceProbe = prev.windowsSinceProbe === null ? null : prev.windowsSinceProbe + 1;
 

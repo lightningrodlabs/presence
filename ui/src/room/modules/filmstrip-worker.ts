@@ -252,6 +252,7 @@ async function pumpCapture(gen: number): Promise<void> {
             reads: (readsThisWindow * 1000) / elapsed,
             avgGapMs: readsThisWindow > 0 ? readGapSumMs / readsThisWindow : 0,
             maxGapMs: readGapMaxMs,
+            windowMs: elapsed,
           });
           framesThisWindow = 0;
           bytesThisWindow = 0;
