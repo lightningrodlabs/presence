@@ -75,6 +75,7 @@ import {
   FilmstripFps,
   FilmstripCaptureSize,
 } from './modules/video-filmstrip';
+import { FILMSTRIP_AUTO_SIDES } from './modules/filmstrip-rate-policy';
 import './elements/transcription-request-dialog';
 import './transcripts/transcript-view';
 import { pubkeyPrefixLabel, transcriptLines } from './transcripts/export';
@@ -1670,6 +1671,108 @@ export class RoomView extends LitElement {
    * WebRTC implementation, so the choice is the honest pair: WebRTC on,
    * or signals-only.
    */
+  /**
+   * Filmstrip quality (spec 2026-11-19, D4): Auto, the default, adapts fps
+   * and size to the link within the two maximums; Fixed pins both. The
+   * one-in-flight cap applies in both modes.
+   */
+  private _renderFilmstripRateControls() {
+    const mode = filmstripController.getRateMode();
+    const sending = filmstripController.getSendingRate();
+    const selectStyle = `
+      cursor: pointer;
+      padding: 3px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.15);
+      background: transparent;
+      color: #c3c9eb;
+      font-family: inherit;
+    `;
+    const label = (text: string) =>
+      html`<span class="secondary-font" style="opacity: 0.7; margin-left: 8px;">${text}</span>`;
+    const select = (
+      title: string,
+      value: number | string,
+      options: readonly (number | string)[],
+      onChange: (v: string) => void,
+    ) => html`
+      <select
+        class="secondary-font"
+        title=${title}
+        style=${selectStyle}
+        .value=${String(value)}
+        @change=${(e: Event) => {
+          onChange((e.target as HTMLSelectElement).value);
+          this.requestUpdate();
+        }}
+      >
+        ${options.map(
+          v => html`<option value=${v} ?selected=${String(v) === String(value)}>${v}</option>`
+        )}
+      </select>
+    `;
+    const modeSelect = select(
+      'Filmstrip quality: Auto adapts to the link, Fixed uses the values you pick',
+      mode.mode,
+      ['auto', 'fixed'],
+      v => {
+        if (v === mode.mode) return;
+        filmstripController.setRateMode(
+          v === 'fixed'
+            ? {
+                mode: 'fixed',
+                fps: sending.fps as FilmstripFps,
+                side: sending.side as FilmstripCaptureSize,
+              }
+            : { mode: 'auto', maxFps: 15, maxSide: 384 },
+        );
+      },
+    );
+    if (mode.mode === 'auto') {
+      return html`
+        ${label('video:')} ${modeSelect}
+        ${label('max fps:')}
+        ${select('Most frames per second Auto may send', mode.maxFps, FILMSTRIP_FPS_OPTIONS, v =>
+          filmstripController.setRateMode({
+            mode: 'auto',
+            maxFps: Number(v) as FilmstripFps,
+            maxSide: mode.maxSide,
+          }),
+        )}
+        ${label('max px:')}
+        ${select('Largest capture size Auto may send', mode.maxSide, FILMSTRIP_AUTO_SIDES, v =>
+          filmstripController.setRateMode({
+            mode: 'auto',
+            maxFps: mode.maxFps,
+            maxSide: Number(v) as FilmstripCaptureSize,
+          }),
+        )}
+        <span class="secondary-font" style="opacity: 0.7; margin-left: 8px;"
+          >now ${sending.fps} fps · ${sending.side} px</span
+        >
+      `;
+    }
+    return html`
+      ${label('video:')} ${modeSelect}
+      ${label('fps:')}
+      ${select('Frames per second (sender)', mode.fps, FILMSTRIP_FPS_OPTIONS, v =>
+        filmstripController.setRateMode({
+          mode: 'fixed',
+          fps: Number(v) as FilmstripFps,
+          side: mode.side,
+        }),
+      )}
+      ${label('px:')}
+      ${select('Capture size in px (sender)', mode.side, FILMSTRIP_CAPTURE_SIZES, v =>
+        filmstripController.setRateMode({
+          mode: 'fixed',
+          fps: mode.fps,
+          side: Number(v) as FilmstripCaptureSize,
+        }),
+      )}
+    `;
+  }
+
   private _renderCarrierSelector() {
     const mode = this.streamsStore.carrierMode();
     const options: Array<{
@@ -1691,8 +1794,6 @@ export class RoomView extends LitElement {
         title: 'No WebRTC — audio (Opus) and low-bandwidth video (JPEG filmstrip) flow via Holochain remote signals',
       },
     ];
-    const currentFps = filmstripController.getFps();
-    const currentSize = filmstripController.getCaptureSide();
     return html`
       <div class="row" style="align-items: center; gap: 8px; flex-wrap: wrap;">
         <span class="secondary-font" style="opacity: 0.7;">Carrier:</span>
@@ -1721,62 +1822,7 @@ export class RoomView extends LitElement {
             >${opt.label}</button>
           `;
         })}
-        <span
-          class="secondary-font"
-          style="opacity: 0.7; margin-left: 8px;"
-          title="Filmstrip frame rate when video flows over signals"
-        >fps:</span>
-        <select
-          class="secondary-font"
-          title="Filmstrip frame rate (sender). Higher fps = more bandwidth."
-          style="
-            cursor: pointer;
-            padding: 3px 6px;
-            border-radius: 4px;
-            border: 1px solid rgba(255,255,255,0.15);
-            background: transparent;
-            color: #c3c9eb;
-            font-family: inherit;
-          "
-          .value=${String(currentFps)}
-          @change=${(e: Event) => {
-            const fps = Number((e.target as HTMLSelectElement).value) as FilmstripFps;
-            filmstripController.setFps(fps);
-            this.requestUpdate();
-          }}
-        >
-          ${FILMSTRIP_FPS_OPTIONS.map(
-            v => html`<option value=${v} ?selected=${v === currentFps}>${v}</option>`
-          )}
-        </select>
-        <span
-          class="secondary-font"
-          style="opacity: 0.7; margin-left: 8px;"
-          title="Filmstrip capture resolution (px square). Higher = crisper, more bandwidth."
-        >px:</span>
-        <select
-          class="secondary-font"
-          title="Filmstrip capture resolution. Higher = crisper picture, more bytes/sec."
-          style="
-            cursor: pointer;
-            padding: 3px 6px;
-            border-radius: 4px;
-            border: 1px solid rgba(255,255,255,0.15);
-            background: transparent;
-            color: #c3c9eb;
-            font-family: inherit;
-          "
-          .value=${String(currentSize)}
-          @change=${(e: Event) => {
-            const size = Number((e.target as HTMLSelectElement).value) as FilmstripCaptureSize;
-            filmstripController.setCaptureSide(size);
-            this.requestUpdate();
-          }}
-        >
-          ${FILMSTRIP_CAPTURE_SIZES.map(
-            v => html`<option value=${v} ?selected=${v === currentSize}>${v}</option>`
-          )}
-        </select>
+        ${this._renderFilmstripRateControls()}
       </div>
     `;
   }

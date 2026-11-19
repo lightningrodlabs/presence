@@ -637,44 +637,6 @@ class FilmstripController {
     return { fps: this._sendingFps, side: this._captureSide };
   }
 
-  /**
-   * Get the current sender frame rate in fps. Reciprocal of the
-   * inter-frame period.
-   */
-  getFps(): FilmstripFps {
-    const fps = this._sendingFps as FilmstripFps;
-    return (FILMSTRIP_FPS_OPTIONS as readonly number[]).includes(fps)
-      ? fps
-      : 6;
-  }
-
-  /**
-   * Set the sender frame rate. Takes effect on the next clip — the
-   * worker reads the period fresh per clip and tells the next sample
-   * apart from the previous by absolute wall-clock time, so changes
-   * apply at the next clip boundary (≤ 1 s).
-   */
-  setFps(fps: FilmstripFps): void {
-    if (!(FILMSTRIP_FPS_OPTIONS as readonly number[]).includes(fps)) return;
-    this.setRateMode({ mode: 'fixed', fps, side: this.getCaptureSide() });
-  }
-
-  getCaptureSide(): FilmstripCaptureSize {
-    const s = this._captureSide as FilmstripCaptureSize;
-    return (FILMSTRIP_CAPTURE_SIZES as readonly number[]).includes(s)
-      ? s
-      : DEFAULT_CAPTURE_SIDE as FilmstripCaptureSize;
-  }
-
-  /**
-   * Set the sender capture-frame edge length (px). Takes effect on the
-   * next clip. Larger = crisper image, more bytes/sec.
-   */
-  setCaptureSide(side: FilmstripCaptureSize): void {
-    if (!(FILMSTRIP_CAPTURE_SIZES as readonly number[]).includes(side)) return;
-    this.setRateMode({ mode: 'fixed', fps: this.getFps(), side });
-  }
-
   async stopCapture(): Promise<void> {
     // Send an explicit stop payload to peers we've been transmitting
     // to, so they clear their display immediately rather than waiting
