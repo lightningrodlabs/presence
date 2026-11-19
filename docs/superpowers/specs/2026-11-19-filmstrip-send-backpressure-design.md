@@ -378,6 +378,27 @@ What feedback does not fix, recorded:
   `decideFilmstripRate`, and the `video-filmstrip-rx` module in
   `ui/src/room/modules/video-filmstrip.ts`. Not field-verified at
   landing.
+- D6 amended by its review (second review, 2026-11-19), and checked in
+  `filmstrip-feedback-link-sim.test.ts`, a closed loop over simulated
+  264 kbps, 600 kbps and 1.5 Mbps links that fails on the first cut:
+  - The receiver counts the chunk the sender sent. Decoded JPEG bytes
+    are about 3/4 of it, so no step up was ever confirmed.
+  - `fresh` keeps the reporting peers' worst values and flags
+    `unreported`. One silent newcomer no longer hides another peer's
+    rising delay. `none` means that no target reported.
+  - The stale threshold scales with our clip interval
+    (`feedbackStaleMs`).
+  - A window open across a gap is dropped, and a stop resets it.
+  - The policy holds while an old queue drains, which means we send
+    less than arrives or the rise is falling.
+  - What arrived is a capacity sample only while the queue grows. A
+    confirmed window raises an existing estimate. An estimate expires
+    after `FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS` (30) windows.
+  - Size and fps probes respect the estimate. The policy makes one
+    probe per `FILMSTRIP_PROBE_WATCH_WINDOWS` (6) windows. A rise past
+    150 ms during the watch reverts the probe.
+  - A cost of the probe spacing: an open link takes about 42 s, not 21
+    s, from the start to the maximums.
 - The field test was not run at landing.
 
 ## Testing
@@ -411,10 +432,6 @@ What feedback does not fix, recorded:
 
 ## Not planned
 
-- Receiver feedback. The send await carries the signal, so the
-  receiver needs to send nothing. Trigger to revisit: a host where the
-  await does not track the path (for example, a transport that resolves
-  on enqueue).
 - A cap for voice sends. Voice is small and benefits from D1 directly.
   Trigger: a field export that shows voice await growth with video off.
 - Per-peer rates. One send carries every copy, so the slowest link sets
