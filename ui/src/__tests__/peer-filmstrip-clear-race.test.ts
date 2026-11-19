@@ -36,6 +36,12 @@ beforeAll(() => {
   // both on every clip.
   URL.createObjectURL = () => `blob:test-${++blobCounter}`;
   URL.revokeObjectURL = () => {};
+  // jsdom has no 2D canvas; the receiver draws each frame onto one.
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+    configurable: true,
+    writable: true,
+    value: () => ({ drawImage: () => {}, clearRect: () => {} }),
+  });
   // Deterministic decode: each call parks until the test releases it.
   Object.defineProperty(HTMLImageElement.prototype, 'decode', {
     configurable: true,
@@ -98,12 +104,12 @@ describe('peer-filmstrip stop/decode race', () => {
     decodeResolvers[0]();
     await tick();
 
-    expect(strip().style.backgroundImage).toContain('blob:test-');
+    expect(strip().dataset.src).toContain('blob:test-');
     expect(slider().style.display).toBe('block');
     expect(activeCalls).toEqual([true]);
 
     filmstripController.receiveFrame(peer, JSON.stringify(stopPayload(2)));
-    expect(strip().style.backgroundImage).toBe('');
+    expect(strip().dataset.src).toBeUndefined();
     expect(slider().style.display).toBe('none');
     expect(activeCalls).toEqual([true, false]);
 
@@ -135,7 +141,7 @@ describe('peer-filmstrip stop/decode race', () => {
     decodeResolvers[0]();
     await tick();
 
-    expect(strip().style.backgroundImage).toBe('');
+    expect(strip().dataset.src).toBeUndefined();
     expect(slider().style.display).toBe('none');
     expect(activeCalls).toEqual([]);
 
@@ -158,7 +164,7 @@ describe('peer-filmstrip stop/decode race', () => {
     await tick();
 
     // The clear must win: nothing repainted, slider hidden, never active.
-    expect(strip().style.backgroundImage).toBe('');
+    expect(strip().dataset.src).toBeUndefined();
     expect(slider().style.display).toBe('none');
     expect(activeCalls).toEqual([]);
 
