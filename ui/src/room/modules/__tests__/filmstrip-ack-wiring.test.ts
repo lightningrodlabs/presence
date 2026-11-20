@@ -19,6 +19,7 @@ let timers: Array<{ id: number; at: number; fn: () => void }>;
 let nextTimer: number;
 let sent: Array<{ moduleId: string; body: string; targets: string[] }>;
 let targets: ReturnType<typeof writable<Set<string>>>;
+let cadence: 'full' | 'voice-only' | 'paused';
 
 function runTimersUntil(t: number) {
   now = t;
@@ -45,7 +46,7 @@ function makeFakeStore(): StreamsStore {
       },
     },
     _signalsTargets: { subscribe: targets.subscribe },
-    signalsCadence: () => ({ mode: 'full' }),
+    signalsCadence: () => ({ mode: cadence }),
     sendModuleData: async (moduleId: string, body: string, t?: Iterable<string>) => {
       sent.push({ moduleId, body, targets: [...(t ?? [])] });
     },
@@ -70,6 +71,7 @@ beforeEach(() => {
   nextTimer = 1;
   sent = [];
   targets = writable(new Set([A]));
+  cadence = 'full';
   URL.createObjectURL = vi.fn(() => 'blob:fake');
   URL.revokeObjectURL = vi.fn();
   filmstripController.bind(makeFakeStore());
@@ -138,6 +140,17 @@ describe('sender acknowledgement window', () => {
     ctl._handleClipFromWorker(workerClip(big));
     ctl._sendsInFlight.clear();
     ctl._handleClipFromWorker(workerClip(big));
+    expect(ctl._droppedThisWindow).toBe(0);
+  });
+});
+
+describe('clips the signals cadence suppresses', () => {
+  test('are counted as paced, not sent, held or dropped', () => {
+    cadence = 'voice-only';
+    ctl._handleClipFromWorker(workerClip(100));
+    expect(clipsSent()).toEqual([]);
+    expect(ctl._pacedThisWindow).toBe(1);
+    expect(ctl._heldBackThisWindow).toBe(0);
     expect(ctl._droppedThisWindow).toBe(0);
   });
 });

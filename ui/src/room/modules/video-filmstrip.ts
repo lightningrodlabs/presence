@@ -290,6 +290,8 @@ class FilmstripController {
   private _ackLedgers = new Map<string, AckLedger>();
   /** Clips the ack window held back this stats window (D7); not policy drops. */
   private _heldBackThisWindow = 0;
+  /** Clips the signals cadence suppressed this window (console only). */
+  private _pacedThisWindow = 0;
   /** Timer that closes a sender's report window no arrival closed (D7). */
   private _rxIdleTimers = new Map<string, number>();
 
@@ -408,6 +410,7 @@ class FilmstripController {
     this._feedbackByPeer.clear();
     this._ackLedgers.clear();
     this._heldBackThisWindow = 0;
+    this._pacedThisWindow = 0;
     for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
     this._rxIdleTimers.clear();
     this.store = null;
@@ -518,8 +521,10 @@ class FilmstripController {
           `bw=${msg.kbps.toFixed(1)}kbps cycle=${msg.cycleMs.toFixed(0)}ms ` +
           `reads=${msg.reads.toFixed(1)}/s ` +
           `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms ` +
-          `dropped=${this._droppedThisWindow} held=${this._heldBackThisWindow}`
+          `dropped=${this._droppedThisWindow} held=${this._heldBackThisWindow} ` +
+          `paced=${this._pacedThisWindow}`
         );
+        this._pacedThisWindow = 0;
         this._onStatsWindow(typeof msg.windowMs === 'number' ? msg.windowMs : 1000);
         break;
       case 'trackSettings':
@@ -544,7 +549,10 @@ class FilmstripController {
     // is the heaviest signals payload, so clips go out only at 'full'
     // cadence — 'voice-only' and 'paused' both drop them. Gates the SEND
     // only: capture teardown stays owned by the reconcilers.
-    if (this.store.signalsCadence().mode !== 'full') return;
+    if (this.store.signalsCadence().mode !== 'full') {
+      this._pacedThisWindow++;
+      return;
+    }
 
     // One-in-flight cap (D1). Checked before `seq` is consumed, so a
     // deliberate drop leaves no seq gap at the receiver.
@@ -825,6 +833,7 @@ class FilmstripController {
     this.seq = 0;
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
+    this._pacedThisWindow = 0;
     this._heldBackThisWindow = 0;
     this._feedbackByPeer.clear();
     this._ackLedgers.clear();
