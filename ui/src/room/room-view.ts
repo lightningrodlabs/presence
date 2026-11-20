@@ -681,14 +681,14 @@ export class RoomView extends LitElement {
       pk === myPubKeyB64 ? msg('you') : this._speakerLabels.get(pk) ?? pubkeyPrefixLabel(pk);
     return html`
       <div
-        class="transcription-pane"
+        class="transcription-pane floating-pane"
         style=${this._transcriptPanePos
           ? `left: ${this._transcriptPanePos.x}px; top: ${this._transcriptPanePos.y}px; right: auto;`
           : ''}
         @click=${(e: Event) => e.stopPropagation()}
       >
         <div
-          class="transcription-pane-title"
+          class="floating-pane-title"
           @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e, 'transcript')}
         >
           <sl-icon .src=${wrapPathInSvg(mdiSubtitlesOutline)}></sl-icon>
@@ -699,7 +699,7 @@ export class RoomView extends LitElement {
               : `· ${msg('nobody transcribing')}`}
           </span>
           <button
-            class="cp-close"
+            class="floating-pane-close"
             title="Close"
             @click=${(e: Event) => {
               e.stopPropagation();
@@ -1747,7 +1747,7 @@ export class RoomView extends LitElement {
   _renderConnectionPanel() {
     return html`
       <div
-        class="connection-panel"
+        class="connection-panel floating-pane"
         style=${(() => {
           const pos = this._connectionPanelPos ?? CONNECTION_PANEL_DEFAULT_POS;
           return `left: ${pos.x}px; top: ${pos.y}px;`;
@@ -1755,13 +1755,14 @@ export class RoomView extends LitElement {
         @click=${(e: Event) => e.stopPropagation()}
       >
         <div
-          class="cp-header"
+          class="floating-pane-title"
           title="Drag to move"
           @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e, 'connection')}
         >
+          <sl-icon .src=${wrapPathInSvg(mdiTune)}></sl-icon>
           <span>Connection</span>
           <button
-            class="cp-close"
+            class="floating-pane-close"
             title="Close"
             @click=${(e: Event) => {
               e.stopPropagation();
@@ -1769,6 +1770,7 @@ export class RoomView extends LitElement {
             }}
           >×</button>
         </div>
+        <div class="cp-body">
         ${this._renderPanelSwitch('Show stats per person', this._showConnectionDetails, v => {
           this._showConnectionDetails = v;
         })}
@@ -1792,6 +1794,7 @@ export class RoomView extends LitElement {
               this.openCustomEventLogDialog();
             }}
           >Log a custom event</button>
+        </div>
         </div>
       </div>
     `;
@@ -4525,39 +4528,19 @@ export class RoomView extends LitElement {
       }
 
       .connection-panel {
-        position: fixed;
+        z-index: 12;
         width: max-content;
         max-width: min(380px, calc(100vw - 32px));
         max-height: calc(100vh - 140px);
-        overflow: auto;
-        box-sizing: border-box;
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 10px 12px;
-        background: rgba(14, 20, 44, 0.96);
-        border: 1px solid #2a3660;
-        border-radius: 8px;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-        /* Unselected items read as plain text, not as disabled ones
-           (disabled keeps opacity 0.5, as in the source menus). */
-        color: #e4e8ff;
-        font-family: system-ui, sans-serif;
         font-size: 14px;
       }
 
-      .cp-header {
+      .cp-body {
         display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin: -10px -12px 4px;
-        padding: 6px 8px 6px 12px;
-        background: rgba(42, 54, 96, 0.6);
-        border-radius: 8px 8px 0 0;
-        font-weight: 500;
-        cursor: move;
-        user-select: none;
-        touch-action: none;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 12px 10px;
+        overflow: auto;
       }
 
       .cp-button {
@@ -4568,16 +4551,6 @@ export class RoomView extends LitElement {
         color: #e4e8ff;
         font: inherit;
         cursor: pointer;
-      }
-
-      .cp-close {
-        border: none;
-        background: transparent;
-        color: #e4e8ff;
-        font-size: 18px;
-        line-height: 1;
-        cursor: pointer;
-        padding: 0 4px;
       }
 
       .cp-section {
@@ -5624,8 +5597,58 @@ export class RoomView extends LitElement {
         background: #bdbbf2;
       }
 
-      .transcription-pane {
+      /* The room's draggable panes (connection panel, live transcript)
+         share one container, title bar and close button. */
+      .floating-pane {
         position: fixed;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: rgba(14, 20, 44, 0.96);
+        border: 1px solid #2a3660;
+        border-radius: 8px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        /* Unselected items read as plain text, not as disabled ones
+           (disabled keeps opacity 0.5, as in the source menus). */
+        color: #e4e8ff;
+        font-family: system-ui, sans-serif;
+        text-align: left;
+      }
+
+      .floating-pane-title {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 6px 6px 10px;
+        background: rgba(42, 54, 96, 0.6);
+        font-size: 14px;
+        font-weight: 500;
+        white-space: nowrap;
+        cursor: move;
+        user-select: none;
+        touch-action: none;
+      }
+
+      .floating-pane-title sl-icon {
+        flex-shrink: 0;
+        font-size: 16px;
+      }
+
+      .floating-pane-close {
+        flex-shrink: 0;
+        margin-left: auto;
+        padding: 0 4px;
+        border: none;
+        background: transparent;
+        color: #e4e8ff;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+      }
+
+      .transcription-pane {
         /* Top right by default, clear of the connection panel at top left;
            dragging writes left/top inline. */
         top: 60px;
@@ -5633,37 +5656,11 @@ export class RoomView extends LitElement {
         z-index: 9;
         width: 360px;
         max-height: 260px;
-        display: flex;
-        flex-direction: column;
-        background: rgba(14, 20, 44, 0.92);
-        border: 1px solid #2a3660;
-        border-radius: 6px;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-        font-family: sans-serif;
         font-size: 12px;
-        color: #d8dce8;
-        overflow: hidden;
-        text-align: left;
-      }
-
-      .transcription-pane-title {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        cursor: move;
-        user-select: none;
-        touch-action: none;
-        padding: 6px 6px;
-        background: rgba(42, 54, 96, 0.6);
-        font-weight: 500;
-        font-size: 13px;
-      }
-
-      .transcription-pane-title sl-icon {
-        font-size: 16px;
       }
 
       .transcription-pane-subtitle {
+        min-width: 0;
         color: #9aa5c9;
         font-weight: 400;
         overflow: hidden;
