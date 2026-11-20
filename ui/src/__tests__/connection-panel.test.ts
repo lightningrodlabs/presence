@@ -76,6 +76,34 @@ describe('the connection panel', () => {
   });
 });
 
+describe('the two panes share one look', () => {
+  it('the connection panel has the shared container, a title with an icon, and the shared close button', () => {
+    const { host } = renderInto(makeView()._renderConnectionPanel());
+    const pane = host.querySelector('.connection-panel')!;
+    expect(pane.classList.contains('floating-pane')).toBe(true);
+    const title = pane.querySelector('.floating-pane-title')!;
+    expect(title.firstElementChild!.tagName).toBe('SL-ICON');
+    expect(title.lastElementChild!.classList.contains('floating-pane-close')).toBe(true);
+  });
+
+  it('the transcript pane uses the same classes (source pin; it has no node render harness)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/room/room-view.ts', 'utf8');
+    const fn = src.slice(src.indexOf('  private _renderTranscriptionPane() {'));
+    const body = fn.slice(0, fn.indexOf('\n  }\n'));
+    expect(body).toMatch(/class="transcription-pane floating-pane"/);
+    expect(body).toMatch(/class="floating-pane-title"/);
+    expect(body).toMatch(/class="floating-pane-close"/);
+  });
+
+  it('the close button sits at the right edge of every title (shared CSS)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/room/room-view.ts', 'utf8');
+    const rule = src.slice(src.indexOf('.floating-pane-close {'));
+    expect(rule.slice(0, rule.indexOf('}'))).toContain('margin-left: auto');
+  });
+});
+
 describe('the panel holds settings and logging, not data', () => {
   it('has no sending or per-person rows: those are on the tiles (own-stats-panel, peer-stats-panel)', () => {
     const { text } = renderInto(makeView()._renderConnectionPanel());
@@ -121,7 +149,7 @@ describe('dragging the connection panel', () => {
     const el = makeView();
     const { host } = renderInto(el._renderConnectionPanel());
     document.body.appendChild(host);
-    return { el, host, header: host.querySelector('.cp-header') as HTMLElement };
+    return { el, host, header: host.querySelector('.floating-pane-title') as HTMLElement };
   }
   const pointer = (type: string, x: number, y: number) =>
     new MouseEvent(type, { clientX: x, clientY: y, bubbles: true }) as unknown as PointerEvent;
@@ -149,7 +177,7 @@ describe('dragging the connection panel', () => {
   it('the title bar\'s close button closes the panel', () => {
     const { el, host } = mountPanel();
     el._showConnectionPanel = true;
-    (host.querySelector('.cp-close') as HTMLButtonElement).click();
+    (host.querySelector('.floating-pane-close') as HTMLButtonElement).click();
     expect(el._showConnectionPanel).toBe(false);
     host.remove();
   });
