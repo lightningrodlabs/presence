@@ -292,6 +292,10 @@ class FilmstripController {
   private _heldBackThisWindow = 0;
   /** Clips the signals cadence suppressed this window (console only). */
   private _pacedThisWindow = 0;
+  /** The worker's last stats-window bitrate, for display; null when not capturing. */
+  private _lastTxKbps: number | null = null;
+  /** Clip bytes put on the wire since the last stats window. */
+  private _sentBytesThisWindow = 0;
   /** Timer that closes a sender's report window no arrival closed (D7). */
   private _rxIdleTimers = new Map<string, number>();
 
@@ -525,6 +529,12 @@ class FilmstripController {
           `paced=${this._pacedThisWindow}`
         );
         this._pacedThisWindow = 0;
+        // What went on the wire, not what the worker encoded: held and
+        // paced clips are encoded but never sent.
+        this._lastTxKbps = Math.round(
+          (this._sentBytesThisWindow * 8) / (typeof msg.windowMs === 'number' ? msg.windowMs : 1000),
+        );
+        this._sentBytesThisWindow = 0;
         this._onStatsWindow(typeof msg.windowMs === 'number' ? msg.windowMs : 1000);
         break;
       case 'trackSettings':
@@ -601,6 +611,7 @@ class FilmstripController {
         recordSent(this._ackLedgers.get(peer) ?? initialAckLedger(), payload.seq, body.length, now),
       );
     }
+    this._sentBytesThisWindow += body.length;
     const token = this._nextSendToken++;
     this._sendsInFlight.set(token, now);
     void signalsSendTimings
@@ -789,6 +800,12 @@ class FilmstripController {
   }
 
   /** The fps and size the worker is set to now. */
+  /** For display: what the camera's clips cost per second, from the
+   *  worker's last stats window; null when not capturing. */
+  getSendKbps(): number | null {
+    return this._lastTxKbps;
+  }
+
   getSendingRate(): { fps: number; side: number } {
     return { fps: this._sendingFps, side: this._captureSide };
   }
@@ -834,6 +851,8 @@ class FilmstripController {
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
     this._pacedThisWindow = 0;
+    this._lastTxKbps = null;
+    this._sentBytesThisWindow = 0;
     this._heldBackThisWindow = 0;
     this._feedbackByPeer.clear();
     this._ackLedgers.clear();

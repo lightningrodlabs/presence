@@ -154,3 +154,17 @@ describe('clips the signals cadence suppresses', () => {
     expect(ctl._droppedThisWindow).toBe(0);
   });
 });
+
+describe('send bitrate for display', () => {
+  test('is what went on the wire in the last stats window, not what the worker encoded, and resets on stop', async () => {
+    ctl._handleClipFromWorker(workerClip(1000));
+    await Promise.resolve();
+    await Promise.resolve();
+    const wire = clipsSent().length === 1 ? sent[sent.length - 1].body.length : NaN;
+    ctl._handleClipFromWorker(workerClip(5000)); // held back: never sent
+    ctl._onWorkerMessage({ data: { type: 'stats', clipsPerSec: 6, kbps: 999, cycleMs: 4, reads: 30, avgGapMs: 33, maxGapMs: 36, windowMs: 1000 } });
+    expect(filmstripController.getSendKbps()).toBe(Math.round((wire * 8) / 1000));
+    await filmstripController.stopCapture();
+    expect(filmstripController.getSendKbps()).toBeNull();
+  });
+});

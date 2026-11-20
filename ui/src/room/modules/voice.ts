@@ -9,6 +9,7 @@ import type { StreamsStore } from '../../streams-store';
 import type { MicAcquireResult } from '../../mic-source';
 import { Clock, systemClock } from '../../clock';
 import { signalsSendTimings } from './send-timing';
+import { countGaps, isAudibleGap, recordGap } from './voice-quality';
 import {
   decideVoiceSend,
   initialVoiceSendLedger,
@@ -161,6 +162,12 @@ interface PeerVoiceState {
   transits: VoiceTransits;
   /** Frames acknowledged but not played because they arrived late. */
   staleSkipped: number;
+  /** How much slower than the fastest recent arrival the newest packet came. */
+  lastLateMs: number;
+  /** True while consecutive packets are skipped as late (one gap). */
+  inLateRun: boolean;
+  /** Audible gaps (`voice-quality.ts`), store-clock times, last minute. */
+  gapTimes: number[];
 }
 
 const JITTER_BUFFER_MS = 80;
@@ -260,6 +267,8 @@ class VoiceController {
   private _holding = new Map<string, { sinceMs: number; dropped: number }>();
   /** One-second send stats for the `[voice tx]` console line. */
   private _voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  /** The last full window of `_voiceTx`, for display. */
+  private _lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
   /** Receive side: the ack owed to each sender. */
   private _acksOut = new Map<string, { lastAtMs: number | null; timer: number | undefined; ep: number; seq: number }>();
 
@@ -703,12 +712,33 @@ class VoiceController {
       `dropped=${tx.dropped} probes=${tx.probes} holding=${this._holding.size} ` +
       `maxAwait=${tx.maxAwaitMs}ms${worst}`,
     );
+    this._lastVoiceTx = {
+      kbps: Math.round((tx.bytes * 8) / elapsed),
+      dropped: tx.dropped,
+      holding: this._holding.size,
+    };
     this._voiceTx = { windowStartMs: now, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  }
+
+  /** For display: how late `peer`'s newest audio came and how many
+   *  audible gaps their voice had in the last minute; null with no voice
+   *  from them. */
+  getReceiveQuality(agentPubKeyB64: string): { lateMs: number; gaps: number } | null {
+    const st = this.peers.get(agentPubKeyB64);
+    if (!st) return null;
+    return { lateMs: Math.round(st.lastLateMs), gaps: countGaps(st.gapTimes, this._clock.now()) };
+  }
+
+  /** For display: the last full one-second send window. */
+  getSendStats(): { kbps: number; dropped: number; holding: number } {
+    return this._lastVoiceTx;
   }
 
   private _resetSendWindow(): void {
     this._sendLedgers.clear();
     this._holding.clear();
+    this._lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
+    this._voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
   }
 
   /** A receiver's ack: the highest seq it played in our capture session
@@ -924,7 +954,11 @@ class VoiceController {
       let stale = false;
       if (typeof payload.wts === 'number') {
         const transitMs = now - payload.wts;
-        stale = voiceFrameLateMs(state.transits, transitMs) > VOICE_STALE_PLAY_MS;
+        const lateMs = voiceFrameLateMs(state.transits, transitMs);
+        stale = lateMs > VOICE_STALE_PLAY_MS;
+        state.lastLateMs = lateMs;
+        if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
+        state.inLateRun = stale;
         state.transits = recordVoiceTransit(state.transits, transitMs);
       }
       const frames: VoiceFrame[] = [];
@@ -1045,6 +1079,9 @@ class VoiceController {
       playoutAnchor: null,
       transits: initialVoiceTransits(),
       staleSkipped: 0,
+      lastLateMs: 0,
+      inLateRun: false,
+      gapTimes: [],
     };
     try {
       state.decoder = new g.AudioDecoder({
@@ -1162,6 +1199,10 @@ class VoiceController {
     if (branch === 'behind') c.behind += 1;
     else c.overcapDrop += 1;
     this._playoutResetCounts.set(agentPubKeyB64, c);
+    const peer = this.peers.get(agentPubKeyB64);
+    if (peer && isAudibleGap({ kind: branch, ms: aheadOrBehindSec * 1000 })) {
+      peer.gapTimes = recordGap(peer.gapTimes, this._clock.now());
+    }
 
     const now = Date.now();
     const last = this._lastPlayoutLogMs.get(agentPubKeyB64) ?? 0;

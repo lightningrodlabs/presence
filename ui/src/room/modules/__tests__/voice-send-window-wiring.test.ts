@@ -200,3 +200,52 @@ describe('receiver: audio that waited in a queue', () => {
     expect(acks().map(a => a.seq)).toEqual([1, 2, 3]);
   });
 });
+
+describe('receive quality for display', () => {
+  const timed = (seq: number, transitMs: number) =>
+    JSON.stringify({ seq, ts: seq * 20_000, type: 'key', data: 'AA==', wts: Date.now() - transitMs, ep: 5 });
+
+  test('reports how late the newest audio came and counts a run of late frames as one gap', () => {
+    voiceController.receiveFrame(A, timed(1, 500));
+    expect(voiceController.getReceiveQuality(A)).toEqual({ lateMs: 0, gaps: 0 });
+    voiceController.receiveFrame(A, timed(2, 2000));
+    voiceController.receiveFrame(A, timed(3, 2000));
+    const q = voiceController.getReceiveQuality(A)!;
+    expect(q.gaps).toBe(1);
+    expect(q.lateMs).toBeGreaterThanOrEqual(1490);
+    voiceController.receiveFrame(A, timed(4, 500));
+    voiceController.receiveFrame(A, timed(5, 2000));
+    expect(voiceController.getReceiveQuality(A)!.gaps).toBe(2);
+  });
+
+  test('a playout reset counts as a gap only from VOICE_GAP_MIN_MS', () => {
+    voiceController.receiveFrame(A, timed(1, 500));
+    ctl._logPlayoutReset(A, 'behind', 0.007);
+    expect(voiceController.getReceiveQuality(A)!.gaps).toBe(0);
+    ctl._logPlayoutReset(A, 'behind', 0.3);
+    ctl._logPlayoutReset(A, 'overcap-drop', 0.01);
+    expect(voiceController.getReceiveQuality(A)!.gaps).toBe(2);
+  });
+
+  test('a peer we have no voice from has no quality', () => {
+    expect(voiceController.getReceiveQuality(B)).toBeNull();
+  });
+});
+
+describe('send stats for display', () => {
+  test('the last full one-second window: kbps and dropped packets', () => {
+    encode(1);
+    clock.advance(300);
+    ack(A, 1);
+    encode(2);
+    clock.advance(2000);
+    encode(3); // probe
+    clock.advance(20);
+    encode(4); // dropped
+    clock.advance(1000);
+    encode(5); // closes the window
+    const s = voiceController.getSendStats();
+    expect(s.dropped).toBe(1);
+    expect(s.kbps).toBeGreaterThan(0);
+  });
+});
