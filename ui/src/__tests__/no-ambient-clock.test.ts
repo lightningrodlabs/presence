@@ -151,6 +151,7 @@ const PINNED_FILES: Array<{
   { relPath: '../room/modules/filmstrip-ack-window.ts', patterns: FULL_PATTERNS },
   // Voice send window: every function takes nowMs.
   { relPath: '../room/modules/voice-send-window.ts', patterns: FULL_PATTERNS },
+  { relPath: '../room/elements/own-stats-panel.ts', patterns: FULL_PATTERNS },
   // The overlay element: the stroke id reads the store's injected clock.
   { relPath: '../room/modules/annotations.ts', patterns: FULL_PATTERNS },
 ];

@@ -11,10 +11,7 @@ vi.mock('../room/logs-graph', () => ({}));
 
 import { render } from 'lit';
 import '../room/room-view';
-import { voiceController } from '../room/modules/voice';
-import { filmstripController } from '../room/modules/video-filmstrip';
 
-const A = 'uhCAkPeerAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
 function makeView(carrier: 'webrtc' | 'signals' = 'signals') {
   const el = document.createElement('room-view') as any;
@@ -26,7 +23,6 @@ function makeView(carrier: 'webrtc' | 'signals' = 'signals') {
     signalsCadence: () => ({ mode: 'full' }),
     voiceEncoderRunning: true,
   };
-  el._connectionPanelPeers = () => [A];
   return el;
 }
 
@@ -58,36 +54,13 @@ describe('the connection button', () => {
     el.closeClosables();
     expect(el._showConnectionPanel).toBe(false);
   });
-
-  it('refreshes once a second while open and stops when closed', () => {
-    vi.useFakeTimers();
-    const el = makeView();
-    el._setConnectionPanel(true);
-    el.requestUpdate.mockClear(); // the @state write itself requests one
-    vi.advanceTimersByTime(3000);
-    expect(el.requestUpdate).toHaveBeenCalledTimes(3);
-    el._setConnectionPanel(false);
-    el.requestUpdate.mockClear();
-    vi.advanceTimersByTime(3000);
-    expect(el.requestUpdate).not.toHaveBeenCalled();
-  });
-
-  it('disconnecting the view stops the refresh', () => {
-    vi.useFakeTimers();
-    const el = makeView();
-    el._setConnectionPanel(true);
-    el._stopConnectionPanelTimer();
-    el.requestUpdate.mockClear();
-    vi.advanceTimersByTime(3000);
-    expect(el.requestUpdate).not.toHaveBeenCalled();
-  });
 });
 
 describe('the connection panel', () => {
   it('has the tile-stats switch, which drives the tile overlays', () => {
     const el = makeView();
     const { host, text } = renderInto(el._renderConnectionPanel());
-    expect(text).toContain('Show stats on tiles');
+    expect(text).toContain('Show stats per person');
     const box = host.querySelector('input[type=checkbox]') as HTMLInputElement;
     box.checked = true;
     box.dispatchEvent(new Event('change'));
@@ -101,36 +74,22 @@ describe('the connection panel', () => {
     expect(text).toContain('Signals');
     expect(host.querySelector('select[title^="Filmstrip quality"]')).not.toBeNull();
   });
+});
 
-  it('shows what our voice sends, and what was dropped as too old', () => {
-    vi.spyOn(voiceController, 'getSendStats').mockReturnValue({ kbps: 38, dropped: 2, holding: 0 });
+describe('the panel holds settings and logging, not data', () => {
+  it('has no sending or per-person rows: those are on the tiles (own-stats-panel, peer-stats-panel)', () => {
     const { text } = renderInto(makeView()._renderConnectionPanel());
-    expect(text).toContain('38 kbps · 2 dropped');
+    expect(text).not.toContain('Sending');
+    expect(text).not.toContain('jitter');
   });
 
-  it('shows each signals peer\'s audio: round trip, jitter, loss, lateness and gaps', () => {
-    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
-    const { text } = renderInto(makeView('signals')._renderConnectionPanel());
-    expect(text).toContain('194 ms · jitter 31 ms · loss 0% · late 0.4 s · 3 gaps');
-  });
-
-  it('a WebRTC peer shows round trip, jitter and loss only', () => {
-    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
-    const { text } = renderInto(makeView('webrtc')._renderConnectionPanel());
-    expect(text).toContain('194 ms · jitter 31 ms · loss 0%');
-    expect(text).not.toContain('gaps');
-  });
-
-  it('shows each peer\'s incoming video and what we send', () => {
-    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(212);
-    vi.spyOn(filmstripController, 'getSendingRate').mockReturnValue({ fps: 6, side: 192 });
-    filmstripController.signalsVideoStats.set(A, {
-      fpsActual: 5.9, kbps: 180.4, jitterMs: 3, lossPercent: 0, transitMs: 100, bufferDepth: 1, avSkewMs: null,
-    } as any);
-    const { text } = renderInto(makeView()._renderConnectionPanel());
-    filmstripController.signalsVideoStats.delete(A);
-    expect(text).toContain('6 fps · 192 px · 212 kbps');
-    expect(text).toContain('5.9 fps · 180 kbps');
+  it('our own tile carries own-stats-panel under "Show stats per person" (source pin)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/room/room-view.ts', 'utf8');
+    const at = src.indexOf('<own-stats-panel');
+    expect(at).toBeGreaterThan(-1);
+    const before = src.slice(0, at);
+    expect(before.slice(before.lastIndexOf('${this._show')).startsWith('${this._showConnectionDetails')).toBe(true);
   });
 });
 
@@ -144,8 +103,8 @@ describe('the live transcript is its own choice', () => {
     byLabel('Show live transcript').dispatchEvent(new Event('change'));
     expect(el._showTranscriptPane).toBe(true);
     expect(el._showConnectionDetails).toBe(false);
-    byLabel('Show stats on tiles').checked = true;
-    byLabel('Show stats on tiles').dispatchEvent(new Event('change'));
+    byLabel('Show stats per person').checked = true;
+    byLabel('Show stats per person').dispatchEvent(new Event('change'));
     expect(el._showTranscriptPane).toBe(true);
     expect(el._showConnectionDetails).toBe(true);
   });
