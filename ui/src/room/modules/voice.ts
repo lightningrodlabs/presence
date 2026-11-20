@@ -265,6 +265,9 @@ class VoiceController {
   /** Targets currently held back, with when the hold began and how many
    *  packets it dropped; logged on entry and exit. */
   private _holding = new Map<string, { sinceMs: number; dropped: number }>();
+  /** Per target: when packets were withheld (store clock), last minute,
+   *  for the SND row on that person's tile. */
+  private _heldTimes = new Map<string, number[]>();
   /** One-second send stats for the `[voice tx]` console line. */
   private _voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
   /** The last full window of `_voiceTx`, for display. */
@@ -643,6 +646,7 @@ class VoiceController {
       this._noteHold(peer, decision, now);
       if (!decision.send) {
         this._voiceTx.dropped += 1;
+        this._heldTimes.set(peer, recordGap(this._heldTimes.get(peer) ?? [], now));
         continue;
       }
       if (decision.reason === 'probe') this._voiceTx.probes += 1;
@@ -729,6 +733,23 @@ class VoiceController {
     return { lateMs: Math.round(st.lastLateMs), gaps: countGaps(st.gapTimes, this._clock.now()) };
   }
 
+  /**
+   * For display, our voice to one person (the SND row on their tile):
+   * `queueMs`, how long our oldest unacknowledged packet to them has
+   * waited past the base round trip (0 with nothing outstanding, null
+   * before their first ack); `held`, packets withheld from them in the
+   * last minute. Null if we have not sent them voice this session.
+   */
+  getSendQuality(agentPubKeyB64: string): { queueMs: number | null; held: number } | null {
+    const ledger = this._sendLedgers.get(agentPubKeyB64);
+    if (!ledger) return null;
+    const now = this._clock.now();
+    const base = voiceBaseRttMs(ledger);
+    const queueMs =
+      base === null ? null : ledger.sent.length === 0 ? 0 : Math.max(0, now - ledger.sent[0].atMs - base);
+    return { queueMs, held: countGaps(this._heldTimes.get(agentPubKeyB64) ?? [], now) };
+  }
+
   /** For display: the last full one-second send window. */
   getSendStats(): { kbps: number; dropped: number; holding: number } {
     return this._lastVoiceTx;
@@ -737,6 +758,7 @@ class VoiceController {
   private _resetSendWindow(): void {
     this._sendLedgers.clear();
     this._holding.clear();
+    this._heldTimes.clear();
     this._lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
     this._voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
   }

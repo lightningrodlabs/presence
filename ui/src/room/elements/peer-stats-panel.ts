@@ -40,6 +40,9 @@ export class PeerStatsPanel extends LitElement {
    *  audible gaps in the last minute (`voice-quality.ts`). */
   private _lastLateMs: number | null = null;
   private _lastGaps: number | null = null;
+  /** Signals voice only, our voice to this person (`getSendQuality`):
+   *  null = no SND row. */
+  private _lastSnd: { queueMs: number | null; held: number } | null = null;
   // Video filmstrip stats (only shown when present — i.e. when this peer
   // is currently sending us a filmstrip).
   private _lastVidFps: number | null = null;
@@ -110,16 +113,26 @@ export class PeerStatsPanel extends LitElement {
           : 'idle'
         }">${flowGlyph}</span>
         <span><span class="label">rtt</span> <span class="value">${fmt(this._lastRtt, 'ms')}</span></span>
+      </div>
+      <div class="panel" title="their voice reaching us">
+        <span class="carrier">↓ RCV</span>
         <span><span class="label">jit</span> <span class="value">${fmt(this._lastJitter, 'ms')}</span></span>
         <span><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>
         ${this._lastGaps !== null ? html`
-          <span title="how much later than its fastest recent audio this peer's audio arrives"><span class="label">late</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
-          <span title="audible gaps in this peer's audio in the last minute"><span class="label">gaps</span> <span class="value">${this._lastGaps}</span></span>
+          <span title="how much later than its fastest recent audio their audio arrives"><span class="label">late</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
+          <span title="audible gaps in their audio in the last minute"><span class="label">gaps</span> <span class="value">${this._lastGaps}</span></span>
         ` : html``}
       </div>
+      ${this._lastSnd ? html`
+        <div class="panel" title="our voice reaching them">
+          <span class="carrier">↑ SND</span>
+          <span title="how far our audio to them is backed up, from their acks"><span class="label">queue</span> <span class="value">${this._lastSnd.queueMs === null ? '-' : `${(this._lastSnd.queueMs / 1000).toFixed(1)}s`}</span></span>
+          <span title="voice packets withheld from them in the last minute: they would have arrived too late"><span class="label">held</span> <span class="value">${this._lastSnd.held}</span></span>
+        </div>
+      ` : html``}
       ${hasVid ? html`
         <div class="panel" title="video filmstrip stats">
-          <span class="carrier">vid</span>
+          <span class="carrier">↓ VID</span>
           <span><span class="label">fps</span> <span class="value">${fmt(this._lastVidFps, '')}</span></span>
           <span><span class="label">jit</span> <span class="value">${fmt(this._lastVidJitter, 'ms')}</span></span>
           <span><span class="label">tr</span> <span class="value">${fmt(this._lastVidTransit, 'ms')}</span></span>
@@ -149,6 +162,7 @@ export class PeerStatsPanel extends LitElement {
       this._lastFlow = 'idle';
       this._lastLateMs = null;
       this._lastGaps = null;
+      this._lastSnd = null;
       this._lastVidFps = null;
       this._lastVidJitter = null;
       this._lastVidTransit = null;
@@ -218,6 +232,11 @@ export class PeerStatsPanel extends LitElement {
     const quality = carrier === 'signals' ? voiceController.getReceiveQuality(this.agentPubKeyB64) : null;
     const lateMs = quality?.lateMs ?? null;
     const gaps = quality?.gaps ?? null;
+    const snd = carrier === 'signals' ? voiceController.getSendQuality(this.agentPubKeyB64) : null;
+    const sndChanged =
+      (snd === null) !== (this._lastSnd === null) ||
+      (snd !== null && this._lastSnd !== null &&
+        (snd.queueMs !== this._lastSnd.queueMs || snd.held !== this._lastSnd.held));
 
     // Video filmstrip stats (only for peers actively sending us video).
     // We pull from the controller's map; the controller clears the map
@@ -238,6 +257,7 @@ export class PeerStatsPanel extends LitElement {
       flow !== this._lastFlow ||
       lateMs !== this._lastLateMs ||
       gaps !== this._lastGaps ||
+      sndChanged ||
       vidFps !== this._lastVidFps ||
       vidJitter !== this._lastVidJitter ||
       vidTransit !== this._lastVidTransit ||
@@ -252,6 +272,7 @@ export class PeerStatsPanel extends LitElement {
       this._lastFlow = flow;
       this._lastLateMs = lateMs;
       this._lastGaps = gaps;
+      this._lastSnd = snd;
       this._lastVidFps = vidFps;
       this._lastVidJitter = vidJitter;
       this._lastVidTransit = vidTransit;

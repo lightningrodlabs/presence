@@ -36,24 +36,36 @@ async function mount(carrier: 'webrtc' | 'signals') {
   return el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 }
 
-describe('peer-stats-panel voice quality', () => {
-  it('a signals peer shows lateness and gaps', async () => {
+describe('peer-stats-panel: one row per direction', () => {
+  it('a signals peer: the link row, ↓ RCV (their voice reaching us) and ↑ SND (ours reaching them)', async () => {
     vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
+    vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: 1720, held: 12 });
     const text = await mount('signals');
-    expect(text).toContain('late 0.4s');
-    expect(text).toContain('gaps 3');
+    expect(text).toContain('rtt 194ms');
+    expect(text).toMatch(/↓ RCV jit 31ms loss 0% late 0\.4s gaps 3/);
+    expect(text).toMatch(/↑ SND queue 1\.7s held 12/);
   });
 
-  it('a WebRTC peer does not (the voice controller does not carry its audio)', async () => {
-    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
-    const text = await mount('webrtc');
-    expect(text).not.toContain('late');
-    expect(text).not.toContain('gaps');
-  });
-
-  it('no voice from the peer shows nothing extra', async () => {
+  it('before their first ack the queue is unknown', async () => {
     vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue(null);
+    vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: null, held: 0 });
+    expect(await mount('signals')).toMatch(/↑ SND queue - held 0/);
+  });
+
+  it('a WebRTC peer: RCV without late and gaps, and no SND row (the signals send window does not carry it)', async () => {
+    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
+    vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: 1720, held: 12 });
+    const text = await mount('webrtc');
+    expect(text).toMatch(/↓ RCV jit 31ms loss 0%/);
+    expect(text).not.toContain('late');
+    expect(text).not.toContain('SND');
+  });
+
+  it('no voice sent to them yet: no SND row', async () => {
+    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue(null);
+    vi.spyOn(voiceController, 'getSendQuality').mockReturnValue(null);
     const text = await mount('signals');
+    expect(text).not.toContain('SND');
     expect(text).not.toContain('gaps');
   });
 });
