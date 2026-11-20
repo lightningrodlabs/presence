@@ -143,8 +143,6 @@ declare const __APP_VERSION__: string;
  */
 export const QUIT_FINALIZE_MAX_MS = 5000;
 
-/** Where the connection panel opens, under its button (viewport px). */
-const CONNECTION_PANEL_DEFAULT_POS: PanelPos = { x: 10, y: 54 };
 
 @localized()
 @customElement('room-view')
@@ -1697,9 +1695,8 @@ export class RoomView extends LitElement {
     const panel = (e.currentTarget as HTMLElement).parentElement as HTMLElement;
     const rect = panel.getBoundingClientRect();
     const start =
-      which === 'connection'
-        ? this._connectionPanelPos ?? CONNECTION_PANEL_DEFAULT_POS
-        : this._transcriptPanePos ?? { x: rect.left, y: rect.top };
+      (which === 'connection' ? this._connectionPanelPos : this._transcriptPanePos) ??
+      { x: rect.left, y: rect.top };
     const pointerStart = { x: e.clientX, y: e.clientY };
     const move = (ev: PointerEvent) => {
       const pos = clampPanelPosition(
@@ -1726,21 +1723,26 @@ export class RoomView extends LitElement {
    * controls drawn over the tiles, which on a narrow pane wrapped over the
    * tiles, the transcript pane and the attachments button.
    */
+  /** The toolbar button that opens the connection panel, next to the
+   *  settings gear (2026-11-20; it first sat at top left, over the tiles). */
   _renderConnectionButton() {
+    const toggle = (e: Event) => {
+      e.stopPropagation();
+      this._setConnectionPanel(!this._showConnectionPanel);
+    };
     return html`
-      <div class="connection-control">
-        <button
-          class="connection-button ${this._showConnectionPanel ? 'open' : ''} ${this._showConnectionDetails || this._showTranscriptPane ? 'stats-on' : ''}"
-          title="Connection"
-          @click=${(e: Event) => {
-            e.stopPropagation();
-            this._setConnectionPanel(!this._showConnectionPanel);
+      <sl-tooltip content="Connection" hoist>
+        <div
+          class="toggle-btn connection-button"
+          tabindex="0"
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggle(e);
           }}
         >
-          <sl-icon .src=${wrapPathInSvg(mdiTune)}></sl-icon>
-        </button>
-        ${this._showConnectionPanel ? this._renderConnectionPanel() : html``}
-      </div>
+          <sl-icon class="toggle-btn-icon" .src=${wrapPathInSvg(mdiTune)}></sl-icon>
+        </div>
+      </sl-tooltip>
     `;
   }
 
@@ -1748,10 +1750,9 @@ export class RoomView extends LitElement {
     return html`
       <div
         class="connection-panel floating-pane"
-        style=${(() => {
-          const pos = this._connectionPanelPos ?? CONNECTION_PANEL_DEFAULT_POS;
-          return `left: ${pos.x}px; top: ${pos.y}px;`;
-        })()}
+        style=${this._connectionPanelPos
+          ? `left: ${this._connectionPanelPos.x}px; top: ${this._connectionPanelPos.y}px; right: auto; bottom: auto;`
+          : ''}
         @click=${(e: Event) => e.stopPropagation()}
       >
         <div
@@ -2713,6 +2714,8 @@ export class RoomView extends LitElement {
         <!-- screen-share, timer -->
         ${this._renderModuleToolbarButton('screen-share')}
         ${this._renderModuleToolbarButton('timer')}
+
+        ${this._renderConnectionButton()}
 
         <sl-tooltip content="${msg('Call Settings')}" hoist>
           <div
@@ -4303,7 +4306,7 @@ export class RoomView extends LitElement {
       ${this.renderToggles()}
       ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
       ${this._showAttachmentsPanel ? undefined : this.renderAttachmentButton()}
-      ${this._maximizedVideo ? html`` : this._renderConnectionButton()}
+      ${this._showConnectionPanel ? this._renderConnectionPanel() : html``}
 
       <div
         class="error-message secondary-font"
@@ -4494,40 +4497,10 @@ export class RoomView extends LitElement {
       }
 
 
-      .connection-control {
-        position: absolute;
-        top: 10px;
-        left: 10px;
-        z-index: 12;
-      }
-
-      .connection-button {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 36px;
-        height: 36px;
-        padding: 0;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 8px;
-        background: rgba(14, 20, 44, 0.6);
-        color: #c3c9eb;
-        font-size: 20px;
-        cursor: pointer;
-        opacity: 0.6;
-      }
-
-      .connection-button:hover,
-      .connection-button.open,
-      .connection-button.stats-on {
-        opacity: 1;
-      }
-
-      .connection-button.stats-on {
-        border-color: #7adc7a;
-      }
-
       .connection-panel {
+        /* Opens above the toolbar at the right, by its button, until dragged. */
+        right: 10px;
+        bottom: 80px;
         z-index: 12;
         width: max-content;
         max-width: min(380px, calc(100vw - 32px));

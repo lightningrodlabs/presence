@@ -38,18 +38,29 @@ afterEach(() => {
 });
 
 describe('the connection button', () => {
-  it('is an icon button with a tooltip, without the old long label', () => {
+  it('is a toolbar button with a "Connection" tooltip, without the old long label', () => {
     const el = makeView();
     const { host, text } = renderInto(el._renderConnectionButton());
-    const button = host.querySelector('button.connection-button') as HTMLButtonElement;
-    expect(button.title).toBe('Connection');
+    expect(host.querySelector('sl-tooltip')!.getAttribute('content')).toBe('Connection');
+    expect(host.querySelector('.toggle-btn.connection-button')).not.toBeNull();
     expect(text).not.toMatch(/connection details/i);
+  });
+
+  it('sits in the bottom toolbar, just before the settings gear (source pin)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/room/room-view.ts', 'utf8');
+    const toolbar = src.slice(src.indexOf('<div class="toggles-panel">'));
+    const button = toolbar.indexOf('${this._renderConnectionButton()}');
+    const gear = toolbar.indexOf("<sl-tooltip content=\"${msg('Call Settings')}\"");
+    expect(button).toBeGreaterThan(-1);
+    expect(gear - button).toBeGreaterThan(0);
+    expect(toolbar.slice(button, gear)).not.toContain('<sl-tooltip');
   });
 
   it('opens and closes the panel, and an outside click (closeClosables) closes it', () => {
     const el = makeView();
     const { host } = renderInto(el._renderConnectionButton());
-    (host.querySelector('button.connection-button') as HTMLButtonElement).click();
+    (host.querySelector('.connection-button') as HTMLElement).click();
     expect(el._showConnectionPanel).toBe(true);
     el.closeClosables();
     expect(el._showConnectionPanel).toBe(false);
@@ -156,6 +167,7 @@ describe('dragging the connection panel', () => {
 
   it('follows the pointer from its title bar, and stops on release', () => {
     const { el, header, host } = mountPanel();
+    el._connectionPanelPos = { x: 10, y: 54 };
     header.dispatchEvent(pointer('pointerdown', 100, 100));
     document.dispatchEvent(pointer('pointermove', 130, 80));
     expect(el._connectionPanelPos).toEqual({ x: 40, y: 34 });
