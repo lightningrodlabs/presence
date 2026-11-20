@@ -66,6 +66,7 @@ import './elements/agent-connection-status';
 import './elements/agent-connection-status-icon';
 import './elements/audio-level-meter';
 import './elements/peer-stats-panel';
+import './elements/own-stats-panel';
 import './elements/peer-filmstrip';
 import './elements/toggle-switch';
 import {
@@ -75,7 +76,6 @@ import {
   FilmstripFps,
   FilmstripCaptureSize,
 } from './modules/video-filmstrip';
-import { voiceController } from './modules/voice';
 import { clampPanelPosition, dragPosition, type PanelPos } from './floating-panel';
 import { FILMSTRIP_AUTO_SIDES } from './modules/filmstrip-rate-policy';
 import './elements/transcription-request-dialog';
@@ -453,7 +453,8 @@ export class RoomView extends LitElement {
   @state()
   _panelMode: 'assets' | 'people' = 'assets';
 
-  /** Stats overlays on the tiles. */
+  /** "Show stats per person": the stats overlays on every person's tile,
+   *  our own included. */
   @state()
   _showConnectionDetails = false;
 
@@ -476,9 +477,6 @@ export class RoomView extends LitElement {
   /** The connection panel (carrier, video and audio quality). */
   @state()
   _showConnectionPanel = false;
-
-  /** Refreshes the open connection panel once a second. */
-  private _connectionPanelTimer = 0;
 
   @state()
   _splitRatio = 70;
@@ -1614,7 +1612,6 @@ export class RoomView extends LitElement {
     if (this._unsubscribe) this._unsubscribe();
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
-    this._stopConnectionPanelTimer();
     this._releasePanelDrag();
     this.removeEventListener('click', this.sideClickListener);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
@@ -1683,21 +1680,8 @@ export class RoomView extends LitElement {
     }, 200);
   }
 
-  /** Opens or closes the connection panel; while open it re-renders once
-   *  a second, because its numbers come from stats windows, not stores. */
   _setConnectionPanel(open: boolean) {
     this._showConnectionPanel = open;
-    this._stopConnectionPanelTimer();
-    if (open) {
-      this._connectionPanelTimer = window.setInterval(() => this.requestUpdate(), 1000);
-    }
-  }
-
-  _stopConnectionPanelTimer() {
-    if (this._connectionPanelTimer) {
-      window.clearInterval(this._connectionPanelTimer);
-      this._connectionPanelTimer = 0;
-    }
   }
 
   /**
@@ -1736,12 +1720,6 @@ export class RoomView extends LitElement {
     };
   }
 
-  /** The peers the connection panel reports on: the present tiles. */
-  _connectionPanelPeers(): AgentPubKeyB64[] {
-    return this._orderedTiles()
-      .filter(t => t.kind === 'present')
-      .map(t => t.pubkey);
-  }
 
   /**
    * One icon button at top left (2026-11-20). It replaced a row of
@@ -1767,23 +1745,6 @@ export class RoomView extends LitElement {
   }
 
   _renderConnectionPanel() {
-    const peers = this._connectionPanelPeers();
-    if (this._profilesStore) void this._speakerLabels.refresh(peers);
-    const nameFor = (pk: AgentPubKeyB64) => this._speakerLabels.get(pk) ?? pubkeyPrefixLabel(pk);
-    const send = voiceController.getSendStats();
-    const cadence = this.streamsStore.signalsCadence().mode;
-    const sending = filmstripController.getSendingRate();
-    const videoKbps = filmstripController.getSendKbps();
-    const videoRows = peers.flatMap(pk => {
-      const v = filmstripController.signalsVideoStats.get(pk);
-      if (!v || v.fpsActual === null) return [];
-      return [html`
-        <div class="cp-row">
-          <span class="cp-label">${nameFor(pk)}</span>
-          <span class="cp-value">${v.fpsActual} fps · ${Math.round(v.kbps ?? 0)} kbps</span>
-        </div>
-      `];
-    });
     return html`
       <div
         class="connection-panel"
@@ -1808,7 +1769,7 @@ export class RoomView extends LitElement {
             }}
           >×</button>
         </div>
-        ${this._renderPanelSwitch('Show stats on tiles', this._showConnectionDetails, v => {
+        ${this._renderPanelSwitch('Show stats per person', this._showConnectionDetails, v => {
           this._showConnectionDetails = v;
         })}
         ${this._renderPanelSwitch('Show live transcript', this._showTranscriptPane, v => {
@@ -1820,26 +1781,6 @@ export class RoomView extends LitElement {
 
         <div class="cp-section">Video</div>
         ${this._renderFilmstripRateControls()}
-        <div class="cp-row">
-          <span class="cp-label">Sending</span>
-          <span class="cp-value"
-            >${videoKbps === null
-              ? 'camera off'
-              : `${sending.fps} fps · ${sending.side} px · ${videoKbps} kbps`}</span
-          >
-        </div>
-        ${videoRows}
-
-        <div class="cp-section">Audio</div>
-        <div class="cp-row">
-          <span class="cp-label">Sending</span>
-          <span class="cp-value"
-            >${this.streamsStore.voiceEncoderRunning
-              ? `${send.kbps} kbps · ${send.dropped} dropped${cadence === 'full' ? '' : ` · ${cadence}`}`
-              : 'not on signals'}</span
-          >
-        </div>
-        ${peers.map(pk => this._renderPeerAudioRow(pk, nameFor(pk)))}
 
         <div class="cp-section">Logging</div>
         ${this._renderDiagnosticLogsButton()}
@@ -1921,29 +1862,6 @@ export class RoomView extends LitElement {
     `;
   }
 
-  /** One peer's incoming audio: what the tile line shows, in words. */
-  private _renderPeerAudioRow(pk: AgentPubKeyB64, name: string) {
-    const stats = this.streamsStore.statsFor(pk);
-    if (stats.rttMs === null && stats.jitterMs === null && stats.lossPercent === null) return html``;
-    const ms = (v: number | null) => (v === null ? '-' : `${Math.round(v)} ms`);
-    const parts = [
-      ms(stats.rttMs),
-      `jitter ${ms(stats.jitterMs)}`,
-      `loss ${stats.lossPercent === null ? '-' : `${stats.lossPercent}%`}`,
-    ];
-    const quality = stats.carrier === 'signals' ? voiceController.getReceiveQuality(pk) : null;
-    if (quality) {
-      parts.push(`late ${(quality.lateMs / 1000).toFixed(1)} s`, `${quality.gaps} gaps`);
-    }
-    return html`
-      <div class="cp-row">
-        <span class="cp-label">${name}</span>
-        <span class="cp-value" title=${stats.carrier === 'signals' ? 'via signals' : 'via WebRTC'}
-          >${parts.join(' · ')}</span
-        >
-      </div>
-    `;
-  }
 
   /**
    * 2-way carrier selector. Since Phase 3 deleted SimplePeer there is one
@@ -4277,8 +4195,13 @@ export class RoomView extends LitElement {
             ? html`<div
                 style="display: flex; flex-direction: row; align-items: center; gap: 6px; position: absolute; top: 10px; left: 10px; z-index: 10; background: none;"
               >
-                ${this.renderAgentConnectionStatuses('my-video')}
-                ${this._renderTranscribingIcon(this._myModuleStates.value)}
+                <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px;">
+                  <div style="display: flex; flex-direction: row; align-items: center; gap: 6px;">
+                    ${this.renderAgentConnectionStatuses('my-video')}
+                    ${this._renderTranscribingIcon(this._myModuleStates.value)}
+                  </div>
+                  <own-stats-panel .streamsStore=${this.streamsStore}></own-stats-panel>
+                </div>
               </div>`
             : html``}
 

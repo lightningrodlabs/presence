@@ -35,6 +35,7 @@ import '../room/room-view';
 import '../presence-app';
 import '../room/elements/audio-level-meter';
 import '../room/elements/peer-stats-panel';
+import '../room/elements/own-stats-panel';
 import { StreamsStore } from '../streams-store';
 import { transcriptionController } from '../room/modules/transcription';
 import { PresenceLogger } from '../logging';
@@ -339,6 +340,10 @@ describe('interval re-arm on Lit DOM reuse (Round 3 item 4b(4))', () => {
 
   it('peer-stats-panel re-arms its 1Hz stats poll on reconnect', () => {
     reuseCycle('peer-stats-panel');
+  });
+
+  it('own-stats-panel re-arms its 1Hz stats poll on reconnect', () => {
+    reuseCycle('own-stats-panel');
   });
 });
 
