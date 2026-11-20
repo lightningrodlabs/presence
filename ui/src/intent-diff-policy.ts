@@ -1,6 +1,7 @@
 import type { LocalIntent } from './intent';
 import type { CaptureLifecycle } from './mic-source';
 import { CAPTURE_REOPEN_MAX_ATTEMPTS } from './capture-reconcile-policy';
+import { PRESENCE_CARRIER_HOLD_MAX_MS } from './presence-policy';
 
 /**
  * intent-diff-policy — the ONE decision that turns (durable intent x
@@ -163,7 +164,13 @@ export function describeIntentDiffs(input: IntentDiffInput): IntentDiff[] {
       severity: 'pending',
       since: input.carrierDownSince,
       reason: 'carrier-down',
-      copy: 'Your connection dropped — reconnecting…',
+      // "No pong from anyone" is also what everyone else leaving looks
+      // like (their LeaveUi lost). Past the presence hold, when their
+      // tiles drop, the copy claims only what is known (2026-11-20).
+      copy:
+        input.now - input.carrierDownSince < PRESENCE_CARRIER_HOLD_MAX_MS
+          ? 'Your connection dropped — reconnecting…'
+          : "Can't reach anyone — still trying…",
     });
   }
 

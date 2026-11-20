@@ -388,6 +388,7 @@ describe('copy-singleton pin: policy strings live in exactly one source file', (
     'connecting video…',
     'video paused — slow connection',
     'Your connection dropped — reconnecting…',
+    "Can't reach anyone — still trying…",
   ];
 
   // All policy copy — capture `.failed` variants ('Microphone unavailable',
