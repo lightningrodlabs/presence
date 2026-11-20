@@ -249,3 +249,35 @@ describe('send stats for display', () => {
     expect(s.kbps).toBeGreaterThan(0);
   });
 });
+
+describe('per-person send quality for display', () => {
+  test('queue is how long our oldest unacknowledged packet to them waited past the base round trip; held counts withheld packets', () => {
+    encode(1);
+    clock.advance(300);
+    ack(A, 1); // base round trip 300 ms
+    encode(2);
+    clock.advance(2000);
+    encode(3); // probe
+    clock.advance(20);
+    encode(4); // held from A
+    expect(voiceController.getSendQuality(A)).toEqual({ queueMs: 2020 - 300, held: 1 });
+  });
+
+  test('held counts only the last minute', () => {
+    encode(1);
+    clock.advance(300);
+    ack(A, 1);
+    encode(2);
+    clock.advance(2000);
+    encode(3);
+    clock.advance(20);
+    encode(4);
+    ack(A, 4);
+    clock.advance(61_000);
+    expect(voiceController.getSendQuality(A)!.held).toBe(0);
+  });
+
+  test('nobody we have sent voice to has no send quality', () => {
+    expect(voiceController.getSendQuality(B)).toBeNull();
+  });
+});

@@ -32,27 +32,28 @@ async function mount(s: ReturnType<typeof store>) {
 }
 
 describe('own-stats-panel', () => {
-  it('shows what our voice and video send', async () => {
-    vi.spyOn(voiceController, 'getSendStats').mockReturnValue({ kbps: 38, dropped: 2, holding: 0 });
+  it('shows the video we send, which is the same to everyone, under ↑ SND', async () => {
     vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(212);
     vi.spyOn(filmstripController, 'getSendingRate').mockReturnValue({ fps: 6, side: 192 });
     const text = await mount(store());
-    expect(text).toContain('38kbps');
-    expect(text).toContain('dropped 2');
-    expect(text).toContain('6fps');
-    expect(text).toContain('192px');
-    expect(text).toContain('212kbps');
+    expect(text).toMatch(/↑ SND vid 6fps 192px 212kbps/);
   });
 
-  it('names a cadence that is not full (signals media held back)', async () => {
-    vi.spyOn(voiceController, 'getSendStats').mockReturnValue({ kbps: 38, dropped: 0, holding: 0 });
-    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
-    expect(await mount(store({ cadence: 'voice-only' }))).toContain('voice-only');
+  it('no audio row: our voice to each person is on their tile (peer-stats-panel ↑ SND)', async () => {
+    vi.spyOn(voiceController, 'getSendStats').mockReturnValue({ kbps: 38, dropped: 2, holding: 0 });
+    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(212);
+    const text = await mount(store());
+    expect(text).not.toContain('aud');
+    expect(text).not.toContain('dropped');
   });
 
-  it('with neither voice on signals nor the camera, shows no sending line', async () => {
+  it('names a cadence that is not full, even with the camera off', async () => {
     vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
-    const text = await mount(store({ voiceRunning: false }));
-    expect(text).not.toContain('kbps');
+    expect(await mount(store({ cadence: 'voice-only' }))).toMatch(/↑ SND cadence voice-only/);
+  });
+
+  it('camera off and cadence full: no line', async () => {
+    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
+    expect(await mount(store())).not.toContain('SND');
   });
 });

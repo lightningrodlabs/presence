@@ -1,15 +1,14 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { StreamsStore } from '../../streams-store';
-import { voiceController } from '../modules/voice';
 import { filmstripController } from '../modules/video-filmstrip';
 
 /**
- * Our own tile's stats line (2026-11-20): what we send over signals, in
- * the same style as `peer-stats-panel` on the other tiles, which shows
- * what we receive from each person. Voice: kbps and packets the send
- * window dropped as too old. Video: fps, size and kbps actually sent.
- * The signals cadence is named when it is not `full`.
+ * Our own tile's stats line (2026-11-20): what we send over signals that
+ * is the same for everyone, in the style of `peer-stats-panel`: the video
+ * (fps, size, kbps actually sent) and the signals cadence when it is not
+ * `full`. Our voice to each person is per person (its send window), so it
+ * is on that person's tile, in their ↑ SND row.
  *
  * Polls at 1 Hz (the controllers publish one-second windows); armed in
  * connectedCallback so Lit DOM reuse re-arms it (view-teardown-symmetry).
@@ -71,28 +70,20 @@ export class OwnStatsPanel extends LitElement {
   render() {
     if (!this.streamsStore) return html``;
     const cadence = this.streamsStore.signalsCadence().mode;
-    const voice = this.streamsStore.voiceEncoderRunning ? voiceController.getSendStats() : null;
     const videoKbps = filmstripController.getSendKbps();
+    if (videoKbps === null && cadence === 'full') return html``;
     const rate = filmstripController.getSendingRate();
     const item = (label: string, value: string) =>
       html`<span><span class="label">${label}</span> <span class="value">${value}</span></span>`;
     return html`
-      ${voice
-        ? html`<div class="panel" title="voice we send over signals">
-            <span class="carrier">send</span>
-            ${item('aud', `${voice.kbps}kbps`)}
-            ${item('dropped', String(voice.dropped))}
-            ${cadence === 'full' ? html`` : item('cadence', cadence)}
-          </div>`
-        : html``}
-      ${videoKbps !== null
-        ? html`<div class="panel" title="video we send over signals">
-            <span class="carrier">vid</span>
-            ${item('fps', `${rate.fps}fps`)}
-            ${item('size', `${rate.side}px`)}
-            ${item('bw', `${videoKbps}kbps`)}
-          </div>`
-        : html``}
+      <div class="panel" title="what we send over signals, the same to everyone">
+        <span class="carrier">↑ SND</span>
+        ${videoKbps !== null
+          ? html`${item('vid', `${rate.fps}fps`)} <span class="value">${rate.side}px</span>
+              <span class="value">${videoKbps}kbps</span>`
+          : html``}
+        ${cadence === 'full' ? html`` : item('cadence', cadence)}
+      </div>
     `;
   }
 }
