@@ -1287,6 +1287,10 @@ describe('encoder-start retry (the §9 item 2 flag wedge)', () => {
       .spyOn(filmstripController, 'startCapture')
       .mockRejectedValue(new Error('camera busy'));
     const started = makeStarted();
+    // Keep the WebRTC reconciler's own camera open from failing (node has
+    // no getUserMedia): a failed open now turns the camera off
+    // (`_cameraOpenFailed`), and this test is about the encoder flag.
+    vi.spyOn(started.store.cameraSource, 'acquire').mockResolvedValue(null);
     started.store._knownAgents.set(knownFresh(started.clock, peerA));
     started.store._localIntent.update(i => ({ ...i, camera: { wanted: true } }));
 
@@ -1615,45 +1619,60 @@ describe('the capture reconciler (Task 3): intent reconciled against capture lif
     ).toBe(false);
   });
 
-  it('(f) videoOn whose first acquire fails still reaches peers + fires my-video-on when a later tick acquires', async () => {
-    // Review finding #1: the camera peer attach and `my-video-on` must be
-    // reachable from a RECONCILER-driven fresh acquire, not only from
-    // videoOn. If videoOn's first acquire fails transiently (camera busy —
-    // the exact class this reconciler handles), intent stays wanted and a
-    // later bare tick acquires; the track must still reach RTCRtpSenders
-    // and my-video-on must fire, else WebRTC peers see no video until a
-    // manual off/on.
+  it('(f) a failed camera open turns the camera off; the next click acquires and reaches peers', async () => {
+    // Declared behavior change (2026-11-20): two nodes on one machine, the
+    // second camera open failed (the first node held the camera) and the
+    // reconcilers asked again every few seconds, each ask a permission
+    // prompt. A failed open now turns the camera intent off, so asking
+    // again takes a click. Supersedes review finding #1's transient retry.
     const camTrack = new FakeTrack('video');
-    let call = 0;
+    let calls = 0;
     installNavigator(async () => {
-      call += 1;
-      if (call === 1) throw new Error('NotReadableError: camera busy');
+      calls += 1;
+      if (calls === 1) throw new Error('NotReadableError: camera busy');
       return new FakeStream([camTrack]);
     });
     const started = makeStarted();
     const media = started.transports.media!;
     media.emitPhase(peerA, 'conn-1', 'signaling');
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    started.store._knownAgents.set(knownFresh(started.clock, peerA));
 
-    // First videoOn: acquire fails. No handle, but intent stays wanted.
     await started.store.videoOn();
     await flush();
-    expect(started.store.cameraSource.lifecycle.state).not.toBe('live');
-    expect(get(started.store.localIntent).camera.wanted).toBe(true);
-    expect(started.events.some(e => e.type === 'my-video-on')).toBe(false);
+    expect(get(started.store.localIntent).camera.wanted).toBe(false);
+    expect(started.events.filter(e => e.type === 'error')).toHaveLength(1);
+
+    // No more asks: later ticks leave the camera alone.
+    for (let i = 0; i < 4; i++) {
+      started.clock.advance(CAPTURE_REOPEN_MIN_INTERVAL_MS);
+      await presenceTick(started);
+    }
+    expect(calls).toBe(1);
+
+    // The click asks again, and this time the track reaches the peer.
     media.addTrackCalls.length = 0;
-
-    // A later bare presence tick (paced) — the reconciler acquires.
-    started.clock.advance(CAPTURE_REOPEN_MIN_INTERVAL_MS);
-    await presenceTick(started);
-
-    expect(started.store.cameraSource.track).toBe(camTrack as unknown as MediaStreamTrack);
-    // The freshly-acquired track reached the peer transport (addTrack: no
-    // prior video sender existed) — not stranded on mainStream.
+    await started.store.videoOn();
+    await flush();
+    expect(calls).toBe(2);
+    expect(get(started.store.localIntent).camera.wanted).toBe(true);
     expect(
       media.addTrackCalls.some(t => t === (camTrack as unknown as MediaStreamTrack))
     ).toBe(true);
     expect(started.events.some(e => e.type === 'my-video-on')).toBe(true);
+  });
+
+  it('(f2) a camera that is already off is not touched by a failed open', async () => {
+    installNavigator(async () => {
+      throw new Error('NotReadableError: camera busy');
+    });
+    const started = makeStarted();
+    // A failure with nothing wanted (another consumer's open): no intent
+    // write, no error.
+    await started.store.cameraSource.acquire({ id: 'other' }).catch(() => null);
+    await flush();
+    expect(get(started.store.localIntent).camera.wanted).toBe(false);
+    expect(started.events.filter(e => e.type === 'error')).toHaveLength(0);
   });
 
   // Task 6: the store recomputes `intentDiffs` at the SAME presence-tick
@@ -4051,7 +4070,7 @@ describe('peer tile (spec 2026-09-30): cameraOn on the wire, silence stamps on t
     expect(tile.reason).toBe('silent-under-grace');
   });
 
-  it('I3: cameraOn on the wire means wanted AND live — a failed acquire writes false, a later reconciler acquire writes true', async () => {
+  it('I3: cameraOn on the wire means wanted AND live — a failed acquire writes false, the next click\'s acquire writes true', async () => {
     let fail = true;
     const track = new FakeTrack('video');
     Object.defineProperty(globalThis, 'navigator', {
@@ -4072,11 +4091,8 @@ describe('peer tile (spec 2026-09-30): cameraOn on the wire, silence stamps on t
     expect(myConversation(started)?.cameraOn).toBe(false);
 
     fail = false;
-    started.clock.advance(CAPTURE_REOPEN_MIN_INTERVAL_MS);
-    await started.store.captureReconciler.tick(); // the reconciler acquires
+    await started.store.videoOn(); // a failed open turned the camera off: asking again is a click
     await flush();
-    started.clock.advance(PING_INTERVAL); // the next presence tick picks it up
-    await flush(); await flush();
     expect(myConversation(started)?.cameraOn).toBe(true);
   });
 });

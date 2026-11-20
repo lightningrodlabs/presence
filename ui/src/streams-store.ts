@@ -1026,8 +1026,11 @@ export class StreamsStore {
       onTrackChange: (newTrack, oldTrack) => {
         this._onCameraTrackChange(newTrack, oldTrack);
       },
-      // See MicSource's onLifecycleChange comment above.
-      onLifecycleChange: () => {},
+      // A failed open turns the camera off (`_cameraOpenFailed`); the
+      // reconciler still polls the lifecycle on the tick for the rest.
+      onLifecycleChange: lifecycle => {
+        if (lifecycle.state === 'failed') this._cameraOpenFailed(lifecycle.error);
+      },
       now: () => this.clock.now(),
     });
 
@@ -2305,6 +2308,23 @@ export class StreamsStore {
       detail: `reason=${reason}; via=${via}`,
     });
     this._reconcileSignalsAudio();
+  }
+
+  /**
+   * A camera open failed (the device is held by another app or node, or
+   * the ask was refused). Both reconcile paths would ask again every few
+   * seconds, each ask a permission prompt; instead the camera turns off
+   * and only a click asks again (the 'camera-open-failed'
+   * gesture-equivalent, intent.ts header). A failure while the camera is
+   * not wanted is another consumer's and changes nothing here.
+   */
+  private _cameraOpenFailed(error: string): void {
+    if (!get(this._localIntent).camera.wanted) return;
+    this._applyIntent({ type: 'camera-open-failed' });
+    this._syncCameraOnPayload();
+    this._reconcileSignalsVideo();
+    this.logger.logCustomMessage(`CameraOpenFailed: camera turned off; error=${error}`);
+    this.eventCallback({ type: 'error', error: 'Camera unavailable — click the camera to try again' });
   }
 
   /** The menu row's off gesture: stop the host grant and swap back to the device track. */

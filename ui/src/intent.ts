@@ -20,6 +20,13 @@ import type { AgentPubKeyB64 } from '@holochain/client';
  * exist is the same to the user as one the host ended. Both routes write
  * the intent from one place, `StreamsStore._systemAudioLost`, which
  * `intent-write-sites.test.ts` lists as a declared non-gesture site.
+ * A third, 'camera-open-failed' (2026-11-20): the platform refused or
+ * failed a camera open (the device is held elsewhere, or the ask was
+ * refused). Reconciling would ask again every few seconds, and each ask
+ * is a permission prompt, so the user's answer is taken as "camera off"
+ * and only a click asks again. It is not an override to restore later:
+ * the record is meant to change. Written from one place,
+ * `StreamsStore._cameraOpenFailed`, listed beside `_systemAudioLost`.
  *
  * EXTENSION POINT (not built — YAGNI, no automatic writer exists today):
  * if a future feature must override intent automatically (a flap
@@ -49,6 +56,7 @@ export type IntentGesture =
   | { type: 'audio-mute' }               // audioOn(false) or audioOff
   | { type: 'video-on' }
   | { type: 'video-off' }
+  | { type: 'camera-open-failed' }      // gesture-equivalent (see header): an open failed, ask again only on a click
   | { type: 'screen-share-on' }          // fires only after the picker succeeds
   | { type: 'screen-share-off' }         // toolbar button / stop overlay
   | { type: 'screen-share-track-ended' } // gesture-equivalent (see header)
@@ -81,6 +89,7 @@ export function applyIntentGesture(
     case 'video-on':
       return { ...intent, camera: { wanted: true } };
     case 'video-off':
+    case 'camera-open-failed':
       return { ...intent, camera: { wanted: false } };
     case 'screen-share-on':
       return { ...intent, screenShare: { wanted: true } };
