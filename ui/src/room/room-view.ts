@@ -21,7 +21,6 @@ import {
   mdiMicrophone,
   mdiMicrophoneOff,
   mdiMinus,
-  mdiNoteEditOutline,
   mdiCubeOutline,
   mdiPaperclip,
   mdiPhoneHangup,
@@ -77,6 +76,7 @@ import {
   FilmstripCaptureSize,
 } from './modules/video-filmstrip';
 import { voiceController } from './modules/voice';
+import { clampPanelPosition, dragPosition, type PanelPos } from './floating-panel';
 import { FILMSTRIP_AUTO_SIDES } from './modules/filmstrip-rate-policy';
 import './elements/transcription-request-dialog';
 import './transcripts/transcript-view';
@@ -142,6 +142,9 @@ declare const __APP_VERSION__: string;
  * mic and camera live, and says nothing about whether a peer is present.
  */
 export const QUIT_FINALIZE_MAX_MS = 5000;
+
+/** Where the connection panel opens, under its button (viewport px). */
+const CONNECTION_PANEL_DEFAULT_POS: PanelPos = { x: 10, y: 54 };
 
 @localized()
 @customElement('room-view')
@@ -450,9 +453,25 @@ export class RoomView extends LitElement {
   @state()
   _panelMode: 'assets' | 'people' = 'assets';
 
-  /** Stats overlays on the tiles and the live transcript pane. */
+  /** Stats overlays on the tiles. */
   @state()
   _showConnectionDetails = false;
+
+  /** The live transcript pane (its own choice since 2026-11-20; it rode
+   *  on the tile-stats switch and opened under the connection panel). */
+  @state()
+  _showTranscriptPane = false;
+
+  /** Where the connection panel / transcript pane were dragged to;
+   *  null = their default places. */
+  @state()
+  _connectionPanelPos: PanelPos | null = null;
+
+  @state()
+  _transcriptPanePos: PanelPos | null = null;
+
+  /** Removes an in-progress drag's document listeners (no-op otherwise). */
+  _releasePanelDrag: () => void = () => {};
 
   /** The connection panel (carrier, video and audio quality). */
   @state()
@@ -645,11 +664,12 @@ export class RoomView extends LitElement {
   /**
    * Live transcript of the visit in progress, from every speaker,
    * rendered by the same `transcript-view` the transcripts dialog uses.
-   * Visible only while "connection details" is toggled on. Auto-scrolls
-   * to bottom on update — see the scroll logic in `updated()`.
+   * Shown by the connection panel's "Show live transcript" switch;
+   * draggable by its title bar. Auto-scrolls to bottom on update — see the
+   * scroll logic in `updated()`.
    */
   private _renderTranscriptionPane() {
-    if (!this._showConnectionDetails) return html``;
+    if (!this._showTranscriptPane) return html``;
     const visit = this._liveVisit.value ?? null;
     const labelFor = (pk: AgentPubKeyB64) => this._speakerLabels.get(pk);
     const count = visit ? transcriptLines(visit, labelFor).length : 0;
@@ -662,8 +682,17 @@ export class RoomView extends LitElement {
     const nameFor = (pk: AgentPubKeyB64) =>
       pk === myPubKeyB64 ? msg('you') : this._speakerLabels.get(pk) ?? pubkeyPrefixLabel(pk);
     return html`
-      <div class="transcription-pane">
-        <div class="transcription-pane-title">
+      <div
+        class="transcription-pane"
+        style=${this._transcriptPanePos
+          ? `left: ${this._transcriptPanePos.x}px; top: ${this._transcriptPanePos.y}px; right: auto;`
+          : ''}
+        @click=${(e: Event) => e.stopPropagation()}
+      >
+        <div
+          class="transcription-pane-title"
+          @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e, 'transcript')}
+        >
           <sl-icon .src=${wrapPathInSvg(mdiSubtitlesOutline)}></sl-icon>
           <span>Transcription (${count})</span>
           <span class="transcription-pane-subtitle">
@@ -671,6 +700,14 @@ export class RoomView extends LitElement {
               ? `· ${msg('transcribing')}: ${transcribing.map(nameFor).join(', ')}`
               : `· ${msg('nobody transcribing')}`}
           </span>
+          <button
+            class="cp-close"
+            title="Close"
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              this._showTranscriptPane = false;
+            }}
+          >×</button>
         </div>
         <div class="transcription-pane-body">
           <transcript-view
@@ -1360,7 +1397,7 @@ export class RoomView extends LitElement {
     // when content didn't grow. If the user has manually scrolled
     // up to read, this will fight them — acceptable for a debug
     // pane; revisit if it becomes annoying.
-    if (this._showConnectionDetails) {
+    if (this._showTranscriptPane) {
       const pane = this.shadowRoot?.querySelector(
         '.transcription-pane-body',
       ) as HTMLElement | null;
@@ -1578,6 +1615,7 @@ export class RoomView extends LitElement {
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
     this._stopConnectionPanelTimer();
+    this._releasePanelDrag();
     this.removeEventListener('click', this.sideClickListener);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
@@ -1662,6 +1700,42 @@ export class RoomView extends LitElement {
     }
   }
 
+  /**
+   * Drags the connection panel or the transcript pane by its title bar
+   * (2026-11-20). Positions are viewport coordinates, kept on screen by
+   * `clampPanelPosition`. The document listeners live only for the drag;
+   * `_releasePanelDrag` removes them, also on teardown mid-drag.
+   */
+  _startPanelDrag(e: PointerEvent, which: 'connection' | 'transcript') {
+    if ((e.target as HTMLElement).closest?.('button')) return;
+    e.preventDefault();
+    this._releasePanelDrag();
+    const panel = (e.currentTarget as HTMLElement).parentElement as HTMLElement;
+    const rect = panel.getBoundingClientRect();
+    const start =
+      which === 'connection'
+        ? this._connectionPanelPos ?? CONNECTION_PANEL_DEFAULT_POS
+        : this._transcriptPanePos ?? { x: rect.left, y: rect.top };
+    const pointerStart = { x: e.clientX, y: e.clientY };
+    const move = (ev: PointerEvent) => {
+      const pos = clampPanelPosition(
+        dragPosition(start, pointerStart, { x: ev.clientX, y: ev.clientY }),
+        { w: rect.width, h: rect.height },
+        { w: window.innerWidth, h: window.innerHeight },
+      );
+      if (which === 'connection') this._connectionPanelPos = pos;
+      else this._transcriptPanePos = pos;
+    };
+    const up = () => this._releasePanelDrag();
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    this._releasePanelDrag = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      this._releasePanelDrag = () => {};
+    };
+  }
+
   /** The peers the connection panel reports on: the present tiles. */
   _connectionPanelPeers(): AgentPubKeyB64[] {
     return this._orderedTiles()
@@ -1678,7 +1752,7 @@ export class RoomView extends LitElement {
     return html`
       <div class="connection-control">
         <button
-          class="connection-button ${this._showConnectionPanel ? 'open' : ''} ${this._showConnectionDetails ? 'stats-on' : ''}"
+          class="connection-button ${this._showConnectionPanel ? 'open' : ''} ${this._showConnectionDetails || this._showTranscriptPane ? 'stats-on' : ''}"
           title="Connection"
           @click=${(e: Event) => {
             e.stopPropagation();
@@ -1713,18 +1787,33 @@ export class RoomView extends LitElement {
     return html`
       <div
         class="connection-panel"
+        style=${(() => {
+          const pos = this._connectionPanelPos ?? CONNECTION_PANEL_DEFAULT_POS;
+          return `left: ${pos.x}px; top: ${pos.y}px;`;
+        })()}
         @click=${(e: Event) => e.stopPropagation()}
       >
-        <label class="cp-row cp-switch">
-          <input
-            type="checkbox"
-            .checked=${this._showConnectionDetails}
-            @change=${(e: Event) => {
-              this._showConnectionDetails = (e.target as HTMLInputElement).checked;
+        <div
+          class="cp-header"
+          title="Drag to move"
+          @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e, 'connection')}
+        >
+          <span>Connection</span>
+          <button
+            class="cp-close"
+            title="Close"
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              this._setConnectionPanel(false);
             }}
-          />
-          Show stats on tiles
-        </label>
+          >×</button>
+        </div>
+        ${this._renderPanelSwitch('Show stats on tiles', this._showConnectionDetails, v => {
+          this._showConnectionDetails = v;
+        })}
+        ${this._renderPanelSwitch('Show live transcript', this._showTranscriptPane, v => {
+          this._showTranscriptPane = v;
+        })}
 
         <div class="cp-section">Carrier</div>
         ${this._renderCarrierSelector()}
@@ -1751,7 +1840,84 @@ export class RoomView extends LitElement {
           >
         </div>
         ${peers.map(pk => this._renderPeerAudioRow(pk, nameFor(pk)))}
+
+        <div class="cp-section">Logging</div>
+        ${this._renderDiagnosticLogsButton()}
+        <div class="cp-row">
+          <button
+            class="cp-button"
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              this.openCustomEventLogDialog();
+            }}
+          >Log a custom event</button>
+        </div>
       </div>
+    `;
+  }
+
+  /**
+   * The diagnostic-logs button (moved from the toolbar into the panel,
+   * 2026-11-20): request every peer's logs, wait, then download the
+   * merged file. Its label states which of those it will do.
+   */
+  private _renderDiagnosticLogsButton() {
+    const received = this._receivedDiagnosticLogs?.value ?? {};
+    const pending = this._pendingDiagnosticRequests?.value ?? {};
+    const failed = this._failedDiagnosticRequests?.value ?? {};
+    const receivedCount = Object.keys(received).length;
+    const pendingCount = Object.keys(pending).length;
+    const failedKeys = Object.keys(failed);
+    const plural = (n: number) => `${n} peer${n === 1 ? '' : 's'}`;
+    const label =
+      pendingCount > 0
+        ? `Requesting logs from ${plural(pendingCount)}…`
+        : receivedCount > 0
+          ? `Download logs (${plural(receivedCount)} + local)`
+          : failedKeys.length > 0
+            ? 'Request logs again'
+            : 'Request logs from everyone';
+    const color =
+      pendingCount > 0 ? '#e7a008' : receivedCount > 0 ? '#7adc7a' : failedKeys.length > 0 ? '#e07070' : '';
+    return html`
+      <div class="cp-row">
+        <button
+          class="cp-button"
+          style=${color ? `border-color: ${color}; color: ${color};` : ''}
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            if (pendingCount > 0) return;
+            if (receivedCount > 0) {
+              downloadJson(
+                `Presence_merged_${__APP_VERSION__}_${formattedDate()}.json`,
+                JSON.stringify(this.streamsStore.exportMergedLogsAll(), undefined, 2)
+              );
+              // Results consumed — reset the button to requestable.
+              this.streamsStore.clearReceivedDiagnostics();
+            } else {
+              this.streamsStore.requestDiagnosticLogs();
+            }
+          }}
+        >${label}</button>
+      </div>
+      ${failedKeys.length > 0
+        ? html`<div class="cp-row cp-value"
+            >${plural(failedKeys.length)} did not answer: ${failedKeys.map(k => k.slice(0, 8)).join(', ')}</div
+          >`
+        : html``}
+    `;
+  }
+
+  private _renderPanelSwitch(label: string, checked: boolean, set: (v: boolean) => void) {
+    return html`
+      <label class="cp-row cp-switch">
+        <input
+          type="checkbox"
+          .checked=${checked}
+          @change=${(e: Event) => set((e.target as HTMLInputElement).checked)}
+        />
+        ${label}
+      </label>
     `;
   }
 
@@ -1796,9 +1962,9 @@ export class RoomView extends LitElement {
       cursor: pointer;
       padding: 3px 6px;
       border-radius: 4px;
-      border: 1px solid rgba(255,255,255,0.15);
+      border: 1px solid rgba(255,255,255,0.3);
       background: transparent;
-      color: #c3c9eb;
+      color: #e4e8ff;
       font-family: system-ui, sans-serif;
     `;
     const label = (text: string) => html`<span class="cp-label">${text}</span>`;
@@ -1920,10 +2086,9 @@ export class RoomView extends LitElement {
                 cursor: pointer;
                 padding: 3px 10px;
                 border-radius: 4px;
-                border: 1px solid ${active ? opt.color : 'rgba(255,255,255,0.15)'};
+                border: 1px solid ${active ? opt.color : 'rgba(255,255,255,0.3)'};
                 background: ${active ? `${opt.color}22` : 'transparent'};
-                color: ${active ? opt.color : '#c3c9eb'};
-                opacity: ${active ? 1 : 0.7};
+                color: ${active ? opt.color : '#e4e8ff'};
                 font-weight: ${active ? 600 : 400};
               "
               @click=${async (e: Event) => {
@@ -2320,84 +2485,6 @@ export class RoomView extends LitElement {
     // new module's toolbar button means adding one line below, not nothing.
     return html`
       <div class="toggles-panel">
-        ${this._showConnectionDetails
-          ? (() => {
-              const received = this._receivedDiagnosticLogs?.value ?? {};
-              const pending = this._pendingDiagnosticRequests?.value ?? {};
-              const failed = this._failedDiagnosticRequests?.value ?? {};
-              const receivedCount = Object.keys(received).length;
-              const pendingCount = Object.keys(pending).length;
-              const failedCount = Object.keys(failed).length;
-              const isPending = pendingCount > 0;
-              const hasAnyReceived = receivedCount > 0;
-              const failedSuffix = failedCount > 0
-                ? ` — ${failedCount} peer${failedCount === 1 ? '' : 's'} failed: ${Object.keys(failed).map(k => k.slice(0, 8)).join(', ')}`
-                : '';
-              const tooltip = isPending
-                ? `Requesting logs from ${pendingCount} peer${pendingCount === 1 ? '' : 's'}...${failedSuffix}`
-                : hasAnyReceived
-                  ? `Download merged logs from ${receivedCount} peer${receivedCount === 1 ? '' : 's'} + local${failedSuffix}`
-                  : failedCount > 0
-                    ? `No peers responded after 3 attempts${failedSuffix} — click to retry`
-                    : 'Request diagnostic logs from all peers on call';
-              const color = isPending
-                ? '#e7a008'
-                : hasAnyReceived
-                  ? '#09b500'
-                  : failedCount > 0
-                    ? '#d23030'
-                    : '';
-              return html`
-              <sl-tooltip content="${tooltip}" hoist>
-                <div
-                  class="toggle-btn"
-                  style="position: absolute; left: -130px;"
-                  tabindex="0"
-                  @click=${(e: any) => {
-                    e.stopPropagation();
-                    if (isPending) return;
-                    if (hasAnyReceived) {
-                      downloadJson(
-                        `Presence_merged_${__APP_VERSION__}_${formattedDate()}.json`,
-                        JSON.stringify(this.streamsStore.exportMergedLogsAll(), undefined, 2)
-                      );
-                      // Results consumed — reset the button to requestable.
-                      this.streamsStore.clearReceivedDiagnostics();
-                    } else {
-                      this.streamsStore.requestDiagnosticLogs();
-                    }
-                  }}
-                  @keypress=${() => undefined}
-                >
-                  <sl-icon
-                    class="toggle-btn-icon"
-                    style="color: ${color};"
-                    .src=${wrapPathInSvg(mdiCloudDownloadOutline)}
-                  ></sl-icon>
-                </div>
-              </sl-tooltip>
-              <sl-tooltip content="${msg('Log Custom Event')}" hoist>
-                <div
-                  class="toggle-btn"
-                  style="position: absolute; left: -80px;"
-                  tabindex="0"
-                  @click=${(e: any) => {
-                    this.openCustomEventLogDialog();
-                    e.stopPropagation();
-                  }}
-                  @keypress=${() => {
-                    this.openCustomEventLogDialog();
-                  }}
-                >
-                  <sl-icon
-                    class="toggle-btn-icon"
-                    .src=${wrapPathInSvg(mdiNoteEditOutline)}
-                  ></sl-icon>
-                </div>
-              </sl-tooltip>
-            `;
-            })()
-          : html``}
         <sl-tooltip
           content="${this._micOn
             ? msg('Turn Audio Off')
@@ -4515,9 +4602,7 @@ export class RoomView extends LitElement {
       }
 
       .connection-panel {
-        position: absolute;
-        top: 44px;
-        left: 0;
+        position: fixed;
         width: max-content;
         max-width: min(380px, calc(100vw - 32px));
         max-height: calc(100vh - 140px);
@@ -4531,9 +4616,45 @@ export class RoomView extends LitElement {
         border: 1px solid #2a3660;
         border-radius: 8px;
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-        color: #c3c9eb;
+        /* Unselected items read as plain text, not as disabled ones
+           (disabled keeps opacity 0.5, as in the source menus). */
+        color: #e4e8ff;
         font-family: system-ui, sans-serif;
         font-size: 14px;
+      }
+
+      .cp-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: -10px -12px 4px;
+        padding: 6px 8px 6px 12px;
+        background: rgba(42, 54, 96, 0.6);
+        border-radius: 8px 8px 0 0;
+        font-weight: 500;
+        cursor: move;
+        user-select: none;
+        touch-action: none;
+      }
+
+      .cp-button {
+        padding: 3px 10px;
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 4px;
+        background: transparent;
+        color: #e4e8ff;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .cp-close {
+        border: none;
+        background: transparent;
+        color: #e4e8ff;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+        padding: 0 4px;
       }
 
       .cp-section {
@@ -4541,7 +4662,7 @@ export class RoomView extends LitElement {
         font-size: 12px;
         letter-spacing: 0.5px;
         text-transform: uppercase;
-        opacity: 0.6;
+        color: #a4c3ff;
       }
 
       .cp-row {
@@ -4561,7 +4682,12 @@ export class RoomView extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        opacity: 0.7;
+        color: #a4c3ff;
+      }
+
+      .connection-panel option {
+        background: #0e142c;
+        color: #e4e8ff;
       }
 
       .cp-value {
@@ -5373,6 +5499,7 @@ export class RoomView extends LitElement {
         left: calc(100% - 20px);
         z-index: 1;
         background: #0e142c;
+        color: #e4e8ff;
         border-radius: 8px;
         font-size: 15px;
         width: 170px;
@@ -5576,8 +5703,10 @@ export class RoomView extends LitElement {
 
       .transcription-pane {
         position: fixed;
-        top: 90px;
-        left: 10px;
+        /* Top right by default, clear of the connection panel at top left;
+           dragging writes left/top inline. */
+        top: 60px;
+        right: 10px;
         z-index: 9;
         width: 360px;
         max-height: 260px;
@@ -5598,6 +5727,9 @@ export class RoomView extends LitElement {
         display: flex;
         align-items: center;
         gap: 6px;
+        cursor: move;
+        user-select: none;
+        touch-action: none;
         padding: 6px 6px;
         background: rgba(42, 54, 96, 0.6);
         font-weight: 500;
