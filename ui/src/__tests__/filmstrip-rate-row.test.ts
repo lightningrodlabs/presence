@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The filmstrip quality controls in the settings row (spec 2026-11-19,
+ * The filmstrip quality controls in the connection panel (spec 2026-11-19,
  * D4): Auto by default with fps and px maximums and a readout of what is
  * sent now; Fixed shows the fps and px selectors. Drives the template
  * method directly, in the audio-output-rows style (room-view has no full
@@ -42,11 +42,7 @@ describe('filmstrip quality controls', () => {
     expect(byTitle('Largest capture').value).toBe('384');
   });
 
-  it('shows what is sent now', () => {
-    vi.spyOn(filmstripController, 'getSendingRate').mockReturnValue({ fps: 8, side: 192 });
-    const { host } = renderControls();
-    expect(host.textContent?.replace(/\s+/g, ' ')).toContain('now 8 fps · 192 px');
-  });
+  // What is sent now is the panel's Video > Sending row (connection-panel.test.ts).
 
   it('choosing Fixed calls setRateMode with mode fixed', () => {
     const spy = vi.spyOn(filmstripController, 'setRateMode');
