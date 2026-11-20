@@ -18,10 +18,20 @@
  * send pacing and is declared NOT a liveness predicate.
  */
 
-/** Queue delay accepted on top of the path's own round trip. */
-export const VOICE_QUEUE_BUDGET_MS = 400;
 /** How often a receiver acknowledges while frames arrive. */
 export const VOICE_ACK_INTERVAL_MS = 250;
+/** "Old audio", the one threshold both halves use: a frame that arrives
+ *  this much slower than the fastest recent one waited in a queue, and
+ *  the receiver acknowledges it but does not play it. */
+export const VOICE_STALE_PLAY_MS = 1000;
+/** Queue delay the sender accepts on top of the path's round trip and
+ *  the ack interval. The two sum to `VOICE_STALE_PLAY_MS`, so the sender
+ *  holds back only audio the receiver would skip anyway: the first build
+ *  used 400 ms, and on the 2026-11-20 second mobile run it dropped 0.3 s
+ *  and 0.9 s of audio that would have played about 0.65 s late. A larger
+ *  budget lets the queue pass the receiver's threshold, and the receiver
+ *  then skips what the sender sent (link simulation). */
+export const VOICE_QUEUE_BUDGET_MS = VOICE_STALE_PLAY_MS - VOICE_ACK_INTERVAL_MS;
 /** While holding, one packet goes out this often to draw an ack. */
 export const VOICE_PROBE_INTERVAL_MS = 500;
 /** A target that has not acked within this long of our first send is an
@@ -114,10 +124,6 @@ export function decideVoiceSend(l: VoiceSendLedger, nowMs: number): VoiceSendDec
 }
 
 // ----- receive side ------------------------------------------------------
-
-/** A frame that arrives this much slower than the fastest recent one
- *  waited in a queue: it is acknowledged but not played. */
-export const VOICE_STALE_PLAY_MS = 1000;
 
 /** The reference transit is the smallest of this many recent arrivals.
  *  A count, for the same reason as `VOICE_BASE_RTT_SAMPLES`. */

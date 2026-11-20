@@ -135,3 +135,15 @@ describe('receive side: frames that waited in a queue are not played', () => {
     expect(voiceFrameLateMs(t, 3000)).toBe(0);
   });
 });
+
+describe('one threshold for old audio (2026-11-20 mobile run 2)', () => {
+  test('the sender holds only audio the receiver would skip: budget + ack interval = VOICE_STALE_PLAY_MS', () => {
+    expect(VOICE_QUEUE_BUDGET_MS + VOICE_ACK_INTERVAL_MS).toBe(VOICE_STALE_PLAY_MS);
+  });
+
+  test('the field holds no longer fire: base 120 ms, oldest unacknowledged 779 ms', () => {
+    let l = recordVoiceSent(measured(120), 2, 1000);
+    l = recordVoiceSent(l, 3, 1770); // recent: no probe due, so the limit decides
+    expect(decideVoiceSend(l, 1779)).toMatchObject({ send: true, reason: 'within-budget' });
+  });
+});
