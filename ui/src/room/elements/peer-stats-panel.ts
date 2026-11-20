@@ -4,6 +4,7 @@ import type { StreamsStore } from '../../streams-store';
 import { MEDIA_LIVE_WINDOW_MS } from '../../presence-policy';
 import { decideFlowGlyph } from '../../transport/carrier-stats-policy';
 import { filmstripController } from '../modules/video-filmstrip';
+import { voiceController } from '../modules/voice';
 
 /**
  * Small semi-transparent panel showing per-peer carrier stats.
@@ -35,6 +36,10 @@ export class PeerStatsPanel extends LitElement {
   private _lastJitter: number | null = null;
   private _lastLoss: number | null = null;
   private _lastFlow: 'both' | 'tx' | 'rx' | 'idle' | 'muted' = 'idle';
+  /** Signals voice only: how late the newest audio came (ms) and the
+   *  audible gaps in the last minute (`voice-quality.ts`). */
+  private _lastLateMs: number | null = null;
+  private _lastGaps: number | null = null;
   // Video filmstrip stats (only shown when present — i.e. when this peer
   // is currently sending us a filmstrip).
   private _lastVidFps: number | null = null;
@@ -107,6 +112,10 @@ export class PeerStatsPanel extends LitElement {
         <span><span class="label">rtt</span> <span class="value">${fmt(this._lastRtt, 'ms')}</span></span>
         <span><span class="label">jit</span> <span class="value">${fmt(this._lastJitter, 'ms')}</span></span>
         <span><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>
+        ${this._lastGaps !== null ? html`
+          <span title="how much later than its fastest recent audio this peer's audio arrives"><span class="label">late</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
+          <span title="audible gaps in this peer's audio in the last minute"><span class="label">gaps</span> <span class="value">${this._lastGaps}</span></span>
+        ` : html``}
       </div>
       ${hasVid ? html`
         <div class="panel" title="video filmstrip stats">
@@ -138,6 +147,8 @@ export class PeerStatsPanel extends LitElement {
       this._lastJitter = null;
       this._lastLoss = null;
       this._lastFlow = 'idle';
+      this._lastLateMs = null;
+      this._lastGaps = null;
       this._lastVidFps = null;
       this._lastVidJitter = null;
       this._lastVidTransit = null;
@@ -203,6 +214,11 @@ export class PeerStatsPanel extends LitElement {
       linkMuted: this.streamsStore.audioLinkFor(this.agentPubKeyB64) === 'muted',
     }).flow;
 
+    // Voice quality: only when signals carries this peer's audio.
+    const quality = carrier === 'signals' ? voiceController.getReceiveQuality(this.agentPubKeyB64) : null;
+    const lateMs = quality?.lateMs ?? null;
+    const gaps = quality?.gaps ?? null;
+
     // Video filmstrip stats (only for peers actively sending us video).
     // We pull from the controller's map; the controller clears the map
     // on _clearPeerDisplay so when video stops the row disappears.
@@ -220,6 +236,8 @@ export class PeerStatsPanel extends LitElement {
       jitter !== this._lastJitter ||
       loss !== this._lastLoss ||
       flow !== this._lastFlow ||
+      lateMs !== this._lastLateMs ||
+      gaps !== this._lastGaps ||
       vidFps !== this._lastVidFps ||
       vidJitter !== this._lastVidJitter ||
       vidTransit !== this._lastVidTransit ||
@@ -232,6 +250,8 @@ export class PeerStatsPanel extends LitElement {
       this._lastJitter = jitter;
       this._lastLoss = loss;
       this._lastFlow = flow;
+      this._lastLateMs = lateMs;
+      this._lastGaps = gaps;
       this._lastVidFps = vidFps;
       this._lastVidJitter = vidJitter;
       this._lastVidTransit = vidTransit;

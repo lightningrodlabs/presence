@@ -32,6 +32,7 @@ import {
   mdiVideo,
   mdiVideoOff,
   mdiSwapHorizontal,
+  mdiTune,
 } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { localized, msg } from '@lit/localize';
@@ -75,6 +76,7 @@ import {
   FilmstripFps,
   FilmstripCaptureSize,
 } from './modules/video-filmstrip';
+import { voiceController } from './modules/voice';
 import { FILMSTRIP_AUTO_SIDES } from './modules/filmstrip-rate-policy';
 import './elements/transcription-request-dialog';
 import './transcripts/transcript-view';
@@ -448,8 +450,16 @@ export class RoomView extends LitElement {
   @state()
   _panelMode: 'assets' | 'people' = 'assets';
 
+  /** Stats overlays on the tiles and the live transcript pane. */
   @state()
   _showConnectionDetails = false;
+
+  /** The connection panel (carrier, video and audio quality). */
+  @state()
+  _showConnectionPanel = false;
+
+  /** Refreshes the open connection panel once a second. */
+  private _connectionPanelTimer = 0;
 
   @state()
   _splitRatio = 70;
@@ -498,6 +508,9 @@ export class RoomView extends LitElement {
     }
     if (this._showViewSettings) {
       this._showViewSettings = false;
+    }
+    if (this._showConnectionPanel) {
+      this._setConnectionPanel(false);
     }
     if (this._showCustomLogDialog) {
       this.closeCustomLogDialog();
@@ -1564,6 +1577,7 @@ export class RoomView extends LitElement {
     if (this._unsubscribe) this._unsubscribe();
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
+    this._stopConnectionPanelTimer();
     this.removeEventListener('click', this.sideClickListener);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
@@ -1631,37 +1645,136 @@ export class RoomView extends LitElement {
     }, 200);
   }
 
-  renderConnectionDetailsToggle() {
+  /** Opens or closes the connection panel; while open it re-renders once
+   *  a second, because its numbers come from stats windows, not stores. */
+  _setConnectionPanel(open: boolean) {
+    this._showConnectionPanel = open;
+    this._stopConnectionPanelTimer();
+    if (open) {
+      this._connectionPanelTimer = window.setInterval(() => this.requestUpdate(), 1000);
+    }
+  }
+
+  _stopConnectionPanelTimer() {
+    if (this._connectionPanelTimer) {
+      window.clearInterval(this._connectionPanelTimer);
+      this._connectionPanelTimer = 0;
+    }
+  }
+
+  /** The peers the connection panel reports on: the present tiles. */
+  _connectionPanelPeers(): AgentPubKeyB64[] {
+    return this._orderedTiles()
+      .filter(t => t.kind === 'present')
+      .map(t => t.pubkey);
+  }
+
+  /**
+   * One icon button at top left (2026-11-20). It replaced a row of
+   * controls drawn over the tiles, which on a narrow pane wrapped over the
+   * tiles, the transcript pane and the attachments button.
+   */
+  _renderConnectionButton() {
     return html`
-      <div class="row toggle-switch-container" style="align-items: center; gap: 16px;">
-        <div class="row" style="align-items: center;">
-          <toggle-switch
-            class="toggle-switch ${this._showConnectionDetails ? 'active' : ''}"
-            .toggleState=${this._showConnectionDetails}
-            @click=${(e: Event) => {
-              e.stopPropagation();
+      <div class="connection-control">
+        <button
+          class="connection-button ${this._showConnectionPanel ? 'open' : ''} ${this._showConnectionDetails ? 'stats-on' : ''}"
+          title="Connection"
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            this._setConnectionPanel(!this._showConnectionPanel);
+          }}
+        >
+          <sl-icon .src=${wrapPathInSvg(mdiTune)}></sl-icon>
+        </button>
+        ${this._showConnectionPanel ? this._renderConnectionPanel() : html``}
+      </div>
+    `;
+  }
+
+  _renderConnectionPanel() {
+    const peers = this._connectionPanelPeers();
+    if (this._profilesStore) void this._speakerLabels.refresh(peers);
+    const nameFor = (pk: AgentPubKeyB64) => this._speakerLabels.get(pk) ?? pubkeyPrefixLabel(pk);
+    const send = voiceController.getSendStats();
+    const cadence = this.streamsStore.signalsCadence().mode;
+    const sending = filmstripController.getSendingRate();
+    const videoKbps = filmstripController.getSendKbps();
+    const videoRows = peers.flatMap(pk => {
+      const v = filmstripController.signalsVideoStats.get(pk);
+      if (!v || v.fpsActual === null) return [];
+      return [html`
+        <div class="cp-row">
+          <span class="cp-label">${nameFor(pk)}</span>
+          <span class="cp-value">${v.fpsActual} fps · ${Math.round(v.kbps ?? 0)} kbps</span>
+        </div>
+      `];
+    });
+    return html`
+      <div
+        class="connection-panel"
+        @click=${(e: Event) => e.stopPropagation()}
+      >
+        <label class="cp-row cp-switch">
+          <input
+            type="checkbox"
+            .checked=${this._showConnectionDetails}
+            @change=${(e: Event) => {
+              this._showConnectionDetails = (e.target as HTMLInputElement).checked;
             }}
-            @toggle-on=${() => {
-              this._showConnectionDetails = true;
-            }}
-            @toggle-off=${() => {
-              this._showConnectionDetails = false;
-            }}
-          ></toggle-switch>
-          <span
-            class="secondary-font"
-            style="cursor: default; margin-left: 7px; ${this
-              ._showConnectionDetails
-              ? 'opacity: 0.8;'
-              : 'opacity: 0.5;'}"
-            >${this._showConnectionDetails
-              ? 'Hide connection details'
-              : 'Show connection details'}</span
+          />
+          Show stats on tiles
+        </label>
+
+        <div class="cp-section">Carrier</div>
+        ${this._renderCarrierSelector()}
+
+        <div class="cp-section">Video</div>
+        ${this._renderFilmstripRateControls()}
+        <div class="cp-row">
+          <span class="cp-label">Sending</span>
+          <span class="cp-value"
+            >${videoKbps === null
+              ? 'camera off'
+              : `${sending.fps} fps · ${sending.side} px · ${videoKbps} kbps`}</span
           >
         </div>
-        ${this._showConnectionDetails
-          ? this._renderCarrierSelector()
-          : html``}
+        ${videoRows}
+
+        <div class="cp-section">Audio</div>
+        <div class="cp-row">
+          <span class="cp-label">Sending</span>
+          <span class="cp-value"
+            >${this.streamsStore.voiceEncoderRunning
+              ? `${send.kbps} kbps · ${send.dropped} dropped${cadence === 'full' ? '' : ` · ${cadence}`}`
+              : 'not on signals'}</span
+          >
+        </div>
+        ${peers.map(pk => this._renderPeerAudioRow(pk, nameFor(pk)))}
+      </div>
+    `;
+  }
+
+  /** One peer's incoming audio: what the tile line shows, in words. */
+  private _renderPeerAudioRow(pk: AgentPubKeyB64, name: string) {
+    const stats = this.streamsStore.statsFor(pk);
+    if (stats.rttMs === null && stats.jitterMs === null && stats.lossPercent === null) return html``;
+    const ms = (v: number | null) => (v === null ? '-' : `${Math.round(v)} ms`);
+    const parts = [
+      ms(stats.rttMs),
+      `jitter ${ms(stats.jitterMs)}`,
+      `loss ${stats.lossPercent === null ? '-' : `${stats.lossPercent}%`}`,
+    ];
+    const quality = stats.carrier === 'signals' ? voiceController.getReceiveQuality(pk) : null;
+    if (quality) {
+      parts.push(`late ${(quality.lateMs / 1000).toFixed(1)} s`, `${quality.gaps} gaps`);
+    }
+    return html`
+      <div class="cp-row">
+        <span class="cp-label">${name}</span>
+        <span class="cp-value" title=${stats.carrier === 'signals' ? 'via signals' : 'via WebRTC'}
+          >${parts.join(' · ')}</span
+        >
       </div>
     `;
   }
@@ -1688,8 +1801,7 @@ export class RoomView extends LitElement {
       color: #c3c9eb;
       font-family: system-ui, sans-serif;
     `;
-    const label = (text: string) =>
-      html`<span class="secondary-font" style="opacity: 0.7; margin-left: 8px;">${text}</span>`;
+    const label = (text: string) => html`<span class="cp-label">${text}</span>`;
     const select = (
       title: string,
       value: number | string,
@@ -1729,46 +1841,49 @@ export class RoomView extends LitElement {
     );
     if (mode.mode === 'auto') {
       return html`
-        ${label('video:')} ${modeSelect}
-        ${label('max fps:')}
-        ${select('Most frames per second Auto may send', mode.maxFps, FILMSTRIP_FPS_OPTIONS, v =>
-          filmstripController.setRateMode({
-            mode: 'auto',
-            maxFps: Number(v) as FilmstripFps,
-            maxSide: mode.maxSide,
-          }),
-        )}
-        ${label('max px:')}
-        ${select('Largest capture size Auto may send', mode.maxSide, FILMSTRIP_AUTO_SIDES, v =>
-          filmstripController.setRateMode({
-            mode: 'auto',
-            maxFps: mode.maxFps,
-            maxSide: Number(v) as FilmstripCaptureSize,
-          }),
-        )}
-        <span class="secondary-font" style="opacity: 0.7; margin-left: 8px;"
-          >now ${sending.fps} fps · ${sending.side} px</span
-        >
+        <div class="cp-row">${label('Quality')} ${modeSelect}</div>
+        <div class="cp-row">
+          ${label('Max')}
+          ${select('Most frames per second Auto may send', mode.maxFps, FILMSTRIP_FPS_OPTIONS, v =>
+            filmstripController.setRateMode({
+              mode: 'auto',
+              maxFps: Number(v) as FilmstripFps,
+              maxSide: mode.maxSide,
+            }),
+          )}
+          fps
+          ${select('Largest capture size Auto may send', mode.maxSide, FILMSTRIP_AUTO_SIDES, v =>
+            filmstripController.setRateMode({
+              mode: 'auto',
+              maxFps: mode.maxFps,
+              maxSide: Number(v) as FilmstripCaptureSize,
+            }),
+          )}
+          px
+        </div>
       `;
     }
     return html`
-      ${label('video:')} ${modeSelect}
-      ${label('fps:')}
-      ${select('Frames per second (sender)', mode.fps, FILMSTRIP_FPS_OPTIONS, v =>
-        filmstripController.setRateMode({
-          mode: 'fixed',
-          fps: Number(v) as FilmstripFps,
-          side: mode.side,
-        }),
-      )}
-      ${label('px:')}
-      ${select('Capture size in px (sender)', mode.side, FILMSTRIP_CAPTURE_SIZES, v =>
-        filmstripController.setRateMode({
-          mode: 'fixed',
-          fps: mode.fps,
-          side: Number(v) as FilmstripCaptureSize,
-        }),
-      )}
+      <div class="cp-row">${label('Quality')} ${modeSelect}</div>
+      <div class="cp-row">
+        ${label('Fixed')}
+        ${select('Frames per second (sender)', mode.fps, FILMSTRIP_FPS_OPTIONS, v =>
+          filmstripController.setRateMode({
+            mode: 'fixed',
+            fps: Number(v) as FilmstripFps,
+            side: mode.side,
+          }),
+        )}
+        fps
+        ${select('Capture size in px (sender)', mode.side, FILMSTRIP_CAPTURE_SIZES, v =>
+          filmstripController.setRateMode({
+            mode: 'fixed',
+            fps: mode.fps,
+            side: Number(v) as FilmstripCaptureSize,
+          }),
+        )}
+        px
+      </div>
     `;
   }
 
@@ -1794,8 +1909,7 @@ export class RoomView extends LitElement {
       },
     ];
     return html`
-      <div class="row" style="align-items: center; gap: 8px; flex-wrap: wrap;">
-        <span class="secondary-font" style="opacity: 0.7;">Carrier:</span>
+      <div class="cp-row">
         ${options.map(opt => {
           const active = mode === opt.value;
           return html`
@@ -1821,7 +1935,6 @@ export class RoomView extends LitElement {
             >${opt.label}</button>
           `;
         })}
-        ${this._renderFilmstripRateControls()}
       </div>
     `;
   }
@@ -4177,7 +4290,7 @@ export class RoomView extends LitElement {
       ${this.renderToggles()}
       ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
       ${this._showAttachmentsPanel ? undefined : this.renderAttachmentButton()}
-      ${this._maximizedVideo ? html`` : this.renderConnectionDetailsToggle()}
+      ${this._maximizedVideo ? html`` : this._renderConnectionButton()}
 
       <div
         class="error-message secondary-font"
@@ -4368,12 +4481,92 @@ export class RoomView extends LitElement {
       }
 
 
-      .toggle-switch-container {
+      .connection-control {
         position: absolute;
         top: 10px;
         left: 10px;
+        z-index: 12;
+      }
+
+      .connection-button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 8px;
+        background: rgba(14, 20, 44, 0.6);
         color: #c3c9eb;
         font-size: 20px;
+        cursor: pointer;
+        opacity: 0.6;
+      }
+
+      .connection-button:hover,
+      .connection-button.open,
+      .connection-button.stats-on {
+        opacity: 1;
+      }
+
+      .connection-button.stats-on {
+        border-color: #7adc7a;
+      }
+
+      .connection-panel {
+        position: absolute;
+        top: 44px;
+        left: 0;
+        width: max-content;
+        max-width: min(380px, calc(100vw - 32px));
+        max-height: calc(100vh - 140px);
+        overflow: auto;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 12px;
+        background: rgba(14, 20, 44, 0.96);
+        border: 1px solid #2a3660;
+        border-radius: 8px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        color: #c3c9eb;
+        font-family: system-ui, sans-serif;
+        font-size: 14px;
+      }
+
+      .cp-section {
+        margin-top: 6px;
+        font-size: 12px;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        opacity: 0.6;
+      }
+
+      .cp-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .cp-switch {
+        cursor: pointer;
+      }
+
+      .cp-label {
+        min-width: 64px;
+        max-width: 140px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        opacity: 0.7;
+      }
+
+      .cp-value {
+        font-family: monospace;
+        font-size: 13px;
       }
 
       .toggle-switch {

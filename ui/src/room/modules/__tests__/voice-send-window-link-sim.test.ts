@@ -106,8 +106,14 @@ describe('an uplink slower than the voice rate', () => {
     expect(without.maxPlayedDelay).toBeGreaterThan(20_000);
   });
 
+  // Measured 2026-11-20 by sender budget: 400 ms 37%, 600 ms 32%, 750 ms
+  // 27%. The sender sees the oldest unacked packet, but a new packet waits
+  // behind the whole backlog, so a larger budget sends audio the receiver
+  // then skips. 750 ms was chosen so the two sides agree on "old" and short
+  // jitter spikes do not cut audio (second mobile run); this link cannot
+  // carry the voice anyway.
   test('some audio still gets through', () => {
-    expect(run.playedFraction).toBeGreaterThan(0.3);
+    expect(run.playedFraction).toBeGreaterThan(0.25);
   });
 });
 
