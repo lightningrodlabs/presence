@@ -1796,9 +1796,9 @@ export class RoomView extends LitElement {
       cursor: pointer;
       padding: 3px 6px;
       border-radius: 4px;
-      border: 1px solid rgba(255,255,255,0.15);
+      border: 1px solid rgba(255,255,255,0.3);
       background: transparent;
-      color: #c3c9eb;
+      color: #e4e8ff;
       font-family: system-ui, sans-serif;
     `;
     const label = (text: string) => html`<span class="cp-label">${text}</span>`;
@@ -1920,10 +1920,9 @@ export class RoomView extends LitElement {
                 cursor: pointer;
                 padding: 3px 10px;
                 border-radius: 4px;
-                border: 1px solid ${active ? opt.color : 'rgba(255,255,255,0.15)'};
+                border: 1px solid ${active ? opt.color : 'rgba(255,255,255,0.3)'};
                 background: ${active ? `${opt.color}22` : 'transparent'};
-                color: ${active ? opt.color : '#c3c9eb'};
-                opacity: ${active ? 1 : 0.7};
+                color: ${active ? opt.color : '#e4e8ff'};
                 font-weight: ${active ? 600 : 400};
               "
               @click=${async (e: Event) => {
@@ -4531,7 +4530,9 @@ export class RoomView extends LitElement {
         border: 1px solid #2a3660;
         border-radius: 8px;
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-        color: #c3c9eb;
+        /* Unselected items read as plain text, not as disabled ones
+           (disabled keeps opacity 0.5, as in the source menus). */
+        color: #e4e8ff;
         font-family: system-ui, sans-serif;
         font-size: 14px;
       }
@@ -4541,7 +4542,7 @@ export class RoomView extends LitElement {
         font-size: 12px;
         letter-spacing: 0.5px;
         text-transform: uppercase;
-        opacity: 0.6;
+        color: #a4c3ff;
       }
 
       .cp-row {
@@ -4561,7 +4562,12 @@ export class RoomView extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        opacity: 0.7;
+        color: #a4c3ff;
+      }
+
+      .connection-panel option {
+        background: #0e142c;
+        color: #e4e8ff;
       }
 
       .cp-value {
@@ -5373,6 +5379,7 @@ export class RoomView extends LitElement {
         left: calc(100% - 20px);
         z-index: 1;
         background: #0e142c;
+        color: #e4e8ff;
         border-radius: 8px;
         font-size: 15px;
         width: 170px;
