@@ -9,6 +9,26 @@ import type { StreamsStore } from '../../streams-store';
 import type { MicAcquireResult } from '../../mic-source';
 import { Clock, systemClock } from '../../clock';
 import { signalsSendTimings } from './send-timing';
+import {
+  decideVoiceSend,
+  initialVoiceSendLedger,
+  recordVoiceAck,
+  recordVoiceSent,
+  voiceBaseRttMs,
+  initialVoiceTransits,
+  recordVoiceTransit,
+  voiceFrameLateMs,
+  VOICE_STALE_PLAY_MS,
+  type VoiceTransits,
+  VOICE_ACK_INTERVAL_MS,
+  VOICE_QUEUE_BUDGET_MS,
+  type VoiceSendDecision,
+  type VoiceSendLedger,
+} from './voice-send-window';
+
+/** Receivers acknowledge played voice on this module id (2026-11-20).
+ *  Older builds register no such module and ignore it. */
+export const VOICE_ACK_MODULE_ID = 'voice-rx';
 
 /**
  * How long a playout anchor stays projectable after it was set. NOT a
@@ -137,6 +157,10 @@ interface PeerVoiceState {
    * frame. Null until a frame carrying `wts` has been scheduled.
    */
   playoutAnchor: PlayoutAnchor | null;
+  /** Recent transits, to recognise frames that waited in a queue. */
+  transits: VoiceTransits;
+  /** Frames acknowledged but not played because they arrived late. */
+  staleSkipped: number;
 }
 
 const JITTER_BUFFER_MS = 80;
@@ -228,6 +252,17 @@ class VoiceController {
    */
   private batchBuffer: VoiceFramePayload[] = [];
 
+  /** Send window per target (`voice-send-window.ts`); reset per capture
+   *  session, because seqs restart. */
+  private _sendLedgers = new Map<string, VoiceSendLedger>();
+  /** Targets currently held back, with when the hold began and how many
+   *  packets it dropped; logged on entry and exit. */
+  private _holding = new Map<string, { sinceMs: number; dropped: number }>();
+  /** One-second send stats for the `[voice tx]` console line. */
+  private _voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  /** Receive side: the ack owed to each sender. */
+  private _acksOut = new Map<string, { lastAtMs: number | null; timer: number | undefined; ep: number; seq: number }>();
+
   // Receive-side state
   private audioContext: AudioContext | null = null;
   private peers = new Map<string, PeerVoiceState>();
@@ -281,6 +316,9 @@ class VoiceController {
     this.peerLastRecvMs.clear();
     this._playoutResetCounts.clear();
     this._lastPlayoutLogMs.clear();
+    for (const a of this._acksOut.values()) this._clock.clearTimeout(a.timer);
+    this._acksOut.clear();
+    this._resetSendWindow();
     // AudioContext is owned by MicSource now — don't close it here. It
     // stays alive across voice deactivate/reactivate and is disposed by
     // StreamsStore.disconnect → MicSource.dispose.
@@ -351,6 +389,7 @@ class VoiceController {
     // encoder and seq continue uninterrupted, so the session identity
     // must too.
     this.epoch = nextVoiceEpoch(Date.now(), this.epoch);
+    this._resetSendWindow();
 
     // Take whatever MicSource's output currently carries: the microphone,
     // an included system-audio share, or the two mixed. Every consumer
@@ -552,9 +591,9 @@ class VoiceController {
       this.retainForRed(frame);
       if (this.batchBuffer.length < VOICE_BATCH_FRAMES) return;
       const packed = packVoiceFrames(this.batchBuffer);
+      const highestSeq = this.batchBuffer[this.batchBuffer.length - 1].seq;
       this.batchBuffer = [];
-      this.stampSent(targets);
-      this._sendVoice(packed, targets);
+      this._sendVoice(packed, highestSeq, targets);
       return;
     }
 
@@ -566,7 +605,7 @@ class VoiceController {
       const buffered = this.batchBuffer;
       this.batchBuffer = [];
       for (const p of buffered) {
-        this._sendVoice(JSON.stringify(p), targets);
+        this._sendVoice(JSON.stringify(p), p.seq, targets);
       }
     }
     const payload: VoiceFramePayload =
@@ -574,21 +613,151 @@ class VoiceController {
         ? { ...frame, red: this.redBuffer.slice() }
         : frame;
     this.retainForRed(frame);
-    this.stampSent(targets);
-    this._sendVoice(JSON.stringify(payload), targets);
+    this._sendVoice(JSON.stringify(payload), frame.seq, targets);
   }
 
-  /** Sends one voice payload and times its await for the filmstrip rate
-   *  policy, which steps video down when voice sends slow (spec
-   *  2026-11-19, voice first). */
-  private _sendVoice(body: string, targets: Set<string>): void {
+  /**
+   * Sends one voice payload to the targets whose send window admits it
+   * (`decideVoiceSend`): a target whose oldest unacknowledged packet has
+   * waited past its limit gets nothing, because the audio would arrive
+   * old. Times the await for the filmstrip rate policy, which steps video
+   * down when voice sends slow (spec 2026-11-19, voice first).
+   */
+  private _sendVoice(body: string, highestSeq: number, targets: Set<string>): void {
     if (!this.store) return;
-    void signalsSendTimings.timeSend(
-      'voice',
-      body.length,
-      () => this._clock.now(),
-      this.store.sendModuleData('voice', body, targets),
+    const now = this._clock.now();
+    this._maybeLogVoiceTx(now);
+    const admitted = new Set<string>();
+    for (const peer of targets) {
+      const ledger = this._sendLedgers.get(peer) ?? initialVoiceSendLedger();
+      const decision = decideVoiceSend(ledger, now);
+      this._noteHold(peer, decision, now);
+      if (!decision.send) {
+        this._voiceTx.dropped += 1;
+        continue;
+      }
+      if (decision.reason === 'probe') this._voiceTx.probes += 1;
+      admitted.add(peer);
+      this._sendLedgers.set(peer, recordVoiceSent(ledger, highestSeq, now));
+    }
+    if (admitted.size === 0) return;
+    this.stampSent(admitted);
+    this._voiceTx.sends += 1;
+    this._voiceTx.bytes += body.length;
+    const send = this.store.sendModuleData('voice', body, admitted);
+    void signalsSendTimings.timeSend('voice', body.length, () => this._clock.now(), send);
+    const settle = () => {
+      this._voiceTx.maxAwaitMs = Math.max(this._voiceTx.maxAwaitMs, this._clock.now() - now);
+    };
+    send.then(settle, settle);
+  }
+
+  /** Logs a target's hold starting and ending (PresenceLogger, so the
+   *  export shows when voice was dropped and for how long). A probe does
+   *  not end a hold. */
+  private _noteHold(peer: string, decision: VoiceSendDecision, now: number): void {
+    const hold = this._holding.get(peer);
+    if (!decision.send) {
+      if (hold) {
+        hold.dropped += 1;
+        return;
+      }
+      this._holding.set(peer, { sinceMs: now, dropped: 1 });
+      this.store?.logger.logCustomMessage(
+        `VoiceSendWindow [${peer.slice(0, 8)}] holding oldestMs=${decision.oldestAgeMs} limitMs=${decision.limitMs}`,
+      );
+      return;
+    }
+    if (hold && decision.reason !== 'probe') {
+      this._holding.delete(peer);
+      this.store?.logger.logCustomMessage(
+        `VoiceSendWindow [${peer.slice(0, 8)}] resumed afterMs=${now - hold.sinceMs} dropped=${hold.dropped} reason=${decision.reason}`,
+      );
+    }
+  }
+
+  /** Once per second: what voice put on the wire, and the worst target's
+   *  window. Console only. */
+  private _maybeLogVoiceTx(now: number): void {
+    const tx = this._voiceTx;
+    if (tx.windowStartMs === 0) {
+      tx.windowStartMs = now;
+      return;
+    }
+    const elapsed = now - tx.windowStartMs;
+    if (elapsed < 1000) return;
+    let worst = '';
+    let worstExcess = -Infinity;
+    for (const [peer, l] of this._sendLedgers) {
+      const base = voiceBaseRttMs(l);
+      if (l.sent.length === 0 || base === null) continue;
+      const oldest = now - l.sent[0].atMs;
+      const limit = base + VOICE_ACK_INTERVAL_MS + VOICE_QUEUE_BUDGET_MS;
+      if (oldest - limit > worstExcess) {
+        worstExcess = oldest - limit;
+        worst = ` worst=${peer.slice(0, 8)} oldest=${oldest}ms limit=${limit}ms baseRtt=${base}ms`;
+      }
+    }
+    console.log(
+      `[voice tx] sends=${tx.sends} kbps=${((tx.bytes * 8) / elapsed).toFixed(1)} ` +
+      `dropped=${tx.dropped} probes=${tx.probes} holding=${this._holding.size} ` +
+      `maxAwait=${tx.maxAwaitMs}ms${worst}`,
     );
+    this._voiceTx = { windowStartMs: now, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  }
+
+  private _resetSendWindow(): void {
+    this._sendLedgers.clear();
+    this._holding.clear();
+  }
+
+  /** A receiver's ack: the highest seq it played in our capture session
+   *  `ep`. An ack for another session is stale and ignored. */
+  receiveAck(agentPubKeyB64: string, chunk: string): void {
+    let msg: { v?: unknown; ep?: unknown; seq?: unknown };
+    try {
+      msg = JSON.parse(chunk);
+    } catch {
+      return;
+    }
+    if (msg?.v !== 1 || typeof msg.ep !== 'number' || typeof msg.seq !== 'number') return;
+    if (!Number.isFinite(msg.seq) || msg.ep !== this.epoch) return;
+    const ledger = this._sendLedgers.get(agentPubKeyB64);
+    if (!ledger) return;
+    this._sendLedgers.set(agentPubKeyB64, recordVoiceAck(ledger, msg.seq, this._clock.now()));
+  }
+
+  /** Owe `peer` an ack for `seq`; sent at once if none went out within
+   *  `VOICE_ACK_INTERVAL_MS`, otherwise when that interval ends. */
+  private _scheduleAck(peer: string, ep: number, seq: number): void {
+    const now = this._clock.now();
+    let owed = this._acksOut.get(peer);
+    if (!owed) {
+      owed = { lastAtMs: null, timer: undefined, ep, seq };
+      this._acksOut.set(peer, owed);
+    }
+    owed.ep = ep;
+    owed.seq = seq;
+    if (owed.timer !== undefined) return;
+    const wait = owed.lastAtMs === null ? 0 : owed.lastAtMs + VOICE_ACK_INTERVAL_MS - now;
+    if (wait <= 0) {
+      this._sendAck(peer);
+      return;
+    }
+    const entry = owed;
+    entry.timer = this._clock.setTimeout(() => {
+      entry.timer = undefined;
+      this._sendAck(peer);
+    }, wait);
+  }
+
+  private _sendAck(peer: string): void {
+    const owed = this._acksOut.get(peer);
+    if (!owed || !this.store) return;
+    owed.lastAtMs = this._clock.now();
+    this.store
+      .sendModuleData(VOICE_ACK_MODULE_ID, JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq }), [peer])
+      .catch(() => {});
   }
 
   /** Retain a frame to piggyback redundantly on subsequent packets. */
@@ -628,6 +797,7 @@ class VoiceController {
     }
     this.seq = 0;
     this.redBuffer = [];
+    this._resetSendWindow();
     // Drop, don't send: buffered batch frames are stale audio by the time
     // capture stops, and a trailing send would race the teardown that
     // stopped us (see `batchBuffer`).
@@ -749,6 +919,14 @@ class VoiceController {
     // only seqs carried by NO packet count as lost, which is exactly the
     // UX-relevant figure — a wholly-lost batch of 3 counts 3.
     for (const payload of fresh) {
+      // A packet that waited in a queue (voice send window): acknowledged
+      // through lastSeq, never played, because it is old audio.
+      let stale = false;
+      if (typeof payload.wts === 'number') {
+        const transitMs = now - payload.wts;
+        stale = voiceFrameLateMs(state.transits, transitMs) > VOICE_STALE_PLAY_MS;
+        state.transits = recordVoiceTransit(state.transits, transitMs);
+      }
       const frames: VoiceFrame[] = [];
       if (Array.isArray(payload.red)) {
         for (const f of payload.red) frames.push(f);
@@ -763,10 +941,14 @@ class VoiceController {
           if (gap > 0) state.lostCount += gap;
         }
         state.receivedCount += 1;
-        this.decodeVoiceFrame(state, f);
+        if (stale) state.staleSkipped += 1;
+        else this.decodeVoiceFrame(state, f);
         state.lastSeq = f.seq;
       }
     }
+    // Acknowledge what we played (voice send window). A sender with no
+    // epoch is a build that reads no acks.
+    if (state.epoch !== null) this._scheduleAck(agentPubKeyB64, state.epoch, state.lastSeq);
 
     // Publish stats on a ~1s cadence (when the window closes). Computing
     // per-frame would write 50 times/sec for no visual benefit.
@@ -780,7 +962,14 @@ class VoiceController {
         existing.jitterMs = Math.round(state.jitterEwma * 10) / 10;
         existing.lossPercent = Math.round(loss * 10) / 10;
         this.store.signalsStats.set(agentPubKeyB64, existing);
+        if (state.staleSkipped > 0) {
+          this.store.logger.logCustomMessage(
+            `VoiceStaleSkipped [${agentPubKeyB64.slice(0, 8)}] frames=${state.staleSkipped} ` +
+            `overMs=${VOICE_STALE_PLAY_MS}`,
+          );
+        }
       }
+      state.staleSkipped = 0;
       state.lostCount = 0;
       state.receivedCount = 0;
       state.windowStartMs = now;
@@ -854,6 +1043,8 @@ class VoiceController {
       windowStartMs: Date.now(),
       wtsByTs: new Map(),
       playoutAnchor: null,
+      transits: initialVoiceTransits(),
+      staleSkipped: 0,
     };
     try {
       state.decoder = new g.AudioDecoder({
@@ -1033,3 +1224,18 @@ const voiceModule: ModuleDefinition = {
 };
 
 registerModule(voiceModule);
+
+/** Voice acknowledgements (voice send window): no UI, data only. */
+const voiceAckModule: ModuleDefinition = {
+  id: VOICE_ACK_MODULE_ID,
+  type: 'agent',
+  label: 'Voice acknowledgements',
+  icon: mdiBroadcast,
+  activationControl: 'sender',
+
+  onData(agentPubKeyB64, chunk) {
+    controller.receiveAck(agentPubKeyB64, chunk);
+  },
+};
+
+registerModule(voiceAckModule);

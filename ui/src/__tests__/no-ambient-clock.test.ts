@@ -149,6 +149,8 @@ const PINNED_FILES: Array<{
   // Receiver feedback: each arrival carries its own nowMs.
   { relPath: '../room/modules/filmstrip-feedback-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../room/modules/filmstrip-ack-window.ts', patterns: FULL_PATTERNS },
+  // Voice send window: every function takes nowMs.
+  { relPath: '../room/modules/voice-send-window.ts', patterns: FULL_PATTERNS },
   // The overlay element: the stroke id reads the store's injected clock.
   { relPath: '../room/modules/annotations.ts', patterns: FULL_PATTERNS },
 ];
