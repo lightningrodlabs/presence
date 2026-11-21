@@ -8,8 +8,11 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import '../room/elements/peer-stats-panel';
 import { voiceController } from '../room/modules/voice';
 
+let webrtcSend: unknown = undefined;
+
 function fakeStore(carrier: 'webrtc' | 'signals') {
   return {
+    webrtcSendFor: () => webrtcSend,
     clock: { now: () => 1_000 },
     statsFor: () => ({ carrier, rttMs: 194, jitterMs: 31, lossPercent: 0 }),
     openConnectionInfo: () => undefined,
@@ -22,6 +25,7 @@ function fakeStore(carrier: 'webrtc' | 'signals') {
 
 const mounted: HTMLElement[] = [];
 afterEach(() => {
+  webrtcSend = undefined;
   for (const el of mounted.splice(0)) el.remove();
   vi.restoreAllMocks();
 });
@@ -52,13 +56,35 @@ describe('peer-stats-panel: one row per direction', () => {
     expect(await mount('signals')).toMatch(/↑ SND queue - held 0/);
   });
 
-  it('a WebRTC peer: RCV without late and gaps, and no SND row (the signals send window does not carry it)', async () => {
+  it('a WebRTC peer with no send sample yet: RCV without late and gaps, and no SND row', async () => {
     vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
     vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: 1720, held: 12 });
     const text = await mount('webrtc');
     expect(text).toMatch(/↓ RCV jit 31ms loss 0%/);
     expect(text).not.toContain('late');
     expect(text).not.toContain('SND');
+  });
+
+  it('a WebRTC peer: ↑ SND is what we send them and how it reaches them, not the signals voice queue', async () => {
+    vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: 1720, held: 12 });
+    webrtcSend = {
+      kbps: 1000,
+      video: { width: 640, height: 360, fps: 30 },
+      limitation: 'cpu',
+      remoteLossPercent: 1,
+      remoteJitterMs: 4,
+    };
+    const text = await mount('webrtc');
+    expect(text).toMatch(/↑ SND 1000kbps vid 640×360 30fps loss 1% jit 4ms lim cpu/);
+    expect(text).not.toContain('queue');
+  });
+
+  it('a WebRTC peer before the second poll, with audio only and no receiver report: unknowns show as -', async () => {
+    webrtcSend = { kbps: null, video: null, limitation: null, remoteLossPercent: null, remoteJitterMs: null };
+    const text = await mount('webrtc');
+    expect(text).toMatch(/↑ SND -kbps loss - jit -/);
+    expect(text).not.toContain('vid');
+    expect(text).not.toContain('lim');
   });
 
   it('no voice sent to them yet: no SND row', async () => {

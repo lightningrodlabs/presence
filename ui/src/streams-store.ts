@@ -23,6 +23,11 @@ import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carr
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import { decideMeterLevel, foldSignalsRtt, statsForPeer } from './transport/carrier-stats-policy';
+import {
+  combineOwnWebrtcSend,
+  type OwnWebrtcSend,
+  type WebrtcSendStats,
+} from './transport/webrtc-send-stats';
 import { decideSignalsMediaCadence } from './transport/signals-cadence-policy';
 import type { SignalsMediaCadence } from './transport/signals-cadence-policy';
 import type { PeerStats } from './transport/carrier-stats-policy';
@@ -645,6 +650,7 @@ export class StreamsStore {
         this.screenShareLinks.updateScreenShareConnectionStatus(peer, status),
       othersConnectionStatuses: () => this._othersConnectionStatuses,
       webrtcStats: this.webrtcStats,
+      webrtcSendStats: this.webrtcSendStats,
       peerRecord: k => this._peerRecord(k),
       ensurePeerRecord: k => this._ensurePeerRecord(k),
       setPeerRecord: (k, r) => { this._peerRecords.set(k, r); },
@@ -819,6 +825,7 @@ export class StreamsStore {
       cameraLifecycle: () => this.cameraSource.lifecycle,
       mainStream: () => this.mainStream,
       webrtcStats: this.webrtcStats,
+      webrtcSendStats: this.webrtcSendStats,
       logger: this.logger,
       now: () => this.clock.now(),
     });
@@ -3435,6 +3442,30 @@ export class StreamsStore {
    * the periodic getStats() poll. Plain Map — not reactive.
    */
   webrtcStats = new Map<string, import('./types').CarrierStats>();
+
+  /**
+   * What we send each person over WebRTC (2026-11-21), from the same
+   * getStats() poll; cleared with webrtcStats. Plain Map — display only.
+   */
+  webrtcSendStats = new Map<string, WebrtcSendStats>();
+
+  /** What we send this person over WebRTC, while WebRTC carries the link
+   *  (statsFor's carrier); undefined otherwise. */
+  webrtcSendFor(pubKeyB64: AgentPubKeyB64): WebrtcSendStats | undefined {
+    if (this.statsFor(pubKeyB64).carrier !== 'webrtc') return undefined;
+    return this.webrtcSendStats.get(pubKeyB64);
+  }
+
+  /** Our own WebRTC upload over every person WebRTC carries, for our
+   *  tile (`combineOwnWebrtcSend`); null when there is none. */
+  ownWebrtcSend(): OwnWebrtcSend | null {
+    const list: WebrtcSendStats[] = [];
+    for (const peer of this.webrtcSendStats.keys()) {
+      const s = this.webrtcSendFor(peer);
+      if (s) list.push(s);
+    }
+    return combineOwnWebrtcSend(list);
+  }
 
   /**
    * The **signal-carrier-down** authority's state: `this.clock` timestamp

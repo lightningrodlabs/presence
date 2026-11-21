@@ -9,8 +9,9 @@ import '../room/elements/own-stats-panel';
 import { voiceController } from '../room/modules/voice';
 import { filmstripController } from '../room/modules/video-filmstrip';
 
-function store(over: Partial<{ cadence: string; voiceRunning: boolean }> = {}) {
+function store(over: Partial<{ cadence: string; voiceRunning: boolean; rtc: unknown }> = {}) {
   return {
+    ownWebrtcSend: () => over.rtc ?? null,
     signalsCadence: () => ({ mode: over.cadence ?? 'full' }),
     voiceEncoderRunning: over.voiceRunning ?? true,
   };
@@ -50,6 +51,20 @@ describe('own-stats-panel', () => {
   it('names a cadence that is not full, even with the camera off', async () => {
     vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
     expect(await mount(store({ cadence: 'voice-only' }))).toMatch(/↑ SND cadence voice-only/);
+  });
+
+  it('in WebRTC: our total upload over every person, and a limit the encoder reports', async () => {
+    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
+    const text = await mount(store({ rtc: { kbps: 1500, peers: 2, limitation: 'cpu' } }));
+    expect(text).toMatch(/↑ SND rtc 1500kbps lim cpu/);
+  });
+
+  it('in WebRTC with no limit, no lim item; beside the signals video when both run', async () => {
+    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(212);
+    vi.spyOn(filmstripController, 'getSendingRate').mockReturnValue({ fps: 6, side: 192 });
+    const text = await mount(store({ rtc: { kbps: 900, peers: 1, limitation: null } }));
+    expect(text).toMatch(/↑ SND vid 6fps 192px 212kbps rtc 900kbps/);
+    expect(text).not.toContain('lim');
   });
 
   it('camera off and cadence full: no line', async () => {

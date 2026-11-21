@@ -4247,3 +4247,64 @@ describe('share annotations: the wire round trip (spec "Approaches considered", 
     expect(get(viewer.store._peerModuleStates)[peerB]).toBeUndefined();
   });
 });
+
+describe('WebRTC send stats (2026-11-21)', () => {
+  const statsOf = (bytesSent: number, extra: Record<string, unknown>[] = []) => ({
+    raw: new Map(
+      [
+        { type: 'outbound-rtp', kind: 'audio', bytesSent },
+        ...extra,
+      ].map((r, i) => [`r${i}`, r]),
+    ) as unknown as RTCStatsReport,
+  });
+
+  function connectedTo(peers: string[], bytesFor: (peer: string) => number, extra: Record<string, unknown>[] = []) {
+    const started = makeStarted();
+    const media = started.transports.media!;
+    media.getStats = async (peer: string) => statsOf(bytesFor(peer), extra);
+    for (const p of peers) {
+      media.emitPhase(p, `conn-${p.slice(0, 4)}`, 'signaling');
+      media.emitPhase(p, `conn-${p.slice(0, 4)}`, 'connected', 'connecting');
+    }
+    return { ...started, media };
+  }
+
+  it('two polls give each person a rate, and our tile the sum', async () => {
+    const bytes = { [peerA]: 0, [peerB]: 0 };
+    const { store, clock } = connectedTo([peerA, peerB], p => bytes[p], [
+      { type: 'outbound-rtp', kind: 'video', bytesSent: 0, frameWidth: 640, frameHeight: 360, framesPerSecond: 30 },
+      { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.01, jitter: 0.004 },
+    ]);
+    await store.trackHealth.checkTrackHealth();
+    expect(store.webrtcSendFor(peerA)?.kbps).toBeNull();
+    expect(store.ownWebrtcSend()).toBeNull();
+
+    clock.advance(2000);
+    bytes[peerA] = 250_000; // 1000 kbps
+    bytes[peerB] = 125_000; // 500 kbps
+    await store.trackHealth.checkTrackHealth();
+    expect(store.webrtcSendFor(peerA)).toMatchObject({
+      kbps: 1000,
+      video: { width: 640, height: 360, fps: 30 },
+      remoteLossPercent: 1,
+      remoteJitterMs: 4,
+    });
+    expect(store.ownWebrtcSend()).toEqual({ kbps: 1500, peers: 2, limitation: null });
+  });
+
+  it('a closed link drops its send stats, so neither tile shows them', async () => {
+    let bytes = 0;
+    const { store, clock, media } = connectedTo([peerA], () => bytes);
+    await store.trackHealth.checkTrackHealth();
+    clock.advance(2000);
+    bytes = 250_000;
+    await store.trackHealth.checkTrackHealth();
+    expect(store.webrtcSendFor(peerA)?.kbps).toBe(1000);
+
+    media.emitPhase(peerA, `conn-${peerA.slice(0, 4)}`, 'failed', 'connected');
+    expect(store.webrtcSendFor(peerA)).toBeUndefined();
+    expect(store.ownWebrtcSend()).toBeNull();
+    // The close cleanup row deletes the entry, not just hides it.
+    expect(store.webrtcSendStats.has(peerA)).toBe(false);
+  });
+});

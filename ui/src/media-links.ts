@@ -50,6 +50,7 @@
  * caller anywhere in the codebase) moved with it rather than staying
  * behind as a single-caller orphan on the store.
  */
+import type { WebrtcSendStats } from './transport/webrtc-send-stats';
 import { AgentPubKey, AgentPubKeyB64, encodeHashToBase64 } from '@holochain/client';
 import { get, writable, type Writable } from '@holochain-open-dev/stores';
 import { v4 as uuidv4 } from 'uuid';
@@ -117,6 +118,8 @@ export type MediaLinksBindings = {
   /** StreamsStore.webrtcStats — direct Map reference, like
    *  TrackHealthMonitor's binding of the same field. */
   webrtcStats: Map<string, CarrierStats>;
+  /** StreamsStore.webrtcSendStats — cleared with webrtcStats. */
+  webrtcSendStats: Map<string, WebrtcSendStats>;
   peerRecord: (k: AgentPubKeyB64) => PeerRecord | undefined;
   ensurePeerRecord: (k: AgentPubKeyB64) => PeerRecord;
   /** StreamsStore._peerRecords.set, for the resetPeerRecord write-back —
@@ -919,7 +922,10 @@ export class MediaLinks {
     // successful connect).
     if (plan.emitIceNeverConnected) this._emitIceNeverConnected(pubKeyB64, connectionId);
     if (plan.clearIceTiming) this._clearIceTiming(pubKeyB64, connectionId);
-    if (plan.clearWebrtcStats) this.bindings.webrtcStats.delete(pubKeyB64);
+    if (plan.clearWebrtcStats) {
+      this.bindings.webrtcStats.delete(pubKeyB64);
+      this.bindings.webrtcSendStats.delete(pubKeyB64);
+    }
 
     if (plan.teardownOutgoingScreenShare) {
       // Tear down any outgoing screen share to this peer since they
