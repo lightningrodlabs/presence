@@ -12,6 +12,7 @@ import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
   mdiChartLine,
+  mdiChartBar,
   mdiChevronUp,
   mdiClose,
   mdiCog,
@@ -31,7 +32,6 @@ import {
   mdiVideo,
   mdiVideoOff,
   mdiSwapHorizontal,
-  mdiTune,
 } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { localized, msg } from '@lit/localize';
@@ -461,20 +461,21 @@ export class RoomView extends LitElement {
   @state()
   _showTranscriptPane = false;
 
-  /** Where the connection panel / transcript pane were dragged to;
-   *  null = their default places. */
-  @state()
-  _connectionPanelPos: PanelPos | null = null;
-
+  /** Where the transcript pane was dragged to; null = its default place. */
   @state()
   _transcriptPanePos: PanelPos | null = null;
 
   /** Removes an in-progress drag's document listeners (no-op otherwise). */
   _releasePanelDrag: () => void = () => {};
 
-  /** The connection panel (carrier, video and audio quality). */
+  /** The connection button's chevron menu: carrier, video quality,
+   *  logging (2026-11-21; it replaced a floating panel). */
   @state()
-  _showConnectionPanel = false;
+  _showConnectionMenu = false;
+
+  /** The transcription button's chevron menu: "Show live transcript". */
+  @state()
+  _showTranscriptionMenu = false;
 
   @state()
   _splitRatio = 70;
@@ -524,8 +525,11 @@ export class RoomView extends LitElement {
     if (this._showViewSettings) {
       this._showViewSettings = false;
     }
-    if (this._showConnectionPanel) {
-      this._setConnectionPanel(false);
+    if (this._showConnectionMenu) {
+      this._showConnectionMenu = false;
+    }
+    if (this._showTranscriptionMenu) {
+      this._showTranscriptionMenu = false;
     }
     if (this._showCustomLogDialog) {
       this.closeCustomLogDialog();
@@ -660,7 +664,7 @@ export class RoomView extends LitElement {
   /**
    * Live transcript of the visit in progress, from every speaker,
    * rendered by the same `transcript-view` the transcripts dialog uses.
-   * Shown by the connection panel's "Show live transcript" switch;
+   * Shown by "Show live transcript" in the transcription button's menu;
    * draggable by its title bar. Auto-scrolls to bottom on update — see the
    * scroll logic in `updated()`.
    */
@@ -687,7 +691,7 @@ export class RoomView extends LitElement {
       >
         <div
           class="floating-pane-title"
-          @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e, 'transcript')}
+          @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e)}
         >
           <sl-icon .src=${wrapPathInSvg(mdiSubtitlesOutline)}></sl-icon>
           <span>Transcription (${count})</span>
@@ -820,8 +824,10 @@ export class RoomView extends LitElement {
   private _renderTranscriptionToolbarButton() {
     // A host with no local-model seam (a Moss older than the feature)
     // cannot transcribe, and its settings have no Services →
-    // Transcription page to point at: the entry is absent, not disabled.
-    if (!this.streamsStore.localModels) return html``;
+    // Transcription page to point at. Since 2026-11-21 the button still
+    // renders there, because its menu shows the live transcript peers
+    // send; a click on it opens that menu.
+    const noSeam = !this.streamsStore.localModels;
     // Hide until the capability probe completes; avoids flicker where
     // the button first renders disabled and then enables.
     if (this._asrAvailable === undefined) return html``;
@@ -846,7 +852,9 @@ export class RoomView extends LitElement {
     const offClass = activated ? '' : 'btn-off';
     const iconOffClass = activated ? '' : 'btn-icon-off';
 
-    const tooltip = asrUnavailable
+    const tooltip = noSeam
+      ? msg('This Moss cannot transcribe — you can show the live transcript of others')
+      : asrUnavailable
       ? msg('Local transcription not enabled in Moss — click for details')
       : starting
         ? msg('Starting transcription…')
@@ -856,20 +864,36 @@ export class RoomView extends LitElement {
             ? msg('Transcription on (paused while mic is muted)')
             : msg('Transcribe this call');
 
+    const toggleMenu = (e: Event) => {
+      e.stopPropagation();
+      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+    };
+
     return html`
       <sl-tooltip content=${tooltip} hoist>
         <div
           class="toggle-btn ${offClass}"
           tabindex="0"
-          @click=${() => this._handleTranscriptionButtonClick()}
+          @click=${(e: Event) => this._handleTranscriptionButtonClick(e)}
           @keypress=${(e: KeyboardEvent) => {
-            if (e.key === 'Enter') this._handleTranscriptionButtonClick();
+            if (e.key === 'Enter') this._handleTranscriptionButtonClick(e);
           }}
         >
           <sl-icon
             class="toggle-btn-icon ${iconOffClass}"
             .src=${wrapPathInSvg(mdiSubtitlesOutline)}
           ></sl-icon>
+          <div
+            class="toggle-sub-btn column center-content"
+            tabindex="0"
+            @click=${toggleMenu}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter') toggleMenu(e);
+            }}
+          >
+            <sl-icon class="sub-btn-icon" .src=${wrapPathInSvg(mdiChevronUp)}></sl-icon>
+          </div>
+          ${this._showTranscriptionMenu ? this._renderTranscriptionMenu() : html``}
           ${activated
             ? html`<div
                 class="transcription-status-dot ${starting
@@ -889,7 +913,43 @@ export class RoomView extends LitElement {
     `;
   }
 
-  private _handleTranscriptionButtonClick() {
+  /** The transcription button's menu (2026-11-21). Its clicks stop here,
+   *  so it stays open; closeClosables closes it. */
+  private _renderTranscriptionMenu() {
+    const toggle = () => {
+      this._showTranscriptPane = !this._showTranscriptPane;
+    };
+    return html`
+      <div
+        class="column audio-input-sources transcription-menu secondary-font"
+        @click=${(e: Event) => e.stopPropagation()}
+        @keypress=${(e: KeyboardEvent) => e.stopPropagation()}
+        @mouseover=${(e: Event) => e.stopPropagation()}
+      >
+        <div
+          class="audio-source column"
+          tabindex="0"
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggle();
+          }}
+        >
+          <div class="row">
+            <div style="${this._showTranscriptPane ? '' : 'color: transparent'}">&#10003;&nbsp;</div>
+            <div>Show live transcript</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private _handleTranscriptionButtonClick(e: Event) {
+    if (!this.streamsStore.localModels) {
+      // Nothing to transcribe with: the click opens the menu instead.
+      e.stopPropagation();
+      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+      return;
+    }
     if (!this._asrAvailable) {
       this.notifyError(
         msg(
@@ -1678,25 +1738,18 @@ export class RoomView extends LitElement {
     }, 200);
   }
 
-  _setConnectionPanel(open: boolean) {
-    this._showConnectionPanel = open;
-  }
-
   /**
-   * Drags the connection panel or the transcript pane by its title bar
-   * (2026-11-20). Positions are viewport coordinates, kept on screen by
+   * Drags the transcript pane by its title bar (2026-11-20). Positions are viewport coordinates, kept on screen by
    * `clampPanelPosition`. The document listeners live only for the drag;
    * `_releasePanelDrag` removes them, also on teardown mid-drag.
    */
-  _startPanelDrag(e: PointerEvent, which: 'connection' | 'transcript') {
+  _startPanelDrag(e: PointerEvent) {
     if ((e.target as HTMLElement).closest?.('button')) return;
     e.preventDefault();
     this._releasePanelDrag();
     const panel = (e.currentTarget as HTMLElement).parentElement as HTMLElement;
     const rect = panel.getBoundingClientRect();
-    const start =
-      (which === 'connection' ? this._connectionPanelPos : this._transcriptPanePos) ??
-      { x: rect.left, y: rect.top };
+    const start = this._transcriptPanePos ?? { x: rect.left, y: rect.top };
     const pointerStart = { x: e.clientX, y: e.clientY };
     const move = (ev: PointerEvent) => {
       const pos = clampPanelPosition(
@@ -1704,8 +1757,7 @@ export class RoomView extends LitElement {
         { w: rect.width, h: rect.height },
         { w: window.innerWidth, h: window.innerHeight },
       );
-      if (which === 'connection') this._connectionPanelPos = pos;
-      else this._transcriptPanePos = pos;
+      this._transcriptPanePos = pos;
     };
     const up = () => this._releasePanelDrag();
     document.addEventListener('pointermove', move);
@@ -1719,91 +1771,99 @@ export class RoomView extends LitElement {
 
 
   /**
-   * One icon button at top left (2026-11-20). It replaced a row of
-   * controls drawn over the tiles, which on a narrow pane wrapped over the
-   * tiles, the transcript pane and the attachments button.
+   * The connection button (2026-11-21), in the bottom toolbar before the
+   * settings gear. Like the other toolbar buttons, its click toggles the
+   * thing it names ("Show stats per person") and it is lit while that is
+   * on; its chevron opens the menu with the carrier, video quality and
+   * logging. The menu stops its own clicks, so it stays open while its
+   * controls are used; an outside click or Escape closes it
+   * (closeClosables). A dot on the button shows a log request in flight
+   * (amber) or logs ready to download (green), which the closed menu
+   * would otherwise hide.
    */
-  /** The toolbar button that opens the connection panel, next to the
-   *  settings gear (2026-11-20; it first sat at top left, over the tiles). */
   _renderConnectionButton() {
-    const toggle = (e: Event) => {
-      e.stopPropagation();
-      this._setConnectionPanel(!this._showConnectionPanel);
+    const on = this._showConnectionDetails;
+    const toggleStats = () => {
+      this._showConnectionDetails = !this._showConnectionDetails;
     };
+    const toggleMenu = (e: Event) => {
+      e.stopPropagation();
+      this._showConnectionMenu = !this._showConnectionMenu;
+    };
+    const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
+    const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
+    const logsDot = pending > 0 ? 'pending' : received > 0 ? 'ready' : null;
     return html`
-      <sl-tooltip content="Connection" hoist>
+      <sl-tooltip content=${on ? 'Hide stats per person' : 'Show stats per person'} hoist>
         <div
-          class="toggle-btn connection-button"
+          class="toggle-btn connection-button ${on ? '' : 'btn-off'}"
           tabindex="0"
-          @click=${toggle}
+          @click=${toggleStats}
           @keypress=${(e: KeyboardEvent) => {
-            if (e.key === 'Enter') toggle(e);
+            if (e.key === 'Enter') toggleStats();
           }}
         >
-          <sl-icon class="toggle-btn-icon" .src=${wrapPathInSvg(mdiTune)}></sl-icon>
+          <sl-icon
+            class="toggle-btn-icon ${on ? '' : 'btn-icon-off'}"
+            .src=${wrapPathInSvg(mdiChartBar)}
+          ></sl-icon>
+          ${logsDot
+            ? html`<div
+                class="logs-status-dot ${logsDot}"
+                title=${logsDot === 'pending' ? 'requesting logs' : 'logs ready to download'}
+              ></div>`
+            : html``}
+          <div
+            class="toggle-sub-btn column center-content"
+            tabindex="0"
+            title="Connection"
+            @click=${toggleMenu}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter') toggleMenu(e);
+            }}
+          >
+            <sl-icon class="sub-btn-icon" .src=${wrapPathInSvg(mdiChevronUp)}></sl-icon>
+          </div>
+          ${this._showConnectionMenu ? this._renderConnectionMenu() : html``}
         </div>
       </sl-tooltip>
     `;
   }
 
-  _renderConnectionPanel() {
+  _renderConnectionMenu() {
     return html`
       <div
-        class="connection-panel floating-pane"
-        style=${this._connectionPanelPos
-          ? `left: ${this._connectionPanelPos.x}px; top: ${this._connectionPanelPos.y}px; right: auto; bottom: auto;`
-          : ''}
+        class="column audio-input-sources connection-menu secondary-font"
         @click=${(e: Event) => e.stopPropagation()}
+        @keypress=${(e: KeyboardEvent) => e.stopPropagation()}
+        @mouseover=${(e: Event) => e.stopPropagation()}
       >
-        <div
-          class="floating-pane-title"
-          title="Drag to move"
-          @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e, 'connection')}
-        >
-          <sl-icon .src=${wrapPathInSvg(mdiTune)}></sl-icon>
-          <span>Connection</span>
-          <button
-            class="floating-pane-close"
-            title="Close"
-            @click=${(e: Event) => {
-              e.stopPropagation();
-              this._setConnectionPanel(false);
-            }}
-          >×</button>
-        </div>
         <div class="cp-body">
-        ${this._renderPanelSwitch('Show stats per person', this._showConnectionDetails, v => {
-          this._showConnectionDetails = v;
-        })}
-        ${this._renderPanelSwitch('Show live transcript', this._showTranscriptPane, v => {
-          this._showTranscriptPane = v;
-        })}
+          <div class="cp-section">Carrier</div>
+          ${this._renderCarrierSelector()}
 
-        <div class="cp-section">Carrier</div>
-        ${this._renderCarrierSelector()}
+          <div class="cp-section">Video</div>
+          ${this._renderFilmstripRateControls()}
 
-        <div class="cp-section">Video</div>
-        ${this._renderFilmstripRateControls()}
-
-        <div class="cp-section">Logging</div>
-        ${this._renderDiagnosticLogsButton()}
-        <div class="cp-row">
-          <button
-            class="cp-button"
-            @click=${(e: Event) => {
-              e.stopPropagation();
-              this.openCustomEventLogDialog();
-            }}
-          >Log a custom event</button>
-        </div>
+          <div class="cp-section">Logging</div>
+          ${this._renderDiagnosticLogsButton()}
+          <div class="cp-row">
+            <button
+              class="cp-button"
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                this.openCustomEventLogDialog();
+              }}
+            >Log a custom event</button>
+          </div>
         </div>
       </div>
     `;
   }
 
   /**
-   * The diagnostic-logs button (moved from the toolbar into the panel,
-   * 2026-11-20): request every peer's logs, wait, then download the
+   * The diagnostic-logs button (in the connection menu since 2026-11-21;
+   * it left the toolbar 2026-11-20): request every peer's logs, wait, then download the
    * merged file. Its label states which of those it will do.
    */
   private _renderDiagnosticLogsButton() {
@@ -1852,20 +1912,6 @@ export class RoomView extends LitElement {
         : html``}
     `;
   }
-
-  private _renderPanelSwitch(label: string, checked: boolean, set: (v: boolean) => void) {
-    return html`
-      <label class="cp-row cp-switch">
-        <input
-          type="checkbox"
-          .checked=${checked}
-          @change=${(e: Event) => set((e.target as HTMLInputElement).checked)}
-        />
-        ${label}
-      </label>
-    `;
-  }
-
 
   /**
    * 2-way carrier selector. Since Phase 3 deleted SimplePeer there is one
@@ -4306,7 +4352,6 @@ export class RoomView extends LitElement {
       ${this.renderToggles()}
       ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
       ${this._showAttachmentsPanel ? undefined : this.renderAttachmentButton()}
-      ${this._showConnectionPanel ? this._renderConnectionPanel() : html``}
 
       <div
         class="error-message secondary-font"
@@ -4497,15 +4542,46 @@ export class RoomView extends LitElement {
       }
 
 
-      .connection-panel {
-        /* Opens above the toolbar at the right, by its button, until dragged. */
-        right: 10px;
-        bottom: 80px;
-        z-index: 12;
+      /* The connection and transcription buttons sit at the right of the
+         toolbar, so their menus open leftward, like the gear's. */
+      .connection-menu,
+      .transcription-menu {
+        left: auto;
+        right: 8px;
+        bottom: 34px;
+        text-align: left;
+      }
+
+      .connection-menu {
         width: max-content;
         max-width: min(380px, calc(100vw - 32px));
-        max-height: calc(100vh - 140px);
+        padding: 0;
         font-size: 14px;
+      }
+
+      .transcription-menu {
+        width: 180px;
+      }
+
+      /* The connection button's log-request dot, placed like the
+         transcription button's status dot. */
+      .logs-status-dot {
+        position: absolute;
+        top: 2px;
+        right: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 2px solid #0e142c;
+        box-sizing: border-box;
+      }
+
+      .logs-status-dot.pending {
+        background: #e7a008;
+      }
+
+      .logs-status-dot.ready {
+        background: #7adc7a;
       }
 
       .cp-body {
@@ -4541,10 +4617,6 @@ export class RoomView extends LitElement {
         gap: 6px;
       }
 
-      .cp-switch {
-        cursor: pointer;
-      }
-
       .cp-label {
         min-width: 64px;
         max-width: 140px;
@@ -4554,7 +4626,7 @@ export class RoomView extends LitElement {
         color: #a4c3ff;
       }
 
-      .connection-panel option {
+      .connection-menu option {
         background: #0e142c;
         color: #e4e8ff;
       }
@@ -5570,8 +5642,8 @@ export class RoomView extends LitElement {
         background: #bdbbf2;
       }
 
-      /* The room's draggable panes (connection panel, live transcript)
-         share one container, title bar and close button. */
+      /* The room's draggable pane (the live transcript): its container,
+         title bar and close button. */
       .floating-pane {
         position: fixed;
         box-sizing: border-box;
@@ -5622,7 +5694,7 @@ export class RoomView extends LitElement {
       }
 
       .transcription-pane {
-        /* Top right by default, clear of the connection panel at top left;
+        /* Top right by default;
            dragging writes left/top inline. */
         top: 60px;
         right: 10px;
