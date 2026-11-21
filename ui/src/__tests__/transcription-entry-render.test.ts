@@ -36,9 +36,12 @@ const asrHost = (available: boolean) => ({
 });
 
 describe('the transcription header entry', () => {
-  it('a host without localModels renders no entry (and so no "Services → Transcription" pointer)', () => {
+  it('a host without localModels renders the entry (2026-11-21: its menu can show peers\' transcript), with no "Services → Transcription" pointer', () => {
     const el = makeRoomView(undefined, false);
-    expect(renderEntry(el)).toBeNull();
+    expect(renderEntry(el)).not.toBeNull();
+    const host = document.createElement('div');
+    render(el._renderTranscriptionToolbarButton(), host);
+    expect(host.querySelector('sl-tooltip')!.getAttribute('content')).not.toMatch(/Services|Moss settings/);
   });
 
   it('negative control: a host with localModels and ASR available renders the entry', () => {
