@@ -81,6 +81,28 @@ describe('the connection button toggles the stats per person', () => {
   });
 });
 
+describe('toolbar order and menu placement', () => {
+  it('the transcription button sits just left of the stats button (source pin)', async () => {
+    const s = await src();
+    const toolbar = s.slice(s.indexOf('<div class="toggles-panel">'));
+    const tx = toolbar.indexOf('${this._renderTranscriptionToolbarButton()}');
+    const stats = toolbar.indexOf('${this._renderConnectionButton()}');
+    expect(tx).toBeGreaterThan(-1);
+    expect(stats - tx).toBeGreaterThan(0);
+    expect(toolbar.slice(tx, stats).trim()).toBe('${this._renderTranscriptionToolbarButton()}');
+  });
+
+  it('both menus open leftward: their rule follows .audio-input-sources, whose left it overrides (source pin)', async () => {
+    const s = await src();
+    const base = s.indexOf('      .audio-input-sources {');
+    const menus = s.indexOf('      .connection-menu,\n      .transcription-menu {');
+    expect(base).toBeGreaterThan(-1);
+    expect(menus).toBeGreaterThan(base);
+    const rule = s.slice(menus, s.indexOf('}', menus));
+    expect(rule).toContain('left: auto');
+  });
+});
+
 describe('the chevron opens the connection menu', () => {
   function openMenu() {
     const el = makeView();

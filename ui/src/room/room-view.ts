@@ -2761,6 +2761,8 @@ export class RoomView extends LitElement {
         ${this._renderModuleToolbarButton('screen-share')}
         ${this._renderModuleToolbarButton('timer')}
 
+        ${this._renderTranscriptionToolbarButton()}
+
         ${this._renderConnectionButton()}
 
         <sl-tooltip content="${msg('Call Settings')}" hoist>
@@ -2922,9 +2924,6 @@ export class RoomView extends LitElement {
               : html``}
           </div>
         </sl-tooltip>
-
-
-        ${this._renderTranscriptionToolbarButton()}
 
         ${this._renderLeaveButton()}
       </div>
@@ -4542,27 +4541,6 @@ export class RoomView extends LitElement {
       }
 
 
-      /* The connection and transcription buttons sit at the right of the
-         toolbar, so their menus open leftward, like the gear's. */
-      .connection-menu,
-      .transcription-menu {
-        left: auto;
-        right: 8px;
-        bottom: 34px;
-        text-align: left;
-      }
-
-      .connection-menu {
-        width: max-content;
-        max-width: min(380px, calc(100vw - 32px));
-        padding: 0;
-        font-size: 14px;
-      }
-
-      .transcription-menu {
-        width: 180px;
-      }
-
       /* The connection button's log-request dot, placed like the
          transcription button's status dot. */
       .logs-status-dot {
@@ -5461,6 +5439,28 @@ export class RoomView extends LitElement {
         right: 8px;
         bottom: 34px;
         width: 130px;
+      }
+
+      /* The connection and transcription buttons sit at the right of the
+         toolbar, so their menus open leftward, like the gear's. After
+         .audio-input-sources, whose left they override. */
+      .connection-menu,
+      .transcription-menu {
+        left: auto;
+        right: 8px;
+        bottom: 34px;
+        text-align: left;
+      }
+
+      .connection-menu {
+        width: max-content;
+        max-width: min(380px, calc(100vw - 32px));
+        padding: 0;
+        font-size: 14px;
+      }
+
+      .transcription-menu {
+        width: 180px;
       }
 
       /* Title flush left; items flush left but indented under it. */
