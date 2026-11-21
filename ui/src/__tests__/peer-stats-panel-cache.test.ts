@@ -24,6 +24,7 @@ type Stats = {
 function fakeStore(statsByPeer: Record<string, Stats>) {
   return {
     clock: { now: () => 1_000 },
+    webrtcSendFor: () => undefined,
     statsFor: (pk: string): Stats =>
       statsByPeer[pk] ?? {
         carrier: 'none',

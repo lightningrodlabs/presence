@@ -13,6 +13,11 @@
  * (stale-ICE checks in `handlePingUi`/`handlePongUi`) as well, so it stays
  * on the store.
  */
+import {
+  nextWebrtcSendStats,
+  summarizeWebrtcSend,
+  type WebrtcSendStats,
+} from './transport/webrtc-send-stats';
 import type { AgentPubKeyB64 } from '@holochain/client';
 import type { PeerRecord } from './peer-record';
 import type { PeerTransport } from './transport';
@@ -61,6 +66,8 @@ export type TrackHealthBindings = {
    *  is field-initialized before this owner is constructed, so no
    *  late-binding is needed to keep writes live. */
   webrtcStats: Map<AgentPubKeyB64, CarrierStats>;
+  /** StreamsStore.webrtcSendStats, direct reference like webrtcStats. */
+  webrtcSendStats: Map<AgentPubKeyB64, WebrtcSendStats>;
   logger: PresenceLogger;
   now: () => number;
 };
@@ -97,6 +104,15 @@ export class TrackHealthMonitor {
           jitterMs: summary.jitterMs,
           lossPercent: summary.lossPercent,
         });
+        // What we send this person, for display (webrtc-send-stats.ts).
+        this.bindings.webrtcSendStats.set(
+          pubKeyB64,
+          nextWebrtcSendStats(
+            this.bindings.webrtcSendStats.get(pubKeyB64),
+            summarizeWebrtcSend(reports),
+            this.bindings.now(),
+          ),
+        );
         this.bindings.maybeEmitQualityChange(
           pubKeyB64,
           'webrtc',

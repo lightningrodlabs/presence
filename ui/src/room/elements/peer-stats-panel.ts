@@ -5,6 +5,10 @@ import { MEDIA_LIVE_WINDOW_MS } from '../../presence-policy';
 import { decideFlowGlyph } from '../../transport/carrier-stats-policy';
 import { filmstripController } from '../modules/video-filmstrip';
 import { voiceController } from '../modules/voice';
+import type { WebrtcSendSample } from '../../transport/webrtc-send-stats';
+
+/** The WebRTC ↑ SND row's numbers (`StreamsStore.webrtcSendFor`). */
+type RtcSnd = Omit<WebrtcSendSample, 'bytesSent'> & { kbps: number | null };
 
 /**
  * Small semi-transparent panel showing per-peer carrier stats.
@@ -43,6 +47,9 @@ export class PeerStatsPanel extends LitElement {
   /** Signals voice only, our voice to this person (`getSendQuality`):
    *  null = no SND row. */
   private _lastSnd: { queueMs: number | null; held: number } | null = null;
+  /** WebRTC only, what we send this person and how it reaches them
+   *  (`webrtc-send-stats.ts`): null = no SND row. */
+  private _lastRtcSnd: RtcSnd | null = null;
   // Video filmstrip stats (only shown when present — i.e. when this peer
   // is currently sending us a filmstrip).
   private _lastVidFps: number | null = null;
@@ -130,6 +137,7 @@ export class PeerStatsPanel extends LitElement {
           <span title="voice packets withheld from them in the last minute: they would have arrived too late"><span class="label">held</span> <span class="value">${this._lastSnd.held}</span></span>
         </div>
       ` : html``}
+      ${this._lastRtcSnd ? this._renderRtcSnd(this._lastRtcSnd, fmt) : html``}
       ${hasVid ? html`
         <div class="panel" title="video filmstrip stats">
           <span class="carrier">↓ VID</span>
@@ -141,6 +149,24 @@ export class PeerStatsPanel extends LitElement {
           <span title="A/V skew: positive = video lags audio"><span class="label">skew</span> <span class="value">${fmt(this._lastVidSkew, 'ms')}</span></span>
         </div>
       ` : html``}
+    `;
+  }
+
+  private _renderRtcSnd(s: RtcSnd, fmt: (v: number | null, unit: string) => string) {
+    return html`
+      <div class="panel" title="what we send them over WebRTC, and how it reaches them (their receiver reports)">
+        <span class="carrier">↑ SND</span>
+        <span class="value">${fmt(s.kbps, '')}kbps</span>
+        ${s.video
+          ? html`<span><span class="label">vid</span> <span class="value">${s.video.width}×${s.video.height}</span>
+              <span class="value">${fmt(s.video.fps, 'fps')}</span></span>`
+          : html``}
+        <span><span class="label">loss</span> <span class="value">${fmt(s.remoteLossPercent, '%')}</span></span>
+        <span><span class="label">jit</span> <span class="value">${fmt(s.remoteJitterMs, 'ms')}</span></span>
+        ${s.limitation
+          ? html`<span title="our video encoder reports this limit"><span class="label">lim</span> <span class="value">${s.limitation}</span></span>`
+          : html``}
+      </div>
     `;
   }
 
@@ -163,6 +189,7 @@ export class PeerStatsPanel extends LitElement {
       this._lastLateMs = null;
       this._lastGaps = null;
       this._lastSnd = null;
+      this._lastRtcSnd = null;
       this._lastVidFps = null;
       this._lastVidJitter = null;
       this._lastVidTransit = null;
@@ -238,6 +265,18 @@ export class PeerStatsPanel extends LitElement {
       (snd !== null && this._lastSnd !== null &&
         (snd.queueMs !== this._lastSnd.queueMs || snd.held !== this._lastSnd.held));
 
+    const rtcRaw = carrier === 'webrtc' ? this.streamsStore.webrtcSendFor(this.agentPubKeyB64) : undefined;
+    const rtcSnd: RtcSnd | null = rtcRaw
+      ? {
+          kbps: rtcRaw.kbps,
+          video: rtcRaw.video,
+          limitation: rtcRaw.limitation,
+          remoteLossPercent: rtcRaw.remoteLossPercent,
+          remoteJitterMs: rtcRaw.remoteJitterMs,
+        }
+      : null;
+    const rtcSndChanged = JSON.stringify(rtcSnd) !== JSON.stringify(this._lastRtcSnd);
+
     // Video filmstrip stats (only for peers actively sending us video).
     // We pull from the controller's map; the controller clears the map
     // on _clearPeerDisplay so when video stops the row disappears.
@@ -258,6 +297,7 @@ export class PeerStatsPanel extends LitElement {
       lateMs !== this._lastLateMs ||
       gaps !== this._lastGaps ||
       sndChanged ||
+      rtcSndChanged ||
       vidFps !== this._lastVidFps ||
       vidJitter !== this._lastVidJitter ||
       vidTransit !== this._lastVidTransit ||
@@ -273,6 +313,7 @@ export class PeerStatsPanel extends LitElement {
       this._lastLateMs = lateMs;
       this._lastGaps = gaps;
       this._lastSnd = snd;
+      this._lastRtcSnd = rtcSnd;
       this._lastVidFps = vidFps;
       this._lastVidJitter = vidJitter;
       this._lastVidTransit = vidTransit;
