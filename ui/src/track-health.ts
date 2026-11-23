@@ -27,6 +27,7 @@ import type { CaptureLifecycle } from './mic-source';
 import type { PresenceLogger } from './logging';
 import {
   summarizeRtcStats,
+  windowLossPercent,
   decideTrackRefresh,
   deadTrackRefreshBudget,
   STALE_CYCLES_REFRESH_THRESHOLD,
@@ -99,10 +100,20 @@ export class TrackHealthMonitor {
         stats.raw.forEach((report: RtcStatsReportLike) => reports.push(report));
         const summary = summarizeRtcStats(reports);
 
+        // The tile's loss is what happened since the previous poll, not
+        // since the call began (`windowLossPercent`). The quality bucket
+        // below keeps the cumulative figure: a 2 s window would flap it.
+        const prevLoss = this.bindings.peerRecord(pubKeyB64)?.lastLossCounters;
+        const lossNow = summary.lossCounters
+          ? windowLossPercent(prevLoss, summary.lossCounters)
+          : null;
+        if (summary.lossCounters) {
+          this.bindings.ensurePeerRecord(pubKeyB64).lastLossCounters = summary.lossCounters;
+        }
         this.bindings.webrtcStats.set(pubKeyB64, {
           rttMs: summary.rttMs,
           jitterMs: summary.jitterMs,
-          lossPercent: summary.lossPercent,
+          lossPercent: lossNow,
         });
         // What we send this person, for display (webrtc-send-stats.ts).
         this.bindings.webrtcSendStats.set(

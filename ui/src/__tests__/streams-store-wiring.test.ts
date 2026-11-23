@@ -4362,3 +4362,27 @@ describe('signals RTT during a stall (2026-11-23)', () => {
     expect(store.signalsRttFor(peerA)).toEqual({ rttMs: null, atLeast: false });
   });
 });
+
+describe('WebRTC loss between polls (2026-11-23)', () => {
+  it('the tile shows the last window\'s loss, not the average since the call began', async () => {
+    const { store, transports } = makeStarted();
+    const media = transports.media!;
+    let counters = { packetsReceived: 99_000, packetsLost: 1000 };
+    media.getStats = async () => ({
+      raw: new Map([['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 1, ...counters }]]) as unknown as RTCStatsReport,
+    });
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(1);
+
+    counters = { packetsReceived: 99_080, packetsLost: 1020 };
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(20);
+
+    counters = { packetsReceived: 99_180, packetsLost: 1020 };
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(0);
+  });
+});

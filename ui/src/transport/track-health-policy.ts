@@ -63,9 +63,35 @@ export type RtcStatsSummary = {
    * neither kind has seen a packet.
    */
   jitterMs: number | null;
-  /** Loss percent, 0.1 precision, same kind-preference as jitter. */
+  /** Loss percent since the connection began, 0.1 precision, same
+   *  kind-preference as jitter. For display use `windowLossPercent`
+   *  over `lossCounters`: this figure dilutes a recent burst. */
   lossPercent: number | null;
+  /** The cumulative counters behind `lossPercent`; null when neither
+   *  kind has seen a packet. */
+  lossCounters: LossCounters | null;
 };
+
+/** inbound-rtp packetsReceived / packetsLost, cumulative. */
+export type LossCounters = { received: number; lost: number };
+
+/**
+ * Loss percent (0.1 precision) between two polls, so the tile shows what
+ * the link does now, as the signals figure does (a 1 s window), and not
+ * the average since the call began. The first poll, and a poll whose
+ * counters went back (a new connection), use that poll's totals. Null
+ * when the window carried no packets.
+ */
+export function windowLossPercent(
+  prev: LossCounters | undefined,
+  cur: LossCounters,
+): number | null {
+  const fresh = prev === undefined || cur.received < prev.received;
+  const received = fresh ? cur.received : cur.received - prev.received;
+  const lost = Math.max(0, fresh ? cur.lost : cur.lost - prev.lost);
+  const total = received + lost;
+  return total > 0 ? Math.round((lost / total) * 1000) / 10 : null;
+}
 
 export function summarizeRtcStats(reports: RtcStatsReportLike[]): RtcStatsSummary {
   let audioBytes = 0;
@@ -136,7 +162,10 @@ export function summarizeRtcStats(reports: RtcStatsReportLike[]): RtcStatsSummar
   const lossPercent =
     totalPackets > 0 ? Math.round((pktsLost / totalPackets) * 1000) / 10 : null;
 
-  return { audioBytes, videoBytes, audioBytesSent, videoBytesSent, rttMs, jitterMs, lossPercent };
+  const lossCounters: LossCounters | null =
+    hasAudio || hasVideo ? { received: pktsRecv, lost: pktsLost } : null;
+
+  return { audioBytes, videoBytes, audioBytesSent, videoBytesSent, rttMs, jitterMs, lossPercent, lossCounters };
 }
 
 export type StaleCycleCounts = { audio: number; video: number };

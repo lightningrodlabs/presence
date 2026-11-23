@@ -39,6 +39,13 @@ export type PeerRecord = {
    */
   refreshRequestsSent?: number;
   /**
+   * The previous poll's inbound packet counters, so the tile's loss is
+   * measured between two polls (`windowLossPercent`,
+   * track-health-policy.ts). Display only; wiped on media close, since
+   * a new connection's counters start again.
+   */
+  lastLossCounters?: { received: number; lost: number };
+  /**
    * Last-emitted quality bucket, e.g. `"webrtc:ok:clean"`. Dedupes so
    * QualityBucketChange events only fire when the bucket actually
    * changes rather than every poll cycle.
@@ -191,7 +198,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         ...r,
         iceDisconnectedAt: undefined, lastBytesReceived: undefined,
         staleCycles: undefined, reconcileAttemptCount: undefined,
-        refreshRequestsSent: undefined,
+        refreshRequestsSent: undefined, lastLossCounters: undefined,
         qualityBucket: undefined, webrtcExitReason: undefined,
         videoStream: undefined, pendingInits: undefined, analyser: undefined,
       };
