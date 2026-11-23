@@ -37,11 +37,15 @@ export class PeerStatsPanel extends LitElement {
   /** Cached rendered state so we only requestUpdate when a number changed */
   private _lastCarrier: 'webrtc' | 'signals' | 'none' = 'none';
   private _lastRtt: number | null = null;
+  /** Signals only: the round trip shown is an unanswered ping's age, a
+   *  lower bound (`StreamsStore.signalsRttFor`). */
+  private _lastRttAtLeast = false;
   private _lastJitter: number | null = null;
   private _lastLoss: number | null = null;
   private _lastFlow: 'both' | 'tx' | 'rx' | 'idle' | 'muted' = 'idle';
-  /** Signals voice only: how late the newest audio came (ms) and the
-   *  audible gaps in the last minute (`voice-quality.ts`). */
+  /** Signals voice only: the extra delay of the newest audio (ms): how
+   *  late it arrived plus the playout buffer; and the audible gaps in
+   *  the last minute (`voice-quality.ts`). */
   private _lastLateMs: number | null = null;
   private _lastGaps: number | null = null;
   /** Signals voice only, our voice to this person (`getSendQuality`):
@@ -119,14 +123,16 @@ export class PeerStatsPanel extends LitElement {
           : this._lastFlow === 'muted' ? 'peer is muted'
           : 'idle'
         }">${flowGlyph}</span>
-        <span><span class="label">rtt</span> <span class="value">${fmt(this._lastRtt, 'ms')}</span></span>
+        <span title=${this._lastRttAtLeast ? 'a ping they have not answered has waited this long' : 'round trip'}><span class="label">rtt</span> <span class="value">${fmt(this._lastRtt, 'ms')}${this._lastRttAtLeast ? '+' : ''}</span></span>
       </div>
       <div class="panel" title="their voice reaching us">
         <span class="carrier">↓ RCV</span>
         <span><span class="label">jit</span> <span class="value">${fmt(this._lastJitter, 'ms')}</span></span>
-        <span><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>
+        ${carrier === 'signals'
+          ? html`<span title="audio frames that never arrived: mostly frames their sender withheld because they would have arrived late"><span class="label">miss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`
+          : html`<span title="packets lost on the way, over the last few seconds"><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`}
         ${this._lastGaps !== null ? html`
-          <span title="how much later than its fastest recent audio their audio arrives"><span class="label">late</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
+          <span title="extra delay of their audio: how much later than their fastest recent audio it arrives, plus our playout buffer"><span class="label">delay</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
           <span title="audible gaps in their audio in the last minute"><span class="label">gaps</span> <span class="value">${this._lastGaps}</span></span>
         ` : html``}
       </div>
@@ -183,6 +189,7 @@ export class PeerStatsPanel extends LitElement {
     if (changed.has('agentPubKeyB64')) {
       this._lastCarrier = 'none';
       this._lastRtt = null;
+      this._lastRttAtLeast = false;
       this._lastJitter = null;
       this._lastLoss = null;
       this._lastFlow = 'idle';
@@ -230,7 +237,11 @@ export class PeerStatsPanel extends LitElement {
     // signals carried the audio.
     const peerStats = this.streamsStore.statsFor(this.agentPubKeyB64);
     const carrier = peerStats.carrier;
-    const rtt = peerStats.rttMs;
+    // A signals round trip shows an unanswered ping's age when that is
+    // larger than the average (2026-11-23): the average freezes in a stall.
+    const sigRtt = carrier === 'signals' ? this.streamsStore.signalsRttFor(this.agentPubKeyB64) : null;
+    const rtt = sigRtt && sigRtt.rttMs !== null ? sigRtt.rttMs : peerStats.rttMs;
+    const rttAtLeast = !!sigRtt?.atLeast;
     const jitter = peerStats.jitterMs;
     const loss = peerStats.lossPercent;
 
@@ -257,7 +268,7 @@ export class PeerStatsPanel extends LitElement {
 
     // Voice quality: only when signals carries this peer's audio.
     const quality = carrier === 'signals' ? voiceController.getReceiveQuality(this.agentPubKeyB64) : null;
-    const lateMs = quality?.lateMs ?? null;
+    const lateMs = quality ? quality.lateMs + quality.bufMs : null;
     const gaps = quality?.gaps ?? null;
     const snd = carrier === 'signals' ? voiceController.getSendQuality(this.agentPubKeyB64) : null;
     const sndChanged =
@@ -291,6 +302,7 @@ export class PeerStatsPanel extends LitElement {
     if (
       carrier !== this._lastCarrier ||
       rtt !== this._lastRtt ||
+      rttAtLeast !== this._lastRttAtLeast ||
       jitter !== this._lastJitter ||
       loss !== this._lastLoss ||
       flow !== this._lastFlow ||
@@ -307,6 +319,7 @@ export class PeerStatsPanel extends LitElement {
     ) {
       this._lastCarrier = carrier;
       this._lastRtt = rtt;
+      this._lastRttAtLeast = rttAtLeast;
       this._lastJitter = jitter;
       this._lastLoss = loss;
       this._lastFlow = flow;

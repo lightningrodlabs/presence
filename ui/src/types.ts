@@ -527,4 +527,12 @@ export type DiagnosticSnapshot = {
    * own holes).
    */
   truncated?: { events: number; customLogs: number };
+  /**
+   * Present iff the request named a time range and this build honored
+   * it: the range the entries were selected from, across every stored
+   * session (`DiagnosticRange`, diagnostic-snapshot-policy.ts). Absent
+   * means the default window; a responder older than 2026-11-23 ignores
+   * a requested range and answers with that. Additive.
+   */
+  range?: { fromMs: number; untilMs: number };
 };

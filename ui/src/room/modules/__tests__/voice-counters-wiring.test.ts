@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { writable } from 'svelte/store';
+import { voiceController } from '../voice';
+import { ManualClock } from '../../../clock.testing';
+import { VOICE_FRAME_MS } from '../voice-quality';
+import type { StreamsStore } from '../../../streams-store';
+
+/**
+ * The voice counters behind the stats log (2026-11-23), over the real
+ * controller: frames sent and withheld per target, frames arrived,
+ * recovered and missing per sender, audio lost by cause, and the playout
+ * buffer depth. All cumulative per capture session, so two log records
+ * subtract.
+ */
+
+const A = 'uhCAk_voice_counters_peer_A';
+const EP = 77;
+
+class StubAudioDecoder {
+  state = 'configured';
+  constructor(_opts: unknown) {}
+  configure(_c: unknown): void {}
+  decode(_c: unknown): void {}
+  close(): void { this.state = 'closed'; }
+}
+class StubEncodedAudioChunk {
+  constructor(public opts: unknown) {}
+}
+
+/** An AudioContext with a settable clock, enough for playAudioData. */
+function fakeAudioContext() {
+  return {
+    currentTime: 0,
+    destination: {},
+    createBuffer: () => ({ copyToChannel: () => {} }),
+    createBufferSource: () => ({ connect: () => {}, start: () => {}, buffer: null }),
+  };
+}
+
+let clock: ManualClock;
+let cadence: 'full' | 'voice-only' | 'paused';
+let batch: boolean;
+let audio: ReturnType<typeof fakeAudioContext>;
+const ctl = voiceController as any;
+
+beforeEach(() => {
+  (globalThis as Record<string, unknown>).AudioDecoder = StubAudioDecoder;
+  (globalThis as Record<string, unknown>).EncodedAudioChunk = StubEncodedAudioChunk;
+  clock = new ManualClock(1_000_000);
+  cadence = 'full';
+  batch = false;
+  audio = fakeAudioContext();
+  voiceController.bind({
+    clock,
+    micSource: { ensureAudioContext: () => audio as unknown as AudioContext },
+    signalsStats: new Map(),
+    logger: { logCustomMessage: () => {} },
+    _signalsTargets: { subscribe: writable(new Set([A])).subscribe },
+    signalsCadence: () => ({ mode: cadence }),
+    voiceBatchEligible: () => batch,
+    sendModuleData: async () => {},
+  } as unknown as StreamsStore);
+  ctl.epoch = EP;
+});
+
+afterEach(() => {
+  voiceController.unbind();
+  delete (globalThis as Record<string, unknown>).AudioDecoder;
+  delete (globalThis as Record<string, unknown>).EncodedAudioChunk;
+});
+
+const timed = (seq: number, transitMs = 0, red?: number[], ep = 5) =>
+  JSON.stringify({
+    seq, ts: seq * 20_000, type: 'key', data: 'AA==', wts: Date.now() - transitMs, ep,
+    ...(red ? { red: red.map(s => ({ seq: s, ts: s * 20_000, type: 'key', data: 'AA==', wts: Date.now(), ep })) } : {}),
+  });
+const encode = (n: number) =>
+  ctl.handleEncodedChunk({ byteLength: 4, copyTo: () => {}, timestamp: n * 20_000, type: 'key' });
+const ack = (seq: number) => voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq }));
+
+describe('receive counters', () => {
+  test('frames that arrive in their own packet are primaries', () => {
+    for (const s of [1, 2, 3]) voiceController.receiveFrame(A, timed(s));
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({
+      ep: 5, framesPrimary: 3, framesRecovered: 0, framesMissing: 0, lostMissingMs: 0,
+    });
+  });
+
+  test('a frame played from a redundant copy is recovered; one carried by no packet is missing', () => {
+    voiceController.receiveFrame(A, timed(1));
+    // Seqs 2, 3 and 4 never arrived in their own packets; 3 and 4 ride seq 5.
+    voiceController.receiveFrame(A, timed(5, 0, [3, 4]));
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({
+      framesPrimary: 2, framesRecovered: 2, framesMissing: 1, lostMissingMs: VOICE_FRAME_MS,
+    });
+  });
+
+  test('a frame skipped as old audio arrived (a primary) and its time is lost to lateness', () => {
+    voiceController.receiveFrame(A, timed(1, 500));
+    voiceController.receiveFrame(A, timed(2, 2500));
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({
+      framesPrimary: 2, lostLateMs: VOICE_FRAME_MS,
+    });
+  });
+
+  test('a new capture session from the sender restarts the counters and names its epoch', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(2));
+    voiceController.receiveFrame(A, timed(1, 0, undefined, 6));
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({ ep: 6, framesPrimary: 1 });
+  });
+
+  test('a peer we have no voice from has no counters', () => {
+    expect(voiceController.getReceiveCounters(A)).toBeNull();
+    expect(voiceController.takeReceivePeaks(A)).toBeNull();
+  });
+
+  test('peaks are the worst since they were last taken', () => {
+    voiceController.receiveFrame(A, timed(1, 500));
+    voiceController.receiveFrame(A, timed(2, 1300));
+    voiceController.receiveFrame(A, timed(3, 600));
+    const first = voiceController.takeReceivePeaks(A)!;
+    expect(first.lateMaxMs).toBeGreaterThanOrEqual(790);
+    expect(first.lateMaxMs).toBeLessThan(900);
+    expect(voiceController.takeReceivePeaks(A)!.lateMaxMs).toBe(0);
+  });
+});
+
+describe('playout: buffer depth, silence inserted, burst drops', () => {
+  const data = (seq: number) => ({
+    sampleRate: 48_000, numberOfFrames: 960, numberOfChannels: 1,
+    timestamp: seq * 20_000, copyTo: () => {}, close: () => {},
+  });
+  /** Plays seq as if decoded now; `wtsMs` is the sender's stamp for it. */
+  function play(seq: number, wtsMs: number) {
+    const state = ctl.peers.get(A);
+    state.wtsByTs.set(seq * 20_000, wtsMs);
+    ctl.playAudioData(state, A, data(seq));
+  }
+  beforeEach(() => {
+    // A real context's clock is past zero by the first frame; at exactly
+    // zero the first frame takes the steady branch.
+    audio.currentTime = 0.5;
+    voiceController.receiveFrame(A, timed(1));
+  });
+
+  test('the buffer depth is how far ahead of the audio clock a frame is scheduled', () => {
+    play(1, 1000); // first frame: scheduled 80 ms ahead
+    expect(voiceController.getReceiveQuality(A)!.bufMs).toBe(80);
+    play(2, 1020); // steady: head is at 100 ms
+    expect(voiceController.getReceiveQuality(A)!.bufMs).toBe(100);
+    expect(voiceController.takeReceivePeaks(A)!.bufMaxMs).toBe(100);
+  });
+
+  test('when the buffer runs dry, the silence beyond the sender\'s own pause is counted', () => {
+    play(1, 1000);
+    play(2, 1020); // head at 0.62 s
+    audio.currentTime = 1.5; // nothing arrived for 880 ms past the head
+    play(3, 1040); // the sender produced it on schedule
+    // Re-anchored at 1.58 s: 960 ms of silence where audio should have been.
+    expect(voiceController.getReceiveCounters(A)!.silenceMs).toBe(960);
+  });
+
+  test('a pause the sender made itself (mute, withheld frames) is not counted as silence inserted', () => {
+    play(1, 1000);
+    play(2, 1020);
+    audio.currentTime = 1.5;
+    play(3, 1040 + 900); // the sender produced it 900 ms late
+    expect(voiceController.getReceiveCounters(A)!.silenceMs).toBe(60);
+  });
+
+  test('frames dropped because the buffer is too deep are lost to bursts', () => {
+    // 30 frames at once: the head passes now + 80 + 400 ms, the rest drop.
+    for (let s = 1; s <= 30; s++) play(s, 1000 + s * 20);
+    const c = voiceController.getReceiveCounters(A)!;
+    expect(c.lostBurstMs).toBeGreaterThan(0);
+    expect(c.lostBurstMs % VOICE_FRAME_MS).toBe(0);
+  });
+});
+
+describe('send counters', () => {
+  test('frames sent to a target are counted per target', () => {
+    for (const n of [1, 2, 3]) { encode(n); clock.advance(20); ack(n); }
+    expect(voiceController.getSendCounters(A)).toEqual({ ep: EP, framesSent: 3, framesHeld: 0 });
+  });
+
+  test('a batch counts every frame it carries', () => {
+    batch = true;
+    for (const n of [1, 2, 3, 4, 5, 6]) encode(n);
+    expect(voiceController.getSendCounters(A)).toMatchObject({ framesSent: 6 });
+  });
+
+  test('frames the send window withheld are counted as held, not sent', () => {
+    encode(1);
+    clock.advance(300);
+    ack(1);
+    encode(2);
+    clock.advance(5000);
+    encode(3); // probe
+    clock.advance(20);
+    encode(4); // withheld
+    clock.advance(20);
+    encode(5); // withheld
+    expect(voiceController.getSendCounters(A)).toMatchObject({ framesSent: 3, framesHeld: 2 });
+  });
+
+  test('frames the cadence pause discarded are counted for the whole seat', () => {
+    encode(1);
+    cadence = 'paused';
+    encode(2);
+    encode(3);
+    expect(voiceController.getFramesPaused()).toBe(2);
+    expect(voiceController.getSendCounters(A)).toMatchObject({ framesSent: 1, framesHeld: 0 });
+  });
+
+  test('the queue peak is the worst since it was last taken', () => {
+    encode(1);
+    clock.advance(300);
+    ack(1);
+    encode(2);
+    clock.advance(1500);
+    encode(3);
+    expect(voiceController.takeSendPeakQueueMs(A)).toBe(1200);
+    ack(3);
+    expect(voiceController.takeSendPeakQueueMs(A)).toBe(0);
+  });
+
+  test('a target we never sent to has none; a new capture session restarts them', async () => {
+    expect(voiceController.getSendCounters(A)).toBeNull();
+    encode(1);
+    await voiceController.stopCapture();
+    expect(voiceController.getSendCounters(A)).toBeNull();
+    expect(voiceController.getFramesPaused()).toBe(0);
+  });
+});

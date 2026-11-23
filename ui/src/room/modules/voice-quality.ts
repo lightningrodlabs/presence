@@ -44,3 +44,65 @@ export function recordGap(times: readonly number[], nowMs: number): number[] {
 export function countGaps(times: readonly number[], nowMs: number): number {
   return times.filter(t => nowMs - t < VOICE_GAP_WINDOW_MS).length;
 }
+
+/** One Opus frame of signals voice. */
+export const VOICE_FRAME_MS = 20;
+
+/**
+ * What arrived from one sender in its current capture session, and the
+ * audio that did not reach the ear, by cause (2026-11-23). Cumulative, so
+ * two log records subtract. Each cause has its own knob:
+ *   - `lostMissingMs`: frames no packet carried. The sender withheld them
+ *     (send window, cadence pause) or they were lost in transit; the
+ *     sender's own counters tell the two apart.
+ *   - `lostLateMs`: frames skipped as old audio (`VOICE_STALE_PLAY_MS`).
+ *   - `lostBurstMs`: frames dropped because the playout buffer was too
+ *     deep (`PLAYBACK_RESET_DRIFT_MS`).
+ *   - `silenceMs`: silence inserted when the buffer ran dry
+ *     (`JITTER_BUFFER_MS`). Not lost audio: it plays, later.
+ */
+export type VoiceRxCounters = {
+  /** Frames that arrived in their own packet, played or skipped. */
+  framesPrimary: number;
+  /** Frames played from a redundant copy on a later packet. */
+  framesRecovered: number;
+  framesMissing: number;
+  lostMissingMs: number;
+  lostLateMs: number;
+  lostBurstMs: number;
+  silenceMs: number;
+};
+
+export function initialVoiceRxCounters(): VoiceRxCounters {
+  return {
+    framesPrimary: 0,
+    framesRecovered: 0,
+    framesMissing: 0,
+    lostMissingMs: 0,
+    lostLateMs: 0,
+    lostBurstMs: 0,
+    silenceMs: 0,
+  };
+}
+
+/**
+ * Silence the playout inserted when its buffer ran dry: the gap between
+ * where the next frame would have started (`prevHeadSec`) and where it
+ * was scheduled (`atSec`), less the pause the sender made itself (the gap
+ * in its own stamps beyond one frame: a mute, or frames it withheld,
+ * which `lostMissingMs` counts). Without both stamps the cause is unknown
+ * and nothing is counted (a declared under-count for senders with no
+ * `wts`).
+ */
+export function silenceInsertedMs(i: {
+  prevHeadSec: number;
+  atSec: number;
+  prevWtsMs: number | null;
+  wtsMs: number | undefined;
+  frameMs: number;
+}): number {
+  if (i.prevWtsMs === null || i.wtsMs === undefined) return 0;
+  const playGapMs = (i.atSec - i.prevHeadSec) * 1000;
+  const senderPauseMs = Math.max(0, i.wtsMs - i.prevWtsMs - i.frameMs);
+  return Math.max(0, Math.round(playGapMs - senderPauseMs));
+}

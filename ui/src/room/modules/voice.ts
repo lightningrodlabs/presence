@@ -9,7 +9,15 @@ import type { StreamsStore } from '../../streams-store';
 import type { MicAcquireResult } from '../../mic-source';
 import { Clock, systemClock } from '../../clock';
 import { signalsSendTimings } from './send-timing';
-import { countGaps, isAudibleGap, recordGap } from './voice-quality';
+import {
+  countGaps,
+  initialVoiceRxCounters,
+  isAudibleGap,
+  recordGap,
+  silenceInsertedMs,
+  VOICE_FRAME_MS,
+  type VoiceRxCounters,
+} from './voice-quality';
 import {
   decideVoiceSend,
   initialVoiceSendLedger,
@@ -22,7 +30,6 @@ import {
   VOICE_STALE_PLAY_MS,
   type VoiceTransits,
   VOICE_ACK_INTERVAL_MS,
-  VOICE_QUEUE_BUDGET_MS,
   type VoiceSendDecision,
   type VoiceSendLedger,
 } from './voice-send-window';
@@ -168,6 +175,15 @@ interface PeerVoiceState {
   inLateRun: boolean;
   /** Audible gaps (`voice-quality.ts`), store-clock times, last minute. */
   gapTimes: number[];
+  /** Cumulative for the adopted capture session (`voice-quality.ts`). */
+  counters: VoiceRxCounters;
+  /** Sender stamp of the last frame scheduled, for `silenceInsertedMs`. */
+  lastPlayedWtsMs: number | null;
+  /** How far ahead of the audio clock the last frame was scheduled. */
+  lastBufMs: number;
+  /** Worst lateness and buffer depth since `takeReceivePeaks`. */
+  peakLateMs: number;
+  peakBufMs: number;
 }
 
 const JITTER_BUFFER_MS = 80;
@@ -268,7 +284,12 @@ class VoiceController {
   /** Per target: when packets were withheld (store clock), last minute,
    *  for the SND row on that person's tile. */
   private _heldTimes = new Map<string, number[]>();
-  /** One-second send stats for the `[voice tx]` console line. */
+  /** Per target, this capture session: frames sent, frames withheld,
+   *  and the worst queue since the stats log last took it. */
+  private _sendCounters = new Map<string, { framesSent: number; framesHeld: number; peakQueueMs: number }>();
+  /** Frames the cadence pause discarded this capture session. */
+  private _framesPaused = 0;
+  /** One-second send stats behind `getSendStats`. */
   private _voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
   /** The last full window of `_voiceTx`, for display. */
   private _lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
@@ -563,6 +584,7 @@ class VoiceController {
       // first post-resume batch (a playout reset, and their old `wts`
       // briefly poisoning av-sync). The dropped seqs read as ordinary
       // loss at the receiver — truthful accounting.
+      this._framesPaused += 1 + this.batchBuffer.length;
       this.batchBuffer = [];
       return;
     }
@@ -604,8 +626,9 @@ class VoiceController {
       if (this.batchBuffer.length < VOICE_BATCH_FRAMES) return;
       const packed = packVoiceFrames(this.batchBuffer);
       const highestSeq = this.batchBuffer[this.batchBuffer.length - 1].seq;
+      const frames = this.batchBuffer.length;
       this.batchBuffer = [];
-      this._sendVoice(packed, highestSeq, targets);
+      this._sendVoice(packed, highestSeq, frames, targets);
       return;
     }
 
@@ -617,7 +640,7 @@ class VoiceController {
       const buffered = this.batchBuffer;
       this.batchBuffer = [];
       for (const p of buffered) {
-        this._sendVoice(JSON.stringify(p), p.seq, targets);
+        this._sendVoice(JSON.stringify(p), p.seq, 1, targets);
       }
     }
     const payload: VoiceFramePayload =
@@ -625,7 +648,7 @@ class VoiceController {
         ? { ...frame, red: this.redBuffer.slice() }
         : frame;
     this.retainForRed(frame);
-    this._sendVoice(JSON.stringify(payload), frame.seq, targets);
+    this._sendVoice(JSON.stringify(payload), frame.seq, 1, targets);
   }
 
   /**
@@ -635,7 +658,7 @@ class VoiceController {
    * old. Times the await for the filmstrip rate policy, which steps video
    * down when voice sends slow (spec 2026-11-19, voice first).
    */
-  private _sendVoice(body: string, highestSeq: number, targets: Set<string>): void {
+  private _sendVoice(body: string, highestSeq: number, frames: number, targets: Set<string>): void {
     if (!this.store) return;
     const now = this._clock.now();
     this._maybeLogVoiceTx(now);
@@ -644,13 +667,24 @@ class VoiceController {
       const ledger = this._sendLedgers.get(peer) ?? initialVoiceSendLedger();
       const decision = decideVoiceSend(ledger, now);
       this._noteHold(peer, decision, now);
+      let counters = this._sendCounters.get(peer);
+      if (!counters) {
+        counters = { framesSent: 0, framesHeld: 0, peakQueueMs: 0 };
+        this._sendCounters.set(peer, counters);
+      }
+      const base = voiceBaseRttMs(ledger);
+      if (base !== null && ledger.sent.length > 0) {
+        counters.peakQueueMs = Math.max(counters.peakQueueMs, now - ledger.sent[0].atMs - base);
+      }
       if (!decision.send) {
+        counters.framesHeld += frames;
         this._voiceTx.dropped += 1;
         this._heldTimes.set(peer, recordGap(this._heldTimes.get(peer) ?? [], now));
         continue;
       }
       if (decision.reason === 'probe') this._voiceTx.probes += 1;
       admitted.add(peer);
+      counters.framesSent += frames;
       this._sendLedgers.set(peer, recordVoiceSent(ledger, highestSeq, now));
     }
     if (admitted.size === 0) return;
@@ -689,8 +723,10 @@ class VoiceController {
     }
   }
 
-  /** Once per second: what voice put on the wire, and the worst target's
-   *  window. Console only. */
+  /** Closes the one-second send window behind `getSendStats`. The
+   *  per-second console line that printed it is gone (2026-11-23): the
+   *  stats log carries the send counters in the export
+   *  (`getSendCounters`, `takeSendPeakQueueMs`). */
   private _maybeLogVoiceTx(now: number): void {
     const tx = this._voiceTx;
     if (tx.windowStartMs === 0) {
@@ -699,23 +735,6 @@ class VoiceController {
     }
     const elapsed = now - tx.windowStartMs;
     if (elapsed < 1000) return;
-    let worst = '';
-    let worstExcess = -Infinity;
-    for (const [peer, l] of this._sendLedgers) {
-      const base = voiceBaseRttMs(l);
-      if (l.sent.length === 0 || base === null) continue;
-      const oldest = now - l.sent[0].atMs;
-      const limit = base + VOICE_ACK_INTERVAL_MS + VOICE_QUEUE_BUDGET_MS;
-      if (oldest - limit > worstExcess) {
-        worstExcess = oldest - limit;
-        worst = ` worst=${peer.slice(0, 8)} oldest=${oldest}ms limit=${limit}ms baseRtt=${base}ms`;
-      }
-    }
-    console.log(
-      `[voice tx] sends=${tx.sends} kbps=${((tx.bytes * 8) / elapsed).toFixed(1)} ` +
-      `dropped=${tx.dropped} probes=${tx.probes} holding=${this._holding.size} ` +
-      `maxAwait=${tx.maxAwaitMs}ms${worst}`,
-    );
     this._lastVoiceTx = {
       kbps: Math.round((tx.bytes * 8) / elapsed),
       dropped: tx.dropped,
@@ -727,10 +746,58 @@ class VoiceController {
   /** For display: how late `peer`'s newest audio came and how many
    *  audible gaps their voice had in the last minute; null with no voice
    *  from them. */
-  getReceiveQuality(agentPubKeyB64: string): { lateMs: number; gaps: number } | null {
+  getReceiveQuality(agentPubKeyB64: string): { lateMs: number; bufMs: number; gaps: number } | null {
     const st = this.peers.get(agentPubKeyB64);
     if (!st) return null;
-    return { lateMs: Math.round(st.lastLateMs), gaps: countGaps(st.gapTimes, this._clock.now()) };
+    return {
+      lateMs: Math.round(st.lastLateMs),
+      bufMs: st.lastBufMs,
+      gaps: countGaps(st.gapTimes, this._clock.now()),
+    };
+  }
+
+  /** For the stats log: what arrived from `peer` in its current capture
+   *  session (`ep`), cumulative; null with no voice from them. */
+  getReceiveCounters(agentPubKeyB64: string): (VoiceRxCounters & { ep: number | null }) | null {
+    const st = this.peers.get(agentPubKeyB64);
+    if (!st) return null;
+    return { ep: st.epoch, ...st.counters };
+  }
+
+  /** For the stats log, its one reader: the worst lateness and buffer
+   *  depth since the last call. */
+  takeReceivePeaks(agentPubKeyB64: string): { lateMaxMs: number; bufMaxMs: number } | null {
+    const st = this.peers.get(agentPubKeyB64);
+    if (!st) return null;
+    const peaks = { lateMaxMs: Math.round(st.peakLateMs), bufMaxMs: st.peakBufMs };
+    st.peakLateMs = 0;
+    st.peakBufMs = 0;
+    return peaks;
+  }
+
+  /** For the stats log: frames we sent `peer` and frames the send window
+   *  withheld from them, in this capture session (`ep`); null if we sent
+   *  them nothing. A receiver's `framesPrimary` against `framesSent` is
+   *  what was lost in transit. */
+  getSendCounters(agentPubKeyB64: string): { ep: number; framesSent: number; framesHeld: number } | null {
+    const c = this._sendCounters.get(agentPubKeyB64);
+    return c ? { ep: this.epoch, framesSent: c.framesSent, framesHeld: c.framesHeld } : null;
+  }
+
+  /** For the stats log, its one reader: the worst queue to `peer` since
+   *  the last call (as `getSendQuality().queueMs`). */
+  takeSendPeakQueueMs(agentPubKeyB64: string): number | null {
+    const c = this._sendCounters.get(agentPubKeyB64);
+    if (!c) return null;
+    const peak = c.peakQueueMs;
+    c.peakQueueMs = 0;
+    return peak;
+  }
+
+  /** Frames the cadence pause discarded this capture session, for every
+   *  target at once. */
+  getFramesPaused(): number {
+    return this._framesPaused;
   }
 
   /**
@@ -759,6 +826,8 @@ class VoiceController {
     this._sendLedgers.clear();
     this._holding.clear();
     this._heldTimes.clear();
+    this._sendCounters.clear();
+    this._framesPaused = 0;
     this._lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
     this._voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
   }
@@ -921,6 +990,9 @@ class VoiceController {
           // entries would mis-anchor A/V sync until they aged out.
           st.playoutAnchor = null;
           st.wtsByTs.clear();
+          // Counters are per capture session, like the sender's.
+          st.counters = initialVoiceRxCounters();
+          st.lastPlayedWtsMs = null;
           this.store?.logger.logCustomMessage(
             `VoiceSessionAdopt [${agentPubKeyB64.slice(0, 8)}] ` +
             `epoch=${p.ep} prev=${prev ?? 'none'} seq=${p.seq} reason=${admission.reason}`,
@@ -979,6 +1051,7 @@ class VoiceController {
         const lateMs = voiceFrameLateMs(state.transits, transitMs);
         stale = lateMs > VOICE_STALE_PLAY_MS;
         state.lastLateMs = lateMs;
+        if (lateMs > state.peakLateMs) state.peakLateMs = lateMs;
         if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
         state.inLateRun = stale;
         state.transits = recordVoiceTransit(state.transits, transitMs);
@@ -994,11 +1067,19 @@ class VoiceController {
         if (state.lastSeq !== 0 && f.seq <= state.lastSeq) continue; // already played
         if (state.lastSeq !== 0) {
           const gap = f.seq - state.lastSeq - 1;
-          if (gap > 0) state.lostCount += gap;
+          if (gap > 0) {
+            state.lostCount += gap;
+            state.counters.framesMissing += gap;
+            state.counters.lostMissingMs += gap * VOICE_FRAME_MS;
+          }
         }
         state.receivedCount += 1;
-        if (stale) state.staleSkipped += 1;
-        else this.decodeVoiceFrame(state, f);
+        if (f.seq === payload.seq) state.counters.framesPrimary += 1;
+        else state.counters.framesRecovered += 1;
+        if (stale) {
+          state.staleSkipped += 1;
+          state.counters.lostLateMs += VOICE_FRAME_MS;
+        } else this.decodeVoiceFrame(state, f);
         state.lastSeq = f.seq;
       }
     }
@@ -1104,6 +1185,11 @@ class VoiceController {
       lastLateMs: 0,
       inLateRun: false,
       gapTimes: [],
+      counters: initialVoiceRxCounters(),
+      lastPlayedWtsMs: null,
+      lastBufMs: 0,
+      peakLateMs: 0,
+      peakBufMs: 0,
     };
     try {
       state.decoder = new g.AudioDecoder({
@@ -1177,17 +1263,29 @@ class VoiceController {
         prevHead, now, frameDurationSec, jitterSec, driftSec,
       );
       state.nextPlaybackTime = decision.nextPlaybackTime;
-      if (decision.reason === 'behind') {
-        this._logPlayoutReset(agentPubKeyB64, 'behind', now - prevHead);
-      } else if (decision.reason === 'overcap-drop') {
-        this._logPlayoutReset(agentPubKeyB64, 'overcap-drop', prevHead - now);
-      }
       // Resolve the sender wall-clock stamp for this frame (set in
       // decodeVoiceFrame keyed by the µs timestamp, which the decoder
       // preserves onto the AudioData). Consumed whether we play or drop.
       const wts = state.wtsByTs.get(data.timestamp);
       if (wts !== undefined) state.wtsByTs.delete(data.timestamp);
+      if (decision.reason === 'behind') {
+        this._logPlayoutReset(agentPubKeyB64, 'behind', now - prevHead);
+        state.counters.silenceMs += silenceInsertedMs({
+          prevHeadSec: prevHead,
+          atSec: decision.at,
+          prevWtsMs: state.lastPlayedWtsMs,
+          wtsMs: wts,
+          frameMs: frameDurationSec * 1000,
+        });
+      } else if (decision.reason === 'overcap-drop') {
+        this._logPlayoutReset(agentPubKeyB64, 'overcap-drop', prevHead - now);
+        state.counters.lostBurstMs += Math.round(frameDurationSec * 1000);
+      }
       if (decision.action === 'drop') return; // `data` is closed in the finally block
+      // Buffer depth: how far ahead of the audio clock this frame plays.
+      state.lastBufMs = Math.round((decision.at - now) * 1000);
+      if (state.lastBufMs > state.peakBufMs) state.peakBufMs = state.lastBufMs;
+      if (wts !== undefined) state.lastPlayedWtsMs = wts;
       if (wts !== undefined) {
         state.playoutAnchor = {
           senderWtsMs: wts,

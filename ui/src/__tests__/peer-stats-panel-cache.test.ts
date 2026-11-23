@@ -25,6 +25,7 @@ function fakeStore(statsByPeer: Record<string, Stats>) {
   return {
     clock: { now: () => 1_000 },
     webrtcSendFor: () => undefined,
+    signalsRttFor: () => ({ rttMs: null, atLeast: false }),
     statsFor: (pk: string): Stats =>
       statsByPeer[pk] ?? {
         carrier: 'none',

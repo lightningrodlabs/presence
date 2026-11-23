@@ -207,7 +207,7 @@ describe('receive quality for display', () => {
 
   test('reports how late the newest audio came and counts a run of late frames as one gap', () => {
     voiceController.receiveFrame(A, timed(1, 500));
-    expect(voiceController.getReceiveQuality(A)).toEqual({ lateMs: 0, gaps: 0 });
+    expect(voiceController.getReceiveQuality(A)).toEqual({ lateMs: 0, bufMs: 0, gaps: 0 });
     voiceController.receiveFrame(A, timed(2, 2000));
     voiceController.receiveFrame(A, timed(3, 2000));
     const q = voiceController.getReceiveQuality(A)!;

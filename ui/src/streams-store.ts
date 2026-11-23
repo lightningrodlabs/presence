@@ -22,7 +22,19 @@ import type { PeerTransport } from './transport';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
-import { decideMeterLevel, foldSignalsRtt, statsForPeer } from './transport/carrier-stats-policy';
+import {
+  decideMeterLevel,
+  displayRtt,
+  foldSignalsRtt,
+  pendingPingAgeMs,
+  statsForPeer,
+} from './transport/carrier-stats-policy';
+import { meterBus, SignalsTraffic } from './signals-traffic';
+import {
+  CarrierStatsLog,
+  type PeerStatsRecord,
+  type SeatStatsRecord,
+} from './carrier-stats-log';
 import {
   combineOwnWebrtcSend,
   type OwnWebrtcSend,
@@ -240,6 +252,10 @@ export class StreamsStore {
    * out-of-scope media paths is a regression against the Phase 6 seam.
    */
   private readonly deps: StreamsStoreDeps;
+
+  /** Cumulative signals-carrier traffic by kind (signals-traffic.ts);
+   *  read by our own tile and the periodic stats log. */
+  readonly signalsTraffic = new SignalsTraffic();
 
   /**
    * The single time authority (Phase 2 item 1). Every timing read and
@@ -541,6 +557,8 @@ export class StreamsStore {
    *  constructor body (or in `start()`). `_applyStaleTeardown` stays on
    *  the store — it is a shared teardown bridge, not track-health-only. */
   trackHealth!: TrackHealthMonitor;
+  /** The periodic stats record in the exported log (carrier-stats-log.ts). */
+  carrierStatsLog!: CarrierStatsLog;
 
   /** The ONE owner of the two screen-share FSM transports and their
    *  signal/event wiring (store-decomposition round two, Task 5; see
@@ -614,7 +632,9 @@ export class StreamsStore {
     logger: PresenceLogger,
     captureAudioSources?: CaptureAudioSourcesFn
   ) {
-    this.deps = deps;
+    // The one wire seam, metered: every send and every received Message
+    // is counted by kind (signals-traffic.ts).
+    this.deps = { ...deps, bus: meterBus(deps.bus, this.signalsTraffic) };
     this.screenSourceSelection = screenSourceSelection;
     this.logger = logger;
     this.captureAudioSources = captureAudioSources;
@@ -812,6 +832,14 @@ export class StreamsStore {
       myPubKeyB64: () => this.myPubKeyB64,
       globalPresenceSet: () => this.globalPresenceSet(),
       peerRttEwma: k => this._peerRecord(k)?.signalsRttEwma,
+    });
+    this.carrierStatsLog = new CarrierStatsLog({
+      now: () => this.clock.now(),
+      myPubKeyB64: () => this.myPubKeyB64,
+      peers: () => get(this._presentPeers),
+      peerRecord: peer => this._carrierStatsPeerRecord(peer),
+      seatRecord: () => this._carrierStatsSeatRecord(),
+      logger: this.logger,
     });
     this.trackHealth = new TrackHealthMonitor({
       mediaTransport: () => this.mediaTransport,
@@ -1110,6 +1138,8 @@ export class StreamsStore {
       this._recomputeIntentDiffs();
       this._stampTileSilence();
       this._syncCameraOnPayload();
+      // The periodic stats record: at most one per interval.
+      this.carrierStatsLog.tick();
     });
   }
 
@@ -3445,6 +3475,86 @@ export class StreamsStore {
     });
   }
 
+  /**
+   * The signals round trip to show and log for a peer: the average, or
+   * the age of a ping they have not answered when that is larger
+   * (`displayRtt`, carrier-stats-policy.ts). Display and logging only:
+   * the cadence policy and the SDP timeouts keep reading the average.
+   */
+  signalsRttFor(pubKeyB64: AgentPubKeyB64): { rttMs: number | null; atLeast: boolean } {
+    const record = this._peerRecords.get(pubKeyB64);
+    return displayRtt({
+      ewmaMs: record?.signalsRttEwma ?? null,
+      pendingAgeMs: pendingPingAgeMs(
+        this.presenceLoop.pingsSent(),
+        record?.lastPongEchoT0,
+        this.clock.now(),
+      ),
+    });
+  }
+
+  /**
+   * One peer's record for the stats log. Gathering only: every number
+   * comes from the authority that owns it. Called once per record by
+   * `CarrierStatsLog`, its one caller, because it takes the window peaks.
+   */
+  private _carrierStatsPeerRecord(peer: AgentPubKeyB64): PeerStatsRecord {
+    const stats = this.statsFor(peer);
+    const signals = stats.carrier === 'signals';
+    const sigRtt = signals ? this.signalsRttFor(peer) : null;
+    const rxCounters = signals ? voiceController.getReceiveCounters(peer) : null;
+    const rxPeaks = signals ? voiceController.takeReceivePeaks(peer) : null;
+    const txCounters = signals ? voiceController.getSendCounters(peer) : null;
+    const vrx = signals ? filmstripController.signalsVideoStats.get(peer) : undefined;
+    const rtc = this.webrtcSendFor(peer);
+    return {
+      carrier: stats.carrier,
+      rttMs: sigRtt && sigRtt.rttMs !== null ? sigRtt.rttMs : stats.rttMs,
+      rttAtLeast: !!sigRtt?.atLeast,
+      jitterMs: stats.jitterMs,
+      lossPercent: stats.lossPercent,
+      audioRx:
+        rxCounters && rxPeaks
+          ? { ...rxCounters, ...rxPeaks, gaps: voiceController.getReceiveQuality(peer)?.gaps ?? 0 }
+          : null,
+      audioTx: txCounters
+        ? { ...txCounters, queueMaxMs: voiceController.takeSendPeakQueueMs(peer) ?? 0 }
+        : null,
+      videoRx:
+        vrx && vrx.fpsActual !== null
+          ? {
+              fps: vrx.fpsActual,
+              kbps: vrx.kbps ?? 0,
+              transitMs: vrx.transitMs ?? 0,
+              lossPercent: vrx.lossPercent ?? 0,
+              bufferDepth: vrx.bufferDepth,
+            }
+          : null,
+      videoTx: signals ? filmstripController.getAckState(peer) : null,
+      rtc: rtc
+        ? {
+            kbps: rtc.kbps,
+            video: rtc.video,
+            limitation: rtc.limitation,
+            remoteLossPercent: rtc.remoteLossPercent,
+            remoteJitterMs: rtc.remoteJitterMs,
+          }
+        : null,
+      bytes: this.signalsTraffic.peerTotals(peer),
+    };
+  }
+
+  /** This seat's record for the stats log. */
+  private _carrierStatsSeatRecord(): SeatStatsRecord {
+    return {
+      traffic: this.signalsTraffic.totals(),
+      cadence: this._signalsCadence.mode,
+      framesPaused: voiceController.getFramesPaused(),
+      video: filmstripController.getSendLogState(),
+      rtc: this.ownWebrtcSend(),
+    };
+  }
+
   /** Current OpenConnectionInfo for a peer, or undefined. */
   openConnectionInfo(pubKeyB64: string): OpenConnectionInfo | undefined {
     return get(this._openConnections)[pubKeyB64];
@@ -3759,6 +3869,18 @@ export class StreamsStore {
    */
   async requestDiagnosticLogs(pubKeyB64?: AgentPubKeyB64) {
     return this.diagnosticsHub.requestDiagnosticLogs(pubKeyB64);
+  }
+
+  /** The call before this one, if its logs are still stored
+   *  (`DiagnosticsHub.previousCallRange`). */
+  previousCallRange(): { fromMs: number; untilMs: number } | null {
+    return this.diagnosticsHub.previousCallRange();
+  }
+
+  /** Ask everyone for the previous call's logs
+   *  (`DiagnosticsHub.requestPreviousCallLogs`). */
+  async requestPreviousCallLogs(): Promise<void> {
+    return this.diagnosticsHub.requestPreviousCallLogs();
   }
 
   /**
@@ -4338,6 +4460,12 @@ export class StreamsStore {
     pubkeyB64: AgentPubKeyB64,
     metaData: PongMetaData<PongMetaDataV1>
   ): void {
+    // The newest ping this peer echoed, whatever the fold decides below:
+    // `signalsRttFor` reads it to show an unanswered ping's age.
+    if (typeof metaData.data.pingT0 === 'number') {
+      const record = this._ensurePeerRecord(pubkeyB64);
+      record.lastPongEchoT0 = Math.max(record.lastPongEchoT0 ?? 0, metaData.data.pingT0);
+    }
     const rttFold = foldSignalsRtt({
       pingT0:
         typeof metaData.data.pingT0 === 'number'

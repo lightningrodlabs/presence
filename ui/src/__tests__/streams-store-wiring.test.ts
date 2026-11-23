@@ -19,6 +19,8 @@ import {
   visibleStrokes,
 } from '../room/annotation-policy';
 import { ManualClock } from '../clock.testing';
+import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
+import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
@@ -4322,5 +4324,206 @@ describe('WebRTC send stats (2026-11-21)', () => {
     expect(store.ownWebrtcSend()).toBeNull();
     // The close cleanup row deletes the entry, not just hides it.
     expect(store.webrtcSendStats.has(peerA)).toBe(false);
+  });
+});
+
+describe('signals traffic accounting (2026-11-23)', () => {
+  it('every store send and every received Message is counted at the bus seam', async () => {
+    const { store, bus } = makeStarted();
+    await store.sendModuleData('voice', 'abcd', [peerA, peerB]);
+    const each = JSON.stringify({ moduleId: 'voice', chunk: 'abcd' }).length + 'ModuleData'.length;
+    expect(store.signalsTraffic.totals().tx.voice).toEqual({ msgs: 1, bytes: 2 * each });
+    expect(store.signalsTraffic.peerTotals(peerA).txBytes).toBe(each);
+
+    await bus.deliver(message(peerBKey, 'LeaveUi', ''));
+    expect(store.signalsTraffic.totals().rx.other).toEqual({ msgs: 1, bytes: 'LeaveUi'.length });
+    expect(store.signalsTraffic.peerTotals(peerB).rxBytes).toBe('LeaveUi'.length);
+  });
+});
+
+describe('signals RTT during a stall (2026-11-23)', () => {
+  it('with pongs arriving, the displayed round trip is the average', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: 200, atLeast: false });
+  });
+
+  it('with no pong, it rises with the age of the unanswered ping, marked as a lower bound', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+
+    clock.advance(1800);
+    await store.pingAgents(); // unanswered from here on
+    clock.advance(2000);
+    await store.pingAgents();
+    clock.advance(1500);
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: 3500, atLeast: true });
+    // The average the cadence policy and the SDP timeouts read is unchanged.
+    expect(store._peerRecord(peerA)?.signalsRttEwma).toBe(200);
+
+    // The late pong for the first unanswered ping moves the bound to the next one.
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 3500));
+    expect(store.signalsRttFor(peerA).rttMs).toBeGreaterThanOrEqual(1500);
+  });
+
+  it('a peer that never answered a ping shows no round trip', async () => {
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(9000);
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: null, atLeast: false });
+  });
+});
+
+describe('WebRTC loss between polls (2026-11-23)', () => {
+  it('the tile shows the last window\'s loss, not the average since the call began', async () => {
+    const { store, transports } = makeStarted();
+    const media = transports.media!;
+    let counters = { packetsReceived: 99_000, packetsLost: 1000 };
+    media.getStats = async () => ({
+      raw: new Map([['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 1, ...counters }]]) as unknown as RTCStatsReport,
+    });
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(1);
+
+    counters = { packetsReceived: 99_080, packetsLost: 1020 };
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(20);
+
+    counters = { packetsReceived: 99_180, packetsLost: 1020 };
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(0);
+  });
+});
+
+describe('the periodic stats record (2026-11-23)', () => {
+  const statsEvents = (logger: FakeLogger, name: string) => logger.eventsNamed(name);
+
+  it('logs one CarrierStats per present peer and one SignalsTraffic for the seat on the presence tick, per interval', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+
+    // The presence tick drives it; nothing before one interval has passed.
+    clock.advance(PING_INTERVAL);
+    expect(statsEvents(logger, 'CarrierStats')).toHaveLength(0);
+    for (let t = 0; t < CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer).toHaveLength(1);
+    expect(peer[0].agent).toBe(peerA);
+    expect(peer[0].detail).toMatch(/^carrier=(signals|none) rtt=\d+\+? /);
+    expect(peer[0].detail).toMatch(/ \| bytes tx=\d+ rx=\d+$/);
+
+    const seat = statsEvents(logger, 'SignalsTraffic');
+    expect(seat).toHaveLength(1);
+    expect(seat[0].agent).toBe(store.myPubKeyB64);
+    // The ping we sent and the pong we received are in the seat's traffic.
+    expect(seat[0].detail).toMatch(/^tx .*ping=\d+\/\d+/);
+    expect(seat[0].detail).toMatch(/ \| rx .*pong=1\/\d+ \| cadence=full paused=0/);
+  });
+
+  it('a WebRTC peer\'s record carries what we send them', async () => {
+    const { store, clock, logger, transports } = makeStarted();
+    const media = transports.media!;
+    let bytes = 0;
+    media.getStats = async () => ({
+      raw: new Map([['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: bytes }]]) as unknown as RTCStatsReport,
+    });
+    store._knownAgents.set(knownFresh(clock, peerA));
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+      bytes += 250_000;
+      await store.trackHealth.checkTrackHealth();
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer.length).toBeGreaterThanOrEqual(1);
+    expect(peer[0].detail).toMatch(/^carrier=webrtc .* \| rtc kbps=1000 /);
+    expect(peer[0].detail).not.toContain('arx');
+  });
+});
+
+describe('diagnostic requests that name a time range (2026-11-23)', () => {
+  const range = { fromMs: 1_000_000, untilMs: 1_600_000 };
+  const padded = padDiagnosticRange(range);
+
+  it('a plain request still sends the empty payload every build understands', async () => {
+    const { store, bus } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual(['']);
+  });
+
+  it('requesting the previous call sends its range, padded, and retries carry the same range', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    logger.previousCall = range;
+    expect(store.previousCallRange()).toEqual(range);
+    await store.requestPreviousCallLogs();
+    clock.advance(8_000); // the first attempt times out
+    const payloads = bus.sentOfType('DiagnosticRequest').map(m => m.payload);
+    expect(payloads).toHaveLength(2);
+    expect(payloads.map(p => parseDiagnosticRange(p!))).toEqual([padded, padded]);
+  });
+
+  it('with no previous call stored, nothing is requested', async () => {
+    const { store, bus } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    await store.requestPreviousCallLogs();
+    expect(bus.sentOfType('DiagnosticRequest')).toHaveLength(0);
+  });
+
+  it('a responder answers a range from its stored logs in that range, and says so', async () => {
+    const { bus, logger } = makeStarted();
+    logger.rangeLogs = {
+      agentEvents: [{ agent: peerB, timestamp: 1_200_000, event: 'Connected' }],
+      customLogs: [{ timestamp: 1_100_000, log: 'from the earlier call' }],
+    };
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+    expect(logger.rangeReads).toEqual([range]);
+    const [response] = bus.sentOfType('DiagnosticResponse');
+    expect(response.to).toEqual([peerA]);
+    const snapshot = JSON.parse(response.payload!);
+    expect(snapshot.range).toEqual(range);
+    expect(snapshot.customLogs.map((l: { log: string }) => l.log)).toEqual(['from the earlier call']);
+    expect(snapshot.agentEvents).toHaveLength(1);
+  });
+
+  it('a responder answers a plain request from its default window: no range read, no range field', async () => {
+    const { bus, logger } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', ''));
+    expect(logger.rangeReads).toEqual([]);
+    expect(JSON.parse(bus.sentOfType('DiagnosticResponse')[0].payload!).range).toBeUndefined();
+  });
+
+  it('the merged export reads our own logs from the same range, names it, and a consumed export resets it', async () => {
+    const { store, logger } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    logger.previousCall = range;
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 1_100_000, log: 'ours, earlier' }] };
+    await store.requestPreviousCallLogs();
+    const merged = store.exportMergedLogsAll() as { range?: unknown; entries: Array<{ detail: string }> };
+    expect(merged.range).toEqual(padded);
+    expect(merged.entries.map(e => e.detail)).toContain('ours, earlier');
+    expect(logger.rangeReads).toEqual([padded]);
+
+    store.clearReceivedDiagnostics();
+    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toBeUndefined();
   });
 });

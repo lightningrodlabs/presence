@@ -141,6 +141,7 @@ describe('SimpleEvent taxonomy', () => {
       {
         "AudibilityOutageEnd": "emitted",
         "AudibilityOutageStart": "emitted",
+        "CarrierStats": "emitted",
         "CarrierSwitch": "emitted",
         "ChangeMyAudioInput": "emitted",
         "ChangeMyAudioOutput": "emitted",
@@ -180,6 +181,7 @@ describe('SimpleEvent taxonomy', () => {
         "SdpBackstop": "emitted",
         "SdpData": "emitted",
         "SenderParams": "emitted",
+        "SignalsTraffic": "emitted",
         "StaleCleanup": "emitted",
         "StreamReceived": "emitted",
         "Superseded": "emitted",

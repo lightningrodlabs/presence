@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
+  silenceInsertedMs,
   countGaps,
   isAudibleGap,
   recordGap,
@@ -30,5 +31,26 @@ describe('the gap count', () => {
   test('recording prunes gaps that left the window', () => {
     const g = recordGap(recordGap([], 0), VOICE_GAP_WINDOW_MS + 1);
     expect(g).toEqual([VOICE_GAP_WINDOW_MS + 1]);
+  });
+});
+
+describe('silenceInsertedMs', () => {
+  const base = { prevHeadSec: 0.12, atSec: 1.08, frameMs: 20 };
+
+  test('with the sender on schedule, the whole gap in playout is silence inserted', () => {
+    expect(silenceInsertedMs({ ...base, prevWtsMs: 1020, wtsMs: 1040 })).toBe(960);
+  });
+
+  test('the sender\'s own pause is taken out', () => {
+    expect(silenceInsertedMs({ ...base, prevWtsMs: 1020, wtsMs: 1040 + 900 })).toBe(60);
+  });
+
+  test('a pause longer than the playout gap leaves nothing', () => {
+    expect(silenceInsertedMs({ ...base, prevWtsMs: 1020, wtsMs: 1040 + 5000 })).toBe(0);
+  });
+
+  test('without the sender\'s stamps the cause is unknown and nothing is counted', () => {
+    expect(silenceInsertedMs({ ...base, prevWtsMs: null, wtsMs: 1040 })).toBe(0);
+    expect(silenceInsertedMs({ ...base, prevWtsMs: 1020, wtsMs: undefined })).toBe(0);
   });
 });

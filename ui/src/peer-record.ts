@@ -39,6 +39,13 @@ export type PeerRecord = {
    */
   refreshRequestsSent?: number;
   /**
+   * The previous poll's inbound packet counters, so the tile's loss is
+   * measured between two polls (`windowLossPercent`,
+   * track-health-policy.ts). Display only; wiped on media close, since
+   * a new connection's counters start again.
+   */
+  lastLossCounters?: { received: number; lost: number };
+  /**
    * Last-emitted quality bucket, e.g. `"webrtc:ok:clean"`. Dedupes so
    * QualityBucketChange events only fire when the bucket actually
    * changes rather than every poll cycle.
@@ -134,6 +141,12 @@ export type PeerRecord = {
    */
   signalsRttEwma?: number;
   /**
+   * The `t0` of the newest ping this peer echoed in a pong. Input to
+   * `pendingPingAgeMs` (carrier-stats-policy.ts): display and logging
+   * only. Reset on peer-leave, with the average it qualifies.
+   */
+  lastPongEchoT0?: number;
+  /**
    * How many times the dead-track escalation closed this peer's media
    * link since the peer last left. Doubles the next connection's refresh
    * budget (`deadTrackRefreshBudget`). A close survivor by necessity:
@@ -185,7 +198,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         ...r,
         iceDisconnectedAt: undefined, lastBytesReceived: undefined,
         staleCycles: undefined, reconcileAttemptCount: undefined,
-        refreshRequestsSent: undefined,
+        refreshRequestsSent: undefined, lastLossCounters: undefined,
         qualityBucket: undefined, webrtcExitReason: undefined,
         videoStream: undefined, pendingInits: undefined, analyser: undefined,
       };
@@ -196,6 +209,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         ...r, videoStream: undefined, pendingInits: undefined,
         qualityBucket: undefined, lastDisconnectTime: undefined,
         lastReconcileTime: undefined, signalsRttEwma: undefined,
+        lastPongEchoT0: undefined,
         audioSilentSince: undefined, videoSilentSince: undefined,
         deadTrackEscalations: undefined,
       };

@@ -84,6 +84,7 @@
  * (`ui/src/media-links.ts`, the media-links round), reached through the
  * store's bare `_flushStaleSdpAggregates` delegate.
  */
+import { recordPingSent } from './transport/carrier-stats-policy';
 import { AgentPubKey, AgentPubKeyB64, decodeHashFromBase64, encodeHashToBase64 } from '@holochain/client';
 import { get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import {
@@ -575,6 +576,8 @@ export class PresenceLoop {
     this.bindings.evaluateSignalsCadence();
   }
 
+  private _pingsSent: number[] = [];
+
   private async _sendPings(): Promise<void> {
     // Ping known agents
     // This could potentially be optimized by only pinging agents that are online according to Moss (which would only work in shared rooms though)
@@ -584,11 +587,19 @@ export class PresenceLoop {
     // Include a send-side timestamp so peers can echo it back in their
     // pong, letting us compute signals-carrier RTT on receipt without
     // adding new messages. See handlePingUi / handlePongUi.
+    const t0 = this.bindings.clock.now();
+    this._pingsSent = recordPingSent(this._pingsSent, t0);
     await this.bindings.sendMessage(
       agentsToPing,
       'PingUi',
-      JSON.stringify({ t0: this.bindings.clock.now() }),
+      JSON.stringify({ t0 }),
     );
+  }
+
+  /** The send times of our recent ping broadcasts, newest last: the
+   *  input to `pendingPingAgeMs` (carrier-stats-policy.ts). */
+  pingsSent(): readonly number[] {
+    return this._pingsSent;
   }
 
   /**
