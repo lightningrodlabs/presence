@@ -42,11 +42,14 @@ async function mount(carrier: 'webrtc' | 'signals') {
 
 describe('peer-stats-panel: one row per direction', () => {
   it('a signals peer: the link row, ↓ RCV (their voice reaching us) and ↑ SND (ours reaching them)', async () => {
-    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
+    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, bufMs: 80, gaps: 3 });
     vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: 1720, held: 12 });
     const text = await mount('signals');
     expect(text).toContain('rtt 194ms');
-    expect(text).toMatch(/↓ RCV jit 31ms loss 0% late 0\.4s gaps 3/);
+    // delay = how late it arrived (420) + the playout buffer (80).
+    // "miss", not "loss": on signals a missing frame was mostly withheld by its sender.
+    expect(text).toMatch(/↓ RCV jit 31ms miss 0% delay 0\.5s gaps 3/);
+    expect(text).not.toContain('loss');
     expect(text).toMatch(/↑ SND queue 1\.7s held 12/);
   });
 
@@ -57,11 +60,12 @@ describe('peer-stats-panel: one row per direction', () => {
   });
 
   it('a WebRTC peer with no send sample yet: RCV without late and gaps, and no SND row', async () => {
-    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, gaps: 3 });
+    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue({ lateMs: 420, bufMs: 80, gaps: 3 });
     vi.spyOn(voiceController, 'getSendQuality').mockReturnValue({ queueMs: 1720, held: 12 });
     const text = await mount('webrtc');
     expect(text).toMatch(/↓ RCV jit 31ms loss 0%/);
-    expect(text).not.toContain('late');
+    expect(text).not.toContain('delay');
+    expect(text).not.toContain('miss');
     expect(text).not.toContain('SND');
   });
 

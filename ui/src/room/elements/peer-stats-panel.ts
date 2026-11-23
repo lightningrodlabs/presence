@@ -40,8 +40,9 @@ export class PeerStatsPanel extends LitElement {
   private _lastJitter: number | null = null;
   private _lastLoss: number | null = null;
   private _lastFlow: 'both' | 'tx' | 'rx' | 'idle' | 'muted' = 'idle';
-  /** Signals voice only: how late the newest audio came (ms) and the
-   *  audible gaps in the last minute (`voice-quality.ts`). */
+  /** Signals voice only: the extra delay of the newest audio (ms): how
+   *  late it arrived plus the playout buffer; and the audible gaps in
+   *  the last minute (`voice-quality.ts`). */
   private _lastLateMs: number | null = null;
   private _lastGaps: number | null = null;
   /** Signals voice only, our voice to this person (`getSendQuality`):
@@ -124,9 +125,11 @@ export class PeerStatsPanel extends LitElement {
       <div class="panel" title="their voice reaching us">
         <span class="carrier">↓ RCV</span>
         <span><span class="label">jit</span> <span class="value">${fmt(this._lastJitter, 'ms')}</span></span>
-        <span><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>
+        ${carrier === 'signals'
+          ? html`<span title="audio frames that never arrived: mostly frames their sender withheld because they would have arrived late"><span class="label">miss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`
+          : html`<span title="packets lost on the way, over the last few seconds"><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`}
         ${this._lastGaps !== null ? html`
-          <span title="how much later than its fastest recent audio their audio arrives"><span class="label">late</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
+          <span title="extra delay of their audio: how much later than their fastest recent audio it arrives, plus our playout buffer"><span class="label">delay</span> <span class="value">${((this._lastLateMs ?? 0) / 1000).toFixed(1)}s</span></span>
           <span title="audible gaps in their audio in the last minute"><span class="label">gaps</span> <span class="value">${this._lastGaps}</span></span>
         ` : html``}
       </div>
@@ -257,7 +260,7 @@ export class PeerStatsPanel extends LitElement {
 
     // Voice quality: only when signals carries this peer's audio.
     const quality = carrier === 'signals' ? voiceController.getReceiveQuality(this.agentPubKeyB64) : null;
-    const lateMs = quality?.lateMs ?? null;
+    const lateMs = quality ? quality.lateMs + quality.bufMs : null;
     const gaps = quality?.gaps ?? null;
     const snd = carrier === 'signals' ? voiceController.getSendQuality(this.agentPubKeyB64) : null;
     const sndChanged =
