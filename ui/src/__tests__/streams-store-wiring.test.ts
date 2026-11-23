@@ -4308,3 +4308,17 @@ describe('WebRTC send stats (2026-11-21)', () => {
     expect(store.webrtcSendStats.has(peerA)).toBe(false);
   });
 });
+
+describe('signals traffic accounting (2026-11-23)', () => {
+  it('every store send and every received Message is counted at the bus seam', async () => {
+    const { store, bus } = makeStarted();
+    await store.sendModuleData('voice', 'abcd', [peerA, peerB]);
+    const each = JSON.stringify({ moduleId: 'voice', chunk: 'abcd' }).length + 'ModuleData'.length;
+    expect(store.signalsTraffic.totals().tx.voice).toEqual({ msgs: 1, bytes: 2 * each });
+    expect(store.signalsTraffic.peerTotals(peerA).txBytes).toBe(each);
+
+    await bus.deliver(message(peerBKey, 'LeaveUi', ''));
+    expect(store.signalsTraffic.totals().rx.other).toEqual({ msgs: 1, bytes: 'LeaveUi'.length });
+    expect(store.signalsTraffic.peerTotals(peerB).rxBytes).toBe('LeaveUi'.length);
+  });
+});

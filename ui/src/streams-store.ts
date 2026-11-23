@@ -23,6 +23,7 @@ import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carr
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import { decideMeterLevel, foldSignalsRtt, statsForPeer } from './transport/carrier-stats-policy';
+import { meterBus, SignalsTraffic } from './signals-traffic';
 import {
   combineOwnWebrtcSend,
   type OwnWebrtcSend,
@@ -240,6 +241,10 @@ export class StreamsStore {
    * out-of-scope media paths is a regression against the Phase 6 seam.
    */
   private readonly deps: StreamsStoreDeps;
+
+  /** Cumulative signals-carrier traffic by kind (signals-traffic.ts);
+   *  read by our own tile and the periodic stats log. */
+  readonly signalsTraffic = new SignalsTraffic();
 
   /**
    * The single time authority (Phase 2 item 1). Every timing read and
@@ -614,7 +619,9 @@ export class StreamsStore {
     logger: PresenceLogger,
     captureAudioSources?: CaptureAudioSourcesFn
   ) {
-    this.deps = deps;
+    // The one wire seam, metered: every send and every received Message
+    // is counted by kind (signals-traffic.ts).
+    this.deps = { ...deps, bus: meterBus(deps.bus, this.signalsTraffic) };
     this.screenSourceSelection = screenSourceSelection;
     this.logger = logger;
     this.captureAudioSources = captureAudioSources;
