@@ -20,6 +20,7 @@ import {
 } from '../room/annotation-policy';
 import { ManualClock } from '../clock.testing';
 import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
+import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
@@ -4440,5 +4441,73 @@ describe('the periodic stats record (2026-11-23)', () => {
     expect(peer.length).toBeGreaterThanOrEqual(1);
     expect(peer[0].detail).toMatch(/^carrier=webrtc .* \| rtc kbps=1000 /);
     expect(peer[0].detail).not.toContain('arx');
+  });
+});
+
+describe('diagnostic requests that name a time range (2026-11-23)', () => {
+  const range = { fromMs: 1_000_000, untilMs: 1_600_000 };
+  const padded = padDiagnosticRange(range);
+
+  it('a plain request still sends the empty payload every build understands', async () => {
+    const { store, bus } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual(['']);
+  });
+
+  it('requesting the previous call sends its range, padded, and retries carry the same range', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    logger.previousCall = range;
+    expect(store.previousCallRange()).toEqual(range);
+    await store.requestPreviousCallLogs();
+    clock.advance(8_000); // the first attempt times out
+    const payloads = bus.sentOfType('DiagnosticRequest').map(m => m.payload);
+    expect(payloads).toHaveLength(2);
+    expect(payloads.map(p => parseDiagnosticRange(p!))).toEqual([padded, padded]);
+  });
+
+  it('with no previous call stored, nothing is requested', async () => {
+    const { store, bus } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    await store.requestPreviousCallLogs();
+    expect(bus.sentOfType('DiagnosticRequest')).toHaveLength(0);
+  });
+
+  it('a responder answers a range from its stored logs in that range, and says so', async () => {
+    const { bus, logger } = makeStarted();
+    logger.rangeLogs = {
+      agentEvents: [{ agent: peerB, timestamp: 1_200_000, event: 'Connected' }],
+      customLogs: [{ timestamp: 1_100_000, log: 'from the earlier call' }],
+    };
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+    expect(logger.rangeReads).toEqual([range]);
+    const [response] = bus.sentOfType('DiagnosticResponse');
+    expect(response.to).toEqual([peerA]);
+    const snapshot = JSON.parse(response.payload!);
+    expect(snapshot.range).toEqual(range);
+    expect(snapshot.customLogs.map((l: { log: string }) => l.log)).toEqual(['from the earlier call']);
+    expect(snapshot.agentEvents).toHaveLength(1);
+  });
+
+  it('a responder answers a plain request from its default window: no range read, no range field', async () => {
+    const { bus, logger } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', ''));
+    expect(logger.rangeReads).toEqual([]);
+    expect(JSON.parse(bus.sentOfType('DiagnosticResponse')[0].payload!).range).toBeUndefined();
+  });
+
+  it('the merged export reads our own logs from the same range, names it, and a consumed export resets it', async () => {
+    const { store, logger } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    logger.previousCall = range;
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 1_100_000, log: 'ours, earlier' }] };
+    await store.requestPreviousCallLogs();
+    const merged = store.exportMergedLogsAll() as { range?: unknown; entries: Array<{ detail: string }> };
+    expect(merged.range).toEqual(padded);
+    expect(merged.entries.map(e => e.detail)).toContain('ours, earlier');
+    expect(logger.rangeReads).toEqual([padded]);
+
+    store.clearReceivedDiagnostics();
+    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toBeUndefined();
   });
 });

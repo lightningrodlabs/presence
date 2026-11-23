@@ -4,6 +4,10 @@ import {
   DIAGNOSTIC_PAYLOAD_BUDGET_CHARS,
   DIAGNOSTIC_TRUNCATED_EVENTS_KEPT,
   DIAGNOSTIC_TRUNCATED_CUSTOM_LOGS_KEPT,
+  DIAGNOSTIC_RANGE_PAD_MS,
+  encodeDiagnosticRange,
+  padDiagnosticRange,
+  parseDiagnosticRange,
 } from '../diagnostic-snapshot-policy';
 import type { SimpleEvent, CustomLog } from '../logging';
 
@@ -206,5 +210,51 @@ describe('field-derived floor (2026-08-25 forensics)', () => {
     );
     expect(snapshot.agentEvents.length).toBeGreaterThanOrEqual(1_000);
     expect(snapshot.customLogs.length).toBeGreaterThanOrEqual(500);
+  });
+});
+
+describe('a request that names a time range (2026-11-23)', () => {
+  it('round-trips through its wire encoding', () => {
+    const range = { fromMs: 1_000_000, untilMs: 1_600_000 };
+    expect(parseDiagnosticRange(encodeDiagnosticRange(range))).toEqual(range);
+  });
+
+  it('the empty payload every earlier build sends means the default window', () => {
+    expect(parseDiagnosticRange('')).toBeNull();
+    expect(encodeDiagnosticRange(null)).toBe('');
+  });
+
+  it.each([
+    ['not json', 'nope'],
+    ['another version', JSON.stringify({ v: 2, fromMs: 1, untilMs: 2 })],
+    ['a missing end', JSON.stringify({ v: 1, fromMs: 1 })],
+    ['an empty range', JSON.stringify({ v: 1, fromMs: 5, untilMs: 5 })],
+    ['a backwards range', JSON.stringify({ v: 1, fromMs: 9, untilMs: 5 })],
+    ['a non-finite bound', '{"v":1,"fromMs":1,"untilMs":null}'],
+  ])('%s is treated as no range', (_name, payload) => {
+    expect(parseDiagnosticRange(payload)).toBeNull();
+  });
+
+  it('the requester pads the range for clock differences between seats', () => {
+    expect(padDiagnosticRange({ fromMs: 1_000_000, untilMs: 1_600_000 })).toEqual({
+      fromMs: 1_000_000 - DIAGNOSTIC_RANGE_PAD_MS,
+      untilMs: 1_600_000 + DIAGNOSTIC_RANGE_PAD_MS,
+    });
+  });
+
+  it('a snapshot built for a range says which range it answers', () => {
+    const range = { fromMs: 1, untilMs: 9 };
+    const { snapshot, payload } = buildDiagnosticSnapshot({
+      fromAgent: 'me', sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 10, range,
+    });
+    expect(snapshot.range).toEqual(range);
+    expect(JSON.parse(payload).range).toEqual(range);
+  });
+
+  it('a snapshot for the default window carries no range field', () => {
+    const { payload } = buildDiagnosticSnapshot({
+      fromAgent: 'me', sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 10,
+    });
+    expect(payload).not.toContain('range');
   });
 });

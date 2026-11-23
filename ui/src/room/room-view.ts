@@ -473,6 +473,12 @@ export class RoomView extends LitElement {
   @state()
   _showConnectionMenu = false;
 
+  /** Whether an earlier call's logs are stored on this device. Looked
+   *  up when the connection menu opens: the lookup reads every stored
+   *  session, too much for every render. */
+  @state()
+  _previousCallAvailable = false;
+
   /** The transcription button's chevron menu: "Show live transcript". */
   @state()
   _showTranscriptionMenu = false;
@@ -1789,6 +1795,9 @@ export class RoomView extends LitElement {
     const toggleMenu = (e: Event) => {
       e.stopPropagation();
       this._showConnectionMenu = !this._showConnectionMenu;
+      if (this._showConnectionMenu) {
+        this._previousCallAvailable = this.streamsStore.previousCallRange() !== null;
+      }
     };
     const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
     const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
@@ -1905,6 +1914,18 @@ export class RoomView extends LitElement {
           }}
         >${label}</button>
       </div>
+      ${this._previousCallAvailable && pendingCount === 0 && receivedCount === 0
+        ? html`<div class="cp-row">
+            <button
+              class="cp-button"
+              title="Asks everyone here for their logs from the call before this one, and merges them with ours"
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                this.streamsStore.requestPreviousCallLogs();
+              }}
+            >Request previous call's logs</button>
+          </div>`
+        : html``}
       ${failedKeys.length > 0
         ? html`<div class="cp-row cp-value"
             >${plural(failedKeys.length)} did not answer: ${failedKeys.map(k => k.slice(0, 8)).join(', ')}</div

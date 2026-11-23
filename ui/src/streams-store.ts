@@ -3851,6 +3851,18 @@ export class StreamsStore {
     return this.diagnosticsHub.requestDiagnosticLogs(pubKeyB64);
   }
 
+  /** The call before this one, if its logs are still stored
+   *  (`DiagnosticsHub.previousCallRange`). */
+  previousCallRange(): { fromMs: number; untilMs: number } | null {
+    return this.diagnosticsHub.previousCallRange();
+  }
+
+  /** Ask everyone for the previous call's logs
+   *  (`DiagnosticsHub.requestPreviousCallLogs`). */
+  async requestPreviousCallLogs(): Promise<void> {
+    return this.diagnosticsHub.requestPreviousCallLogs();
+  }
+
   /**
    * Build a merged diagnostic log combining local and received remote
    * events for a peer. Delegates to `diagnosticsHub`.

@@ -58,7 +58,55 @@ export type DiagnosticSnapshotInput = {
   customLogs: CustomLog[];
   /** This node's wall clock at gather time (`DiagnosticSnapshot.generatedAt`). */
   generatedAt: number;
+  /** The range the request named, when it named one. */
+  range?: DiagnosticRange;
 };
+
+/**
+ * A time range a `DiagnosticRequest` can name (2026-11-23), in wall-clock
+ * ms, half-open. With no range the responder answers with its current
+ * session's last `DIAGNOSTIC_WINDOW_MS`, as every earlier build does.
+ * With one it answers from every stored session, which is how a call
+ * fetches the logs of the call before it (`PresenceLogger.getLogsInRange`).
+ * The size budget applies inside the range.
+ */
+export type DiagnosticRange = { fromMs: number; untilMs: number };
+
+/**
+ * The requester widens the range by this much at both ends: the range
+ * is in its own wall clock, and the responder filters by its own. A
+ * reporting-window pad, NOT a liveness threshold.
+ */
+export const DIAGNOSTIC_RANGE_PAD_MS = 60_000;
+
+export function padDiagnosticRange(range: DiagnosticRange): DiagnosticRange {
+  return { fromMs: range.fromMs - DIAGNOSTIC_RANGE_PAD_MS, untilMs: range.untilMs + DIAGNOSTIC_RANGE_PAD_MS };
+}
+
+/** The `DiagnosticRequest` payload: empty for the default window (what
+ *  every earlier build sends and expects), `{ v: 1, fromMs, untilMs }`
+ *  for a range. An earlier build ignores the payload and answers with
+ *  its default window; its snapshot then carries no `range`. */
+export function encodeDiagnosticRange(range: DiagnosticRange | null): string {
+  return range ? JSON.stringify({ v: 1, fromMs: range.fromMs, untilMs: range.untilMs }) : '';
+}
+
+/** Inverse of `encodeDiagnosticRange`. Anything that is not a valid
+ *  range reads as none: a bad request gets the default window. */
+export function parseDiagnosticRange(payload: string): DiagnosticRange | null {
+  if (!payload) return null;
+  let parsed: { v?: unknown; fromMs?: unknown; untilMs?: unknown };
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (parsed?.v !== 1) return null;
+  const { fromMs, untilMs } = parsed;
+  if (typeof fromMs !== 'number' || typeof untilMs !== 'number') return null;
+  if (!Number.isFinite(fromMs) || !Number.isFinite(untilMs) || fromMs >= untilMs) return null;
+  return { fromMs, untilMs };
+}
 
 /**
  * Build the snapshot that goes on the wire. If the serialized payload
@@ -90,6 +138,7 @@ export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): {
     agentEvents,
     customLogs,
     generatedAt: input.generatedAt,
+    ...(input.range ? { range: input.range } : {}),
   };
   const completePayload = JSON.stringify(complete);
   if (completePayload.length <= DIAGNOSTIC_PAYLOAD_BUDGET_CHARS) {

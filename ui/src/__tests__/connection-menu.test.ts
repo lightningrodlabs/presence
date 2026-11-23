@@ -23,6 +23,7 @@ function makeView(carrier: 'webrtc' | 'signals' = 'signals') {
     statsFor: () => ({ carrier, rttMs: 194, jitterMs: 31, lossPercent: 0 }),
     signalsCadence: () => ({ mode: 'full' }),
     voiceEncoderRunning: true,
+    previousCallRange: () => null,
   };
   el._receivedDiagnosticLogs = { value: {} };
   el._pendingDiagnosticRequests = { value: {} };
@@ -248,5 +249,45 @@ describe('the stats per person', () => {
     expect(s).not.toContain('_renderConnectionPanel');
     expect(s).not.toContain('_connectionPanelPos');
     expect(s).not.toContain('connection-panel');
+  });
+});
+
+describe('the previous call\'s logs (2026-11-23)', () => {
+  function view(previous: { fromMs: number; untilMs: number } | null, diag: { pending?: object; received?: object } = {}) {
+    const el = makeView();
+    el.streamsStore.previousCallRange = vi.fn(() => previous);
+    el.streamsStore.requestPreviousCallLogs = vi.fn(async () => {});
+    el._pendingDiagnosticRequests = { value: diag.pending ?? {} };
+    el._receivedDiagnosticLogs = { value: diag.received ?? {} };
+    // Open the menu through its chevron: that is when the lookup runs.
+    (renderButton(el).host.querySelector('.connection-button .toggle-sub-btn') as HTMLElement).click();
+    const { host } = renderButton(el);
+    const button = Array.from(host.querySelectorAll('button')).find(b =>
+      b.textContent!.includes('previous call'),
+    ) as HTMLButtonElement | undefined;
+    return { el, button };
+  }
+
+  it('with a previous call stored, a second button asks everyone for its logs', () => {
+    const { el, button } = view({ fromMs: 1, untilMs: 2 });
+    expect(button!.textContent).toContain("Request previous call's logs");
+    button!.click();
+    expect(el.streamsStore.requestPreviousCallLogs).toHaveBeenCalled();
+  });
+
+  it('with none stored there is no such button', () => {
+    expect(view(null).button).toBeUndefined();
+  });
+
+  it('it is hidden while a request is out or logs wait to be downloaded: one request at a time', () => {
+    expect(view({ fromMs: 1, untilMs: 2 }, { pending: { p1: 1 } }).button).toBeUndefined();
+    expect(view({ fromMs: 1, untilMs: 2 }, { received: { p1: {} } }).button).toBeUndefined();
+  });
+
+  it('the stored logs are looked up when the menu opens, not on every render', () => {
+    const { el } = view({ fromMs: 1, untilMs: 2 });
+    renderButton(el);
+    renderButton(el);
+    expect(el.streamsStore.previousCallRange).toHaveBeenCalledTimes(1);
   });
 });

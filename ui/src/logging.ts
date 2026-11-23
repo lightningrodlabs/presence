@@ -432,6 +432,10 @@ export function exportLogs(): FullLogExport | void {
   return fullExport;
 }
 
+/** The custom-log line every room join writes (`PresenceLogger`'s
+ *  constructor). Two of them bound a call: `previousCallRange`. */
+export const CALL_START_MARKER = 'CallStart';
+
 export class PresenceLogger {
   /**
    * The id of the current call session.
@@ -495,6 +499,13 @@ export class PresenceLogger {
     // Populate the logs with pre-existing values for the same session by reading
     // from localStorage
     this._read();
+
+    // One logger is built per room join: mark where this call starts, so
+    // a later call can ask for this one's logs (`previousCallRange`).
+    this.logCustomMessage(CALL_START_MARKER);
+    // Stored at once, so the marker survives a window that closes
+    // before the first periodic write.
+    this.write();
 
     // Remove logs from sessions older than 1 week
     this._garbageCollect();
@@ -768,6 +779,57 @@ export class PresenceLogger {
     };
     this.customLogs.push(event);
     this.emit('custom-log', event);
+  }
+
+  /**
+   * Every session's stored logs, with the current session taken from
+   * memory (it is ahead of its stored copy by up to the write interval).
+   */
+  private _allSessionLogs(): Array<{ agentEvents: SimpleEvent[]; customLogs: CustomLog[] }> {
+    const sessionInfos = readLocalStorage<Record<string, SessionInfo>>('session_infos', {});
+    const others = Object.keys(sessionInfos)
+      .filter(id => id !== this.sessionId)
+      .map(id => ({
+        agentEvents: Object.values(
+          readLocalStorage<Record<AgentPubKeyB64, SimpleEvent[]>>(`agent_events_${id}`, {}),
+        ).flat(),
+        customLogs: readLocalStorage<CustomLog[]>(`custom_logs_${id}`, []),
+      }));
+    return [
+      ...others,
+      { agentEvents: Object.values(this.agentEvents).flat(), customLogs: this.customLogs },
+    ];
+  }
+
+  /**
+   * The time range of the call before this one: from its start marker
+   * to this call's start marker. Null when this is the first call still
+   * stored (logs are kept for a day, `_garbageCollect`). Found across
+   * sessions, so it survives an app restart between the two calls.
+   */
+  previousCallRange(): { fromMs: number; untilMs: number } | null {
+    const starts = this._allSessionLogs()
+      .flatMap(s => s.customLogs)
+      .filter(l => l.log === CALL_START_MARKER)
+      .map(l => l.timestamp)
+      .sort((a, b) => a - b);
+    if (starts.length < 2) return null;
+    return { fromMs: starts[starts.length - 2], untilMs: starts[starts.length - 1] };
+  }
+
+  /**
+   * Agent events and custom logs with `fromMs <= timestamp < untilMs`,
+   * from every stored session. Unlike `getRecentAgentEvents`, which is
+   * the current session's last `DIAGNOSTIC_WINDOW_MS`, this reaches an
+   * earlier call (a diagnostic request that names a range).
+   */
+  getLogsInRange(fromMs: number, untilMs: number): { agentEvents: SimpleEvent[]; customLogs: CustomLog[] } {
+    const inRange = (t: number) => t >= fromMs && t < untilMs;
+    const all = this._allSessionLogs();
+    return {
+      agentEvents: all.flatMap(s => s.agentEvents).filter(e => inRange(e.timestamp)),
+      customLogs: all.flatMap(s => s.customLogs).filter(l => inRange(l.timestamp)),
+    };
   }
 
   /**

@@ -15,9 +15,15 @@ import {
 import { get, writable, type Writable } from '@holochain-open-dev/stores';
 import type { DiagnosticSnapshot, RoomSignal } from './types';
 import type { SignalMsgType } from './transport/wire-contract';
-import { buildDiagnosticSnapshot } from './diagnostic-snapshot-policy';
+import {
+  buildDiagnosticSnapshot,
+  encodeDiagnosticRange,
+  padDiagnosticRange,
+  parseDiagnosticRange,
+  type DiagnosticRange,
+} from './diagnostic-snapshot-policy';
 import { parseSignalPayload } from './signal-payload';
-import type { PresenceLogger } from './logging';
+import type { CustomLog, PresenceLogger, SimpleEvent } from './logging';
 
 export type DiagnosticsHubBindings = {
   /** deps.bus.sendMessage, late-bound. */
@@ -70,6 +76,14 @@ export class DiagnosticsHub {
    */
   private _conversationParticipants = new Set<AgentPubKeyB64>();
 
+  /**
+   * The time range the request in progress named, or null for the
+   * default window. Every attempt and retry sends it, and the merged
+   * export reads our own logs from the same range, so every seat's
+   * entries cover the same time. Reset when the results are consumed.
+   */
+  private _requestRange: DiagnosticRange | null = null;
+
   constructor(private readonly bindings: DiagnosticsHubBindings) {}
 
   /**
@@ -87,6 +101,7 @@ export class DiagnosticsHub {
    * (results consumed). With no argument, clears every peer.
    */
   clearReceivedDiagnostics(pubKeyB64?: AgentPubKeyB64): void {
+    if (!pubKeyB64) this._requestRange = null;
     this._receivedDiagnosticLogs.update(curr => {
       if (!pubKeyB64) return {};
       const next = { ...curr };
@@ -136,7 +151,8 @@ export class DiagnosticsHub {
    * Calling again for a peer already in pending/failed re-starts the
    * retry loop from attempt 1 — lets the user manually retry from the UI.
    */
-  async requestDiagnosticLogs(pubKeyB64?: AgentPubKeyB64) {
+  async requestDiagnosticLogs(pubKeyB64?: AgentPubKeyB64, range: DiagnosticRange | null = null) {
+    this._requestRange = range;
     const targetKeys = pubKeyB64
       ? [pubKeyB64]
       : [
@@ -157,8 +173,45 @@ export class DiagnosticsHub {
     targetKeys.forEach(k => this._startDiagnosticAttempt(k, 1));
 
     this.bindings.logger.logCustomMessage(
-      `Requested diagnostic logs from ${targetKeys.map(k => k.slice(0, 8)).join(', ')}`
+      `Requested diagnostic logs from ${targetKeys.map(k => k.slice(0, 8)).join(', ')}` +
+      (range ? ` range=${range.fromMs}..${range.untilMs}` : '')
     );
+  }
+
+  /**
+   * The call before this one, as this seat's logger marked it; null
+   * when none is stored (`PresenceLogger.previousCallRange`).
+   */
+  previousCallRange(): DiagnosticRange | null {
+    return this.bindings.logger.previousCallRange();
+  }
+
+  /**
+   * Ask everyone for the previous call's logs: its range, padded for
+   * clock differences between seats. The peers in this call answer from
+   * their own stored logs, so this works after the app restarted, and
+   * longer after the call than the default window reaches.
+   */
+  async requestPreviousCallLogs(): Promise<void> {
+    const range = this.previousCallRange();
+    if (!range) return;
+    await this.requestDiagnosticLogs(undefined, padDiagnosticRange(range));
+  }
+
+  /** Our own logs for the request in progress: its range, or the
+   *  default window. */
+  private _localLogs(): { agentEvents: Record<AgentPubKeyB64, SimpleEvent[]>; customLogs: CustomLog[] } {
+    const range = this._requestRange;
+    if (!range) {
+      return {
+        agentEvents: this.bindings.logger.getRecentAgentEvents(),
+        customLogs: this.bindings.logger.getRecentCustomLogs(),
+      };
+    }
+    const logs = this.bindings.logger.getLogsInRange(range.fromMs, range.untilMs);
+    const agentEvents: Record<AgentPubKeyB64, SimpleEvent[]> = {};
+    for (const e of logs.agentEvents) (agentEvents[e.agent] = agentEvents[e.agent] || []).push(e);
+    return { agentEvents, customLogs: logs.customLogs };
   }
 
   /**
@@ -197,7 +250,7 @@ export class DiagnosticsHub {
     }));
 
     const peerHash = decodeHashFromBase64(peerB64);
-    this.bindings.sendMessage([peerHash], 'DiagnosticRequest', '').catch(e => {
+    this.bindings.sendMessage([peerHash], 'DiagnosticRequest', encodeDiagnosticRange(this._requestRange)).catch(e => {
       this.bindings.logger.logCustomMessage(
         `DiagnosticRequest send failed [${peerB64.slice(0, 8)}] attempt ${attempt}: ${e?.message ?? e}`
       );
@@ -232,8 +285,7 @@ export class DiagnosticsHub {
    * Build a merged diagnostic log combining local and received remote events for a peer.
    */
   exportMergedLogs(pubKeyB64: AgentPubKeyB64): object {
-    const localAgentEvents = this.bindings.logger.getRecentAgentEvents();
-    const localCustomLogs = this.bindings.logger.getRecentCustomLogs();
+    const { agentEvents: localAgentEvents, customLogs: localCustomLogs } = this._localLogs();
     const remoteSnapshot = get(this._receivedDiagnosticLogs)[pubKeyB64];
 
     type MergedEntry = { timestamp: number; source: 'local' | 'remote'; type: string; detail: string; connectionId?: string };
@@ -310,8 +362,7 @@ export class DiagnosticsHub {
    * the room-level bulk download path.
    */
   exportMergedLogsAll(): object {
-    const localAgentEvents = this.bindings.logger.getRecentAgentEvents();
-    const localCustomLogs = this.bindings.logger.getRecentCustomLogs();
+    const { agentEvents: localAgentEvents, customLogs: localCustomLogs } = this._localLogs();
     const allRemote = get(this._receivedDiagnosticLogs);
 
     type MergedEntry = {
@@ -376,6 +427,9 @@ export class DiagnosticsHub {
       generatedAt: this.bindings.now(),
       localAgent: this.bindings.myPubKeyB64(),
       respondingPeers,
+      // Present iff the request named a time range. A responder older
+      // than 2026-11-23 ignores it and answers with its default window.
+      ...(this._requestRange ? { range: this._requestRange } : {}),
       entries: merged,
     };
   }
@@ -384,9 +438,15 @@ export class DiagnosticsHub {
    * Handle a DiagnosticRequest signal — gather recent logs and send back.
    */
   async handleDiagnosticRequest(signal: Extract<RoomSignal, { type: 'Message' }>) {
-    const allRecentEvents = this.bindings.logger.getRecentAgentEvents();
-    const flatEvents = Object.values(allRecentEvents).flat();
-    const recentCustomLogs = this.bindings.logger.getRecentCustomLogs();
+    // A request that names a time range is answered from every stored
+    // session in that range (an earlier call); a plain one from the
+    // current session's default window.
+    const range = parseDiagnosticRange(signal.payload);
+    const ranged = range ? this.bindings.logger.getLogsInRange(range.fromMs, range.untilMs) : null;
+    const flatEvents = ranged
+      ? ranged.agentEvents
+      : Object.values(this.bindings.logger.getRecentAgentEvents()).flat();
+    const recentCustomLogs = ranged ? ranged.customLogs : this.bindings.logger.getRecentCustomLogs();
 
     // The size guard and its self-declaring truncation live in
     // diagnostic-snapshot-policy.ts (Phase 5 item 2).
@@ -396,6 +456,7 @@ export class DiagnosticsHub {
       agentEvents: flatEvents,
       customLogs: recentCustomLogs,
       generatedAt: this.bindings.now(),
+      ...(range ? { range } : {}),
     });
     await this.bindings.sendMessage(
       [signal.from_agent],
