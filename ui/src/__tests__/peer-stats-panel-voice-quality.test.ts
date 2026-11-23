@@ -9,10 +9,12 @@ import '../room/elements/peer-stats-panel';
 import { voiceController } from '../room/modules/voice';
 
 let webrtcSend: unknown = undefined;
+let signalsRtt: { rttMs: number | null; atLeast: boolean } = { rttMs: 194, atLeast: false };
 
 function fakeStore(carrier: 'webrtc' | 'signals') {
   return {
     webrtcSendFor: () => webrtcSend,
+    signalsRttFor: () => signalsRtt,
     clock: { now: () => 1_000 },
     statsFor: () => ({ carrier, rttMs: 194, jitterMs: 31, lossPercent: 0 }),
     openConnectionInfo: () => undefined,
@@ -26,6 +28,7 @@ function fakeStore(carrier: 'webrtc' | 'signals') {
 const mounted: HTMLElement[] = [];
 afterEach(() => {
   webrtcSend = undefined;
+  signalsRtt = { rttMs: 194, atLeast: false };
   for (const el of mounted.splice(0)) el.remove();
   vi.restoreAllMocks();
 });
@@ -51,6 +54,20 @@ describe('peer-stats-panel: one row per direction', () => {
     expect(text).toMatch(/↓ RCV jit 31ms miss 0% delay 0\.5s gaps 3/);
     expect(text).not.toContain('loss');
     expect(text).toMatch(/↑ SND queue 1\.7s held 12/);
+  });
+
+  it('a signals peer that stopped answering pings: the round trip is the unanswered ping\'s age, marked +', async () => {
+    vi.spyOn(voiceController, 'getReceiveQuality').mockReturnValue(null);
+    vi.spyOn(voiceController, 'getSendQuality').mockReturnValue(null);
+    signalsRtt = { rttMs: 4200, atLeast: true };
+    expect(await mount('signals')).toContain('rtt 4200ms+');
+  });
+
+  it('a WebRTC peer shows its own round trip, never the signals ping age', async () => {
+    signalsRtt = { rttMs: 4200, atLeast: true };
+    const text = await mount('webrtc');
+    expect(text).toContain('rtt 194ms');
+    expect(text).not.toContain('4200');
   });
 
   it('before their first ack the queue is unknown', async () => {

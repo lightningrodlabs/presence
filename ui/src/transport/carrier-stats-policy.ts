@@ -146,6 +146,59 @@ export function foldSignalsRtt(input: SignalsRttFoldInputs): SignalsRttFold {
 }
 
 // ---------------------------------------------------------------------------
+// Pending pings (2026-11-23)
+// ---------------------------------------------------------------------------
+
+/**
+ * The RTT average moves only when a pong arrives, so during a stall it
+ * keeps the last good value: the number is most wrong when the carrier is
+ * at its worst (the 2026-11-20 mobile run's cadence pause took 11 s).
+ * The age of the oldest ping a peer has not echoed is a lower bound on
+ * the current round trip that needs no pong.
+ *
+ * Display and logging only. The average itself, which feeds
+ * `decideSignalsMediaCadence` and the SDP timeouts, is unchanged.
+ */
+
+/** Pings remembered for `pendingPingAgeMs`: about two minutes at
+ *  `PING_INTERVAL`. A count that bounds memory, not a clock. */
+export const PINGS_REMEMBERED = 64;
+
+/** The send times (`t0`) of our recent ping broadcasts, newest last. */
+export function recordPingSent(sent: readonly number[], t0: number): number[] {
+  return [...sent, t0].slice(-PINGS_REMEMBERED);
+}
+
+/**
+ * How long the oldest ping this peer has not echoed has been
+ * outstanding; 0 when the newest was echoed. Null for a peer that never
+ * echoed one: it may have just arrived, and earlier pings were not its
+ * to answer.
+ */
+export function pendingPingAgeMs(
+  sent: readonly number[],
+  lastEchoT0: number | undefined,
+  now: number,
+): number | null {
+  if (lastEchoT0 === undefined) return null;
+  const oldest = sent.find(t0 => t0 > lastEchoT0);
+  return oldest === undefined ? 0 : Math.max(0, now - oldest);
+}
+
+/** What to show for a signals round trip: the average, or the pending
+ *  ping's age when that is larger, marked as a lower bound. */
+export function displayRtt(i: {
+  ewmaMs: number | null;
+  pendingAgeMs: number | null;
+}): { rttMs: number | null; atLeast: boolean } {
+  if (i.ewmaMs === null) return { rttMs: null, atLeast: false };
+  if (i.pendingAgeMs !== null && i.pendingAgeMs > i.ewmaMs) {
+    return { rttMs: i.pendingAgeMs, atLeast: true };
+  }
+  return { rttMs: i.ewmaMs, atLeast: false };
+}
+
+// ---------------------------------------------------------------------------
 // Flow glyph (Round 3 item 5)
 // ---------------------------------------------------------------------------
 

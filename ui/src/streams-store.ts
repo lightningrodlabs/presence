@@ -22,7 +22,13 @@ import type { PeerTransport } from './transport';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
-import { decideMeterLevel, foldSignalsRtt, statsForPeer } from './transport/carrier-stats-policy';
+import {
+  decideMeterLevel,
+  displayRtt,
+  foldSignalsRtt,
+  pendingPingAgeMs,
+  statsForPeer,
+} from './transport/carrier-stats-policy';
 import { meterBus, SignalsTraffic } from './signals-traffic';
 import {
   combineOwnWebrtcSend,
@@ -3432,6 +3438,24 @@ export class StreamsStore {
     });
   }
 
+  /**
+   * The signals round trip to show and log for a peer: the average, or
+   * the age of a ping they have not answered when that is larger
+   * (`displayRtt`, carrier-stats-policy.ts). Display and logging only:
+   * the cadence policy and the SDP timeouts keep reading the average.
+   */
+  signalsRttFor(pubKeyB64: AgentPubKeyB64): { rttMs: number | null; atLeast: boolean } {
+    const record = this._peerRecords.get(pubKeyB64);
+    return displayRtt({
+      ewmaMs: record?.signalsRttEwma ?? null,
+      pendingAgeMs: pendingPingAgeMs(
+        this.presenceLoop.pingsSent(),
+        record?.lastPongEchoT0,
+        this.clock.now(),
+      ),
+    });
+  }
+
   /** Current OpenConnectionInfo for a peer, or undefined. */
   openConnectionInfo(pubKeyB64: string): OpenConnectionInfo | undefined {
     return get(this._openConnections)[pubKeyB64];
@@ -4325,6 +4349,12 @@ export class StreamsStore {
     pubkeyB64: AgentPubKeyB64,
     metaData: PongMetaData<PongMetaDataV1>
   ): void {
+    // The newest ping this peer echoed, whatever the fold decides below:
+    // `signalsRttFor` reads it to show an unanswered ping's age.
+    if (typeof metaData.data.pingT0 === 'number') {
+      const record = this._ensurePeerRecord(pubkeyB64);
+      record.lastPongEchoT0 = Math.max(record.lastPongEchoT0 ?? 0, metaData.data.pingT0);
+    }
     const rttFold = foldSignalsRtt({
       pingT0:
         typeof metaData.data.pingT0 === 'number'

@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   decideFlowGlyph,
   decideMeterLevel,
+  displayRtt,
   foldSignalsRtt,
+  pendingPingAgeMs,
+  PINGS_REMEMBERED,
+  recordPingSent,
   statsForPeer,
   SIGNALS_LEVEL_HOLD_MS,
   SIGNALS_RTT_EWMA_ALPHA,
@@ -311,5 +315,43 @@ describe('decideMeterLevel — the tile meter reads the active carrier only, and
 
   it.each(table)('%s', (_name, input, expected) => {
     expect(decideMeterLevel(input)).toEqual(expected);
+  });
+});
+
+describe('pending pings (2026-11-23)', () => {
+  it('remembers the pings sent, newest last, up to PINGS_REMEMBERED', () => {
+    let sent: number[] = [];
+    for (let i = 0; i < PINGS_REMEMBERED + 5; i++) sent = recordPingSent(sent, i * 2000);
+    expect(sent).toHaveLength(PINGS_REMEMBERED);
+    expect(sent[sent.length - 1]).toBe((PINGS_REMEMBERED + 4) * 2000);
+  });
+
+  it('the pending age is the age of the oldest ping sent after the last one the peer echoed', () => {
+    const sent = [1000, 3000, 5000, 7000];
+    expect(pendingPingAgeMs(sent, 3000, 7500)).toBe(2500);
+    expect(pendingPingAgeMs(sent, 1000, 7500)).toBe(4500);
+  });
+
+  it('nothing is pending when the newest ping was echoed', () => {
+    expect(pendingPingAgeMs([1000, 3000], 3000, 3200)).toBe(0);
+  });
+
+  it('a peer that never echoed a ping has no pending age: it may have just arrived', () => {
+    expect(pendingPingAgeMs([1000, 3000], undefined, 9000)).toBeNull();
+  });
+});
+
+describe('displayRtt', () => {
+  it('shows the average while pongs keep arriving', () => {
+    expect(displayRtt({ ewmaMs: 194, pendingAgeMs: 120 })).toEqual({ rttMs: 194, atLeast: false });
+    expect(displayRtt({ ewmaMs: 194, pendingAgeMs: null })).toEqual({ rttMs: 194, atLeast: false });
+  });
+
+  it('a ping outstanding longer than the average is a lower bound on the round trip, and is shown as one', () => {
+    expect(displayRtt({ ewmaMs: 194, pendingAgeMs: 4200 })).toEqual({ rttMs: 4200, atLeast: true });
+  });
+
+  it('with no average yet there is nothing to show', () => {
+    expect(displayRtt({ ewmaMs: null, pendingAgeMs: 4200 })).toEqual({ rttMs: null, atLeast: false });
   });
 });

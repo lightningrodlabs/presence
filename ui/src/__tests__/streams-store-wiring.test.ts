@@ -4322,3 +4322,43 @@ describe('signals traffic accounting (2026-11-23)', () => {
     expect(store.signalsTraffic.peerTotals(peerB).rxBytes).toBe('LeaveUi'.length);
   });
 });
+
+describe('signals RTT during a stall (2026-11-23)', () => {
+  it('with pongs arriving, the displayed round trip is the average', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: 200, atLeast: false });
+  });
+
+  it('with no pong, it rises with the age of the unanswered ping, marked as a lower bound', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+
+    clock.advance(1800);
+    await store.pingAgents(); // unanswered from here on
+    clock.advance(2000);
+    await store.pingAgents();
+    clock.advance(1500);
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: 3500, atLeast: true });
+    // The average the cadence policy and the SDP timeouts read is unchanged.
+    expect(store._peerRecord(peerA)?.signalsRttEwma).toBe(200);
+
+    // The late pong for the first unanswered ping moves the bound to the next one.
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 3500));
+    expect(store.signalsRttFor(peerA).rttMs).toBeGreaterThanOrEqual(1500);
+  });
+
+  it('a peer that never answered a ping shows no round trip', async () => {
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(9000);
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: null, atLeast: false });
+  });
+});
