@@ -30,7 +30,6 @@ import {
   VOICE_STALE_PLAY_MS,
   type VoiceTransits,
   VOICE_ACK_INTERVAL_MS,
-  VOICE_QUEUE_BUDGET_MS,
   type VoiceSendDecision,
   type VoiceSendLedger,
 } from './voice-send-window';
@@ -290,7 +289,7 @@ class VoiceController {
   private _sendCounters = new Map<string, { framesSent: number; framesHeld: number; peakQueueMs: number }>();
   /** Frames the cadence pause discarded this capture session. */
   private _framesPaused = 0;
-  /** One-second send stats for the `[voice tx]` console line. */
+  /** One-second send stats behind `getSendStats`. */
   private _voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
   /** The last full window of `_voiceTx`, for display. */
   private _lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
@@ -724,8 +723,10 @@ class VoiceController {
     }
   }
 
-  /** Once per second: what voice put on the wire, and the worst target's
-   *  window. Console only. */
+  /** Closes the one-second send window behind `getSendStats`. The
+   *  per-second console line that printed it is gone (2026-11-23): the
+   *  stats log carries the send counters in the export
+   *  (`getSendCounters`, `takeSendPeakQueueMs`). */
   private _maybeLogVoiceTx(now: number): void {
     const tx = this._voiceTx;
     if (tx.windowStartMs === 0) {
@@ -734,23 +735,6 @@ class VoiceController {
     }
     const elapsed = now - tx.windowStartMs;
     if (elapsed < 1000) return;
-    let worst = '';
-    let worstExcess = -Infinity;
-    for (const [peer, l] of this._sendLedgers) {
-      const base = voiceBaseRttMs(l);
-      if (l.sent.length === 0 || base === null) continue;
-      const oldest = now - l.sent[0].atMs;
-      const limit = base + VOICE_ACK_INTERVAL_MS + VOICE_QUEUE_BUDGET_MS;
-      if (oldest - limit > worstExcess) {
-        worstExcess = oldest - limit;
-        worst = ` worst=${peer.slice(0, 8)} oldest=${oldest}ms limit=${limit}ms baseRtt=${base}ms`;
-      }
-    }
-    console.log(
-      `[voice tx] sends=${tx.sends} kbps=${((tx.bytes * 8) / elapsed).toFixed(1)} ` +
-      `dropped=${tx.dropped} probes=${tx.probes} holding=${this._holding.size} ` +
-      `maxAwait=${tx.maxAwaitMs}ms${worst}`,
-    );
     this._lastVoiceTx = {
       kbps: Math.round((tx.bytes * 8) / elapsed),
       dropped: tx.dropped,

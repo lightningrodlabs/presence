@@ -29,6 +29,7 @@ import {
 import {
   decideClipAdmission,
   initialAckLedger,
+  outstandingBytes,
   recordReport,
   recordSent,
   type AckLedger,
@@ -175,18 +176,6 @@ type FilmstripPayload = FilmstripClipPayload | FilmstripStopPayload;
  */
 const RECEIVE_INACTIVITY_TTL_MS = 5000;
 
-/**
- * How often (at most) the receive side writes one `FilmstripRx` stats
- * line per peer into the PresenceLogger. A reporting cadence, NOT a
- * liveness window (working agreement 2 — the media-flowing predicate is
- * `MEDIA_LIVE_WINDOW_MS` in presence-policy.ts): it exists purely to
- * bound log volume, the same role as VoicePlayoutReset's 2 s throttle
- * in voice.ts. Motivating gap (2026-08-25 field diagnosis): the rx
- * stats were console.log-only, so exported logs could not answer "was
- * video still flowing from this peer?" during an audio outage.
- */
-export const FILMSTRIP_RX_LOG_INTERVAL_MS = 30_000;
-
 export interface FilmstripFrame {
   /** Blob URL of the JPEG filmstrip. Revoked ~1 s after replacement. */
   url: string;
@@ -290,8 +279,12 @@ class FilmstripController {
   private _ackLedgers = new Map<string, AckLedger>();
   /** Clips the ack window held back this stats window (D7); not policy drops. */
   private _heldBackThisWindow = 0;
-  /** Clips the signals cadence suppressed this window (console only). */
-  private _pacedThisWindow = 0;
+  /** Cumulative since the capture started, for the stats log
+   *  (`getSendLogState`): clips sent, dropped by the cap, held back by
+   *  the ack window, and suppressed by the signals cadence. */
+  private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+  /** The worker's last stats window, for the stats log. */
+  private _lastWorker: { clipsPerSec: number; maxGapMs: number } | null = null;
   /** The worker's last stats-window bitrate, for display; null when not capturing. */
   private _lastTxKbps: number | null = null;
   /** Clip bytes put on the wire since the last stats window. */
@@ -340,13 +333,6 @@ class FilmstripController {
    * Updated in receiveFrame.
    */
   peerLastRecvMs = new Map<string, number>();
-
-  /**
-   * Wall-clock ms of the last `FilmstripRx` logger line per peer —
-   * throttle state for `FILMSTRIP_RX_LOG_INTERVAL_MS`. Wall-clock like
-   * the stats windows it summarizes, not the store clock.
-   */
-  private lastRxLogMs = new Map<string, number>();
 
   /**
    * Per-peer signals-video stats. Updated by `receiveFrame` on a ~1 s
@@ -408,13 +394,12 @@ class FilmstripController {
     this.subscribers.clear();
     this.peerLastSentMs.clear();
     this.peerLastRecvMs.clear();
-    this.lastRxLogMs.clear();
     this.signalsVideoStats.clear();
     this._rxWindows.clear();
     this._feedbackByPeer.clear();
     this._ackLedgers.clear();
     this._heldBackThisWindow = 0;
-    this._pacedThisWindow = 0;
+    this._resetLogState();
     for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
     this._rxIdleTimers.clear();
     this.store = null;
@@ -520,15 +505,12 @@ class FilmstripController {
         this._handleClipFromWorker(msg);
         break;
       case 'stats':
-        console.log(
-          `[filmstrip tx] clips/s=${msg.clipsPerSec.toFixed(2)} ` +
-          `bw=${msg.kbps.toFixed(1)}kbps cycle=${msg.cycleMs.toFixed(0)}ms ` +
-          `reads=${msg.reads.toFixed(1)}/s ` +
-          `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms ` +
-          `dropped=${this._droppedThisWindow} held=${this._heldBackThisWindow} ` +
-          `paced=${this._pacedThisWindow}`
-        );
-        this._pacedThisWindow = 0;
+        // The per-second console line is gone (2026-11-23): the stats log
+        // carries these in the export (`getSendLogState`).
+        this._lastWorker = {
+          clipsPerSec: Math.round(msg.clipsPerSec * 10) / 10,
+          maxGapMs: Math.round(msg.maxGapMs),
+        };
         // What went on the wire, not what the worker encoded: held and
         // paced clips are encoded but never sent.
         this._lastTxKbps = Math.round(
@@ -560,7 +542,7 @@ class FilmstripController {
     // cadence — 'voice-only' and 'paused' both drop them. Gates the SEND
     // only: capture teardown stays owned by the reconcilers.
     if (this.store.signalsCadence().mode !== 'full') {
-      this._pacedThisWindow++;
+      this._totals.paced++;
       return;
     }
 
@@ -571,10 +553,12 @@ class FilmstripController {
       const oldest = Math.min(...this._sendsInFlight.values());
       if (now - oldest < FILMSTRIP_SEND_STALL_MS) {
         this._droppedThisWindow++;
+        this._totals.dropped++;
         return;
       }
       this._sendsInFlight.clear();
       this._droppedThisWindow++;
+      this._totals.dropped++;
     }
 
     // Ack window (D7): hold the clip back while the bytes our targets
@@ -589,6 +573,7 @@ class FilmstripController {
     });
     if (!admission.admit) {
       this._heldBackThisWindow++;
+      this._totals.heldBack++;
       return;
     }
     const payload: FilmstripClipPayload = {
@@ -612,6 +597,7 @@ class FilmstripController {
       );
     }
     this._sentBytesThisWindow += body.length;
+    this._totals.clipsSent++;
     const token = this._nextSendToken++;
     this._sendsInFlight.set(token, now);
     void signalsSendTimings
@@ -810,6 +796,48 @@ class FilmstripController {
     return { fps: this._sendingFps, side: this._captureSide };
   }
 
+  private _resetLogState(): void {
+    this._totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+    this._lastWorker = null;
+  }
+
+  /** For the stats log: the rate policy's state and what it did since
+   *  the capture started; null while the camera is not sending. */
+  getSendLogState(): {
+    mode: 'auto' | 'fixed';
+    fps: number;
+    side: number;
+    capacityBps: number | null;
+    perSendMs: number | null;
+    encodedClipsPerSec: number | null;
+    maxGapMs: number | null;
+    clipsSent: number;
+    dropped: number;
+    heldBack: number;
+    paced: number;
+  } | null {
+    if (!this.cameraHandle) return null;
+    const est = this._rateState.estimate;
+    return {
+      mode: this._rateMode.mode,
+      fps: this._sendingFps,
+      side: this._captureSide,
+      capacityBps: est.capacityBytesPerSec === null ? null : Math.round(est.capacityBytesPerSec * 8),
+      perSendMs: est.perSendMs === null ? null : Math.round(est.perSendMs),
+      encodedClipsPerSec: this._lastWorker?.clipsPerSec ?? null,
+      maxGapMs: this._lastWorker?.maxGapMs ?? null,
+      ...this._totals,
+    };
+  }
+
+  /** For the stats log: what we have queued to `peer` against their ack
+   *  window (D7); null if we sent them no clip. */
+  getAckState(agentPubKeyB64: string): { unackedBytes: number; windowBytes: number; acking: boolean } | null {
+    const l = this._ackLedgers.get(agentPubKeyB64);
+    if (!l) return null;
+    return { unackedBytes: outstandingBytes(l), windowBytes: l.windowBytes, acking: l.acking };
+  }
+
   async stopCapture(): Promise<void> {
     // Send an explicit stop payload to peers we've been transmitting
     // to, so they clear their display immediately rather than waiting
@@ -850,7 +878,7 @@ class FilmstripController {
     this.seq = 0;
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
-    this._pacedThisWindow = 0;
+    this._resetLogState();
     this._lastTxKbps = null;
     this._sentBytesThisWindow = 0;
     this._heldBackThisWindow = 0;
@@ -965,32 +993,9 @@ class FilmstripController {
           this.signalsVideoStats.get(agentPubKeyB64)?.avSkewMs ?? null,
       };
       this.signalsVideoStats.set(agentPubKeyB64, stats);
-      // Also log so a user testing in DevTools can see the numbers
-      // without wiring up the panel yet. One line per peer per second.
-      console.log(
-        `[filmstrip rx ${agentPubKeyB64.slice(0, 8)}] ` +
-        `jitter=${stats.jitterMs}ms transit=${stats.transitMs}ms ` +
-        `loss=${stats.lossPercent}% ` +
-        `bw=${stats.kbps}kbps fps=${stats.fpsActual} ` +
-        `buf=${stats.bufferDepth ?? '-'} ` +
-        `avSkew=${stats.avSkewMs ?? '-'}ms`
-      );
-      // Also write a throttled line into the PresenceLogger so exported
-      // diagnostics can answer "was signals video flowing from this
-      // peer?" directly — the console line above never leaves DevTools.
-      const lastRxLog = this.lastRxLogMs.get(agentPubKeyB64);
-      if (
-        lastRxLog === undefined ||
-        now - lastRxLog >= FILMSTRIP_RX_LOG_INTERVAL_MS
-      ) {
-        this.lastRxLogMs.set(agentPubKeyB64, now);
-        this.store.logger.logCustomMessage(
-          `FilmstripRx [${agentPubKeyB64.slice(0, 8)}] ` +
-          `fps=${stats.fpsActual} bw=${stats.kbps}kbps ` +
-          `loss=${stats.lossPercent}% jitter=${stats.jitterMs}ms ` +
-          `transit=${stats.transitMs}ms`,
-        );
-      }
+      // No log line here (2026-11-23): the stats log's `CarrierStats`
+      // event carries these per peer (`vrx`), replacing the per-second
+      // console line and the 30 s `FilmstripRx` line.
       state.bytesReceived = 0;
       state.clipsReceived = 0;
       state.clipsLost = 0;

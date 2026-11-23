@@ -149,7 +149,7 @@ describe('clips the signals cadence suppresses', () => {
     cadence = 'voice-only';
     ctl._handleClipFromWorker(workerClip(100));
     expect(clipsSent()).toEqual([]);
-    expect(ctl._pacedThisWindow).toBe(1);
+    expect(ctl._totals.paced).toBe(1);
     expect(ctl._heldBackThisWindow).toBe(0);
     expect(ctl._droppedThisWindow).toBe(0);
   });
@@ -166,5 +166,64 @@ describe('send bitrate for display', () => {
     expect(filmstripController.getSendKbps()).toBe(Math.round((wire * 8) / 1000));
     await filmstripController.stopCapture();
     expect(filmstripController.getSendKbps()).toBeNull();
+  });
+});
+
+describe('state for the stats log (2026-11-23)', () => {
+  const capturing = () => {
+    ctl.cameraHandle = { release: () => {}, track: {} };
+  };
+
+  test('nothing while the camera is not sending', () => {
+    expect(filmstripController.getSendLogState()).toBeNull();
+  });
+
+  test('cumulative counts of clips sent, dropped, held back and paced since the capture started', () => {
+    capturing();
+    ctl._handleClipFromWorker(workerClip(100)); // sent
+    ctl._handleClipFromWorker(workerClip(100)); // dropped: one in flight
+    ctl._sendsInFlight.clear();
+    ctl._handleClipFromWorker(workerClip(FILMSTRIP_INITIAL_WINDOW_BYTES * 2)); // held: window
+    cadence = 'voice-only';
+    ctl._handleClipFromWorker(workerClip(100)); // paced
+    // A stats window ending does not reset them.
+    ctl._onStatsWindow(1000);
+    expect(filmstripController.getSendLogState()).toMatchObject({
+      mode: 'auto', clipsSent: 1, dropped: 1, heldBack: 1, paced: 1,
+    });
+  });
+
+  test('carries the worker\'s last window: what it encoded and its longest gap between frames', () => {
+    capturing();
+    ctl._onWorkerMessage({ data: { type: 'stats', clipsPerSec: 5.94, kbps: 200, cycleMs: 167, reads: 30, avgGapMs: 33, maxGapMs: 36.4, windowMs: 1000 } });
+    expect(filmstripController.getSendLogState()).toMatchObject({ encodedClipsPerSec: 5.9, maxGapMs: 36 });
+  });
+
+  test('the worker\'s stats window prints nothing to the console', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    ctl._onWorkerMessage({ data: { type: 'stats', clipsPerSec: 6, kbps: 200, cycleMs: 167, reads: 30, avgGapMs: 33, maxGapMs: 36, windowMs: 1000 } });
+    filmstripController.receiveFrame(A, clip(1));
+    now += 1100;
+    filmstripController.receiveFrame(A, clip(2));
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  test('what is queued to a target against its ack window', () => {
+    capturing();
+    expect(filmstripController.getAckState(A)).toBeNull();
+    ctl._handleClipFromWorker(workerClip(300));
+    const state = filmstripController.getAckState(A)!;
+    expect(state.unackedBytes).toBeGreaterThan(300);
+    expect(state.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES);
+    expect(state.acking).toBe(false);
+  });
+
+  test('a new capture starts the counts again', async () => {
+    capturing();
+    ctl._handleClipFromWorker(workerClip(100));
+    await filmstripController.stopCapture();
+    capturing();
+    expect(filmstripController.getSendLogState()).toMatchObject({ clipsSent: 0, dropped: 0 });
   });
 });

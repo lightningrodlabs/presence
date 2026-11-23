@@ -232,7 +232,23 @@ export type SimpleEventType =
   // `setParameters`, with a NOT-APPLIED marker when the browser didn't honor
   // the requested value — used to tell audio-starvation from bufferbloat when
   // voice chops on an otherwise-healthy webrtc path.
-  | 'SenderParams';
+  | 'SenderParams'
+  // The periodic stats record (carrier-stats-log.ts, 2026-11-23): one per
+  // present peer every `carrierStatsLogIntervalMs`. `detail` is
+  // `formatPeerStats`: the link (`carrier rtt jit miss|loss`), then for a
+  // signals peer `arx` (their voice reaching us), `atx` (ours reaching
+  // them), `vrx`/`vtx` (filmstrip), for a WebRTC peer `rtc`, then `bytes`.
+  // Counters are cumulative (voice: per capture session `ep`); `…Max`
+  // fields are the worst in the window. A receiver's `arx prim` against
+  // the sender's `atx sent` for the same `ep` is what was lost in transit.
+  | 'CarrierStats'
+  // The seat's half of the same record, logged under our own key:
+  // `formatSeatStats`. Signals traffic by kind as msgs/characters, sent
+  // (every copy) and received, cumulative since the room was joined; the
+  // signals cadence and frames its pause discarded; the filmstrip rate
+  // policy's state and cumulative counters while the camera sends; our
+  // WebRTC upload.
+  | 'SignalsTraffic';
 
 /**
  * Whether a declared event type is produced by the current build.
@@ -316,6 +332,8 @@ export const SIMPLE_EVENT_TAXONOMY = {
   PresenceAdd: 'emitted',
   PresenceRemove: 'emitted',
   SenderParams: 'emitted',
+  CarrierStats: 'emitted',
+  SignalsTraffic: 'emitted',
 } as const satisfies Record<SimpleEventType, SimpleEventStatus>;
 
 export type SimpleEvent = {
@@ -471,7 +489,6 @@ export class PresenceLogger {
 
     // Add an interval to write full state to localStorage every 15 seconds
     this._writeInterval = window.setInterval(() => {
-      console.log('writing log to localStorage.');
       this.write();
     }, 15_000);
 

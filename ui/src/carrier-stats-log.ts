@@ -1,0 +1,228 @@
+/**
+ * The periodic stats record in the exported log (2026-11-23): one
+ * `CarrierStats` event per peer and one `SignalsTraffic` event for this
+ * seat, every `carrierStatsLogIntervalMs`.
+ *
+ * Why: the signals carrier is tuned from exported logs after a field
+ * run, and the per-second series every fix came from (`[voice tx]`,
+ * `[filmstrip tx]`, `[filmstrip rx]`) existed only in the console. They
+ * are replaced by these records, which an export from any seat carries.
+ *
+ * Two rules keep the records usable and small:
+ *   - Counters are cumulative (per capture session for voice, per store
+ *     for traffic), so a truncated or missed record loses nothing: a
+ *     reader subtracts two records.
+ *   - Everything else is the worst value in the window (`…Max`), taken
+ *     once per record, so a stall shorter than the interval still shows.
+ *
+ * Every field maps to a constant or a design choice it can change; see
+ * `PeerStatsRecord` and `SeatStatsRecord`. Reporting only: nothing here
+ * is a liveness predicate or feeds a decision.
+ */
+import type { PresenceLogger } from './logging';
+import { formatTrafficTotals, type TrafficTotals } from './signals-traffic';
+import type { VoiceRxCounters } from './room/modules/voice-quality';
+import type { OwnWebrtcSend, SendLimitation } from './transport/webrtc-send-stats';
+
+/**
+ * The record interval for a room of up to four peers. A reporting
+ * cadence sized against the diagnostic export
+ * (`DIAGNOSTIC_PAYLOAD_BUDGET_CHARS` over `DIAGNOSTIC_WINDOW_MS`), NOT a
+ * liveness threshold.
+ */
+export const CARRIER_STATS_LOG_INTERVAL_MS = 10_000;
+
+/** The interval for a room with `peers` other people: one base interval
+ *  per four peers, so the export stays inside its budget at any size
+ *  (pinned in carrier-stats-log.test.ts). */
+export function carrierStatsLogIntervalMs(peers: number): number {
+  return CARRIER_STATS_LOG_INTERVAL_MS * Math.max(1, Math.ceil(peers / 4));
+}
+
+/**
+ * One peer's link for one record.
+ *
+ * Signals sections (carrier `signals` only):
+ *   - `audioRx`, their voice reaching us: frames by how they arrived and
+ *     the audio lost by cause (`VoiceRxCounters`), the worst lateness
+ *     (the send queue) and playout buffer depth in the window, and the
+ *     audible gaps in the last minute.
+ *   - `audioTx`, our voice to them: frames sent and withheld, and the
+ *     worst queue in the window. Their `prim` against our `sent` is what
+ *     was lost in transit, which decides whether the redundant frames
+ *     (`redundancy`, voice.ts) earn their bytes.
+ *   - `videoRx` / `videoTx`: the filmstrip they send us, and what we have
+ *     queued to them against their ack window.
+ * WebRTC section (carrier `webrtc` only): `rtc`, what we send them.
+ * `bytes`: signals characters to and from them, cumulative; pings and
+ * module state ride signals on either carrier.
+ */
+export type PeerStatsRecord = {
+  carrier: 'webrtc' | 'signals' | 'none';
+  rttMs: number | null;
+  /** The round trip is an unanswered ping's age (`displayRtt`). */
+  rttAtLeast: boolean;
+  jitterMs: number | null;
+  /** Signals: frames missing in the last second. WebRTC: packets lost
+   *  since the previous poll. */
+  lossPercent: number | null;
+  audioRx:
+    | (VoiceRxCounters & { ep: number | null; lateMaxMs: number; bufMaxMs: number; gaps: number })
+    | null;
+  audioTx: { ep: number; framesSent: number; framesHeld: number; queueMaxMs: number } | null;
+  videoRx: {
+    fps: number;
+    kbps: number;
+    transitMs: number;
+    lossPercent: number;
+    bufferDepth: number | null;
+  } | null;
+  videoTx: { unackedBytes: number; windowBytes: number; acking: boolean } | null;
+  rtc: {
+    kbps: number | null;
+    video: { width: number; height: number; fps: number | null } | null;
+    limitation: SendLimitation | null;
+    remoteLossPercent: number | null;
+    remoteJitterMs: number | null;
+  } | null;
+  bytes: { txBytes: number; rxBytes: number };
+};
+
+/**
+ * This seat for one record: the signals traffic by kind (cumulative),
+ * the signals cadence and the frames its pause discarded, the filmstrip
+ * rate policy's state and counters while the camera sends (cumulative
+ * since the capture started), and our WebRTC upload.
+ */
+export type SeatStatsRecord = {
+  traffic: { tx: TrafficTotals; rx: TrafficTotals };
+  cadence: string;
+  framesPaused: number;
+  video: {
+    mode: 'auto' | 'fixed';
+    fps: number;
+    side: number;
+    capacityBps: number | null;
+    perSendMs: number | null;
+    /** What the worker encoded in its last window; sent is less when
+     *  clips were dropped, held or paced. */
+    encodedClipsPerSec: number | null;
+    /** The worker's longest gap between camera frames, last window. */
+    maxGapMs: number | null;
+    clipsSent: number;
+    dropped: number;
+    heldBack: number;
+    paced: number;
+  } | null;
+  rtc: OwnWebrtcSend | null;
+};
+
+const v = (x: number | null | undefined): string => (x === null || x === undefined ? '-' : String(x));
+
+export function formatPeerStats(r: PeerStatsRecord): string {
+  const lossLabel = r.carrier === 'webrtc' ? 'loss' : 'miss';
+  const parts: string[] = [
+    `carrier=${r.carrier} rtt=${v(r.rttMs)}${r.rttAtLeast ? '+' : ''} jit=${v(r.jitterMs)} ${lossLabel}=${v(r.lossPercent)}`,
+  ];
+  if (r.audioRx) {
+    const a = r.audioRx;
+    parts.push(
+      `arx ep=${v(a.ep)} prim=${a.framesPrimary} red=${a.framesRecovered} missing=${a.framesMissing} ` +
+      `lostMs=missing:${a.lostMissingMs},late:${a.lostLateMs},burst:${a.lostBurstMs} ` +
+      `silenceMs=${a.silenceMs} lateMax=${a.lateMaxMs} bufMax=${a.bufMaxMs} gaps=${a.gaps}`,
+    );
+  }
+  if (r.audioTx) {
+    const a = r.audioTx;
+    parts.push(`atx ep=${a.ep} sent=${a.framesSent} held=${a.framesHeld} queueMax=${a.queueMaxMs}`);
+  }
+  if (r.videoRx) {
+    const x = r.videoRx;
+    parts.push(
+      `vrx fps=${x.fps} kbps=${x.kbps} transit=${x.transitMs} loss=${x.lossPercent} buf=${v(x.bufferDepth)}`,
+    );
+  }
+  if (r.videoTx) {
+    const x = r.videoTx;
+    parts.push(`vtx unacked=${x.unackedBytes} window=${x.windowBytes}${x.acking ? '' : ' noack'}`);
+  }
+  if (r.rtc) {
+    const x = r.rtc;
+    parts.push(
+      `rtc kbps=${v(x.kbps)}` +
+      (x.video ? ` vid=${x.video.width}x${x.video.height}@${v(x.video.fps)}` : '') +
+      ` rloss=${v(x.remoteLossPercent)} rjit=${v(x.remoteJitterMs)}` +
+      (x.limitation ? ` lim=${x.limitation}` : ''),
+    );
+  }
+  parts.push(`bytes tx=${r.bytes.txBytes} rx=${r.bytes.rxBytes}`);
+  return parts.join(' | ');
+}
+
+export function formatSeatStats(r: SeatStatsRecord): string {
+  const parts: string[] = [
+    `tx ${formatTrafficTotals(r.traffic.tx)}`,
+    `rx ${formatTrafficTotals(r.traffic.rx)}`,
+    `cadence=${r.cadence} paused=${r.framesPaused}`,
+  ];
+  if (r.video) {
+    const x = r.video;
+    parts.push(
+      `vid mode=${x.mode} fps=${x.fps} side=${x.side} capBps=${v(x.capacityBps)} perSendMs=${v(x.perSendMs)} ` +
+      `enc=${v(x.encodedClipsPerSec)} maxGap=${v(x.maxGapMs)} ` +
+      `sent=${x.clipsSent} dropped=${x.dropped} held=${x.heldBack} paced=${x.paced}`,
+    );
+  }
+  if (r.rtc) {
+    parts.push(
+      `rtc kbps=${r.rtc.kbps} peers=${r.rtc.peers}` + (r.rtc.limitation ? ` lim=${r.rtc.limitation}` : ''),
+    );
+  }
+  return parts.join(' | ');
+}
+
+export type CarrierStatsLogBindings = {
+  /** The store's clock. */
+  now: () => number;
+  myPubKeyB64: () => string;
+  /** The people present now (`_presentPeers`). */
+  peers: () => Iterable<string>;
+  /** Gathers one peer's record. Takes the window peaks, so it is called
+   *  once per record and only by this log. */
+  peerRecord: (peer: string) => PeerStatsRecord;
+  seatRecord: () => SeatStatsRecord;
+  logger: Pick<PresenceLogger, 'logAgentEvent'>;
+};
+
+export class CarrierStatsLog {
+  private _windowStartedAt: number | null = null;
+
+  constructor(private readonly bindings: CarrierStatsLogBindings) {}
+
+  /** Called on every presence tick; logs when an interval has passed.
+   *  The first tick only starts the first window. */
+  tick(): void {
+    const now = this.bindings.now();
+    if (this._windowStartedAt === null) {
+      this._windowStartedAt = now;
+      return;
+    }
+    const peers = [...this.bindings.peers()];
+    if (now - this._windowStartedAt < carrierStatsLogIntervalMs(peers.length)) return;
+    this._windowStartedAt = now;
+    for (const peer of peers) {
+      this.bindings.logger.logAgentEvent({
+        agent: peer,
+        timestamp: now,
+        event: 'CarrierStats',
+        detail: formatPeerStats(this.bindings.peerRecord(peer)),
+      });
+    }
+    this.bindings.logger.logAgentEvent({
+      agent: this.bindings.myPubKeyB64(),
+      timestamp: now,
+      event: 'SignalsTraffic',
+      detail: formatSeatStats(this.bindings.seatRecord()),
+    });
+  }
+}

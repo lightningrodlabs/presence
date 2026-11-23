@@ -19,6 +19,7 @@ import {
   visibleStrokes,
 } from '../room/annotation-policy';
 import { ManualClock } from '../clock.testing';
+import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
@@ -4384,5 +4385,60 @@ describe('WebRTC loss between polls (2026-11-23)', () => {
     counters = { packetsReceived: 99_180, packetsLost: 1020 };
     await store.trackHealth.checkTrackHealth();
     expect(store.statsFor(peerA).lossPercent).toBe(0);
+  });
+});
+
+describe('the periodic stats record (2026-11-23)', () => {
+  const statsEvents = (logger: FakeLogger, name: string) => logger.eventsNamed(name);
+
+  it('logs one CarrierStats per present peer and one SignalsTraffic for the seat on the presence tick, per interval', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+
+    // The presence tick drives it; nothing before one interval has passed.
+    clock.advance(PING_INTERVAL);
+    expect(statsEvents(logger, 'CarrierStats')).toHaveLength(0);
+    for (let t = 0; t < CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer).toHaveLength(1);
+    expect(peer[0].agent).toBe(peerA);
+    expect(peer[0].detail).toMatch(/^carrier=(signals|none) rtt=\d+\+? /);
+    expect(peer[0].detail).toMatch(/ \| bytes tx=\d+ rx=\d+$/);
+
+    const seat = statsEvents(logger, 'SignalsTraffic');
+    expect(seat).toHaveLength(1);
+    expect(seat[0].agent).toBe(store.myPubKeyB64);
+    // The ping we sent and the pong we received are in the seat's traffic.
+    expect(seat[0].detail).toMatch(/^tx .*ping=\d+\/\d+/);
+    expect(seat[0].detail).toMatch(/ \| rx .*pong=1\/\d+ \| cadence=full paused=0/);
+  });
+
+  it('a WebRTC peer\'s record carries what we send them', async () => {
+    const { store, clock, logger, transports } = makeStarted();
+    const media = transports.media!;
+    let bytes = 0;
+    media.getStats = async () => ({
+      raw: new Map([['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: bytes }]]) as unknown as RTCStatsReport,
+    });
+    store._knownAgents.set(knownFresh(clock, peerA));
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+      bytes += 250_000;
+      await store.trackHealth.checkTrackHealth();
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer.length).toBeGreaterThanOrEqual(1);
+    expect(peer[0].detail).toMatch(/^carrier=webrtc .* \| rtc kbps=1000 /);
+    expect(peer[0].detail).not.toContain('arx');
   });
 });
