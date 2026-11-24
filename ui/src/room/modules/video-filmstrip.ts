@@ -206,6 +206,9 @@ interface PeerFilmstripState {
   clipsReceived: number;
   /** Clips inferred lost (seq gaps) in the current rolling window. */
   clipsLost: number;
+  /** Clips that arrived after a newer one and were not shown.
+   *  Cumulative, so two log records subtract. */
+  clipsLate: number;
   /** Wall-clock ms of the rolling window start. */
   windowStartMs: number;
   /** Inactivity TTL timer — clears the display if no clip arrives in time. */
@@ -890,6 +893,12 @@ class FilmstripController {
 
   // ----- receive side -----------------------------------------------------
 
+  /** For the stats log: clips from `peer` that arrived after a newer one
+   *  and were not shown, cumulative; null if we have none from them. */
+  getLateClips(agentPubKeyB64: string): number | null {
+    return this.peers.get(agentPubKeyB64)?.clipsLate ?? null;
+  }
+
   receiveFrame(agentPubKeyB64: string, chunk: string): void {
     let payload: FilmstripPayload;
     try {
@@ -909,13 +918,23 @@ class FilmstripController {
         bytesReceived: 0,
         clipsReceived: 0,
         clipsLost: 0,
+        clipsLate: 0,
         windowStartMs: Date.now(),
         inactivityTimer: null,
       };
       this.peers.set(agentPubKeyB64, state);
     }
     if (payload.seq <= state.lastSeq && state.lastSeq !== 0) {
-      // out-of-order or duplicate; cheap drop
+      // Arrived after a newer clip: the conductor does not keep the
+      // order of direct signals (see `voice-reorder.ts`). Not shown, the
+      // picture never steps back. But it arrived, so it is not a loss
+      // (its seq gap was counted when the newer clip came), and its
+      // bytes belong in the report the sender's rate control reads.
+      if (payload.kind !== 'stop') {
+        state.clipsLate += 1;
+        if (state.clipsLost > 0) state.clipsLost -= 1;
+        this._recordArrival(agentPubKeyB64, chunk.length, Date.now() - payload.ts, payload.seq);
+      }
       return;
     }
 
