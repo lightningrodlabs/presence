@@ -196,7 +196,9 @@ async function setupTwoConductors(scenario: Scenario) {
   const dnaHash = cellOf(alice).cell_id[0];
   const sendA = (to: AgentPubKey[], msgType: string, payload: string) =>
     sendDirect(alice.appWs as AppWebsocket, dnaHash, to, msgType, payload);
-  return { agentBKey: bob.agentPubKey, appWsB: bob.appWs as AppWebsocket, sendA };
+  const sendB = (to: AgentPubKey[], msgType: string, payload: string) =>
+    sendDirect(bob.appWs as AppWebsocket, dnaHash, to, msgType, payload);
+  return { agentAKey: alice.agentPubKey, agentBKey: bob.agentPubKey, appWsB: bob.appWs as AppWebsocket, sendA, sendB };
 }
 
 describe('Signal Latency Tests (same conductor)', () => {
@@ -497,10 +499,14 @@ describe('Signal Latency Tests (same conductor)', () => {
     { name: 'one conductor', setup: setupTwoAgentsSameConductor },
     { name: 'two conductors', setup: setupTwoConductors },
   ] as const;
-  for (const topology of TOPOLOGIES) for (const withVideo of [false, true]) {
-    it(`voice-shaped load, ${topology.name}: lateness and order${withVideo ? ', with video-shaped load' : ''}`, async () => {
+  // `twoWay`: B also sends voice-shaped traffic to A on the websocket it
+  // receives on, as in a real call. A websocket that only receives never
+  // leaves TCP quick-ack mode, so a one-way test cannot show a
+  // Nagle / delayed-ACK stall on the conductor's side of the socket.
+  for (const topology of TOPOLOGIES) for (const twoWay of [false, true]) for (const withVideo of [false, true]) {
+    it(`voice-shaped load, ${topology.name}${twoWay ? ', two-way' : ''}: lateness and order${withVideo ? ', with video-shaped load' : ''}`, async () => {
       await runScenario(async (scenario: Scenario) => {
-        const { agentBKey, appWsB, sendA } = await topology.setup(scenario);
+        const { agentBKey, appWsB, sendA, agentAKey, sendB } = await topology.setup(scenario);
         const VOICE_INTERVAL_MS = 60;
         const VOICE_CHARS = 640;
         const DURATION_MS = 30_000;
@@ -529,6 +535,11 @@ describe('Signal Latency Tests (same conductor)', () => {
           sent += 1;
           sends.push(sendA([agentBKey], 'Voice', head + pad.slice(head.length)).catch(() => {}));
         }, VOICE_INTERVAL_MS);
+        const back = twoWay
+          ? setInterval(() => {
+              sends.push(sendB([agentAKey], 'VoiceBack', pad).catch(() => {}));
+            }, VOICE_INTERVAL_MS)
+          : null;
         const video = withVideo
           ? setInterval(() => {
               sends.push(sendA([agentBKey], 'Video', makePayload(25_000)).catch(() => {}));
@@ -537,11 +548,12 @@ describe('Signal Latency Tests (same conductor)', () => {
         await new Promise((r) => setTimeout(r, DURATION_MS));
         clearInterval(voice);
         if (video) clearInterval(video);
+        if (back) clearInterval(back);
         await Promise.all(sends);
         await new Promise((r) => setTimeout(r, 3000));
 
         const fastest = Math.min(...transits);
-        const label = `${topology.name}, ${withVideo ? 'voice + video' : 'voice only'}`;
+        const label = `${topology.name}${twoWay ? ', two-way' : ''}, ${withVideo ? 'voice + video' : 'voice only'}`;
         console.log(`\n=== ${label}: sent=${sent} received=${received} outOfOrder=${outOfOrder} ` +
           `(${((outOfOrder / Math.max(1, received)) * 100).toFixed(1)}%) ===`);
         printStats(`${label}: transit`, transits.map((t) => Math.round(t * 10) / 10));
