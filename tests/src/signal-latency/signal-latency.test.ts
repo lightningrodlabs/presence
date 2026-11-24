@@ -172,6 +172,33 @@ async function setupTwoAgentsSameConductor(scenario: Scenario) {
   return { conductor, agentAKey, agentBKey, appWsA, appWsB, callZomeA, callZomeB, sendA, sendB };
 }
 
+/**
+ * Two agents on TWO conductors, so messages cross the real network
+ * transport (on loopback). Same return shape as the one-conductor setup
+ * for the fields the voice-shaped test reads.
+ */
+async function setupTwoConductors(scenario: Scenario) {
+  const [alice, bob] = await scenario.addPlayersWithApps([
+    { appBundleSource: APP_BUNDLE_SOURCE },
+    { appBundleSource: APP_BUNDLE_SOURCE },
+  ]);
+  await scenario.shareAllAgents();
+  const cellOf = (p: any) => {
+    const cell = p.cells.find((c: any) => c.name === ROLE_NAME);
+    if (!cell) throw new Error('no cell');
+    return cell;
+  };
+  for (const p of [alice, bob]) {
+    await cellOf(p).callZome({
+      zome_name: ZOME_NAME, fn_name: 'get_all_agents', payload: { input: null, local: true },
+    });
+  }
+  const dnaHash = cellOf(alice).cell_id[0];
+  const sendA = (to: AgentPubKey[], msgType: string, payload: string) =>
+    sendDirect(alice.appWs as AppWebsocket, dnaHash, to, msgType, payload);
+  return { agentBKey: bob.agentPubKey, appWsB: bob.appWs as AppWebsocket, sendA };
+}
+
 describe('Signal Latency Tests (same conductor)', () => {
   /**
    * Test 0: Basic signal delivery diagnostic.
@@ -456,4 +483,71 @@ describe('Signal Latency Tests (same conductor)', () => {
       }
     });
   }, 600_000);
+  /**
+   * Voice-shaped load (2026-11-24): one 640-character message every 60 ms,
+   * sent without awaiting the previous one, the way the UI's voice sender
+   * does. Measures what the conductor alone adds, with no browser and no
+   * network (two agents, one conductor): how late messages arrive
+   * relative to the fastest one, and how many arrive after a later one.
+   * Field logs showed 9% to 15% of voice batches out of order and a
+   * median lateness near 80 ms; this says how much of that is the
+   * conductor. Run with and without a video-shaped load beside it.
+   */
+  const TOPOLOGIES = [
+    { name: 'one conductor', setup: setupTwoAgentsSameConductor },
+    { name: 'two conductors', setup: setupTwoConductors },
+  ] as const;
+  for (const topology of TOPOLOGIES) for (const withVideo of [false, true]) {
+    it(`voice-shaped load, ${topology.name}: lateness and order${withVideo ? ', with video-shaped load' : ''}`, async () => {
+      await runScenario(async (scenario: Scenario) => {
+        const { agentBKey, appWsB, sendA } = await topology.setup(scenario);
+        const VOICE_INTERVAL_MS = 60;
+        const VOICE_CHARS = 640;
+        const DURATION_MS = 30_000;
+        const pad = makePayload(VOICE_CHARS);
+        const transits: number[] = [];
+        let highest = -1;
+        let outOfOrder = 0;
+        let received = 0;
+        appWsB.on('signal', (signal: any) => {
+          const body = directBody(signal);
+          if (!body || body.msg_type !== 'Voice') return;
+          const now = performance.now();
+          const [seqStr, sentStr] = body.payload.split('|');
+          const seq = Number(seqStr);
+          transits.push(now - Number(sentStr));
+          received += 1;
+          if (seq < highest) outOfOrder += 1;
+          else highest = seq;
+        });
+        await new Promise((r) => setTimeout(r, 2000));
+
+        let sent = 0;
+        const sends: Promise<void>[] = [];
+        const voice = setInterval(() => {
+          const head = `${sent}|${performance.now()}|`;
+          sent += 1;
+          sends.push(sendA([agentBKey], 'Voice', head + pad.slice(head.length)).catch(() => {}));
+        }, VOICE_INTERVAL_MS);
+        const video = withVideo
+          ? setInterval(() => {
+              sends.push(sendA([agentBKey], 'Video', makePayload(25_000)).catch(() => {}));
+            }, 67)
+          : null;
+        await new Promise((r) => setTimeout(r, DURATION_MS));
+        clearInterval(voice);
+        if (video) clearInterval(video);
+        await Promise.all(sends);
+        await new Promise((r) => setTimeout(r, 3000));
+
+        const fastest = Math.min(...transits);
+        const label = `${topology.name}, ${withVideo ? 'voice + video' : 'voice only'}`;
+        console.log(`\n=== ${label}: sent=${sent} received=${received} outOfOrder=${outOfOrder} ` +
+          `(${((outOfOrder / Math.max(1, received)) * 100).toFixed(1)}%) ===`);
+        printStats(`${label}: transit`, transits.map((t) => Math.round(t * 10) / 10));
+        printStats(`${label}: lateness vs fastest`, transits.map((t) => Math.round((t - fastest) * 10) / 10));
+        expect(received).toBeGreaterThan(0);
+      });
+    }, 120_000);
+  }
 });

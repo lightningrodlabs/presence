@@ -111,6 +111,8 @@ describe('formatSeatStats', () => {
     cadence: 'full',
     framesPaused: 0,
     video: null,
+    loopLag: null,
+    voiceSend: null,
     rtc: null,
   };
 
@@ -137,6 +139,23 @@ describe('formatSeatStats', () => {
     );
   });
 
+  it('the page and the sender: timer lag, and the spread of our voice sends', () => {
+    expect(
+      formatSeatStats({
+        ...seat,
+        loopLag: { p50: 1, p90: 12, p99: 140, max: 310 },
+        voiceSend: { gap: { p50: 60, p90: 62, p99: 180 }, await: { p50: 2, p90: 3, p99: 40 } },
+      }),
+    ).toBe(
+      'tx voice=1/200 pong=1/4000 | rx video=1/70000 | cadence=full paused=0' +
+      ' | lag=1/12/140/310 | vsend gap=60/62/180 await=2/3/40',
+    );
+  });
+
+  it('a send window with one send has no gap yet', () => {
+    expect(formatSeatStats({ ...seat, voiceSend: { gap: null, await: null } })).toContain('vsend gap=- await=-');
+  });
+
   it('with WebRTC peers: our total upload to them', () => {
     expect(formatSeatStats({ ...seat, rtc: { kbps: 1500, peers: 2, limitation: 'cpu' } })).toMatch(
       / \| rtc kbps=1500 peers=2 lim=cpu$/,
@@ -154,7 +173,7 @@ describe('CarrierStatsLog', () => {
       myPubKeyB64: () => 'me',
       peers: () => peers,
       peerRecord,
-      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, rtc: null }),
+      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null }),
       logger: { logAgentEvent: e => { events.push(e); } },
     });
     return { log, events, peerRecord, advance: (ms: number) => { now += ms; } };

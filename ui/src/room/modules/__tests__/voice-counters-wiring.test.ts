@@ -41,6 +41,8 @@ function fakeAudioContext() {
 }
 
 let clock: ManualClock;
+/** What a send resolves with; a test can make it slow. */
+let sendResult: () => Promise<void>;
 let cadence: 'full' | 'voice-only' | 'paused';
 let batch: boolean;
 let audio: ReturnType<typeof fakeAudioContext>;
@@ -51,6 +53,7 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).EncodedAudioChunk = StubEncodedAudioChunk;
   clock = new ManualClock(1_000_000);
   decoded = [];
+  sendResult = async () => {};
   cadence = 'full';
   batch = false;
   audio = fakeAudioContext();
@@ -62,7 +65,7 @@ beforeEach(() => {
     _signalsTargets: { subscribe: writable(new Set([A])).subscribe },
     signalsCadence: () => ({ mode: cadence }),
     voiceBatchEligible: () => batch,
-    sendModuleData: async () => {},
+    sendModuleData: () => sendResult(),
   } as unknown as StreamsStore);
   ctl.epoch = EP;
 });
@@ -280,6 +283,34 @@ describe('playout: buffer depth, silence inserted, burst drops', () => {
     const c = voiceController.getReceiveCounters(A)!;
     expect(c.lostBurstMs).toBeGreaterThan(0);
     expect(c.lostBurstMs % VOICE_FRAME_MS).toBe(0);
+  });
+});
+
+describe('send spread: when our sends left the page, and how long the conductor took to accept them', () => {
+  test('the gaps between sends and the awaits are reported once per take', async () => {
+    const resolvers: Array<() => void> = [];
+    sendResult = () => new Promise<void>(r => resolvers.push(r));
+    encode(1);
+    clock.advance(60);
+    ack(1);
+    encode(2);
+    clock.advance(200);
+    ack(2);
+    encode(3);
+    // The conductor accepts each send 5 ms after the last one left.
+    clock.advance(5);
+    resolvers.forEach(r => r());
+    await Promise.resolve();
+    await Promise.resolve();
+    const spread = voiceController.takeSendSpread()!;
+    expect(spread.gap).toEqual({ p50: 60, p90: 200, p99: 200 });
+    expect(spread.await).toEqual({ p50: 205, p90: 265, p99: 265 });
+    expect(voiceController.takeSendSpread()).toBeNull();
+  });
+
+  test('the first send after a capture start has no gap before it', () => {
+    encode(1);
+    expect(voiceController.takeSendSpread()).toEqual({ gap: null, await: null });
   });
 });
 

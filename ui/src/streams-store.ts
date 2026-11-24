@@ -30,6 +30,7 @@ import {
   statsForPeer,
 } from './transport/carrier-stats-policy';
 import { meterBus, SignalsTraffic } from './signals-traffic';
+import { LoopLagMonitor } from './loop-lag';
 import {
   CarrierStatsLog,
   type PeerStatsRecord,
@@ -256,6 +257,9 @@ export class StreamsStore {
   /** Cumulative signals-carrier traffic by kind (signals-traffic.ts);
    *  read by our own tile and the periodic stats log. */
   readonly signalsTraffic = new SignalsTraffic();
+  /** This page's timer lag, for the stats log (`loop-lag.ts`). Armed in
+   *  `_startPresenceTicking`, disarmed in `_teardownTimers`. */
+  private _loopLag: LoopLagMonitor | undefined;
 
   /**
    * The single time authority (Phase 2 item 1). Every timing read and
@@ -919,6 +923,8 @@ export class StreamsStore {
       () => this.presenceLoop.onPresenceTick(),
       PING_INTERVAL
     );
+    this._loopLag ??= new LoopLagMonitor(this.clock);
+    this._loopLag.start();
   }
 
   /** Load the blocked-agents list and the signal-delay override from
@@ -1622,6 +1628,7 @@ export class StreamsStore {
    *  timer/pending state (sdpTimeoutTimer + sdpBackstop, screenShareStream,
    *  pendingInits). */
   private _teardownTimers(): void {
+    this._loopLag?.stop();
     if (this.pingInterval) this.clock.clearInterval(this.pingInterval);
     if (this._presenceTickInterval !== undefined) {
       this.clock.clearInterval(this._presenceTickInterval);
@@ -3552,6 +3559,8 @@ export class StreamsStore {
       cadence: this._signalsCadence.mode,
       framesPaused: voiceController.getFramesPaused(),
       video: filmstripController.getSendLogState(),
+      loopLag: this._loopLag?.take() ?? null,
+      voiceSend: voiceController.takeSendSpread(),
       rtc: this.ownWebrtcSend(),
     };
   }

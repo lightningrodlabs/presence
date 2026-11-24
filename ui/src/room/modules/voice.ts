@@ -195,6 +195,8 @@ interface PeerVoiceState {
 /** Packets whose lateness one log window keeps (a memory bound for a
  *  window nobody reads; a full minute at the per-frame rate). Log only. */
 const LATE_WINDOW_MAX_SAMPLES = 3000;
+/** The same bound for the sender's gap and await windows. Log only. */
+const SEND_SPREAD_MAX_SAMPLES = 3000;
 
 const JITTER_BUFFER_MS = 80;
 const PLAYBACK_RESET_DRIFT_MS = 400;
@@ -288,6 +290,11 @@ class VoiceController {
   private _heldTimes = new Map<string, number[]>();
   /** Per target, this capture session: frames sent, frames withheld,
    *  and the worst queue since the stats log last took it. */
+  /** Log-only windows behind `takeSendSpread`. */
+  private _sendGaps: number[] = [];
+  private _sendAwaits: number[] = [];
+  private _sendsThisLogWindow = 0;
+  private _lastSendAtMs: number | null = null;
   private _sendCounters = new Map<string, { framesSent: number; framesHeld: number; peakQueueMs: number }>();
   /** Frames the cadence pause discarded this capture session. */
   private _framesPaused = 0;
@@ -678,8 +685,15 @@ class VoiceController {
     this._voiceTx.bytes += body.length;
     const send = this.store.sendModuleData('voice', body, admitted);
     void signalsSendTimings.timeSend('voice', body.length, () => this._clock.now(), send);
+    if (this._lastSendAtMs !== null && this._sendGaps.length < SEND_SPREAD_MAX_SAMPLES) {
+      this._sendGaps.push(now - this._lastSendAtMs);
+    }
+    this._lastSendAtMs = now;
+    this._sendsThisLogWindow += 1;
     const settle = () => {
-      this._voiceTx.maxAwaitMs = Math.max(this._voiceTx.maxAwaitMs, this._clock.now() - now);
+      const awaitMs = this._clock.now() - now;
+      this._voiceTx.maxAwaitMs = Math.max(this._voiceTx.maxAwaitMs, awaitMs);
+      if (this._sendAwaits.length < SEND_SPREAD_MAX_SAMPLES) this._sendAwaits.push(awaitMs);
     };
     send.then(settle, settle);
   }
@@ -819,7 +833,31 @@ class VoiceController {
     return this._lastVoiceTx;
   }
 
+  /**
+   * For the stats log, its one reader (2026-11-24): the spread of the
+   * gaps between our voice sends (nominal: one batch period) and of how
+   * long the local conductor took to accept each, since the last call.
+   * Sends that leave in clumps, or a conductor slow to accept them, are
+   * lateness the receiver sees and cannot attribute. Null when nothing
+   * was sent.
+   */
+  takeSendSpread(): {
+    gap: { p50: number; p90: number; p99: number } | null;
+    await: { p50: number; p90: number; p99: number } | null;
+  } | null {
+    if (this._sendsThisLogWindow === 0) return null;
+    const spread = { gap: latenessPercentiles(this._sendGaps), await: latenessPercentiles(this._sendAwaits) };
+    this._sendGaps = [];
+    this._sendAwaits = [];
+    this._sendsThisLogWindow = 0;
+    return spread;
+  }
+
   private _resetSendWindow(): void {
+    this._sendGaps = [];
+    this._sendAwaits = [];
+    this._sendsThisLogWindow = 0;
+    this._lastSendAtMs = null;
     this._sendLedgers.clear();
     this._holding.clear();
     this._heldTimes.clear();

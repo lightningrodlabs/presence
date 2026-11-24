@@ -252,7 +252,10 @@ export type SimpleEventType =
   // (every copy) and received, cumulative since the room was joined; the
   // signals cadence and frames its pause discarded; the filmstrip rate
   // policy's state and cumulative counters while the camera sends; our
-  // WebRTC upload.
+  // WebRTC upload. `lag=p50/p90/p99/max` is how late this page's own
+  // timers fired (`loop-lag.ts`); `vsend gap=` and `await=` are the
+  // spread of the gaps between our voice sends and of the local
+  // conductor's time to accept each.
   | 'SignalsTraffic';
 
 /**

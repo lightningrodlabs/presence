@@ -4432,6 +4432,8 @@ describe('the periodic stats record (2026-11-23)', () => {
     // The ping we sent and the pong we received are in the seat's traffic.
     expect(seat[0].detail).toMatch(/^tx .*ping=\d+\/\d+/);
     expect(seat[0].detail).toMatch(/ \| rx .*pong=1\/\d+ \| cadence=full paused=0/);
+    // The page's own timer lag (loop-lag.ts), armed by start().
+    expect(seat[0].detail).toMatch(/ \| lag=\d+\/\d+\/\d+\/\d+/);
   });
 
   it('a WebRTC peer\'s record carries what we send them', async () => {
