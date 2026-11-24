@@ -14,6 +14,7 @@ import {
   countGaps,
   initialVoiceRxCounters,
   isAudibleGap,
+  latenessPercentiles,
   recordGap,
   silenceInsertedMs,
   VOICE_FRAME_MS,
@@ -187,7 +188,13 @@ interface PeerVoiceState {
   holdTimer: number | undefined;
   /** Longest a played frame waited, since `takeReceivePeaks`. */
   peakHoldMs: number;
+  /** Lateness of each packet since `takeReceivePeaks` (log only). */
+  lateWindow: number[];
 }
+
+/** Packets whose lateness one log window keeps (a memory bound for a
+ *  window nobody reads; a full minute at the per-frame rate). Log only. */
+const LATE_WINDOW_MAX_SAMPLES = 3000;
 
 const JITTER_BUFFER_MS = 80;
 const PLAYBACK_RESET_DRIFT_MS = 400;
@@ -744,10 +751,21 @@ class VoiceController {
 
   /** For the stats log, its one reader: the worst lateness and buffer
    *  depth since the last call. */
-  takeReceivePeaks(agentPubKeyB64: string): { lateMaxMs: number; bufMaxMs: number; holdMaxMs: number } | null {
+  takeReceivePeaks(agentPubKeyB64: string): {
+    lateMaxMs: number;
+    bufMaxMs: number;
+    holdMaxMs: number;
+    late: { p50: number; p90: number; p99: number } | null;
+  } | null {
     const st = this.peers.get(agentPubKeyB64);
     if (!st) return null;
-    const peaks = { lateMaxMs: Math.round(st.peakLateMs), bufMaxMs: st.peakBufMs, holdMaxMs: st.peakHoldMs };
+    const peaks = {
+      lateMaxMs: Math.round(st.peakLateMs),
+      bufMaxMs: st.peakBufMs,
+      holdMaxMs: st.peakHoldMs,
+      late: latenessPercentiles(st.lateWindow),
+    };
+    st.lateWindow = [];
     st.peakLateMs = 0;
     st.peakBufMs = 0;
     st.peakHoldMs = 0;
@@ -1031,6 +1049,7 @@ class VoiceController {
         stale = lateMs > VOICE_STALE_PLAY_MS;
         state.lastLateMs = lateMs;
         if (lateMs > state.peakLateMs) state.peakLateMs = lateMs;
+        if (state.lateWindow.length < LATE_WINDOW_MAX_SAMPLES) state.lateWindow.push(lateMs);
         if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
         state.inLateRun = stale;
         state.transits = recordVoiceTransit(state.transits, transitMs);
@@ -1195,6 +1214,7 @@ class VoiceController {
       held: [],
       holdTimer: undefined,
       peakHoldMs: 0,
+      lateWindow: [],
     };
     try {
       state.decoder = new g.AudioDecoder({

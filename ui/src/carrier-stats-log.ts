@@ -67,7 +67,7 @@ export type PeerStatsRecord = {
    *  since the previous poll. */
   lossPercent: number | null;
   audioRx:
-    | (VoiceRxCounters & { ep: number | null; lateMaxMs: number; bufMaxMs: number; holdMaxMs: number; gaps: number })
+    | (VoiceRxCounters & { ep: number | null; lateMaxMs: number; bufMaxMs: number; holdMaxMs: number; late: { p50: number; p90: number; p99: number } | null; gaps: number })
     | null;
   audioTx: { ep: number; framesSent: number; framesHeld: number; queueMaxMs: number } | null;
   videoRx: {
@@ -131,7 +131,7 @@ export function formatPeerStats(r: PeerStatsRecord): string {
     parts.push(
       `arx ep=${v(a.ep)} prim=${a.framesPrimary} red=${a.framesRecovered} missing=${a.framesMissing} reord=${a.framesReordered} stale=${a.framesStale} ` +
       `lostMs=missing:${a.lostMissingMs},late:${a.lostLateMs},burst:${a.lostBurstMs} ` +
-      `silenceMs=${a.silenceMs} lateMax=${a.lateMaxMs} bufMax=${a.bufMaxMs} holdMax=${a.holdMaxMs} gaps=${a.gaps}`,
+      `silenceMs=${a.silenceMs} lateMax=${a.lateMaxMs} late=${a.late ? `${a.late.p50}/${a.late.p90}/${a.late.p99}` : '-'} bufMax=${a.bufMaxMs} holdMax=${a.holdMaxMs} gaps=${a.gaps}`,
     );
   }
   if (r.audioTx) {

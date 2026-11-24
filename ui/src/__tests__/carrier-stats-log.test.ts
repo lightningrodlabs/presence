@@ -31,7 +31,7 @@ const signalsFull: PeerStatsRecord = {
   audioRx: {
     ep: 5, framesPrimary: 4980, framesRecovered: 12, framesMissing: 8, framesReordered: 30, framesStale: 3,
     lostMissingMs: 160, lostLateMs: 0, lostBurstMs: 60, silenceMs: 340,
-    lateMaxMs: 420, bufMaxMs: 140, holdMaxMs: 90, gaps: 2,
+    lateMaxMs: 420, bufMaxMs: 140, holdMaxMs: 90, late: { p50: 30, p90: 110, p99: 380 }, gaps: 2,
   },
   audioTx: { ep: 77, framesSent: 5000, framesHeld: 36, queueMaxMs: 1700 },
   videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lossPercent: 0, lateClips: 14, bufferDepth: 2 },
@@ -42,7 +42,7 @@ describe('formatPeerStats', () => {
   it('a signals peer: the link, then each direction of audio and video, then the bytes', () => {
     expect(formatPeerStats(signalsFull)).toBe(
       'carrier=signals rtt=194 jit=31 miss=0.5' +
-      ' | arx ep=5 prim=4980 red=12 missing=8 reord=30 stale=3 lostMs=missing:160,late:0,burst:60 silenceMs=340 lateMax=420 bufMax=140 holdMax=90 gaps=2' +
+      ' | arx ep=5 prim=4980 red=12 missing=8 reord=30 stale=3 lostMs=missing:160,late:0,burst:60 silenceMs=340 lateMax=420 late=30/110/380 bufMax=140 holdMax=90 gaps=2' +
       ' | atx ep=77 sent=5000 held=36 queueMax=1700' +
       ' | vrx fps=5.8 kbps=210 transit=230 loss=0 late=14 buf=2' +
       ' | vtx unacked=12000 window=64000' +

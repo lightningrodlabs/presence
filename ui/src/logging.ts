@@ -244,6 +244,8 @@ export type SimpleEventType =
   // `reord` are frames that arrived out of order and were played in order
   // by the reorder window (`voice-reorder.ts`); `stale` arrived after the
   // playhead passed them; `holdMax` is the longest a frame waited there.
+  // `late=p50/p90/p99` is the spread of packet lateness in the window
+  // (`lateMax` is its worst), for sizing the playout buffer.
   | 'CarrierStats'
   // The seat's half of the same record, logged under our own key:
   // `formatSeatStats`. Signals traffic by kind as msgs/characters, sent
