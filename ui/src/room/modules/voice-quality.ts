@@ -67,6 +67,12 @@ export type VoiceRxCounters = {
   /** Frames played from a redundant copy on a later packet. */
   framesRecovered: number;
   framesMissing: number;
+  /** Primaries that arrived behind a frame already waiting (out of
+   *  order) and were played in order by the reorder window. */
+  framesReordered: number;
+  /** Primaries that arrived after the playhead passed them: too late
+   *  for the reorder window, or already played from a redundant copy. */
+  framesStale: number;
   lostMissingMs: number;
   lostLateMs: number;
   lostBurstMs: number;
@@ -78,6 +84,8 @@ export function initialVoiceRxCounters(): VoiceRxCounters {
     framesPrimary: 0,
     framesRecovered: 0,
     framesMissing: 0,
+    framesReordered: 0,
+    framesStale: 0,
     lostMissingMs: 0,
     lostLateMs: 0,
     lostBurstMs: 0,

@@ -2,6 +2,7 @@ import { mdiBroadcast } from '@mdi/js';
 import { get } from '@holochain-open-dev/stores';
 import { decidePlayout } from './voice-playout';
 import { decideVoiceAdmission, nextVoiceEpoch } from './voice-admission';
+import { drainReorder, holdFrames, type HeldFrame, type OfferedFrame } from './voice-reorder';
 import { estimatePlayoutSenderTimeMs, type PlayoutAnchor } from './av-sync';
 import { registerModule } from './registry';
 import type { ModuleDefinition } from './types';
@@ -85,7 +86,7 @@ const PLAYOUT_ANCHOR_MAX_AGE_MS = 3000;
 type AnyEncodedAudioChunk = any;
 type AnyAudioData = any;
 
-interface VoiceFrame {
+export interface VoiceFrame {
   seq: number;
   ts: number; // microseconds (matches WebCodecs timestamp)
   type: 'key' | 'delta';
@@ -184,6 +185,13 @@ interface PeerVoiceState {
   /** Worst lateness and buffer depth since `takeReceivePeaks`. */
   peakLateMs: number;
   peakBufMs: number;
+  /** Frames that arrived ahead of a gap, waiting for it to fill
+   *  (`voice-reorder.ts`), sorted by seq. */
+  held: HeldFrame[];
+  /** Fires when the wait ends with the gap unfilled. */
+  holdTimer: number | undefined;
+  /** Longest a played frame waited, since `takeReceivePeaks`. */
+  peakHoldMs: number;
 }
 
 const JITTER_BUFFER_MS = 80;
@@ -342,6 +350,7 @@ class VoiceController {
     this.stopCapture().catch(() => {});
     for (const [_, p] of this.peers) {
       try { p.decoder.close(); } catch {}
+      this._clock.clearTimeout(p.holdTimer);
     }
     this.peers.clear();
     this.peerAudioLevels.clear();
@@ -766,12 +775,13 @@ class VoiceController {
 
   /** For the stats log, its one reader: the worst lateness and buffer
    *  depth since the last call. */
-  takeReceivePeaks(agentPubKeyB64: string): { lateMaxMs: number; bufMaxMs: number } | null {
+  takeReceivePeaks(agentPubKeyB64: string): { lateMaxMs: number; bufMaxMs: number; holdMaxMs: number } | null {
     const st = this.peers.get(agentPubKeyB64);
     if (!st) return null;
-    const peaks = { lateMaxMs: Math.round(st.peakLateMs), bufMaxMs: st.peakBufMs };
+    const peaks = { lateMaxMs: Math.round(st.peakLateMs), bufMaxMs: st.peakBufMs, holdMaxMs: st.peakHoldMs };
     st.peakLateMs = 0;
     st.peakBufMs = 0;
+    st.peakHoldMs = 0;
     return peaks;
   }
 
@@ -993,6 +1003,10 @@ class VoiceController {
           // Counters are per capture session, like the sender's.
           st.counters = initialVoiceRxCounters();
           st.lastPlayedWtsMs = null;
+          // Frames still waiting belong to the old session.
+          st.held = [];
+          this._clock.clearTimeout(st.holdTimer);
+          st.holdTimer = undefined;
           this.store?.logger.logCustomMessage(
             `VoiceSessionAdopt [${agentPubKeyB64.slice(0, 8)}] ` +
             `epoch=${p.ep} prev=${prev ?? 'none'} seq=${p.seq} reason=${admission.reason}`,
@@ -1004,6 +1018,9 @@ class VoiceController {
           fresh.push(p);
           break;
         case 'drop':
+          // A primary the playhead already passed: it arrived after its
+          // gap was declared, or after a redundant copy played.
+          if (admission.reason === 'stale-seq') st.counters.framesStale += 1;
           break;
         default: {
           const exhaustive: never = admission;
@@ -1035,13 +1052,14 @@ class VoiceController {
     }
     state.lastArrivalMs = now;
 
-    // Iterate batch members in order through the existing per-frame path.
-    // For each payload: assemble redundant (older) frames + the primary,
-    // ascending by seq, and play any we haven't yet. A frame dropped in its
-    // own packet is recovered here from the copy piggybacked on a later
-    // packet. Loss is counted post-recovery and per FRAME (not per packet):
-    // only seqs carried by NO packet count as lost, which is exactly the
-    // UX-relevant figure — a wholly-lost batch of 3 counts 3.
+    // Each payload offers its redundant (older) frames and its primary to
+    // the reorder window (`voice-reorder.ts`), which plays them in seq
+    // order: a frame ahead of a gap waits for the gap to fill, because
+    // the conductor does not keep the order of direct signals. A frame
+    // dropped in its own packet is recovered from the copy on a later
+    // one. Loss is counted per FRAME, when the wait ends: only seqs no
+    // packet brought in time count as missing.
+    const offered: OfferedFrame[] = [];
     for (const payload of fresh) {
       // A packet that waited in a queue (voice send window): acknowledged
       // through lastSeq, never played, because it is old audio.
@@ -1056,36 +1074,19 @@ class VoiceController {
         state.inLateRun = stale;
         state.transits = recordVoiceTransit(state.transits, transitMs);
       }
-      const frames: VoiceFrame[] = [];
       if (Array.isArray(payload.red)) {
-        for (const f of payload.red) frames.push(f);
+        for (const f of payload.red) offered.push({ frame: f, primary: false, stale });
       }
-      frames.push({ seq: payload.seq, ts: payload.ts, type: payload.type, data: payload.data, wts: payload.wts });
-      frames.sort((a, b) => a.seq - b.seq);
-
-      for (const f of frames) {
-        if (state.lastSeq !== 0 && f.seq <= state.lastSeq) continue; // already played
-        if (state.lastSeq !== 0) {
-          const gap = f.seq - state.lastSeq - 1;
-          if (gap > 0) {
-            state.lostCount += gap;
-            state.counters.framesMissing += gap;
-            state.counters.lostMissingMs += gap * VOICE_FRAME_MS;
-          }
-        }
-        state.receivedCount += 1;
-        if (f.seq === payload.seq) state.counters.framesPrimary += 1;
-        else state.counters.framesRecovered += 1;
-        if (stale) {
-          state.staleSkipped += 1;
-          state.counters.lostLateMs += VOICE_FRAME_MS;
-        } else this.decodeVoiceFrame(state, f);
-        state.lastSeq = f.seq;
-      }
+      // Arrived behind a frame that is already waiting: out of order.
+      if (state.held.some(h => h.frame.seq > payload.seq)) state.counters.framesReordered += 1;
+      offered.push({
+        frame: { seq: payload.seq, ts: payload.ts, type: payload.type, data: payload.data, wts: payload.wts },
+        primary: true,
+        stale,
+      });
     }
-    // Acknowledge what we played (voice send window). A sender with no
-    // epoch is a build that reads no acks.
-    if (state.epoch !== null) this._scheduleAck(agentPubKeyB64, state.epoch, state.lastSeq);
+    state.held = holdFrames(state.held, offered, nowClockMs);
+    this._drainHeld(agentPubKeyB64, state);
 
     // Publish stats on a ~1s cadence (when the window closes). Computing
     // per-frame would write 50 times/sec for no visual benefit.
@@ -1110,6 +1111,46 @@ class VoiceController {
       state.lostCount = 0;
       state.receivedCount = 0;
       state.windowStartMs = now;
+    }
+  }
+
+  /**
+   * Plays every held frame that is next in order (`drainReorder`), counts
+   * what it plays and the gaps it declares, acknowledges the new
+   * playhead, and arms the timer for a wait still open.
+   */
+  private _drainHeld(agentPubKeyB64: string, state: PeerVoiceState): void {
+    const nowMs = this._clock.now();
+    const r = drainReorder({ lastSeq: state.lastSeq, held: state.held, nowMs });
+    for (const p of r.play) {
+      if (p.gapBefore > 0) {
+        state.lostCount += p.gapBefore;
+        state.counters.framesMissing += p.gapBefore;
+        state.counters.lostMissingMs += p.gapBefore * VOICE_FRAME_MS;
+      }
+      state.receivedCount += 1;
+      if (p.primary) state.counters.framesPrimary += 1;
+      else state.counters.framesRecovered += 1;
+      if (p.waitedMs > state.peakHoldMs) state.peakHoldMs = p.waitedMs;
+      if (p.stale) {
+        state.staleSkipped += 1;
+        state.counters.lostLateMs += VOICE_FRAME_MS;
+      } else this.decodeVoiceFrame(state, p.frame);
+    }
+    state.lastSeq = r.lastSeq;
+    state.held = r.held;
+    this._clock.clearTimeout(state.holdTimer);
+    state.holdTimer =
+      r.deadlineMs === null
+        ? undefined
+        : this._clock.setTimeout(() => {
+            state.holdTimer = undefined;
+            if (this.peers.get(agentPubKeyB64) === state) this._drainHeld(agentPubKeyB64, state);
+          }, Math.max(0, r.deadlineMs - nowMs));
+    // Acknowledge what we played (voice send window). A sender with no
+    // epoch is a build that reads no acks.
+    if (state.epoch !== null && r.play.length > 0) {
+      this._scheduleAck(agentPubKeyB64, state.epoch, state.lastSeq);
     }
   }
 
@@ -1190,6 +1231,9 @@ class VoiceController {
       lastBufMs: 0,
       peakLateMs: 0,
       peakBufMs: 0,
+      held: [],
+      holdTimer: undefined,
+      peakHoldMs: 0,
     };
     try {
       state.decoder = new g.AudioDecoder({

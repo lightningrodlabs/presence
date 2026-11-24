@@ -3,6 +3,7 @@ import { writable } from 'svelte/store';
 import { voiceController } from '../voice';
 import { ManualClock } from '../../../clock.testing';
 import { VOICE_FRAME_MS } from '../voice-quality';
+import { VOICE_REORDER_HOLD_MS } from '../voice-reorder';
 import type { StreamsStore } from '../../../streams-store';
 
 /**
@@ -16,11 +17,13 @@ import type { StreamsStore } from '../../../streams-store';
 const A = 'uhCAk_voice_counters_peer_A';
 const EP = 77;
 
+/** Seqs handed to any decoder, in order (`timed` stamps ts = seq x 20 ms). */
+let decoded: number[] = [];
 class StubAudioDecoder {
   state = 'configured';
   constructor(_opts: unknown) {}
   configure(_c: unknown): void {}
-  decode(_c: unknown): void {}
+  decode(c: { opts: { timestamp: number } }): void { decoded.push(c.opts.timestamp / 20_000); }
   close(): void { this.state = 'closed'; }
 }
 class StubEncodedAudioChunk {
@@ -47,6 +50,7 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).AudioDecoder = StubAudioDecoder;
   (globalThis as Record<string, unknown>).EncodedAudioChunk = StubEncodedAudioChunk;
   clock = new ManualClock(1_000_000);
+  decoded = [];
   cadence = 'full';
   batch = false;
   audio = fakeAudioContext();
@@ -90,6 +94,9 @@ describe('receive counters', () => {
     voiceController.receiveFrame(A, timed(1));
     // Seqs 2, 3 and 4 never arrived in their own packets; 3 and 4 ride seq 5.
     voiceController.receiveFrame(A, timed(5, 0, [3, 4]));
+    // Seq 2 may still be on its way: nothing is missing until the wait ends.
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({ framesPrimary: 1, framesMissing: 0 });
+    clock.advance(VOICE_REORDER_HOLD_MS);
     expect(voiceController.getReceiveCounters(A)).toMatchObject({
       framesPrimary: 2, framesRecovered: 2, framesMissing: 1, lostMissingMs: VOICE_FRAME_MS,
     });
@@ -123,6 +130,90 @@ describe('receive counters', () => {
     expect(first.lateMaxMs).toBeGreaterThanOrEqual(790);
     expect(first.lateMaxMs).toBeLessThan(900);
     expect(voiceController.takeReceivePeaks(A)!.lateMaxMs).toBe(0);
+  });
+});
+
+describe('reorder window: the conductor does not keep the order of direct signals', () => {
+  test('a packet overtaken by its successor is played in order, and nothing is missing', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(3));
+    expect(decoded).toEqual([1]);
+    voiceController.receiveFrame(A, timed(2));
+    expect(decoded).toEqual([1, 2, 3]);
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({
+      framesPrimary: 3, framesRecovered: 0, framesMissing: 0, framesReordered: 1, framesStale: 0,
+    });
+    expect(ctl.peers.get(A).holdTimer).toBeUndefined();
+  });
+
+  test('a late primary replaces the redundant copy: the frame is a primary, not recovered', () => {
+    voiceController.receiveFrame(A, timed(1));
+    // 5 carries copies of 3 and 4; 2 is the gap it waits for.
+    voiceController.receiveFrame(A, timed(5, 0, [3, 4]));
+    voiceController.receiveFrame(A, timed(3));
+    expect(decoded).toEqual([1]);
+    voiceController.receiveFrame(A, timed(2));
+    expect(decoded).toEqual([1, 2, 3, 4, 5]);
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({
+      framesPrimary: 4, framesRecovered: 1, framesMissing: 0, framesReordered: 2,
+    });
+  });
+
+  test('redundant copies that fill the whole gap play at once, with no wait', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(4, 0, [2, 3]));
+    expect(decoded).toEqual([1, 2, 3, 4]);
+    expect(ctl.peers.get(A).holdTimer).toBeUndefined();
+  });
+
+  test('a gap that never fills is declared when the wait ends, with no further packet', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(4));
+    clock.advance(VOICE_REORDER_HOLD_MS - 1);
+    expect(decoded).toEqual([1]);
+    clock.advance(1);
+    expect(decoded).toEqual([1, 4]);
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({
+      framesPrimary: 2, framesMissing: 2, lostMissingMs: 2 * VOICE_FRAME_MS,
+    });
+  });
+
+  test('a primary that arrives after its gap was declared is counted stale', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(3));
+    clock.advance(VOICE_REORDER_HOLD_MS);
+    voiceController.receiveFrame(A, timed(2));
+    expect(decoded).toEqual([1, 3]);
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({ framesMissing: 1, framesStale: 1 });
+  });
+
+  test('the worst wait is reported once per take', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(3));
+    clock.advance(40);
+    voiceController.receiveFrame(A, timed(2));
+    expect(voiceController.takeReceivePeaks(A)!.holdMaxMs).toBe(40);
+    expect(voiceController.takeReceivePeaks(A)!.holdMaxMs).toBe(0);
+  });
+
+  test('a new capture session discards frames still waiting from the old one', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(5));
+    voiceController.receiveFrame(A, timed(1, 0, undefined, 6));
+    clock.advance(VOICE_REORDER_HOLD_MS);
+    expect(decoded).toEqual([1, 1]);
+    expect(voiceController.getReceiveCounters(A)).toMatchObject({ ep: 6, framesPrimary: 1, framesMissing: 0 });
+  });
+
+  test('unbind disarms the wait', () => {
+    voiceController.receiveFrame(A, timed(1));
+    voiceController.receiveFrame(A, timed(3));
+    expect(ctl.peers.get(A).holdTimer).toBeDefined();
+    voiceController.unbind();
+    expect(clock.pendingTimerCount).toBe(0);
+    clock.advance(VOICE_REORDER_HOLD_MS);
+    expect(decoded).toEqual([1]);
+    expect(clock.pendingTimerCount).toBe(0);
   });
 });
 
