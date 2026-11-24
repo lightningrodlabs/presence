@@ -113,19 +113,14 @@ export interface VoiceFrame {
 
 export interface VoiceFramePayload extends VoiceFrame {
   /**
-   * Up to `redundancy` immediately-preceding frames, oldest→newest, carried
-   * redundantly so a frame lost in its own packet can be recovered from the
-   * copy piggybacked on a later packet. The signals carrier (Holochain
-   * remote-signal relay) routinely drops 10–50% of packets. On the
-   * per-frame path, RED-style redundancy makes any single (and most
-   * double) consecutive packet losses fully recoverable for ~2× the
-   * (tiny) audio bytes. On the batched path (`packVoiceFrames`) the block
-   * rides only the batch's first frame and covers the `redundancy` frames
-   * preceding the batch, so a wholly-lost batch loses `VOICE_BATCH_FRAMES`
-   * frames and the next packet recovers `redundancy` of them — bounded
-   * recovery, not near-zero loss. Absent on legacy senders — receivers
-   * fall back to the single primary frame, so the wire format stays
-   * compatible both ways.
+   * Redundant copies of earlier frames. READ ONLY since 2026-11-24: this
+   * build sends none. A sender up to 0.17.1 attached the two frames
+   * before the packet, to cover the 10-50% loss of the old remote-signal
+   * relay. Direct signals lose nothing in transit; what looked like loss
+   * was reordering, which the receiver's reorder window
+   * (`voice-reorder.ts`) repairs, and with it the copies recovered
+   * nothing in the 2026-11-24 field runs (wifi and mobile) at 40% of the
+   * voice bytes. The receive arm stays for older senders.
    */
   red?: VoiceFrame[];
 }
@@ -264,14 +259,6 @@ class VoiceController {
    * stopCapture (monotonicity is the property; `seq` is what resets).
    */
   private epoch = 0;
-  /**
-   * Number of preceding frames to carry redundantly on each packet (RED-style
-   * loss recovery for the lossy signals carrier). 2 recovers any single, and
-   * most double, consecutive packet losses for ~2× audio bytes. 0 disables.
-   */
-  private redundancy = 2;
-  /** Ring of the last `redundancy` encoded frames, oldest→newest. */
-  private redBuffer: VoiceFrame[] = [];
 
   /**
    * Frames accumulated toward the next batched send (see
@@ -618,20 +605,7 @@ class VoiceController {
     // latency — inside the 80 ms jitter buffer. Receivers parse both
     // formats regardless of capability (`unpackVoicePayload`).
     if (this.store.voiceBatchEligible()) {
-      // RED stays at `redundancy` (2) and rides the batch's PRIMARY —
-      // its first frame: at this point `redBuffer` holds exactly the
-      // frames preceding the batch, i.e. the ones a lost previous packet
-      // took. Later batch members carry no red block — their
-      // predecessors travel in the same packet, so a copy would be
-      // in-packet duplication with zero loss protection.
-      const payload: VoiceFramePayload =
-        this.batchBuffer.length === 0 &&
-        this.redundancy > 0 &&
-        this.redBuffer.length > 0
-          ? { ...frame, red: this.redBuffer.slice() }
-          : frame;
-      this.batchBuffer.push(payload);
-      this.retainForRed(frame);
+      this.batchBuffer.push(frame);
       if (this.batchBuffer.length < VOICE_BATCH_FRAMES) return;
       const packed = packVoiceFrames(this.batchBuffer);
       const highestSeq = this.batchBuffer[this.batchBuffer.length - 1].seq;
@@ -652,12 +626,7 @@ class VoiceController {
         this._sendVoice(JSON.stringify(p), p.seq, 1, targets);
       }
     }
-    const payload: VoiceFramePayload =
-      this.redundancy > 0 && this.redBuffer.length > 0
-        ? { ...frame, red: this.redBuffer.slice() }
-        : frame;
-    this.retainForRed(frame);
-    this._sendVoice(JSON.stringify(payload), frame.seq, 1, targets);
+    this._sendVoice(JSON.stringify(frame), frame.seq, 1, targets);
   }
 
   /**
@@ -891,13 +860,6 @@ class VoiceController {
       .catch(() => {});
   }
 
-  /** Retain a frame to piggyback redundantly on subsequent packets. */
-  private retainForRed(frame: VoiceFrame): void {
-    if (this.redundancy <= 0) return;
-    this.redBuffer.push(frame);
-    while (this.redBuffer.length > this.redundancy) this.redBuffer.shift();
-  }
-
   /** Local send stamp (not a wire timestamp — `wts` is that, and stays
    *  wall-clock). The stats panel compares this against peerLastRecvMs,
    *  so both must share the store's timebase (PR #4 F2). Stamped at
@@ -927,7 +889,6 @@ class VoiceController {
       this.micHandle = null;
     }
     this.seq = 0;
-    this.redBuffer = [];
     this._resetSendWindow();
     // Drop, don't send: buffered batch frames are stale audio by the time
     // capture stops, and a trailing send would race the teardown that
