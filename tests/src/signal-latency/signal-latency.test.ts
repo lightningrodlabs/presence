@@ -512,6 +512,7 @@ describe('Signal Latency Tests (same conductor)', () => {
         const DURATION_MS = 30_000;
         const pad = makePayload(VOICE_CHARS);
         const transits: number[] = [];
+        const echoes: Promise<void>[] = [];
         let highest = -1;
         let outOfOrder = 0;
         let received = 0;
@@ -525,6 +526,11 @@ describe('Signal Latency Tests (same conductor)', () => {
           received += 1;
           if (seq < highest) outOfOrder += 1;
           else highest = seq;
+          // Reply on receipt, as the app does with acks, feedback and
+          // pongs. A socket that writes right after it reads is what
+          // puts TCP into delayed-ACK mode; a write on a fixed timer
+          // does it only when the phases happen to line up.
+          if (twoWay) echoes.push(sendB([agentAKey], 'VoiceAck', String(seq)).catch(() => {}));
         });
         await new Promise((r) => setTimeout(r, 2000));
 
@@ -550,6 +556,7 @@ describe('Signal Latency Tests (same conductor)', () => {
         if (video) clearInterval(video);
         if (back) clearInterval(back);
         await Promise.all(sends);
+        await Promise.all(echoes);
         await new Promise((r) => setTimeout(r, 3000));
 
         const fastest = Math.min(...transits);
