@@ -241,6 +241,9 @@ export type SimpleEventType =
   // Counters are cumulative (voice: per capture session `ep`); `…Max`
   // fields are the worst in the window. A receiver's `arx prim` against
   // the sender's `atx sent` for the same `ep` is what was lost in transit.
+  // `reord` are frames that arrived out of order and were played in order
+  // by the reorder window (`voice-reorder.ts`); `stale` arrived after the
+  // playhead passed them; `holdMax` is the longest a frame waited there.
   | 'CarrierStats'
   // The seat's half of the same record, logged under our own key:
   // `formatSeatStats`. Signals traffic by kind as msgs/characters, sent

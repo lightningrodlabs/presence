@@ -149,6 +149,7 @@ const PINNED_FILES: Array<{
   // Receiver feedback: each arrival carries its own nowMs.
   { relPath: '../room/modules/filmstrip-feedback-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../room/modules/filmstrip-ack-window.ts', patterns: FULL_PATTERNS },
+  { relPath: '../room/modules/voice-reorder.ts', patterns: FULL_PATTERNS },
   { relPath: '../transport/webrtc-send-stats.ts', patterns: FULL_PATTERNS },
   // Voice send window: every function takes nowMs.
   { relPath: '../room/modules/voice-send-window.ts', patterns: FULL_PATTERNS },
