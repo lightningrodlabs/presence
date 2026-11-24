@@ -125,3 +125,42 @@ describe('receiver feedback wiring', () => {
     expect((mod as any).renderToolbarButton).toBeUndefined();
   });
 });
+
+/**
+ * The conductor does not keep the order of direct signals (2026-11-24,
+ * see `voice-reorder.ts`). A clip that arrives after a newer one is not
+ * shown, because the picture never steps back, but it did arrive: it is
+ * not a loss, and its bytes belong in the report the sender's rate
+ * control reads.
+ */
+describe('a clip that arrives after a newer one', () => {
+  test('is counted late, not lost', () => {
+    filmstripController.receiveFrame(A, clipFrom(1));
+    filmstripController.receiveFrame(A, clipFrom(3));
+    expect(ctl.peers.get(A).clipsLost).toBe(1);
+    filmstripController.receiveFrame(A, clipFrom(2));
+    expect(ctl.peers.get(A).clipsLost).toBe(0);
+    expect(filmstripController.getLateClips(A)).toBe(1);
+    expect(ctl.peers.get(A).lastSeq).toBe(3);
+  });
+
+  test('a clip that never arrives stays lost', () => {
+    filmstripController.receiveFrame(A, clipFrom(1));
+    filmstripController.receiveFrame(A, clipFrom(3));
+    filmstripController.receiveFrame(A, clipFrom(4));
+    expect(ctl.peers.get(A).clipsLost).toBe(1);
+    expect(filmstripController.getLateClips(A)).toBe(0);
+  });
+
+  test('its bytes reach the report to the sender', () => {
+    filmstripController.receiveFrame(A, clipFrom(1));
+    filmstripController.receiveFrame(A, clipFrom(3));
+    const before = ctl._rxWindows.get(A).bytes;
+    filmstripController.receiveFrame(A, clipFrom(2));
+    expect(ctl._rxWindows.get(A).bytes).toBe(before + clipFrom(2).length);
+  });
+
+  test('a peer we have no clips from has no count', () => {
+    expect(filmstripController.getLateClips(B)).toBeNull();
+  });
+});

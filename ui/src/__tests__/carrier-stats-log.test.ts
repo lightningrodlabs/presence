@@ -34,7 +34,7 @@ const signalsFull: PeerStatsRecord = {
     lateMaxMs: 420, bufMaxMs: 140, holdMaxMs: 90, gaps: 2,
   },
   audioTx: { ep: 77, framesSent: 5000, framesHeld: 36, queueMaxMs: 1700 },
-  videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lossPercent: 0, bufferDepth: 2 },
+  videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lossPercent: 0, lateClips: 14, bufferDepth: 2 },
   videoTx: { unackedBytes: 12_000, windowBytes: 64_000, acking: true },
 };
 
@@ -44,7 +44,7 @@ describe('formatPeerStats', () => {
       'carrier=signals rtt=194 jit=31 miss=0.5' +
       ' | arx ep=5 prim=4980 red=12 missing=8 reord=30 stale=3 lostMs=missing:160,late:0,burst:60 silenceMs=340 lateMax=420 bufMax=140 holdMax=90 gaps=2' +
       ' | atx ep=77 sent=5000 held=36 queueMax=1700' +
-      ' | vrx fps=5.8 kbps=210 transit=230 loss=0 buf=2' +
+      ' | vrx fps=5.8 kbps=210 transit=230 loss=0 late=14 buf=2' +
       ' | vtx unacked=12000 window=64000' +
       ' | bytes tx=1000 rx=2000',
     );

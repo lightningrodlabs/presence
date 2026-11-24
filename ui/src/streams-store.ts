@@ -3527,6 +3527,7 @@ export class StreamsStore {
               kbps: vrx.kbps ?? 0,
               transitMs: vrx.transitMs ?? 0,
               lossPercent: vrx.lossPercent ?? 0,
+              lateClips: filmstripController.getLateClips(peer) ?? 0,
               bufferDepth: vrx.bufferDepth,
             }
           : null,

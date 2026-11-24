@@ -2432,12 +2432,12 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(batch1.v).toBe(2);
     expect(batch1.frames.map(f => f.seq)).toEqual([1, 2, 3]);
     expect(batch1.frames).toHaveLength(VOICE_BATCH_FRAMES);
-    // Nothing preceded the first batch: no red anywhere.
     expect(batch1.frames.every(f => f.red === undefined)).toBe(true);
 
-    // Second batch: RED (redundancy 2) rides the batch's FIRST frame and
-    // carries exactly the two frames preceding the batch; later members
-    // carry none (their predecessors travel in the same packet).
+    // Second batch: no redundant copies either. They were removed
+    // 2026-11-24: the receiver's reorder window (`voice-reorder.ts`)
+    // made them recover nothing, on wifi and on a mobile link, at 40% of
+    // the voice bytes.
     encodeVoiceFrame();
     encodeVoiceFrame();
     encodeVoiceFrame();
@@ -2446,9 +2446,7 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(sent2).toHaveLength(2);
     const batch2 = JSON.parse(sent2[1].chunk) as typeof batch1;
     expect(batch2.frames.map(f => f.seq)).toEqual([4, 5, 6]);
-    expect(batch2.frames[0].red!.map(f => f.seq)).toEqual([2, 3]);
-    expect(batch2.frames[1].red).toBeUndefined();
-    expect(batch2.frames[2].red).toBeUndefined();
+    expect(batch2.frames.every(f => f.red === undefined)).toBe(true);
   });
 
   it('a mixed room (one target without the cap) falls back to legacy per-frame for everyone', async () => {

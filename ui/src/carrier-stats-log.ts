@@ -75,6 +75,8 @@ export type PeerStatsRecord = {
     kbps: number;
     transitMs: number;
     lossPercent: number;
+    /** Clips that arrived after a newer one and were not shown; cumulative. */
+    lateClips: number;
     bufferDepth: number | null;
   } | null;
   videoTx: { unackedBytes: number; windowBytes: number; acking: boolean } | null;
@@ -139,7 +141,7 @@ export function formatPeerStats(r: PeerStatsRecord): string {
   if (r.videoRx) {
     const x = r.videoRx;
     parts.push(
-      `vrx fps=${x.fps} kbps=${x.kbps} transit=${x.transitMs} loss=${x.lossPercent} buf=${v(x.bufferDepth)}`,
+      `vrx fps=${x.fps} kbps=${x.kbps} transit=${x.transitMs} loss=${x.lossPercent} late=${x.lateClips} buf=${v(x.bufferDepth)}`,
     );
   }
   if (r.videoTx) {
