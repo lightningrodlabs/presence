@@ -114,3 +114,19 @@ export function silenceInsertedMs(i: {
   const senderPauseMs = Math.max(0, i.wtsMs - i.prevWtsMs - i.frameMs);
   return Math.max(0, Math.round(playGapMs - senderPauseMs));
 }
+
+/**
+ * The spread of how late voice packets arrived in one log window
+ * (nearest-rank percentiles, rounded ms); null when none arrived. For the
+ * stats log only (2026-11-24): the playout buffer must be about as deep
+ * as the lateness it is to absorb, and the window's maximum alone does
+ * not say whether that is every packet or one in a hundred.
+ */
+export function latenessPercentiles(
+  lateMs: readonly number[],
+): { p50: number; p90: number; p99: number } | null {
+  if (lateMs.length === 0) return null;
+  const sorted = [...lateMs].sort((a, b) => a - b);
+  const at = (p: number) => Math.round(sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)]);
+  return { p50: at(0.5), p90: at(0.9), p99: at(0.99) };
+}

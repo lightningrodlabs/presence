@@ -133,6 +133,20 @@ describe('receive counters', () => {
   });
 });
 
+describe('lateness distribution, for sizing the playout buffer', () => {
+  test('the window\'s percentiles are reported once per take', () => {
+    voiceController.receiveFrame(A, timed(1, 500));
+    voiceController.receiveFrame(A, timed(2, 520));
+    voiceController.receiveFrame(A, timed(3, 800));
+    // Lateness against the fastest recent transit: 0, 20, 300.
+    const first = voiceController.takeReceivePeaks(A)!.late!;
+    expect(first.p50).toBeGreaterThanOrEqual(15);
+    expect(first.p50).toBeLessThan(40);
+    expect(first.p99).toBeGreaterThanOrEqual(290);
+    expect(voiceController.takeReceivePeaks(A)!.late).toBeNull();
+  });
+});
+
 describe('reorder window: the conductor does not keep the order of direct signals', () => {
   test('a packet overtaken by its successor is played in order, and nothing is missing', () => {
     voiceController.receiveFrame(A, timed(1));
