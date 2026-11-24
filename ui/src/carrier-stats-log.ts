@@ -20,6 +20,7 @@
  * is a liveness predicate or feeds a decision.
  */
 import type { PresenceLogger } from './logging';
+import type { LoopLag } from './loop-lag';
 import { formatTrafficTotals, type TrafficTotals } from './signals-traffic';
 import type { VoiceRxCounters } from './room/modules/voice-quality';
 import type { OwnWebrtcSend, SendLimitation } from './transport/webrtc-send-stats';
@@ -116,8 +117,16 @@ export type SeatStatsRecord = {
     heldBack: number;
     paced: number;
   } | null;
+  /** This page's timer lag in the window (`loop-lag.ts`): p50/p90/p99/max. */
+  loopLag: LoopLag | null;
+  /** The spread of the gaps between our voice sends and of the local
+   *  conductor's time to accept each (`VoiceController.takeSendSpread`). */
+  voiceSend: { gap: Spread | null; await: Spread | null } | null;
   rtc: OwnWebrtcSend | null;
 };
+
+type Spread = { p50: number; p90: number; p99: number };
+const spread = (s: Spread | null) => (s ? `${s.p50}/${s.p90}/${s.p99}` : '-');
 
 const v = (x: number | null | undefined): string => (x === null || x === undefined ? '-' : String(x));
 
@@ -167,6 +176,11 @@ export function formatSeatStats(r: SeatStatsRecord): string {
     `rx ${formatTrafficTotals(r.traffic.rx)}`,
     `cadence=${r.cadence} paused=${r.framesPaused}`,
   ];
+  if (r.loopLag) {
+    const l = r.loopLag;
+    parts.push(`lag=${l.p50}/${l.p90}/${l.p99}/${l.max}`);
+  }
+  if (r.voiceSend) parts.push(`vsend gap=${spread(r.voiceSend.gap)} await=${spread(r.voiceSend.await)}`);
   if (r.video) {
     const x = r.video;
     parts.push(
