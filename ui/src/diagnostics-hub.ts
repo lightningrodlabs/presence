@@ -187,23 +187,15 @@ export class DiagnosticsHub {
   }
 
   /**
-   * The call before this one, as this seat's logger marked it; null
-   * when none is stored (`PresenceLogger.previousCallRange`).
+   * Ask everyone for this room's logs over the last `spanMs`, padded
+   * for clock differences between seats. Each peer answers from its own
+   * stored logs for this room in that time, whatever its own joins and
+   * leaves were, so this works after an app restart and reaches further
+   * back than the default window.
    */
-  previousCallRange(): DiagnosticRange | null {
-    return this.bindings.logger.previousCallRange();
-  }
-
-  /**
-   * Ask everyone for the previous call's logs: its range, padded for
-   * clock differences between seats. The peers in this call answer from
-   * their own stored logs, so this works after the app restarted, and
-   * longer after the call than the default window reaches.
-   */
-  async requestPreviousCallLogs(): Promise<void> {
-    const range = this.previousCallRange();
-    if (!range) return;
-    await this.requestDiagnosticLogs(undefined, padDiagnosticRange(range));
+  async requestRoomLogs(spanMs: number): Promise<void> {
+    const now = this.bindings.now();
+    await this.requestDiagnosticLogs(undefined, padDiagnosticRange({ fromMs: now - spanMs, untilMs: now }));
   }
 
   /** Our own logs for the request in progress: its range, or the

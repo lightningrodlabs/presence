@@ -4480,7 +4480,6 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
   // In the past of the suite's clock (1,000,000): a responder cuts a
   // range that ends in the future.
   const range = { fromMs: 100_000, untilMs: 700_000 };
-  const padded = padDiagnosticRange(range);
 
   it('a plain request still sends the empty payload every build understands', async () => {
     const { store, bus } = makeStarted();
@@ -4488,23 +4487,15 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
     expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual(['']);
   });
 
-  it('requesting the previous call sends its range, padded, and retries carry the same range', async () => {
-    const { store, bus, clock, logger } = makeStarted();
+  it('requesting a span sends the range now minus the span to now, padded, and retries carry the same range', async () => {
+    const { store, bus, clock } = makeStarted();
     store.diagnosticsHub.noteConversationParticipant(peerA);
-    logger.previousCall = range;
-    expect(store.previousCallRange()).toEqual(range);
-    await store.requestPreviousCallLogs();
+    const expected = padDiagnosticRange({ fromMs: clock.now() - 600_000, untilMs: clock.now() });
+    await store.requestRoomLogs(600_000);
     clock.advance(8_000); // the first attempt times out
     const payloads = bus.sentOfType('DiagnosticRequest').map(m => m.payload);
     expect(payloads).toHaveLength(2);
-    expect(payloads.map(p => parseDiagnosticRange(p!))).toEqual([padded, padded]);
-  });
-
-  it('with no previous call stored, nothing is requested', async () => {
-    const { store, bus } = makeStarted();
-    store.diagnosticsHub.noteConversationParticipant(peerA);
-    await store.requestPreviousCallLogs();
-    expect(bus.sentOfType('DiagnosticRequest')).toHaveLength(0);
+    expect(payloads.map(p => parseDiagnosticRange(p!))).toEqual([expected, expected]);
   });
 
   it('a responder answers a range from its stored logs in that range, and says so', async () => {
@@ -4546,14 +4537,14 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
   });
 
   it('a per-peer retry while a ranged request is open keeps the range (review I4)', async () => {
-    const { store, bus, logger } = makeStarted();
+    const { store, bus, clock } = makeStarted();
     await store.pingAgents();
-    logger.previousCall = range;
-    await store.requestPreviousCallLogs();
+    const spanRange = padDiagnosticRange({ fromMs: clock.now() - 600_000, untilMs: clock.now() });
+    await store.requestRoomLogs(600_000);
     bus.sent.length = 0;
     await store.requestDiagnosticLogs(peerA);
-    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual([encodeDiagnosticRange(padded)]);
-    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toEqual(padded);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual([encodeDiagnosticRange(spanRange)]);
+    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toEqual(spanRange);
   });
 
   it('a responder answers a plain request from its default window: no range read, no range field', async () => {
@@ -4564,15 +4555,15 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
   });
 
   it('the merged export reads our own logs from the same range, names it, and a consumed export resets it', async () => {
-    const { store, logger } = makeStarted();
+    const { store, logger, clock } = makeStarted();
     store.diagnosticsHub.noteConversationParticipant(peerA);
-    logger.previousCall = range;
     logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 200_000, log: 'ours, earlier' }] };
-    await store.requestPreviousCallLogs();
+    const spanRange = padDiagnosticRange({ fromMs: clock.now() - 900_000, untilMs: clock.now() });
+    await store.requestRoomLogs(900_000);
     const merged = store.exportMergedLogsAll() as { range?: unknown; entries: Array<{ detail: string }> };
-    expect(merged.range).toEqual(padded);
+    expect(merged.range).toEqual(spanRange);
     expect(merged.entries.map(e => e.detail)).toContain('ours, earlier');
-    expect(logger.rangeReads).toEqual([padded]);
+    expect(logger.rangeReads).toEqual([spanRange]);
 
     store.clearReceivedDiagnostics();
     expect((store.exportMergedLogsAll() as { range?: unknown }).range).toBeUndefined();

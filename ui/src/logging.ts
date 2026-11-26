@@ -441,8 +441,8 @@ export function exportLogs(): FullLogExport | void {
 }
 
 /** The custom-log line every room join writes (`PresenceLogger`'s
- *  constructor), as `CallStart room=<key>`. Two of them in one room bound
- *  a call: `previousCallRange`. A bare `CallStart` is a call whose room
+ *  constructor), as `CallStart room=<key>`. It decides which room the
+ *  entries after it belong to (`entriesOfRoom`). A bare `CallStart` is a call whose room
  *  is unknown (a 2026-11-23 build, or a logger built with no room). */
 export const CALL_START_MARKER = 'CallStart';
 
@@ -570,7 +570,7 @@ export class PresenceLogger {
     this._read();
 
     // One logger is built per room join: mark where this call starts, so
-    // a later call can ask for this one's logs (`previousCallRange`).
+    // every entry after it is this room's (`entriesOfRoom`).
     this.logCustomMessage(callStartMarker(this.roomKey));
     // Stored at once, so the marker survives a window that closes
     // before the first periodic write. `write` never throws: a full
@@ -931,24 +931,6 @@ export class PresenceLogger {
 
   private _memorySession(): { agentEvents: SimpleEvent[]; customLogs: CustomLog[] } {
     return { agentEvents: Object.values(this.agentEvents).flat(), customLogs: this.customLogs };
-  }
-
-  /**
-   * The time range of the call before this one IN THIS ROOM: from its
-   * start marker to this call's start marker. Null when this is the
-   * room's first call still stored (logs are kept for a day,
-   * `_garbageCollect`). Found across sessions, so it survives an app
-   * restart between the two calls. Calls in other rooms in between do
-   * not count, and `getLogsInRange` leaves their entries out.
-   */
-  previousCallRange(): { fromMs: number; untilMs: number } | null {
-    const starts = this._roomLogs()
-      .flatMap(s => s.customLogs)
-      .filter(l => callStartRoom(l.log) !== undefined)
-      .map(l => l.timestamp)
-      .sort((a, b) => a - b);
-    if (starts.length < 2) return null;
-    return { fromMs: starts[starts.length - 2], untilMs: starts[starts.length - 1] };
   }
 
   /**

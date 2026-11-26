@@ -66,16 +66,6 @@ describe('logs are served for this room only', () => {
     expect(agents(a.getLogsInRange(0, 9_999_999))).toEqual(['alice']);
   });
 
-  it('the previous call is the previous call IN THIS ROOM', () => {
-    join('room-A');
-    vi.setSystemTime(1_100_000);
-    join('room-B');
-    vi.setSystemTime(1_200_000);
-    expect(join('room-A').previousCallRange()).toEqual({ fromMs: 1_000_000, untilMs: 1_200_000 });
-    vi.setSystemTime(1_300_000);
-    expect(join('room-C').previousCallRange()).toBeNull();
-  });
-
   it('a call stored by a build that marked no room is served to nobody', () => {
     const legacy = join(); // no room, as 2026-11-23 builds stored it
     event(legacy, 'mallory');
