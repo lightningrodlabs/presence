@@ -38,6 +38,18 @@
   reconnect, and is answered on a fresh peer, in `reconnecting` and in
   `connected` (new valid transition `connected -> signaling`). Before,
   such an offer was handed to the old RTCPeerConnection.
+- **Fixed:** signals of a remote peer session that has been left behind
+  are dropped: one below the session the current peer already exchanged a
+  description with, and, right after our own full reconnect, one at a
+  session an earlier peer of ours already exchanged with. Handed on, a
+  late offer of the remote's old peer lowered the session the FSM
+  compares with (the next ordinary offer then tore down a healthy link),
+  or made the FSM discard the peer it had just offered from.
+- **Changed:** when our peer has exchanged nothing yet and an offer of a
+  new remote session crosses it, only the polite side rebuilds; the
+  impolite side keeps its peer. Before, both rebuilt, and each ended up
+  holding a description from a peer the other had destroyed. The same
+  rule now also covers `connecting`.
 - **Changed:** a negotiation loop while `reconnecting` goes through the
   reconnect policy, so it is counted and ends in `failed` when the
   attempts run out.

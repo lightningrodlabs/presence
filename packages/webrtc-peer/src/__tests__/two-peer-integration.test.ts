@@ -486,5 +486,88 @@ describe('Two-Peer Integration', () => {
       expect(fsmA.peer).toBe(oldPeerA);
       expect(fsmA.state).toBe('connected');
     });
+
+    /**
+     * Third review 2026-11-26: signals from the remote's OLD peer that
+     * are still in flight when a full reconnect happens.
+     */
+    it('a late offer from the remote\'s old peer does not lower what the peer negotiated: the next ordinary offer keeps the link', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      // B full-reconnects (session 2); A answers on a fresh peer.
+      fsmB._handleTransportFailure('data-channel-stall');
+      await run(channel, 400);
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      expect([fsmA.state, fsmB.state]).toEqual(['connected', 'connected']);
+      const live = fsmA.peer;
+      const session = fsmB.peerSessionId;
+      // An offer of B's OLD peer arrives late, then B renegotiates normally.
+      await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'old-peer-offer' }, fsmB.connectionId, session - 1);
+      await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'camera-on' }, fsmB.connectionId, session);
+      expect(fsmA.peer).toBe(live);
+      expect(fsmA.state).toBe('connected');
+    });
+
+    it('the impolite side keeps the peer it offered from when an old offer of the other side is still in flight', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any; // polite
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any; // impolite
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      const oldSessionA = fsmA.peerSessionId;
+      fsmB._handleTransportFailure('data-channel-stall');
+      await vi.advanceTimersByTimeAsync(10); // B has built its new peer and offered
+      const offering = fsmB.peer;
+      // A's old peer was mid-loop: one of its offers lands on B now.
+      await fsmB.handleRemoteSignal({ type: 'offer', sdp: 'old-loop-offer' }, fsmA.connectionId, oldSessionA);
+      expect(fsmB.peer).toBe(offering);
+      await run(channel, 400);
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      expect([fsmA.state, fsmB.state]).toEqual(['connected', 'connected']);
+      expect(fsmB.peer).toBe(offering);
+    });
+
+    it('with signals delayed and reordered, both sides noticing at once settle with at most one rebuild each beyond their own', async () => {
+      let worst = 0;
+      let ran = 0;
+      for (let seed = 0; seed < 25; seed++) {
+        const channel = new FakeSignalingChannel({ latencyMs: 50, jitterMs: 300, reorder: true });
+        const peerA = createPeer('agent-aaa', channel);
+        const peerB = createPeer('agent-bbb', channel);
+        peerA.manager.ensureConnection('agent-bbb');
+        await run(channel, 1200);
+        const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+        const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+        if (!fsmA?.peer || !fsmB?.peer) continue;
+        bringUp(fsmA); bringUp(fsmB);
+        await tick();
+        if (fsmA.state !== 'connected' || fsmB.state !== 'connected') continue;
+        ran++;
+        const a0 = fsmA.peerSessionId, b0 = fsmB.peerSessionId;
+        fsmA._handleTransportFailure('data-channel-stall');
+        fsmB._handleTransportFailure('data-channel-stall');
+        for (let i = 0; i < 12; i++) {
+          await run(channel, 300);
+          if (fsmA.peer) bringUp(fsmA);
+          if (fsmB.peer) bringUp(fsmB);
+          await tick();
+        }
+        worst = Math.max(worst, fsmA.peerSessionId - a0, fsmB.peerSessionId - b0);
+        peerA.manager.destroy?.();
+        peerB.manager.destroy?.();
+      }
+      // One new session for the reconnect; one more at most for a crossing.
+      expect(ran).toBeGreaterThanOrEqual(15);
+      expect(worst).toBeLessThanOrEqual(2);
+    });
   });
 });

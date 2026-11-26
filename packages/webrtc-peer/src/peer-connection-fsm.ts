@@ -131,6 +131,11 @@ export class PeerConnectionFSM {
   /** The remote peer session our current peer exchanged a description
    *  with; null until it has. See `remoteFullReconnect`. */
   private _negotiatedRemoteSession: number | null = null;
+  /** The remote FSM that session belongs to. */
+  private _negotiatedRemoteId: string | null = null;
+  /** Per remote FSM, the highest of its peer sessions any peer of ours
+   *  exchanged a description with. Outlives our peers. */
+  private _remoteSessionSeen = new Map<string, number>();
   private _reconnectPolicy: ReconnectPolicy;
   private _onSignalCallback: (data: RTCSessionDescriptionInit | RTCIceCandidateInit) => void;
   private _onTransition: ((entry: FSMTransitionEntry) => void) | undefined;
@@ -381,6 +386,33 @@ export class PeerConnectionFSM {
       this._session.remote = remotePeerSessionId ?? 0;
     }
 
+    // A signal from a peer session of the remote FSM that we know it has
+    // left behind (third review 2026-11-26). Two cases, both a remote
+    // RTCPeerConnection that no longer exists or is about to go:
+    //  - our current peer already exchanged a description at a HIGHER
+    //    session with this remote FSM;
+    //  - we have just built a fresh peer by our own full reconnect, it
+    //    has exchanged nothing yet, and the signal's session is one an
+    //    EARLIER peer of ours already exchanged with: an old offer still
+    //    in flight (a negotiation loop sends them right up to the end).
+    // Handed on, such an offer lowered the session we compare with (so
+    // the next ordinary offer looked like a full reconnect and tore down
+    // a healthy link), or made us throw away the peer we had just offered
+    // from.
+    const signalSession = remotePeerSessionId ?? 0;
+    const seen = remoteConnectionId ? this._remoteSessionSeen.get(remoteConnectionId) : undefined;
+    const behindCurrentPeer =
+      this._negotiatedRemoteSession !== null && remoteConnectionId === this._negotiatedRemoteId &&
+      signalSession < this._negotiatedRemoteSession;
+    const fromBeforeOurReconnect =
+      this._state === 'reconnecting' && this._negotiatedRemoteSession === null &&
+      seen !== undefined && signalSession <= seen;
+    if (behindCurrentPeer || fromBeforeOurReconnect) {
+      const kind = 'type' in signal ? signal.type : 'candidate';
+      this._logTransition(`Dropped ${kind} of a remote peer session left behind (${signalSession})`);
+      return;
+    }
+
     // If we're idle and receive a signal, auto-transition to signaling
     if (this._state === 'idle') {
       this._transition('signaling', { trigger: 'remote signal received', remoteInitiated: true });
@@ -424,12 +456,23 @@ export class PeerConnectionFSM {
     // (second review 2026-11-26).
     const offerSession = remotePeerSessionId ?? 0;
     const remoteFullReconnect =
-      (this._state === 'reconnecting' || this._state === 'connected') &&
+      (this._state === 'reconnecting' || this._state === 'connected' || this._state === 'connecting') &&
       !isNewRemoteSession && !!remoteConnectionId &&
       this._negotiatedRemoteSession !== null && offerSession > this._negotiatedRemoteSession;
-    if ('type' in signal && signal.type === 'offer' &&
-        (((this._state === 'reconnecting' || this._state === 'connecting') && isNewRemoteSession) ||
-          remoteFullReconnect)) {
+    // A peer of ours that has exchanged nothing yet IS fresh: we built it
+    // by our own full reconnect a moment ago, and the offer crossing it
+    // is the remote's own. Building another would throw away the peer we
+    // just offered from; when both sides did that, each ended up holding
+    // a description from a peer the other had destroyed, and nothing
+    // moved until the connection timeout. So exactly one side gives way:
+    // the polite side rebuilds and answers, the impolite side keeps its
+    // peer, which ignores the colliding offer (Perfect Negotiation) or,
+    // if it has not offered yet, answers it.
+    const peerHasNegotiated = this._negotiatedRemoteSession !== null;
+    const newRemoteNeedsFreshPeer =
+      (this._state === 'reconnecting' || this._state === 'connecting') && isNewRemoteSession &&
+      (peerHasNegotiated || this._polite);
+    if ('type' in signal && signal.type === 'offer' && (newRemoteNeedsFreshPeer || remoteFullReconnect)) {
       // The remote FSM was recreated (a genuinely new id) — tombstone the
       // abandoned one before `_newPeerSession()` nulls the latch, same
       // reasoning as the disconnected+offer branch above. Not when the id
@@ -479,7 +522,15 @@ export class PeerConnectionFSM {
     // If we're in a state that can handle signals, forward to peer
     if (this._peer && !this._peer.destroyed && !this._destroyed) {
       if ('type' in signal && (signal.type === 'offer' || signal.type === 'answer')) {
-        this._negotiatedRemoteSession = remotePeerSessionId ?? 0;
+        // Never lowered: see "left behind" above.
+        this._negotiatedRemoteSession = Math.max(this._negotiatedRemoteSession ?? 0, signalSession);
+        this._negotiatedRemoteId = remoteConnectionId ?? null;
+        if (remoteConnectionId) {
+          this._remoteSessionSeen.set(
+            remoteConnectionId,
+            Math.max(this._remoteSessionSeen.get(remoteConnectionId) ?? 0, signalSession),
+          );
+        }
       }
       try {
         await this._peer.handleSignal(signal);
@@ -974,6 +1025,7 @@ export class PeerConnectionFSM {
     // `handleRemoteSignal` (docs/WEBRTC_RECONNECT_IDENTITY.md §7 step 4, D2).
     this._remoteConnectionId = null;
     this._negotiatedRemoteSession = null;
+    this._negotiatedRemoteId = null;
     this._session.local++;
 
     const options: RTCPeerOptions = {
