@@ -1609,8 +1609,31 @@ describe('PeerConnectionFSM', () => {
       expect(offersSent(ctx.onSignal)).toBeGreaterThan(0);
     });
 
-    it('a negotiation loop on a connected link goes straight to a full reconnect', async () => {
+    it('a negotiation loop while already reconnecting replaces the halted peer (review L2)', async () => {
       const ctx = await getConnectedFSM();
+      ctx.mockPc.simulateConnectionState('failed');
+      expect(ctx.fsm.state).toBe('reconnecting');
+      const halted = ctx.fsm.peer;
+      (halted as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+      // The halted peer offers nothing more (no ICE restart, no track
+      // add), so it must not be the one the FSM keeps: a fresh peer
+      // session replaces it at once, not after the retry timers.
+      expect(ctx.fsm.peer).not.toBe(halted);
+      expect(ctx.fsm.state).toBe('reconnecting');
+    });
+
+    it('a negotiation loop before the link ever connected gives the attempt up for a retry', async () => {
+      const ctx = createFSM();
+      ctx.fsm.connect();
+      expect(ctx.fsm.state).toBe('signaling');
+      (ctx.fsm.peer as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+      expect(ctx.fsm.state).toBe('disconnected');
+    });
+
+    it('a negotiation loop on a connected link goes straight to a full reconnect (the polite side after its yield)', async () => {
+      // Impolite here: the polite side waits SYMMETRIC_RECONNECT_YIELD_MS
+      // first, pinned in two-peer-integration.test.ts.
+      const ctx = await getConnectedFSM({ polite: false });
       const first = ctx.mockPc;
       (ctx.fsm.peer as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
       expect(ctx.transitionLog.some(t => t.toState === 'reconnecting' && t.trigger.includes('negotiation-loop'))).toBe(true);

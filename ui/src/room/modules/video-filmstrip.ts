@@ -29,6 +29,7 @@ import {
 import {
   decideClipAdmission,
   initialAckLedger,
+  expireUnacked,
   outstandingBytes,
   recordReport,
   recordSent,
@@ -191,6 +192,14 @@ export interface FilmstripFrame {
   captureT0Ms: number;
 }
 
+/**
+ * How long after a stop a clip numbered at or below it is treated as one
+ * the stop overtook (review wave 2026-11-26). Signals reorder within tens
+ * of ms in the field logs; this is generous. Serves display order; NOT a
+ * liveness threshold.
+ */
+export const FILMSTRIP_STOP_REORDER_MS = 2000;
+
 interface PeerFilmstripState {
   latest: FilmstripFrame | null;
   lastSeq: number;
@@ -206,6 +215,8 @@ interface PeerFilmstripState {
   clipsReceived: number;
   /** Clips inferred lost (seq gaps) in the current rolling window. */
   clipsLost: number;
+  /** The newest stop from this sender, while its reorder window runs. */
+  stop: { seq: number; atMs: number } | null;
   /** Clips that arrived after a newer one and were not shown.
    *  Cumulative, so two log records subtract. */
   clipsLate: number;
@@ -374,6 +385,8 @@ class FilmstripController {
   }
 
   bind(store: StreamsStore) {
+    // Clip numbers are unique per room visit (see `stopCapture`).
+    this.seq = 0;
     this.store = store;
     // Presence-relevant stamps (peerLastRecvMs) share the store's clock so
     // the freshness comparisons in streams-store read the same timebase.
@@ -596,7 +609,10 @@ class FilmstripController {
     for (const peer of targets) {
       this._ackLedgers.set(
         peer,
-        recordSent(this._ackLedgers.get(peer) ?? initialAckLedger(), payload.seq, body.length, now),
+        recordSent(
+          expireUnacked(this._ackLedgers.get(peer) ?? initialAckLedger(), now),
+          payload.seq, body.length, now,
+        ),
       );
     }
     this._sentBytesThisWindow += body.length;
@@ -755,6 +771,11 @@ class FilmstripController {
     // clip settles of the previous capture) describe no window of it
     // (final review F3).
     signalsSendTimings.drain();
+    // Reports of the previous capture can arrive after its stop
+    // (`receiveFeedback` takes them whenever the peer is a target): the
+    // new capture starts with no acks and no feedback, not stale ones.
+    this._feedbackByPeer.clear();
+    this._ackLedgers.clear();
     const m = this._rateMode;
     if (m.mode === 'auto') {
       this._rateState = initialRateState(m.maxFps, m.maxSide);
@@ -878,7 +899,10 @@ class FilmstripController {
       try { this.cameraHandle.release(); } catch {}
       this.cameraHandle = null;
     }
-    this.seq = 0;
+    // `seq` is NOT reset: clip numbers stay unique for the whole room
+    // visit, so a report from this capture that arrives after the next
+    // one starts cannot acknowledge the new capture's clips (review wave
+    // 2026-11-26). `bind` resets it.
     this._sendsInFlight.clear();
     this._droppedThisWindow = 0;
     this._resetLogState();
@@ -919,10 +943,23 @@ class FilmstripController {
         clipsReceived: 0,
         clipsLost: 0,
         clipsLate: 0,
+        stop: null,
         windowStartMs: Date.now(),
         inactivityTimer: null,
       };
       this.peers.set(agentPubKeyB64, state);
+    }
+    // A stop can overtake the clips sent before it. For a short while
+    // after one, a clip numbered at or below it is one of those: not
+    // shown. A higher number is the camera back on. Past the window any
+    // number is taken again (a sender on a build that restarts at 0).
+    if (
+      state.stop !== null && payload.kind !== 'stop' &&
+      payload.seq <= state.stop.seq &&
+      this._clock.now() - state.stop.atMs < FILMSTRIP_STOP_REORDER_MS
+    ) {
+      state.clipsLate += 1;
+      return;
     }
     if (payload.seq <= state.lastSeq && state.lastSeq !== 0) {
       // Arrived after a newer clip: the conductor does not keep the
@@ -943,8 +980,10 @@ class FilmstripController {
     if (payload.kind === 'stop') {
       state.lastSeq = payload.seq;
       this._clearPeerDisplay(agentPubKeyB64);
+      state.stop = { seq: payload.seq, atMs: this._clock.now() };
       return;
     }
+    state.stop = null;
 
     const now = Date.now();
     this.peerLastRecvMs.set(agentPubKeyB64, this._clock.now());

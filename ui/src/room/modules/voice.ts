@@ -32,6 +32,8 @@ import {
   VOICE_STALE_PLAY_MS,
   type VoiceTransits,
   VOICE_ACK_INTERVAL_MS,
+  VOICE_ACK_HEARTBEAT_FOR_MS,
+  VOICE_ACK_HEARTBEAT_INTERVAL_MS,
   type VoiceSendDecision,
   type VoiceSendLedger,
 } from './voice-send-window';
@@ -303,7 +305,7 @@ class VoiceController {
   /** The last full window of `_voiceTx`, for display. */
   private _lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
   /** Receive side: the ack owed to each sender. */
-  private _acksOut = new Map<string, { lastAtMs: number | null; timer: number | undefined; ep: number; seq: number }>();
+  private _acksOut = new Map<string, { lastAtMs: number | null; timer: number | undefined; heartbeat: number | undefined; ep: number; seq: number }>();
 
   // Receive-side state
   private audioContext: AudioContext | null = null;
@@ -359,7 +361,10 @@ class VoiceController {
     this.peerLastRecvMs.clear();
     this._playoutResetCounts.clear();
     this._lastPlayoutLogMs.clear();
-    for (const a of this._acksOut.values()) this._clock.clearTimeout(a.timer);
+    for (const a of this._acksOut.values()) {
+      this._clock.clearTimeout(a.timer);
+      this._clock.clearTimeout(a.heartbeat);
+    }
     this._acksOut.clear();
     this._resetSendWindow();
     // AudioContext is owned by MicSource now — don't close it here. It
@@ -562,7 +567,7 @@ class VoiceController {
           // buffered before a mute are stale by the whole mute duration —
           // left in place they would lead the first post-unmute flush,
           // resetting playout and poisoning av-sync on the receiver.
-          this.batchBuffer = [];
+          this._discardBatch();
           continue;
         }
         if (this.encoder && this.encoder.state === 'configured') {
@@ -592,10 +597,10 @@ class VoiceController {
       // I1): a pause lasts seconds-to-minutes, so frames buffered before
       // it are stale audio by resume time — left in place they led the
       // first post-resume batch (a playout reset, and their old `wts`
-      // briefly poisoning av-sync). The dropped seqs read as ordinary
-      // loss at the receiver — truthful accounting.
+      // briefly poisoning av-sync). Their sequence numbers are given
+      // back (`_discardBatch`), so the receiver sees no gap.
       this._framesPaused += 1 + this.batchBuffer.length;
-      this.batchBuffer = [];
+      this._discardBatch();
       return;
     }
     const buf = new Uint8Array(chunk.byteLength);
@@ -644,6 +649,18 @@ class VoiceController {
   }
 
   /**
+   * Drops the frames buffered for the next batch and gives their
+   * sequence numbers back. They were never sent to anyone, and a number
+   * left unused is a gap the receiver's reorder window waits
+   * `VOICE_REORDER_HOLD_MS` for before it plays what follows (review
+   * wave 2026-11-26).
+   */
+  private _discardBatch(): void {
+    this.seq -= this.batchBuffer.length;
+    this.batchBuffer = [];
+  }
+
+  /**
    * Sends one voice payload to the targets whose send window admits it
    * (`decideVoiceSend`): a target whose oldest unacknowledged packet has
    * waited past its limit gets nothing, because the audio would arrive
@@ -657,7 +674,7 @@ class VoiceController {
     const admitted = new Set<string>();
     for (const peer of targets) {
       const ledger = this._sendLedgers.get(peer) ?? initialVoiceSendLedger();
-      const decision = decideVoiceSend(ledger, now);
+      const decision = decideVoiceSend(ledger, now, this.store.heardFromAgoMs?.(peer) ?? null);
       this._noteHold(peer, decision, now);
       let counters = this._sendCounters.get(peer);
       if (!counters) {
@@ -870,7 +887,7 @@ class VoiceController {
   /** A receiver's ack: the highest seq it played in our capture session
    *  `ep`. An ack for another session is stale and ignored. */
   receiveAck(agentPubKeyB64: string, chunk: string): void {
-    let msg: { v?: unknown; ep?: unknown; seq?: unknown };
+    let msg: { v?: unknown; ep?: unknown; seq?: unknown; late?: unknown };
     try {
       msg = JSON.parse(chunk);
     } catch {
@@ -880,7 +897,9 @@ class VoiceController {
     if (!Number.isFinite(msg.seq) || msg.ep !== this.epoch) return;
     const ledger = this._sendLedgers.get(agentPubKeyB64);
     if (!ledger) return;
-    this._sendLedgers.set(agentPubKeyB64, recordVoiceAck(ledger, msg.seq, this._clock.now()));
+    // The listener's report on our audio; absent from an older build.
+    const late = typeof msg.late === 'number' && Number.isFinite(msg.late) && msg.late >= 0 ? msg.late : undefined;
+    this._sendLedgers.set(agentPubKeyB64, recordVoiceAck(ledger, msg.seq, this._clock.now(), late));
   }
 
   /** Owe `peer` an ack for `seq`; sent at once if none went out within
@@ -889,7 +908,7 @@ class VoiceController {
     const now = this._clock.now();
     let owed = this._acksOut.get(peer);
     if (!owed) {
-      owed = { lastAtMs: null, timer: undefined, ep, seq };
+      owed = { lastAtMs: null, timer: undefined, heartbeat: undefined, ep, seq };
       this._acksOut.set(peer, owed);
     }
     owed.ep = ep;
@@ -907,13 +926,36 @@ class VoiceController {
     }, wait);
   }
 
+  /**
+   * Sends the ack: the playhead, and our report on the sender's audio
+   * (`late`): how late its newest packet arrived or how long since any
+   * arrived, whichever is larger. The sender's hold decision reads the
+   * report (`decideVoiceSend`), because the ack's own timing cannot say
+   * which direction is slow. After packets stop, the report repeats
+   * every `VOICE_ACK_HEARTBEAT_INTERVAL_MS` for
+   * `VOICE_ACK_HEARTBEAT_FOR_MS`: a sender whose path is blocked is told
+   * so while our path to it still works.
+   */
   private _sendAck(peer: string): void {
     const owed = this._acksOut.get(peer);
     if (!owed || !this.store) return;
-    owed.lastAtMs = this._clock.now();
+    const now = this._clock.now();
+    owed.lastAtMs = now;
+    const st = this.peers.get(peer);
+    const idleMs = st && st.lastAcceptedMs > 0 ? now - st.lastAcceptedMs : 0;
+    const late = Math.round(Math.max(st?.lastLateMs ?? 0, idleMs));
     this.store
-      .sendModuleData(VOICE_ACK_MODULE_ID, JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq }), [peer])
+      .sendModuleData(VOICE_ACK_MODULE_ID, JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq, late }), [peer])
       .catch(() => {});
+    this._clock.clearTimeout(owed.heartbeat);
+    owed.heartbeat = undefined;
+    if (idleMs + VOICE_ACK_HEARTBEAT_INTERVAL_MS > VOICE_ACK_HEARTBEAT_FOR_MS) return;
+    const entry = owed;
+    entry.heartbeat = this._clock.setTimeout(() => {
+      entry.heartbeat = undefined;
+      // A due or pending ack reports instead.
+      if (entry.timer === undefined && this._acksOut.get(peer) === entry) this._sendAck(peer);
+    }, VOICE_ACK_HEARTBEAT_INTERVAL_MS);
   }
 
   /** Local send stamp (not a wire timestamp — `wts` is that, and stays

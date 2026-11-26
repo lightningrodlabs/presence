@@ -1779,17 +1779,32 @@ export class StreamsStore {
     }
   }
 
+  /**
+   * Ms since anything arrived from `peer` on the signals carrier; null
+   * if nothing has since they joined. Send pacing only (the voice send
+   * window's and the cadence's silence rules), NOT presence.
+   */
+  heardFromAgoMs(peer: AgentPubKeyB64): number | null {
+    const at = this._peerRecords.get(peer)?.lastHeardMs;
+    return at === undefined ? null : this.clock.now() - at;
+  }
+
   private _evaluateSignalsCadence(): void {
     let bestRttEwmaMs: number | undefined;
+    let quietestMs: number | undefined;
     for (const target of get(this._signalsTargets)) {
       const rtt = this._peerRecords.get(target)?.signalsRttEwma;
       if (rtt !== undefined && (bestRttEwmaMs === undefined || rtt < bestRttEwmaMs)) {
         bestRttEwmaMs = rtt;
       }
+      // A target never heard from says nothing yet (it has just joined).
+      const quiet = this.heardFromAgoMs(target);
+      if (quiet !== null && (quietestMs === undefined || quiet < quietestMs)) quietestMs = quiet;
     }
     this._signalsCadence = decideSignalsMediaCadence({
       carrierDown: this._signalCarrierDownSince !== undefined,
       bestRttEwmaMs,
+      quietestMs,
       prevMode: this._signalsCadence.mode,
     });
 
@@ -3546,6 +3561,7 @@ export class StreamsStore {
             limitation: rtc.limitation,
             remoteLossPercent: rtc.remoteLossPercent,
             remoteJitterMs: rtc.remoteJitterMs,
+            received: this._peerRecords.get(peer)?.lastLossCounters ?? null,
           }
         : null,
       bytes: this.signalsTraffic.peerTotals(peer),
@@ -3881,16 +3897,10 @@ export class StreamsStore {
     return this.diagnosticsHub.requestDiagnosticLogs(pubKeyB64);
   }
 
-  /** The call before this one, if its logs are still stored
-   *  (`DiagnosticsHub.previousCallRange`). */
-  previousCallRange(): { fromMs: number; untilMs: number } | null {
-    return this.diagnosticsHub.previousCallRange();
-  }
-
-  /** Ask everyone for the previous call's logs
-   *  (`DiagnosticsHub.requestPreviousCallLogs`). */
-  async requestPreviousCallLogs(): Promise<void> {
-    return this.diagnosticsHub.requestPreviousCallLogs();
+  /** Ask everyone for this room's logs over the last `spanMs`
+   *  (`DiagnosticsHub.requestRoomLogs`). */
+  async requestRoomLogs(spanMs: number): Promise<void> {
+    return this.diagnosticsHub.requestRoomLogs(spanMs);
   }
 
   /**
@@ -4123,6 +4133,17 @@ export class StreamsStore {
   // ********************************************************************************************
 
   async handleSignal(signal: RoomSignal) {
+    // Stamped on arrival, before the queue: when we last heard anything
+    // from this peer (`heardFromAgoMs`).
+    // Guarded: nothing ahead of the queue push may throw, or the signal
+    // is lost (see the latch note below).
+    try {
+      if (signal.type === 'Message') {
+        this._ensurePeerRecord(encodeHashToBase64(signal.from_agent)).lastHeardMs = this.clock.now();
+      }
+    } catch (_e) {
+      // A stamp for send pacing only; the signal itself is what matters.
+    }
     this._signalQueue.push(signal);
     if (this._processingSignal) return;
 

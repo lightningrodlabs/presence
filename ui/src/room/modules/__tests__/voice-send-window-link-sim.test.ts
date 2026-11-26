@@ -7,7 +7,13 @@
  * into a FIFO uplink of `capacity` bytes/s with a 600 ms one-way delay,
  * which carries nothing during `stall`. The receiver checks each arrival
  * with `voiceFrameLateMs` and plays it unless it is stale, and acks the
- * highest seq every 250 ms; an ack reaches the sender 100 ms later.
+ * highest seq every 250 ms.
+ *
+ * The REVERSE path is modelled too (review wave 2026-11-26): acks, the
+ * receiver's heartbeat reports and a pong every 2 s all travel on it,
+ * with its own delay and its own stall. The first version delivered
+ * every ack after a fixed 100 ms, so it could not fail on a listener
+ * whose upload is the broken one.
  */
 import { describe, expect, test } from 'vitest';
 import {
@@ -18,6 +24,8 @@ import {
   recordVoiceSent,
   recordVoiceTransit,
   voiceFrameLateMs,
+  VOICE_ACK_HEARTBEAT_FOR_MS,
+  VOICE_ACK_HEARTBEAT_INTERVAL_MS,
   VOICE_ACK_INTERVAL_MS,
   VOICE_STALE_PLAY_MS,
 } from '../voice-send-window';
@@ -26,47 +34,101 @@ const PACKET_BYTES = 300; // about 40 kbps
 const UP_DELAY_MS = 600;
 const ACK_DELAY_MS = 100;
 
-function simulate(opts: { capacity: number; stall?: [number, number]; seconds: number; window: boolean }) {
-  const { capacity, stall, seconds, window } = opts;
+type Rule = 'evidence' | 'acks-only' | 'none';
+
+function simulate(opts: {
+  capacity: number;
+  stall?: [number, number];
+  seconds: number;
+  /** `evidence` is this build; `acks-only` is the first build (hold on
+   *  unacknowledged age alone); `none` is before the window existed. */
+  rule?: Rule;
+  /** One-way delay of the reverse path, from `reverseDelayFromMs` on
+   *  (before that it is `ACK_DELAY_MS`, so the base round trip is that
+   *  of a healthy path, as in a call that degrades). */
+  reverseDelayMs?: number;
+  reverseDelayFromMs?: number;
+  /** The reverse path carries nothing during this window. */
+  reverseStall?: [number, number];
+}) {
+  const { capacity, stall, seconds } = opts;
+  const rule: Rule = opts.rule ?? 'evidence';
+  const reverseArrival = (t: number) => {
+    const rs = opts.reverseStall;
+    const start = rs && t >= rs[0] && t < rs[1] ? rs[1] : t;
+    const slow = opts.reverseDelayMs !== undefined && t >= (opts.reverseDelayFromMs ?? 0);
+    return start + (slow ? opts.reverseDelayMs! : ACK_DELAY_MS);
+  };
   let ledger = initialVoiceSendLedger();
   let transits = initialVoiceTransits();
   let linkFreeAt = 0;
   let seq = 0;
   const inFlight: Array<{ seq: number; sentAt: number; arriveAt: number }> = [];
-  const acksInFlight: Array<{ seq: number; at: number }> = [];
+  /** Everything on the reverse path; `ack` is absent on a pong. */
+  const reverse: Array<{ at: number; ack?: { seq: number; late: number } }> = [];
   let highest = 0;
   let ackedUpTo = 0;
   let lastAckAt = -Infinity;
+  let lastArrivalAt = -Infinity;
+  let lastLate = 0;
+  let heardAt: number | null = null;
   let maxPlayedDelay = 0;
   let produced = 0;
   let played = 0;
+  let sent = 0;
 
   for (let t = 0; t < seconds * 1000; t += 10) {
     while (inFlight.length && inFlight[0].arriveAt <= t) {
       const p = inFlight.shift()!;
       const transit = t - p.sentAt;
-      // `window: false` is the build before this change: no hold, no skip.
-      const stale = window && voiceFrameLateMs(transits, transit) > VOICE_STALE_PLAY_MS;
+      lastLate = voiceFrameLateMs(transits, transit);
+      const stale = rule !== 'none' && lastLate > VOICE_STALE_PLAY_MS;
       transits = recordVoiceTransit(transits, transit);
       if (!stale) {
         if (p.sentAt < (seconds - 1) * 1000) played++;
         maxPlayedDelay = Math.max(maxPlayedDelay, transit);
       }
       highest = Math.max(highest, p.seq);
+      lastArrivalAt = t;
     }
+    // The receiver: an ack when something new arrived, a heartbeat report
+    // while nothing does, and a pong every 2 s whatever happens.
+    const idle = t - lastArrivalAt;
+    const report = { seq: highest, late: Math.max(lastLate, idle) };
     if (highest > ackedUpTo && t - lastAckAt >= VOICE_ACK_INTERVAL_MS) {
-      acksInFlight.push({ seq: highest, at: t + ACK_DELAY_MS });
+      reverse.push({ at: reverseArrival(t), ack: report });
       ackedUpTo = highest;
       lastAckAt = t;
+    } else if (
+      highest > 0 && idle < VOICE_ACK_HEARTBEAT_FOR_MS && t - lastAckAt >= VOICE_ACK_HEARTBEAT_INTERVAL_MS
+    ) {
+      reverse.push({ at: reverseArrival(t), ack: report });
+      lastAckAt = t;
     }
-    for (const a of acksInFlight.filter(x => x.at <= t)) ledger = recordVoiceAck(ledger, a.seq, t);
-    acksInFlight.splice(0, acksInFlight.length, ...acksInFlight.filter(x => x.at > t));
+    if (t % 2000 === 0) reverse.push({ at: reverseArrival(t) });
+
+    for (const m of reverse.filter(x => x.at <= t)) {
+      heardAt = t;
+      if (m.ack) {
+        // The first build's acks carried no report.
+        ledger = recordVoiceAck(ledger, m.ack.seq, t, rule === 'evidence' ? m.ack.late : undefined);
+      }
+    }
+    reverse.splice(0, reverse.length, ...reverse.filter(x => x.at > t));
 
     if (t % 60 === 0) {
       // The last second is still in flight when the run ends.
       if (t < (seconds - 1) * 1000) produced++;
       seq++;
-      if (!window || decideVoiceSend(ledger, t).send) {
+      let send = true;
+      if (rule === 'evidence') send = decideVoiceSend(ledger, t, heardAt === null ? null : t - heardAt).send;
+      if (rule === 'acks-only') {
+        // The first build: past the limit it held, whatever the cause.
+        const d = decideVoiceSend(ledger, t, 0);
+        send = d.reason === 'acks-delayed' ? ledger.lastSentAtMs === null || t - ledger.lastSentAtMs >= 500 : d.send;
+      }
+      if (send) {
+        sent++;
         let start = Math.max(t, linkFreeAt);
         if (stall && start >= stall[0] && start < stall[1]) start = stall[1];
         linkFreeAt = start + (PACKET_BYTES / capacity) * 1000;
@@ -75,12 +137,12 @@ function simulate(opts: { capacity: number; stall?: [number, number]; seconds: n
       }
     }
   }
-  return { maxPlayedDelay, playedFraction: played / produced };
+  return { maxPlayedDelay, playedFraction: played / produced, sentFraction: sent / (seconds * 1000 / 60) };
 }
 
 describe('a 10 s uplink stall (the 2026-11-20 mobile run)', () => {
-  const run = simulate({ capacity: 12_500, stall: [20_000, 30_000], seconds: 60, window: true });
-  const without = simulate({ capacity: 12_500, stall: [20_000, 30_000], seconds: 60, window: false });
+  const run = simulate({ capacity: 12_500, stall: [20_000, 30_000], seconds: 60 });
+  const without = simulate({ capacity: 12_500, stall: [20_000, 30_000], seconds: 60, rule: 'none' });
 
   test('no audio is played more than about a second and a half late', () => {
     expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 100);
@@ -91,6 +153,11 @@ describe('a 10 s uplink stall (the 2026-11-20 mobile run)', () => {
     expect(run.playedFraction).toBeGreaterThan(0.75);
   });
 
+  test('the sender is told and scales back: it does not send the whole stall into the queue', () => {
+    // 10 s of 60 at two probes a second instead of 17 packets.
+    expect(run.sentFraction).toBeLessThan(0.9);
+  });
+
   test('negative control: without the window, the stall is played seconds late', () => {
     expect(without.maxPlayedDelay).toBeGreaterThan(5000);
   });
@@ -98,8 +165,8 @@ describe('a 10 s uplink stall (the 2026-11-20 mobile run)', () => {
 
 describe('an uplink slower than the voice rate', () => {
   // 3000 B/s = 24 kbps against about 40 kbps of voice.
-  const run = simulate({ capacity: 3000, seconds: 60, window: true });
-  const without = simulate({ capacity: 3000, seconds: 60, window: false });
+  const run = simulate({ capacity: 3000, seconds: 60 });
+  const without = simulate({ capacity: 3000, seconds: 60, rule: 'none' });
 
   test('the delay stays bounded instead of growing for the whole call', () => {
     expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 200);
@@ -119,7 +186,45 @@ describe('an uplink slower than the voice rate', () => {
 
 describe('a healthy uplink', () => {
   test('the window drops nothing', () => {
-    const run = simulate({ capacity: 125_000, seconds: 30, window: true });
+    const run = simulate({ capacity: 125_000, seconds: 30 });
     expect(run.playedFraction).toBeGreaterThan(0.99);
+  });
+});
+
+/**
+ * The review's Critical: the speaker's path is fine and the LISTENER's
+ * upload is the broken one. The listener must keep hearing the speaker.
+ */
+describe('the listener\'s upload is the slow one (review wave 2026-11-26)', () => {
+  test('acks 2.5 s late on a healthy forward path: nothing is held back', () => {
+    const run = simulate({ capacity: 125_000, seconds: 40, reverseDelayMs: 2500, reverseDelayFromMs: 10_000 });
+    expect(run.playedFraction).toBeGreaterThan(0.99);
+  });
+
+  test('negative control: the first build sent about half of that call', () => {
+    const first = simulate({ capacity: 125_000, seconds: 40, reverseDelayMs: 2500, reverseDelayFromMs: 10_000, rule: 'acks-only' });
+    expect(first.playedFraction).toBeLessThan(0.7);
+  });
+
+  test('the listener\'s upload stalls for 4 s: inside the grace, nothing is held back', () => {
+    const run = simulate({ capacity: 125_000, seconds: 40, reverseStall: [15_000, 19_000] });
+    expect(run.playedFraction).toBeGreaterThan(0.99);
+  });
+
+  test('it stalls for 20 s: full audio for the grace, then probes, then full again', () => {
+    const run = simulate({ capacity: 125_000, seconds: 60, reverseStall: [15_000, 35_000] });
+    // About 14 of 60 s at two probes a second.
+    expect(run.playedFraction).toBeGreaterThan(0.7);
+    expect(run.playedFraction).toBeLessThan(0.85);
+  });
+});
+
+describe('both directions stall for 10 s', () => {
+  const run = simulate({
+    capacity: 12_500, seconds: 60, stall: [20_000, 30_000], reverseStall: [20_000, 30_000],
+  });
+  test('no old audio is played, and the rest of the call is heard', () => {
+    expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 100);
+    expect(run.playedFraction).toBeGreaterThan(0.7);
   });
 });

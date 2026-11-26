@@ -61,6 +61,8 @@ describe('filmstrip send cap', () => {
     fake = makeFakeStore();
     (filmstripController as any).store = fake.store;
     (filmstripController as any)._clock = fake.store.clock;
+    // `bind` is what resets the clip number; this suite sets the store directly.
+    (filmstripController as any).seq = 0;
     signalsSendTimings.drain();
   });
 

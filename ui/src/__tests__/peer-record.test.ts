@@ -26,6 +26,7 @@ function fullRecord(): PeerRecord {
     screenShareStream: { id: 'screen' } as unknown as MediaStream, screenShareIceDisconnectedAt: 10,
     lastDisconnectTime: 11, lastReconcileTime: 12, signalsRttEwma: 13,
     lastPongEchoT0: 20,
+    lastHeardMs: 23,
     audioSilentSince: 4_001, videoSilentSince: 4_002,
     deadTrackEscalations: 16,
     connectionEpoch: 14,
@@ -62,6 +63,7 @@ describe('resetPeerRecord', () => {
       qualityBucket: undefined, lastDisconnectTime: undefined,
       lastReconcileTime: undefined, signalsRttEwma: undefined,
       lastPongEchoT0: undefined,
+      lastHeardMs: undefined,
       audioSilentSince: undefined, videoSilentSince: undefined,
       deadTrackEscalations: undefined,
       // iceDisconnectedAt survives this row alone — the nested close row

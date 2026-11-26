@@ -19,7 +19,20 @@
   and goes straight to a full reconnect (new `ReconnectContext.retryReason`
   value `'negotiation-loop'`, which `DefaultReconnectPolicy` maps to
   `full-reconnect`). A custom `ReconnectPolicy` with an exhaustive switch
-  over `retryReason` needs the new arm.
+  over `retryReason` needs the new arm. A trip while the FSM is already
+  `reconnecting` replaces the halted peer at once, and a trip in
+  `signaling` gives the attempt up for the ordinary retry, so no state
+  keeps a peer that has stopped offering. The hold on a remote-initiated
+  peer ends only when a remote description was actually applied, not
+  when a stale answer was swallowed.
+- **Fixed:** both sides starting a full reconnect at the same moment. A
+  failure both sides see together (data-channel stall, negotiation loop)
+  made each take the other's crossing offer for a new remote session and
+  discard the peer that had just offered; both then waited out the
+  connection timeout (7 s in the field log). The polite side now waits
+  `SYMMETRIC_RECONNECT_YIELD_MS` (1.5 s, exported) before its own first
+  attempt, and a `reconnecting` FSM that receives an offer from the same
+  remote FSM at a higher peer session builds a fresh peer for it.
 
 ## 0.5.0 — 2026-08-11
 

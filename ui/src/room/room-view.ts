@@ -135,6 +135,19 @@ import {
 declare const __APP_VERSION__: string;
 
 /**
+ * The spans a log request can name (2026-11-26). A span of this room's
+ * logs means the same thing on every seat, where "the previous call"
+ * depended on whose joins were counted. The responder caps a range at
+ * `DIAGNOSTIC_RANGE_MAX_MS`. A reporting choice, NOT a liveness window.
+ */
+const LOG_SPAN_OPTIONS: ReadonlyArray<{ ms: number; label: string }> = [
+  { ms: 0, label: 'last 15 minutes' },
+  { ms: 30 * 60_000, label: 'last 30 minutes' },
+  { ms: 60 * 60_000, label: 'last hour' },
+  { ms: 3 * 60 * 60_000, label: 'last 3 hours' },
+];
+
+/**
  * The Leave button's budget for transcript finalization (stopAndAnnounce
  * plus the last speaker-label lookup) before the store disconnects. A
  * UI teardown budget, declared NOT-liveness: it bounds how long a wedged
@@ -473,11 +486,10 @@ export class RoomView extends LitElement {
   @state()
   _showConnectionMenu = false;
 
-  /** Whether an earlier call's logs are stored on this device. Looked
-   *  up when the connection menu opens: the lookup reads every stored
-   *  session, too much for every render. */
+  /** How far back a log request reaches (`LOG_SPAN_OPTIONS`); 0 is the
+   *  default window, sent as the plain request every build answers. */
   @state()
-  _previousCallAvailable = false;
+  _logSpanMs = 0;
 
   /** The transcription button's chevron menu: "Show live transcript". */
   @state()
@@ -1795,9 +1807,6 @@ export class RoomView extends LitElement {
     const toggleMenu = (e: Event) => {
       e.stopPropagation();
       this._showConnectionMenu = !this._showConnectionMenu;
-      if (this._showConnectionMenu) {
-        this._previousCallAvailable = this.streamsStore.previousCallRange() !== null;
-      }
     };
     const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
     const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
@@ -1908,24 +1917,30 @@ export class RoomView extends LitElement {
               );
               // Results consumed — reset the button to requestable.
               this.streamsStore.clearReceivedDiagnostics();
+            } else if (this._logSpanMs > 0) {
+              this.streamsStore.requestRoomLogs(this._logSpanMs);
             } else {
+              // The default window: the plain request every build answers.
               this.streamsStore.requestDiagnosticLogs();
             }
           }}
         >${label}</button>
       </div>
-      ${this._previousCallAvailable && pendingCount === 0 && receivedCount === 0
-        ? html`<div class="cp-row">
-            <button
-              class="cp-button"
-              title="Asks everyone here for their logs from the call before this one, and merges them with ours"
-              @click=${(e: Event) => {
-                e.stopPropagation();
-                this.streamsStore.requestPreviousCallLogs();
-              }}
-            >Request previous call's logs</button>
-          </div>`
-        : html``}
+      <div class="cp-row">
+        <select
+          class="log-span cp-select"
+          title="How far back the request reaches, in this room's logs"
+          ?disabled=${pendingCount > 0 || receivedCount > 0}
+          @click=${(e: Event) => e.stopPropagation()}
+          @change=${(e: Event) => {
+            this._logSpanMs = Number((e.target as HTMLSelectElement).value);
+          }}
+        >
+          ${LOG_SPAN_OPTIONS.map(
+            o => html`<option value=${String(o.ms)} ?selected=${o.ms === this._logSpanMs}>${o.label}</option>`,
+          )}
+        </select>
+      </div>
       ${failedKeys.length > 0
         ? html`<div class="cp-row cp-value"
             >${plural(failedKeys.length)} did not answer: ${failedKeys.map(k => k.slice(0, 8)).join(', ')}</div
@@ -4599,6 +4614,15 @@ export class RoomView extends LitElement {
         color: #e4e8ff;
         font: inherit;
         cursor: pointer;
+      }
+
+      .cp-select {
+        padding: 2px 6px;
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 4px;
+        background: #2a2d45;
+        color: #e4e8ff;
+        font: inherit;
       }
 
       .cp-section {

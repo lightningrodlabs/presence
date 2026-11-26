@@ -19,6 +19,8 @@ import {
   buildDiagnosticSnapshot,
   encodeDiagnosticRange,
   padDiagnosticRange,
+  clampDiagnosticRange,
+  DIAGNOSTIC_RANGE_CACHE_MS,
   parseDiagnosticRange,
   type DiagnosticRange,
 } from './diagnostic-snapshot-policy';
@@ -83,6 +85,8 @@ export class DiagnosticsHub {
    * entries cover the same time. Reset when the results are consumed.
    */
   private _requestRange: DiagnosticRange | null = null;
+  /** The last answer to a ranged request, reused for repeats. */
+  private _rangeAnswer: { key: string; payload: string; atMs: number } | null = null;
 
   constructor(private readonly bindings: DiagnosticsHubBindings) {}
 
@@ -152,7 +156,11 @@ export class DiagnosticsHub {
    * retry loop from attempt 1 — lets the user manually retry from the UI.
    */
   async requestDiagnosticLogs(pubKeyB64?: AgentPubKeyB64, range: DiagnosticRange | null = null) {
-    this._requestRange = range;
+    // A request to everyone sets the range the whole export is built
+    // from. A request to one peer (a manual retry from the panel) joins
+    // the request in progress and keeps its range, so the export stays
+    // one range throughout (review I4).
+    if (!pubKeyB64) this._requestRange = range;
     const targetKeys = pubKeyB64
       ? [pubKeyB64]
       : [
@@ -179,23 +187,15 @@ export class DiagnosticsHub {
   }
 
   /**
-   * The call before this one, as this seat's logger marked it; null
-   * when none is stored (`PresenceLogger.previousCallRange`).
+   * Ask everyone for this room's logs over the last `spanMs`, padded
+   * for clock differences between seats. Each peer answers from its own
+   * stored logs for this room in that time, whatever its own joins and
+   * leaves were, so this works after an app restart and reaches further
+   * back than the default window.
    */
-  previousCallRange(): DiagnosticRange | null {
-    return this.bindings.logger.previousCallRange();
-  }
-
-  /**
-   * Ask everyone for the previous call's logs: its range, padded for
-   * clock differences between seats. The peers in this call answer from
-   * their own stored logs, so this works after the app restarted, and
-   * longer after the call than the default window reaches.
-   */
-  async requestPreviousCallLogs(): Promise<void> {
-    const range = this.previousCallRange();
-    if (!range) return;
-    await this.requestDiagnosticLogs(undefined, padDiagnosticRange(range));
+  async requestRoomLogs(spanMs: number): Promise<void> {
+    const now = this.bindings.now();
+    await this.requestDiagnosticLogs(undefined, padDiagnosticRange({ fromMs: now - spanMs, untilMs: now }));
   }
 
   /** Our own logs for the request in progress: its range, or the
@@ -441,7 +441,20 @@ export class DiagnosticsHub {
     // A request that names a time range is answered from every stored
     // session in that range (an earlier call); a plain one from the
     // current session's default window.
-    const range = parseDiagnosticRange(signal.payload);
+    const named = parseDiagnosticRange(signal.payload);
+    // A peer names the range: cut it to what one call can span, and
+    // answer a repeat (the requester's retries) from the last answer,
+    // because a read parses every stored session (review C1/I1). What a
+    // range can reach is this room's calls only (`PresenceLogger`).
+    const range = named ? clampDiagnosticRange(named, this.bindings.now()) : null;
+    if (range) {
+      const key = `${named!.fromMs}-${named!.untilMs}`;
+      const cached = this._rangeAnswer;
+      if (cached && cached.key === key && this.bindings.now() - cached.atMs < DIAGNOSTIC_RANGE_CACHE_MS) {
+        await this.bindings.sendMessage([signal.from_agent], 'DiagnosticResponse', cached.payload);
+        return;
+      }
+    }
     const ranged = range ? this.bindings.logger.getLogsInRange(range.fromMs, range.untilMs) : null;
     const flatEvents = ranged
       ? ranged.agentEvents
@@ -458,6 +471,9 @@ export class DiagnosticsHub {
       generatedAt: this.bindings.now(),
       ...(range ? { range } : {}),
     });
+    if (range) {
+      this._rangeAnswer = { key: `${named!.fromMs}-${named!.untilMs}`, payload, atMs: this.bindings.now() };
+    }
     await this.bindings.sendMessage(
       [signal.from_agent],
       'DiagnosticResponse',

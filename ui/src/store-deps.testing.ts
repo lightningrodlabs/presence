@@ -377,13 +377,6 @@ export class FakeLogger {
     return this.rangeLogs;
   }
 
-  /** What `previousCallRange` answers with. */
-  previousCall: { fromMs: number; untilMs: number } | null = null;
-
-  previousCallRange() {
-    return this.previousCall;
-  }
-
   eventsNamed(name: string): SimpleEvent[] {
     return this.agentEvents.filter(e => e.event === name);
   }

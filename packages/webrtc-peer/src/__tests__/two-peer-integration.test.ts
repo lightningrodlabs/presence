@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ConnectionManager } from '../connection-manager';
+import { SYMMETRIC_RECONNECT_YIELD_MS } from '../peer-connection-fsm';
 import type { FSMTransitionEntry } from '../types';
 import { MockRTCPeerConnection, FakeSignalingChannel } from './test-helpers';
 
@@ -336,6 +337,93 @@ describe('Two-Peer Integration', () => {
 
       peer.manager.ensureConnection('agent-ccc');
       expect(updates[updates.length - 1]).toBe(2);
+    });
+  });
+
+  /**
+   * Review wave 2026-11-26 (L1), from the 2026-11-24 field log: both
+   * sides lose the data channel at the same moment, both start a full
+   * reconnect at once, each takes the other's crossing offer for a new
+   * remote session and throws away the peer that just offered. Both end
+   * up holding a remote description from a peer the other side already
+   * destroyed, and nothing moves until the 7 s connection timeout.
+   */
+  describe('both sides start a full reconnect at once', () => {
+    /** Signals take 100 ms, so two offers sent at the same moment cross. */
+    function connectedPair() {
+      const channel = new FakeSignalingChannel({ latencyMs: 100 });
+      return { peerA: createPeer('agent-aaa', channel), peerB: createPeer('agent-bbb', channel), channel };
+    }
+    /** Advances time in 10 ms steps, delivering signals as they fall due. */
+    async function run(channel: FakeSignalingChannel, ms: number) {
+      for (let t = 0; t < ms; t += 10) {
+        await vi.advanceTimersByTimeAsync(10);
+        channel.flush();
+        await tick();
+      }
+    }
+    const mock = (fsm: any) => fsm.peer.pc as MockRTCPeerConnection;
+    const bringUp = (fsm: any) => {
+      mock(fsm).simulateConnectionState('connected');
+      const dc = mock(fsm).createDataChannel.mock.results[0]?.value as any;
+      dc?.simulateOpen?.();
+    };
+
+    it('the polite side yields: one offer, one answer, connected again without the connection timeout', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any; // agent-aaa: lower id, polite
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      expect([fsmA.state, fsmB.state]).toEqual(['connected', 'connected']);
+      peerA.transitionLog.length = 0;
+      peerB.transitionLog.length = 0;
+
+      fsmA._handleTransportFailure('data-channel-stall');
+      fsmB._handleTransportFailure('data-channel-stall');
+      await run(channel, 1000);
+
+      // B offered from one fresh peer and kept it; A answered on a fresh one.
+      const freshOnB = peerB.transitionLog.filter(t => /fresh peer for new remote/.test(t.trigger));
+      expect(freshOnB).toHaveLength(0);
+      expect(mock(fsmA).signalingState).toBe('stable');
+      expect(mock(fsmB).signalingState).toBe('stable');
+
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      expect([fsmA.state, fsmB.state]).toEqual(['connected', 'connected']);
+    });
+
+    it('if the impolite side never offers, the polite side reconnects by itself after the yield', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      const before = fsmA.peer;
+      fsmA._handleTransportFailure('data-channel-stall'); // only A notices
+      await vi.advanceTimersByTimeAsync(SYMMETRIC_RECONNECT_YIELD_MS - 1);
+      expect(fsmA.peer).toBe(before);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(fsmA.peer).not.toBe(before);
+    });
+
+    it('a failure only one side can see (ICE) is not delayed', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      const restart = mock(fsmA).restartIce;
+      fsmA._handleTransportFailure('ice-failed');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(restart).toHaveBeenCalled();
     });
   });
 });

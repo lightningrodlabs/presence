@@ -2,17 +2,21 @@
 /**
  * Logs from an earlier call, read back in a later one (2026-11-23): the
  * mobile test ends, the laptop moves to another network, and the next
- * call fetches the previous call's logs from every seat. The logger marks
+ * call fetches the earlier call's logs from every seat, by time span. The logger marks
  * each call's start and reads a time range across all stored sessions.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CALL_START_MARKER, PresenceLogger } from '../logging';
+import { callStartMarker, PresenceLogger } from '../logging';
+
+const CALL_START_MARKER = callStartMarker('room-A');
 
 let live: PresenceLogger | undefined;
+/** One room throughout: room scoping is pinned in logging-room-and-quota.test.ts. */
+const ROOM = 'room-A';
 
 function join(): PresenceLogger {
   live?.destroy();
-  live = new PresenceLogger();
+  live = new PresenceLogger(ROOM);
   return live;
 }
 
@@ -37,35 +41,6 @@ describe('call markers', () => {
     const logger = join();
     expect(logger.customLogs.map(l => l.log)).toEqual([CALL_START_MARKER]);
     expect(logger.customLogs[0].timestamp).toBe(1_000_000);
-  });
-
-  it('with one call there is no previous call', () => {
-    expect(join().previousCallRange()).toBeNull();
-  });
-
-  it('a rejoin in the same window: the previous call runs from its start to this call\'s start', () => {
-    join();
-    vi.setSystemTime(1_600_000);
-    const second = join();
-    expect(second.previousCallRange()).toEqual({ fromMs: 1_000_000, untilMs: 1_600_000 });
-  });
-
-  it('after the app restarted (a new session id) the previous call is still found', () => {
-    join();
-    vi.setSystemTime(1_600_000);
-    live!.destroy();
-    live = undefined;
-    window.sessionStorage.clear(); // a new window: a new session id
-    const second = join();
-    expect(second.previousCallRange()).toEqual({ fromMs: 1_000_000, untilMs: 1_600_000 });
-  });
-
-  it('with three calls, the previous one is the second', () => {
-    join();
-    vi.setSystemTime(1_600_000);
-    join();
-    vi.setSystemTime(2_400_000);
-    expect(join().previousCallRange()).toEqual({ fromMs: 1_600_000, untilMs: 2_400_000 });
   });
 });
 
@@ -95,8 +70,7 @@ describe('getLogsInRange', () => {
     vi.setSystemTime(1_600_000);
     const second = join();
     event(second, 'b');
-    const range = second.previousCallRange()!;
-    const got = second.getLogsInRange(range.fromMs, range.untilMs);
+    const got = second.getLogsInRange(1_000_000, 1_600_000);
     expect(got.agentEvents.map(e => e.agent)).toEqual(['a']);
     expect(got.customLogs.map(l => l.log)).toEqual([CALL_START_MARKER, 'from the first call']);
   });

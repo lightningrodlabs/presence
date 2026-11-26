@@ -314,6 +314,45 @@ describe('send spread: when our sends left the page, and how long the conductor 
   });
 });
 
+/**
+ * Review wave 2026-11-26: frames discarded at a mute or a cadence pause
+ * had already taken sequence numbers, so the first packet afterwards
+ * arrived ahead of a gap that could never fill, and the receiver's
+ * reorder window held it for the full wait. Discarded frames give their
+ * numbers back.
+ */
+describe('frames discarded before sending leave no gap in the numbering', () => {
+  let bodies: string[];
+  beforeEach(() => {
+    bodies = [];
+    sendResult = async () => {};
+    (ctl.store as any).sendModuleData = async (_m: string, body: string) => { bodies.push(body); };
+    batch = true;
+  });
+  const seqs = () => bodies.flatMap(b => JSON.parse(b).frames.map((f: { seq: number }) => f.seq));
+
+  test('a cadence pause', () => {
+    for (const n of [1, 2, 3, 4, 5]) encode(n); // 1-3 sent, 4-5 buffered
+    cadence = 'paused';
+    encode(6); // discarded with the two buffered
+    cadence = 'full';
+    for (const n of [7, 8, 9]) encode(n);
+    expect(seqs()).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  test('negative control: the receiver plays the packet after the pause at once', () => {
+    for (const n of [1, 2, 3, 4, 5]) encode(n);
+    cadence = 'paused';
+    encode(6);
+    cadence = 'full';
+    for (const n of [7, 8, 9]) encode(n);
+    const before = decoded.length;
+    for (const b of bodies) voiceController.receiveFrame(A, b);
+    expect(decoded.length - before).toBe(6);
+    expect(ctl.peers.get(A).holdTimer).toBeUndefined();
+  });
+});
+
 describe('send counters', () => {
   test('frames sent to a target are counted per target', () => {
     for (const n of [1, 2, 3]) { encode(n); clock.advance(20); ack(n); }

@@ -5,6 +5,9 @@ import { ManualClock } from '../../../clock.testing';
 import {
   VOICE_STALE_PLAY_MS,
   VOICE_ACK_INTERVAL_MS,
+  VOICE_ACK_HEARTBEAT_FOR_MS,
+  VOICE_ACK_HEARTBEAT_INTERVAL_MS,
+  VOICE_SILENT_GRACE_MS,
   VOICE_PROBE_INTERVAL_MS,
   VOICE_QUEUE_BUDGET_MS,
 } from '../voice-send-window';
@@ -42,6 +45,7 @@ beforeEach(() => {
   clock = new ManualClock(1_000_000);
   StubAudioDecoder.decoded = [];
   sent = [];
+  heardAgo = new Map();
   targets = writable(new Set([A]));
   voiceController.bind({
     clock,
@@ -51,6 +55,7 @@ beforeEach(() => {
     _signalsTargets: { subscribe: targets.subscribe },
     signalsCadence: () => ({ mode: 'full' }),
     voiceBatchEligible: () => false,
+    heardFromAgoMs: (peer: string) => (heardAgo.has(peer) ? heardAgo.get(peer)! : 0),
     sendModuleData: async (moduleId: string, body: string, t?: Iterable<string>) => {
       sent.push({ moduleId, body, targets: [...(t ?? [])] });
     },
@@ -70,13 +75,18 @@ const acks = () => sent.filter(s => s.moduleId === VOICE_ACK_MODULE_ID).map(s =>
 const voiceSends = () => sent.filter(s => s.moduleId === 'voice');
 const encode = (n: number) =>
   ctl.handleEncodedChunk({ byteLength: 4, copyTo: () => {}, timestamp: n * 20_000, type: 'key' });
-const ack = (from: string, seq: number, ep = EP) =>
-  voiceController.receiveAck(from, JSON.stringify({ v: 1, ep, seq }));
+const ack = (from: string, seq: number, ep = EP, late?: number) =>
+  voiceController.receiveAck(from, JSON.stringify({ v: 1, ep, seq, ...(late === undefined ? {} : { late }) }));
+/** The listener's report that our audio is arriving late: a repeat of
+ *  an old seq (a heartbeat), which acknowledges nothing new. */
+const toldLate = (from: string) => ack(from, 1, EP, 5000);
+/** Ms since anything arrived from each peer; absent = heard just now. */
+let heardAgo: Map<string, number | null>;
 
 describe('receiver acknowledgements', () => {
   test('the first frame is acknowledged at once to its sender, naming epoch and seq', () => {
     voiceController.receiveFrame(A, frame(1));
-    expect(acks()).toEqual([{ v: 1, ep: 5, seq: 1, to: [A] }]);
+    expect(acks()).toEqual([{ v: 1, ep: 5, seq: 1, late: 0, to: [A] }]);
   });
 
   test('frames within an ack interval are acknowledged once, when it ends, by the highest seq', () => {
@@ -115,6 +125,7 @@ describe('sender window', () => {
       clock.advance(20);
       encode(n);
     }
+    toldLate(A);
     const before = voiceSends().length;
     clock.advance(20);
     encode(999);
@@ -126,6 +137,7 @@ describe('sender window', () => {
     measure(300);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3); // probe: nothing sent for 2 s
     clock.advance(20);
     encode(4); // dropped
@@ -138,6 +150,7 @@ describe('sender window', () => {
     measure(300);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3);
     ack(A, 3);
     clock.advance(20);
@@ -149,6 +162,7 @@ describe('sender window', () => {
     measure(300);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3); // probe
     ack(A, 3, EP + 1);
     clock.advance(20);
@@ -164,6 +178,7 @@ describe('sender window', () => {
     ack(B, 1);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     ack(B, 2);
     encode(3); // A: probe (nothing sent for 2 s)
     clock.advance(20);
@@ -177,12 +192,103 @@ describe('sender window', () => {
     measure(300);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3);
     await voiceController.stopCapture();
     ctl.epoch = EP + 1;
     clock.advance(20);
     encode(4);
     expect(voiceSends().length).toBe(4);
+  });
+});
+
+/**
+ * Review wave 2026-11-26: the sender holds on evidence about its own
+ * path (the listener's report), scales back on silence after a grace,
+ * and otherwise keeps sending. `decideVoiceSend` is table-tested; this
+ * pins what the controller feeds it and what the receiver reports.
+ */
+describe('evidence for the send window', () => {
+  function measure(rttMs: number) {
+    encode(1);
+    clock.advance(rttMs);
+    ack(A, 1);
+  }
+  const seqsSent = () => voiceSends().map(s => JSON.parse(s.body).seq);
+
+  test('unacknowledged packets alone hold nothing back while the listener is heard', () => {
+    measure(300);
+    for (let n = 2; n <= 200; n++) { clock.advance(20); encode(n); }
+    expect(seqsSent()).toHaveLength(200);
+    expect(ctl._voiceTx.dropped).toBe(0);
+  });
+
+  test('a silent listener gets full audio for the grace, then probes only', () => {
+    measure(300);
+    let silentFor = 0;
+    heardAgo.set(A, 0);
+    const step = (n: number) => { clock.advance(20); silentFor += 20; heardAgo.set(A, silentFor); encode(n); };
+    let n = 2;
+    for (; silentFor < VOICE_SILENT_GRACE_MS - 20; n++) step(n);
+    expect(ctl._voiceTx.dropped).toBe(0);
+    const before = voiceSends().length;
+    for (let i = 0; i < 100; i++, n++) step(n); // 2 s past the grace
+    const after = voiceSends().length - before;
+    expect(after).toBeGreaterThanOrEqual(3);
+    expect(after).toBeLessThanOrEqual(6); // one probe per VOICE_PROBE_INTERVAL_MS
+  });
+
+  test('the receiver reports how late our newest packet came', () => {
+    const at = (seq: number, transitMs: number) =>
+      JSON.stringify({ seq, ts: seq * 20_000, type: 'key', data: 'AA==', wts: Date.now() - transitMs, ep: 5 });
+    voiceController.receiveFrame(A, at(1, 100));
+    clock.advance(VOICE_ACK_INTERVAL_MS);
+    voiceController.receiveFrame(A, at(2, 900));
+    const last = acks()[acks().length - 1];
+    expect(last.seq).toBe(2);
+    expect(last.late).toBeGreaterThanOrEqual(790);
+    expect(last.late).toBeLessThan(900);
+  });
+
+  test('after packets stop, the receiver keeps reporting how long it has heard nothing, then goes quiet', () => {
+    voiceController.receiveFrame(A, frame(1));
+    const first = acks().length;
+    clock.advance(VOICE_ACK_HEARTBEAT_INTERVAL_MS);
+    clock.advance(VOICE_ACK_HEARTBEAT_INTERVAL_MS);
+    const beats = acks().slice(first);
+    expect(beats.map(a => a.seq)).toEqual([1, 1]);
+    expect(beats[1].late).toBe(2 * VOICE_ACK_HEARTBEAT_INTERVAL_MS);
+    clock.advance(VOICE_ACK_HEARTBEAT_FOR_MS * 2);
+    const total = acks().length;
+    expect(total - first).toBeLessThanOrEqual(VOICE_ACK_HEARTBEAT_FOR_MS / VOICE_ACK_HEARTBEAT_INTERVAL_MS + 1);
+    clock.advance(60_000);
+    expect(acks().length).toBe(total);
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  test('a new packet after a quiet stretch is acknowledged at once and restarts the reports', () => {
+    voiceController.receiveFrame(A, frame(1));
+    clock.advance(VOICE_ACK_HEARTBEAT_FOR_MS * 2);
+    const before = acks().length;
+    voiceController.receiveFrame(A, frame(2));
+    expect(acks().length).toBe(before + 1);
+    clock.advance(VOICE_ACK_HEARTBEAT_INTERVAL_MS);
+    expect(acks().length).toBe(before + 2);
+  });
+
+  test('unbind stops the reports', () => {
+    voiceController.receiveFrame(A, frame(1));
+    voiceController.unbind();
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  test('a report that is not a non-negative number is ignored, the ack is not', () => {
+    measure(300);
+    encode(2);
+    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: 'soon' }));
+    expect(ctl._sendLedgers.get(A)).toMatchObject({ ackedSeq: 2, reportedLateMs: null });
+    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: -5 }));
+    expect(ctl._sendLedgers.get(A).reportedLateMs).toBeNull();
   });
 });
 
@@ -239,6 +345,7 @@ describe('send stats for display', () => {
     ack(A, 1);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3); // probe
     clock.advance(20);
     encode(4); // dropped
@@ -257,6 +364,7 @@ describe('per-person send quality for display', () => {
     ack(A, 1); // base round trip 300 ms
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3); // probe
     clock.advance(20);
     encode(4); // held from A
@@ -269,6 +377,7 @@ describe('per-person send quality for display', () => {
     ack(A, 1);
     encode(2);
     clock.advance(2000);
+    toldLate(A);
     encode(3);
     clock.advance(20);
     encode(4);
