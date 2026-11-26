@@ -105,6 +105,15 @@ type TransitionContext = {
   remoteInitiated?: boolean;
 };
 
+/**
+ * How long the polite side waits before its own full reconnect when the
+ * failure is one both sides see together. Long enough for the other
+ * side's offer to arrive over a slow signal channel; if it does not, the
+ * polite side reconnects by itself. Serves reconnect pacing; not a
+ * liveness threshold.
+ */
+export const SYMMETRIC_RECONNECT_YIELD_MS = 1500;
+
 // ---------------------------------------------------------------------------
 // FSM Implementation
 // ---------------------------------------------------------------------------
@@ -400,13 +409,21 @@ export class PeerConnectionFSM {
     // the remote peer's connectionId was never recorded).
     const isNewRemoteSession = remoteConnectionId &&
       (this._remoteConnectionId === null || remoteConnectionId !== this._remoteConnectionId);
+    // Also: while we are `reconnecting`, an offer from the SAME remote FSM
+    // at a higher peer session is the remote's own full reconnect (a new
+    // RTCPeerConnection on its side). Our old peer can never complete with
+    // it either, so it gets a fresh one too. This is what lets one side
+    // yield when both lose the link together (`SYMMETRIC_RECONNECT_YIELD_MS`).
+    const remoteFullReconnect =
+      this._state === 'reconnecting' && validation === 'update' && !isNewRemoteSession;
     if ((this._state === 'reconnecting' || this._state === 'connecting') &&
         'type' in signal && signal.type === 'offer' &&
-        isNewRemoteSession) {
+        (isNewRemoteSession || remoteFullReconnect)) {
       // The remote FSM was recreated (a genuinely new id) — tombstone the
       // abandoned one before `_newPeerSession()` nulls the latch, same
-      // reasoning as the disconnected+offer branch above.
-      if (this._remoteConnectionId) {
+      // reasoning as the disconnected+offer branch above. Not when the id
+      // is unchanged: that FSM is alive and is the one offering.
+      if (this._remoteConnectionId && isNewRemoteSession) {
         this._abandonedRemoteConnectionIds.add(this._remoteConnectionId);
       }
       this._transition('signaling', {
@@ -862,7 +879,19 @@ export class PeerConnectionFSM {
       lastStrategy: this._lastReconnectStrategy,
     };
 
-    const delayMs = this._reconnectPolicy.nextRetryDelayMs(context);
+    const policyDelayMs = this._reconnectPolicy.nextRetryDelayMs(context);
+    // A failure both sides see at the same moment (the data channel, a
+    // negotiation loop) makes both start a full reconnect together; each
+    // then takes the other's crossing offer for a new remote session and
+    // discards the peer that just offered, and nothing moves until the
+    // connection timeout (field log 2026-11-24, 7 s). The polite side
+    // gives the other a head start and answers its offer instead.
+    const yieldMs =
+      policyDelayMs !== null && this._polite && this._reconnectCount === 0 &&
+      (this._reconnectReason === 'data-channel-stall' || this._reconnectReason === 'negotiation-loop')
+        ? SYMMETRIC_RECONNECT_YIELD_MS
+        : 0;
+    const delayMs = policyDelayMs === null ? null : policyDelayMs + yieldMs;
     if (delayMs === null) {
       // Retries exhausted — transition to failed (not disconnected, which auto-retries)
       this._transition('failed', { trigger: 'reconnect retries exhausted' });

@@ -1630,8 +1630,10 @@ describe('PeerConnectionFSM', () => {
       expect(ctx.fsm.state).toBe('disconnected');
     });
 
-    it('a negotiation loop on a connected link goes straight to a full reconnect', async () => {
-      const ctx = await getConnectedFSM();
+    it('a negotiation loop on a connected link goes straight to a full reconnect (the polite side after its yield)', async () => {
+      // Impolite here: the polite side waits SYMMETRIC_RECONNECT_YIELD_MS
+      // first, pinned in two-peer-integration.test.ts.
+      const ctx = await getConnectedFSM({ polite: false });
       const first = ctx.mockPc;
       (ctx.fsm.peer as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
       expect(ctx.transitionLog.some(t => t.toState === 'reconnecting' && t.trigger.includes('negotiation-loop'))).toBe(true);
