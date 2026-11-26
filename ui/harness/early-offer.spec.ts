@@ -10,6 +10,7 @@ type Result = {
   ok: boolean; error?: string; aState: string; bState: string;
   aDataChannel: string | null; bDataChannel: string | null;
   offersFromA: number; offersFromB: number; errors: string[];
+  reconnectMs?: number; peersA?: number; peersB?: number;
 };
 const run = (page: import('@playwright/test').Page, opts: object): Promise<Result> =>
   page.evaluate(o => (window as any).runEarlyOffer(o), opts);
@@ -42,4 +43,29 @@ test('negative control: without the hold, the same order reproduces the field de
   expect(r.ok, r.error).toBe(true);
   expect(r.offersFromB).toBeGreaterThan(0);
   expect(r.errors.some(e => /Rejected data channel/.test(e))).toBe(true);
+});
+
+/**
+ * Second review 2026-11-26: the full-reconnect paths against real
+ * RTCPeerConnections. A new connection on one side meets the other
+ * side's old one; the unit mocks let the old one answer, a browser does
+ * not.
+ */
+test('only the impolite side notices a dead link: the other, still connected, answers on a fresh peer', async ({ page }) => {
+  const r = await run(page, { candidateFirst: false, holdEarlyOffer: true, thenFullReconnect: 'impolite' });
+  expect(r.ok, r.error).toBe(true);
+  expect([r.aState, r.bState]).toEqual(['connected', 'connected']);
+  expect([r.aDataChannel, r.bDataChannel]).toEqual(['open', 'open']);
+  expect([r.peersA, r.peersB]).toEqual([2, 2]);
+  // Well under the 7 s connection timeout the field log waited out.
+  expect(r.reconnectMs!).toBeLessThan(3000);
+});
+
+test('both sides notice at once: the polite side yields, one fresh peer each, no connection timeout', async ({ page }) => {
+  const r = await run(page, { candidateFirst: false, holdEarlyOffer: true, thenFullReconnect: 'both' });
+  expect(r.ok, r.error).toBe(true);
+  expect([r.aState, r.bState]).toEqual(['connected', 'connected']);
+  expect([r.aDataChannel, r.bDataChannel]).toEqual(['open', 'open']);
+  expect([r.peersA, r.peersB]).toEqual([2, 2]);
+  expect(r.reconnectMs!).toBeLessThan(3000);
 });

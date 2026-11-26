@@ -27,8 +27,29 @@ type Result = {
   errors: string[];
 };
 
-async function run(opts: { candidateFirst: boolean; holdEarlyOffer: boolean; waitMs?: number }): Promise<Result> {
+/** Polls until both sides are connected with open data channels, or `ms` passed. */
+async function settled(a: PeerConnectionFSM, b: PeerConnectionFSM, ms: number): Promise<void> {
+  const until = performance.now() + ms;
+  const up = (f: PeerConnectionFSM) => f.state === 'connected' && f.transportSnapshot?.dataChannel === 'open';
+  while (performance.now() < until && !(up(a) && up(b))) await new Promise(r => setTimeout(r, 50));
+}
+
+async function run(opts: {
+  candidateFirst: boolean;
+  holdEarlyOffer: boolean;
+  waitMs?: number;
+  /**
+   * After the link is up, break it the way a data-channel stall does and
+   * let the library recover (second review 2026-11-26: the full-reconnect
+   * paths, a new RTCPeerConnection meeting the other side's old one, are
+   * exactly where the unit mocks are unfaithful). `impolite`: only the
+   * impolite side notices, so the polite side is still `connected` when
+   * the offer arrives. `both`: both notice in the same task.
+   */
+  thenFullReconnect?: 'impolite' | 'both';
+}): Promise<Result & { reconnectMs?: number; peersA?: number; peersB?: number }> {
   const errors: string[] = [];
+  const trail: string[] = [];
   let offersFromA = 0;
   let offersFromB = 0;
   let a: PeerConnectionFSM;
@@ -38,7 +59,8 @@ async function run(opts: { candidateFirst: boolean; holdEarlyOffer: boolean; wai
   // the first candidate has been delivered.
   let heldOffer: Signal | null = null;
   let candidateDelivered = false;
-  const toB = (s: Signal) => void b.handleRemoteSignal(s, 'conn-a', a.peerSessionId);
+  const kind = (s: Signal) => ('type' in s ? String(s.type) : 'cand');
+  const toB = (s: Signal) => { trail.push(`  A->B ${kind(s)} s=${a.peerSessionId} Bstate=${b.state}`); void b.handleRemoteSignal(s, 'conn-a', a.peerSessionId); };
   const fromA = (s: Signal) => {
     const isOffer = 'type' in s && s.type === 'offer';
     if (isOffer) offersFromA++;
@@ -57,6 +79,7 @@ async function run(opts: { candidateFirst: boolean; holdEarlyOffer: boolean; wai
   };
   const fromB = (s: Signal) => {
     if ('type' in s && s.type === 'offer') offersFromB++;
+    trail.push(`  B->A ${kind(s)} s=${b.peerSessionId} Astate=${a.state}`);
     void a.handleRemoteSignal(s, 'conn-b', b.peerSessionId);
   };
 
@@ -71,6 +94,8 @@ async function run(opts: { candidateFirst: boolean; holdEarlyOffer: boolean; wai
   });
   a.on('error', note);
   b.on('error', note);
+  (a as never as { _onTransition?: unknown })._onTransition = (e: { fromState: string; toState: string; trigger: string }) => trail.push(`A ${e.fromState}>${e.toState}: ${e.trigger}`);
+  (b as never as { _onTransition?: unknown })._onTransition = (e: { fromState: string; toState: string; trigger: string }) => trail.push(`B ${e.fromState}>${e.toState}: ${e.trigger}`);
 
   if (!opts.holdEarlyOffer) {
     // Negative control: build B's peers the way they were built before
@@ -80,10 +105,25 @@ async function run(opts: { candidateFirst: boolean; holdEarlyOffer: boolean; wai
   }
 
   try {
-    const ctx = new AudioContext();
-    const dst = ctx.createMediaStreamDestination();
-    a.connect(dst.stream);
-    await new Promise(r => setTimeout(r, opts.waitMs ?? 3000));
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // `addLocalStream` is what a later peer session re-adds the stream
+    // from (`connect(stream)` alone attaches it to the first peer only).
+    a.addLocalStream(mic);
+    a.connect(mic);
+    if (opts.holdEarlyOffer) await settled(a, b, opts.waitMs ?? 5000);
+    else await new Promise(r => setTimeout(r, opts.waitMs ?? 1500));
+    let reconnectMs: number | undefined;
+    if (opts.thenFullReconnect) {
+      const fail = (f: PeerConnectionFSM) =>
+        (f as never as { _handleTransportFailure(r: string): void })._handleTransportFailure('data-channel-stall');
+      const t0 = performance.now();
+      fail(a);
+      if (opts.thenFullReconnect === 'both') fail(b);
+      // Leave `connected` first, then wait to be back.
+      await new Promise(r => setTimeout(r, 100));
+      await settled(a, b, 6000);
+      reconnectMs = Math.round(performance.now() - t0);
+    }
     const snapA = a.transportSnapshot;
     const snapB = b.transportSnapshot;
     const result: Result = {
@@ -95,10 +135,14 @@ async function run(opts: { candidateFirst: boolean; holdEarlyOffer: boolean; wai
       offersFromA,
       offersFromB,
       errors,
-    };
+      reconnectMs,
+      peersA: a.peerSessionId,
+      peersB: b.peerSessionId,
+      trail,
+    } as never;
     a.destroy();
     b.destroy();
-    await ctx.close();
+    mic.getTracks().forEach(t => t.stop());
     return result;
   } catch (e) {
     return {

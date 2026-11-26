@@ -43,8 +43,15 @@ export function decideSignalsMediaCadence(inputs: {
   /** Ms since anything arrived from the signals target heard most
    *  recently; undefined with no target. */
   quietestMs?: number;
+  /** The previous decision's reason. Silence is not a degraded link: a
+   *  `voice-only` that silence caused is `full` as far as the RTT
+   *  hysteresis is concerned, or one blip would shed video until the RTT
+   *  fell under half its threshold (second review 2026-11-26). */
+  prevReason?: SignalsMediaCadence['reason'];
 }): SignalsMediaCadence {
-  const byRtt = decideByRtt(inputs);
+  const byRtt = decideByRtt(
+    inputs.prevReason === 'peers-silent' ? { ...inputs, prevMode: 'full' } : inputs,
+  );
   // Silence sheds video and nothing more: it never lifts a pause, and
   // voice is scaled back per listener by the voice send window.
   if (

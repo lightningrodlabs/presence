@@ -228,3 +228,33 @@ describe('both directions stall for 10 s', () => {
     expect(run.playedFraction).toBeGreaterThan(0.7);
   });
 });
+
+/**
+ * Second review, 2026-11-26. The receiver's "late" is measured against
+ * the fastest of its last VOICE_TRANSIT_SAMPLES arrivals, and the new
+ * sender rule depends on it. Production recorded one sample per FRAME
+ * (three per packet), so that memory was 5 s where this model's was
+ * 15 s: a slowly growing queue never read as late, and 5 s of grace
+ * audio filled the whole memory. Production now records one sample per
+ * packet (`voice-counters-wiring.test.ts` pins that), which is what this
+ * model has always done.
+ */
+describe('a link slightly below the voice rate', () => {
+  // 4500 B/s against 5000 B/s of voice: the queue grows 100 ms a second.
+  const run = simulate({ capacity: 4500, seconds: 120 });
+  test('the queue is noticed and the delay stays bounded', () => {
+    expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 700);
+  });
+  test('negative control: with no window the delay grows for the whole call', () => {
+    expect(simulate({ capacity: 4500, seconds: 120, rule: 'none' }).maxPlayedDelay).toBeGreaterThan(8000);
+  });
+});
+
+describe('both directions stall for 20 s', () => {
+  const run = simulate({
+    capacity: 12_500, seconds: 80, stall: [20_000, 40_000], reverseStall: [20_000, 40_000],
+  });
+  test('the audio sent in the grace does not make the later probes look fresh', () => {
+    expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 100);
+  });
+});

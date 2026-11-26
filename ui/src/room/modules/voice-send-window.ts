@@ -185,7 +185,10 @@ export function decideVoiceSend(l: VoiceSendLedger, nowMs: number, heardAgoMs: n
 // ----- receive side ------------------------------------------------------
 
 /** The reference transit is the smallest of this many recent arrivals.
- *  A count, for the same reason as `VOICE_BASE_RTT_SAMPLES`. */
+ *  A count, for the same reason as `VOICE_BASE_RTT_SAMPLES`; an arrival
+ *  is one PACKET (a batch of three frames is one), so this is about 15 s
+ *  of batched audio. The sender's `told-late` rule depends on that span:
+ *  a queue growing slower than the budget per span is not seen. */
 export const VOICE_TRANSIT_SAMPLES = 250;
 
 /** Recent one-way transits (receive time minus the sender's `wts`; the

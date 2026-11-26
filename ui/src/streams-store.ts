@@ -1806,6 +1806,7 @@ export class StreamsStore {
       bestRttEwmaMs,
       quietestMs,
       prevMode: this._signalsCadence.mode,
+      prevReason: this._signalsCadence.reason,
     });
 
     // Voice batching eligibility: same once-per-tick cadence as the

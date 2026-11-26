@@ -59,6 +59,26 @@ describe('decideSignalsMediaCadence', () => {
       expect(decideSignalsMediaCadence({ ...base, prevMode: 'voice-only', quietestMs: 100 }))
         .toEqual({ mode: 'full', reason: 'healthy' });
     });
+    it('heard again on a link whose RTT never crossed the degraded threshold: video returns (second review)', () => {
+      // Silence is not a degraded link. Recovery from it must not have to
+      // pass the RTT hysteresis (under half the threshold), or one blip
+      // sheds video for good on a link that carried it before.
+      for (const rtt of [1500, 1200, 999]) {
+        expect(decideSignalsMediaCadence({
+          carrierDown: false, bestRttEwmaMs: rtt, prevMode: 'voice-only', prevReason: 'peers-silent', quietestMs: 100,
+        })).toEqual({ mode: 'full', reason: 'healthy' });
+      }
+    });
+    it('negative control: the same RTT after a real degradation stays voice-only', () => {
+      expect(decideSignalsMediaCadence({
+        carrierDown: false, bestRttEwmaMs: 1500, prevMode: 'voice-only', prevReason: 'rtt-degraded', quietestMs: 100,
+      })).toEqual({ mode: 'voice-only', reason: 'rtt-degraded' });
+    });
+    it('heard again but the RTT is now over the threshold: voice-only for that reason', () => {
+      expect(decideSignalsMediaCadence({
+        carrierDown: false, bestRttEwmaMs: 2500, prevMode: 'voice-only', prevReason: 'peers-silent', quietestMs: 100,
+      })).toEqual({ mode: 'voice-only', reason: 'rtt-degraded' });
+    });
     it('no signals target (undefined) is not silence', () => {
       expect(decideSignalsMediaCadence({ ...base, quietestMs: undefined }).mode).toBe('full');
     });

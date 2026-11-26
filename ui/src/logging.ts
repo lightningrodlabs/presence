@@ -515,6 +515,8 @@ export class PresenceLogger {
   _eventCallbacks: Partial<Record<PresenceLogEvent, CallbackWithId[]>> = {};
 
   private _writeInterval: number | undefined;
+  /** When this logger's call-start marker was written. */
+  private _callStartMs: number | undefined;
 
   /**
    * @param roomKey the room this call is in (one logger is built per
@@ -574,7 +576,8 @@ export class PresenceLogger {
 
     // One logger is built per room join: mark where this call starts, so
     // every entry after it is this room's (`entriesOfRoom`).
-    this.logCustomMessage(callStartMarker(this.roomKey));
+    this._callStartMs = Date.now();
+    this.logCustomMessage(callStartMarker(this.roomKey), this._callStartMs);
     // Stored at once, so the marker survives a window that closes
     // before the first periodic write. `write` never throws: a full
     // store must not block a room join (review C2).
@@ -776,9 +779,13 @@ export class PresenceLogger {
    *  there is none. */
   private _dropOldestOtherSession(): boolean {
     const infos = readLocalStorage<Record<string, SessionInfo>>('session_infos', {});
+    // A session that has ended first: one with no `end` may be open in
+    // another window right now. Oldest first within each group.
     const oldest = Object.entries(infos)
       .filter(([id]) => id !== this.sessionId)
-      .sort(([, a], [, b]) => (a.start ?? 0) - (b.start ?? 0))[0];
+      .sort(([, a], [, b]) =>
+        Number(a.end === undefined) - Number(b.end === undefined) || (a.start ?? 0) - (b.start ?? 0),
+      )[0];
     if (!oldest) return false;
     const [id] = oldest;
     for (const key of ['log_my_stream_', 'log_pong_metadata_', 'agent_events_', 'custom_logs_']) {
@@ -793,7 +800,18 @@ export class PresenceLogger {
     return true;
   }
 
+  /** Lists this session again if its entry is gone (another window gave
+   *  it up on a full store, or the join could not write it): an unlisted
+   *  session is invisible to the range read, the export and the cleanup. */
+  private _relist(): void {
+    const infos = readLocalStorage<Record<string, SessionInfo>>('session_infos', {});
+    if (infos[this.sessionId]) return;
+    infos[this.sessionId] = { start: this._callStartMs ?? Date.now() };
+    writeLocalStorage('session_infos', infos);
+  }
+
   private _writeAll(): void {
+    this._relist();
     // The custom logs first: they hold the call-start markers, which
     // decide what room every other entry belongs to.
     writeLocalStorage<CustomLog[]>(
@@ -888,7 +906,8 @@ export class PresenceLogger {
     }
   }
 
-  logAgentEvent(event: SimpleEvent) {
+  logAgentEvent(input: SimpleEvent) {
+    const event = { ...input, timestamp: this._inThisCall(input.timestamp) };
     const agentEvents = this.agentEvents[event.agent] || [];
     agentEvents.push(event);
     this.agentEvents[event.agent] = agentEvents;
@@ -904,11 +923,23 @@ export class PresenceLogger {
    */
   logCustomMessage(msg: string, timestamp?: number) {
     const event: CustomLog = {
-      timestamp: timestamp || Date.now(),
+      timestamp: this._inThisCall(timestamp || Date.now()),
       log: msg,
     };
     this.customLogs.push(event);
     this.emit('custom-log', event);
+  }
+
+  /**
+   * A timestamp for an entry of this call: never before the call's own
+   * start marker. An entry belongs to the room of the newest marker at
+   * or before it (`entriesOfRoom`), so one stamped earlier (a custom
+   * event the user backdated, a wall clock that stepped back) would be
+   * filed under the room this window was in before, and served there
+   * (second review 2026-11-26).
+   */
+  private _inThisCall(timestamp: number): number {
+    return this._callStartMs === undefined ? timestamp : Math.max(timestamp, this._callStartMs);
   }
 
   /**
