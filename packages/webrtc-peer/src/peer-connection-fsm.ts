@@ -1290,7 +1290,16 @@ export class PeerConnectionFSM {
         remoteAgent: this.remoteAgent,
         data: new Error(`negotiation loop: ${event.data?.offers} offers in ${event.data?.windowMs} ms`),
       });
-      this._handleTransportFailure('negotiation-loop');
+      // The halted peer offers nothing more, in any state, so every
+      // state must leave it behind (review L2).
+      if (this._state === 'reconnecting') {
+        this._reconnectReason = 'negotiation-loop';
+        this._attemptFullReconnect();
+      } else if (this._state === 'signaling') {
+        this._transition('disconnected', { trigger: 'negotiation-loop during signaling' });
+      } else {
+        this._handleTransportFailure('negotiation-loop');
+      }
     });
 
     peer.on('error', (event) => {

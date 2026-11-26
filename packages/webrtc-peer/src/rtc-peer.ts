@@ -493,8 +493,10 @@ export class RTCPeer {
     }
 
     this._isSettingRemoteAnswerPending = description.type === 'answer';
+    let applied = false;
     try {
       await this.pc.setRemoteDescription(description);
+      applied = true;
     } catch (e: any) {
       // A stale/duplicate answer arriving in stable state is harmless — the
       // exchange already completed. This can happen when Holochain delivers
@@ -514,7 +516,9 @@ export class RTCPeer {
     // After a collision rollback, the queue was cleared — only candidates
     // arriving AFTER the new remote description belong to the correct session.
     await this._flushPendingCandidates();
-    this._awaitingRemoteOffer = false;
+    // Only a description the browser took ends the wait: a swallowed
+    // stale answer leaves us where we were (review L3).
+    if (applied) this._awaitingRemoteOffer = false;
 
     if (description.type === 'offer') {
       await this.pc.setLocalDescription();

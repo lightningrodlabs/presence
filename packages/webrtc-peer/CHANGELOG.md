@@ -19,7 +19,12 @@
   and goes straight to a full reconnect (new `ReconnectContext.retryReason`
   value `'negotiation-loop'`, which `DefaultReconnectPolicy` maps to
   `full-reconnect`). A custom `ReconnectPolicy` with an exhaustive switch
-  over `retryReason` needs the new arm.
+  over `retryReason` needs the new arm. A trip while the FSM is already
+  `reconnecting` replaces the halted peer at once, and a trip in
+  `signaling` gives the attempt up for the ordinary retry, so no state
+  keeps a peer that has stopped offering. The hold on a remote-initiated
+  peer ends only when a remote description was actually applied, not
+  when a stale answer was swallowed.
 
 ## 0.5.0 — 2026-08-11
 

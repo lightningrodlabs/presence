@@ -922,6 +922,21 @@ describe('shouldTrickleCandidate', () => {
         expect(onSignal).toHaveBeenCalledWith(expect.objectContaining({ type: 'offer' })));
     });
 
+    it('a remote answer that could not be applied does not end the wait (review L3)', async () => {
+      // A late answer from an earlier connection reaches a peer built in
+      // answer to a remote signal: the browser rejects it (wrong state),
+      // the peer swallows that, and it must still wait for the real offer.
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ awaitRemoteOffer: true, onSignal });
+      mockPc.strictSignalingStateValidation = true;
+      await peer.handleSignal({ type: 'answer', sdp: 'stale-answer' });
+      mockPc.addTrack(createMockTrack('audio'));
+      await tick();
+      expect(onSignal.mock.calls.filter(c => c[0].type === 'offer')).toHaveLength(0);
+      await peer.handleSignal({ type: 'offer', sdp: 'remote-offer' });
+      expect(onSignal.mock.calls.map(c => c[0].type)).toEqual(['answer']);
+    });
+
     it('negative control: without the option the same peer offers at once', async () => {
       const onSignal = vi.fn();
       createPeer({ onSignal });
