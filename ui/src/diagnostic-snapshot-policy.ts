@@ -34,6 +34,18 @@ import type { DiagnosticSnapshot } from './types';
  */
 export const DIAGNOSTIC_PAYLOAD_BUDGET_CHARS = 300_000;
 
+/**
+ * No response is larger than this. The budget above decides WHETHER a
+ * snapshot is cut; the first cut is by count and, with large entries,
+ * can still be far over it (675,000 characters measured in review, with
+ * the stats records). This cap is the bound by size. It sits above the
+ * budget so the field floor (1000 events, 500 custom logs at about 150
+ * characters of detail, some 310,000 characters) is still sent whole,
+ * and well under the 1 MiB direct-signal ceiling. A reporting bound, NOT
+ * a liveness threshold.
+ */
+export const DIAGNOSTIC_PAYLOAD_MAX_CHARS = 400_000;
+
 /** Newest agent events kept when the payload exceeds the budget.
  *  Sized with the budget: ~1000 × ~200-char entries ≈ 200 KB. */
 export const DIAGNOSTIC_TRUNCATED_EVENTS_KEPT = 1_000;
@@ -78,6 +90,28 @@ export type DiagnosticRange = { fromMs: number; untilMs: number };
  * reporting-window pad, NOT a liveness threshold.
  */
 export const DIAGNOSTIC_RANGE_PAD_MS = 60_000;
+
+/**
+ * The widest range a responder reads, and how far back. A peer names the
+ * range, and reading it parses every stored session on the main thread
+ * during a call, so the responder bounds it (review C1/I1). A reporting
+ * bound, NOT a liveness threshold.
+ */
+export const DIAGNOSTIC_RANGE_MAX_MS = 6 * 3_600_000;
+
+/** How long a responder reuses its answer to the same range: a
+ *  requester retries, and each read parses every stored session. A
+ *  reporting bound, NOT a liveness threshold. */
+export const DIAGNOSTIC_RANGE_CACHE_MS = 60_000;
+
+/** The range a responder actually reads: ending no later than now (plus
+ *  the pad), no wider than `DIAGNOSTIC_RANGE_MAX_MS`, keeping its newest
+ *  part. Null when nothing of it is left. */
+export function clampDiagnosticRange(range: DiagnosticRange, nowMs: number): DiagnosticRange | null {
+  const untilMs = Math.min(range.untilMs, nowMs + DIAGNOSTIC_RANGE_PAD_MS);
+  const fromMs = Math.max(range.fromMs, untilMs - DIAGNOSTIC_RANGE_MAX_MS);
+  return fromMs < untilMs ? { fromMs, untilMs } : null;
+}
 
 export function padDiagnosticRange(range: DiagnosticRange): DiagnosticRange {
   return { fromMs: range.fromMs - DIAGNOSTIC_RANGE_PAD_MS, untilMs: range.untilMs + DIAGNOSTIC_RANGE_PAD_MS };
@@ -145,18 +179,36 @@ export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): {
     return { snapshot: complete, payload: completePayload };
   }
 
-  const keptEvents = agentEvents.slice(-DIAGNOSTIC_TRUNCATED_EVENTS_KEPT);
-  const keptCustomLogs = customLogs.slice(
-    -DIAGNOSTIC_TRUNCATED_CUSTOM_LOGS_KEPT,
-  );
-  const truncated: DiagnosticSnapshot = {
-    ...complete,
-    agentEvents: keptEvents,
-    customLogs: keptCustomLogs,
-    truncated: {
-      events: agentEvents.length - keptEvents.length,
-      customLogs: customLogs.length - keptCustomLogs.length,
-    },
-  };
-  return { snapshot: truncated, payload: JSON.stringify(truncated) };
+  // Start from the newest-N of each (the field floor: with entries of
+  // the size that floor was measured on, this lands a little over the
+  // budget and is sent as is). While the payload is over the hard cap,
+  // shrink both. Entries vary from 100 to several hundred characters
+  // (the 2026-11-23 stats records), and the response rides the same
+  // ordered stream as the media (review I2).
+  let keepEvents = Math.min(agentEvents.length, DIAGNOSTIC_TRUNCATED_EVENTS_KEPT);
+  let keepCustom = Math.min(customLogs.length, DIAGNOSTIC_TRUNCATED_CUSTOM_LOGS_KEPT);
+  for (;;) {
+    const keptEvents = keepEvents > 0 ? agentEvents.slice(-keepEvents) : [];
+    const keptCustomLogs = keepCustom > 0 ? customLogs.slice(-keepCustom) : [];
+    const truncated: DiagnosticSnapshot = {
+      ...complete,
+      agentEvents: keptEvents,
+      customLogs: keptCustomLogs,
+      truncated: {
+        events: agentEvents.length - keptEvents.length,
+        customLogs: customLogs.length - keptCustomLogs.length,
+      },
+    };
+    const payload = JSON.stringify(truncated);
+    if (payload.length <= DIAGNOSTIC_PAYLOAD_MAX_CHARS || (keepEvents === 0 && keepCustom === 0)) {
+      return { snapshot: truncated, payload };
+    }
+    // Shrink both in proportion to the overshoot, and always by at
+    // least one entry so the loop ends.
+    const scale = (DIAGNOSTIC_PAYLOAD_MAX_CHARS / payload.length) * 0.95;
+    keepEvents = Math.min(keepEvents - (keepEvents > 0 ? 1 : 0), Math.floor(keepEvents * scale));
+    keepCustom = Math.min(keepCustom - (keepCustom > 0 ? 1 : 0), Math.floor(keepCustom * scale));
+    keepEvents = Math.max(0, keepEvents);
+    keepCustom = Math.max(0, keepCustom);
+  }
 }

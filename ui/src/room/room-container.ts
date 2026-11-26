@@ -85,7 +85,7 @@ export class RoomContainer extends LitElement {
     const cell = myCell ?? cellTypes.provisioned;
     const roomKey = roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), this.roleName);
 
-    this._presenceLogger = new PresenceLogger();
+    this._presenceLogger = new PresenceLogger(roomKey);
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
       () => this.weaveClient.userSelectScreen(),

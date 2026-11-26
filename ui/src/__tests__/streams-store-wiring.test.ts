@@ -4445,7 +4445,9 @@ describe('the periodic stats record (2026-11-23)', () => {
 });
 
 describe('diagnostic requests that name a time range (2026-11-23)', () => {
-  const range = { fromMs: 1_000_000, untilMs: 1_600_000 };
+  // In the past of the suite's clock (1,000,000): a responder cuts a
+  // range that ends in the future.
+  const range = { fromMs: 100_000, untilMs: 700_000 };
   const padded = padDiagnosticRange(range);
 
   it('a plain request still sends the empty payload every build understands', async () => {
@@ -4476,8 +4478,8 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
   it('a responder answers a range from its stored logs in that range, and says so', async () => {
     const { bus, logger } = makeStarted();
     logger.rangeLogs = {
-      agentEvents: [{ agent: peerB, timestamp: 1_200_000, event: 'Connected' }],
-      customLogs: [{ timestamp: 1_100_000, log: 'from the earlier call' }],
+      agentEvents: [{ agent: peerB, timestamp: 300_000, event: 'Connected' }],
+      customLogs: [{ timestamp: 200_000, log: 'from the earlier call' }],
     };
     await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
     expect(logger.rangeReads).toEqual([range]);
@@ -4487,6 +4489,39 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
     expect(snapshot.range).toEqual(range);
     expect(snapshot.customLogs.map((l: { log: string }) => l.log)).toEqual(['from the earlier call']);
     expect(snapshot.agentEvents).toHaveLength(1);
+  });
+
+  it('a repeated request for the same range is answered without reading the store again (review I1)', async () => {
+    const { bus, logger, clock } = makeStarted();
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 200_000, log: 'earlier' }] };
+    for (let i = 0; i < 4; i++) {
+      await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+      clock.advance(1_000);
+    }
+    expect(logger.rangeReads).toHaveLength(1);
+    expect(bus.sentOfType('DiagnosticResponse')).toHaveLength(4);
+    clock.advance(120_000);
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+    expect(logger.rangeReads).toHaveLength(2);
+  });
+
+  it('a responder cuts a range a peer made too wide before it reads anything (review C1)', async () => {
+    const { bus, logger, clock } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 0, untilMs: 1e15 })));
+    const [read] = logger.rangeReads;
+    expect(read.untilMs).toBeLessThanOrEqual(clock.now() + 60_000);
+    expect(read.untilMs - read.fromMs).toBeLessThanOrEqual(6 * 3_600_000);
+  });
+
+  it('a per-peer retry while a ranged request is open keeps the range (review I4)', async () => {
+    const { store, bus, logger } = makeStarted();
+    await store.pingAgents();
+    logger.previousCall = range;
+    await store.requestPreviousCallLogs();
+    bus.sent.length = 0;
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual([encodeDiagnosticRange(padded)]);
+    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toEqual(padded);
   });
 
   it('a responder answers a plain request from its default window: no range read, no range field', async () => {
@@ -4500,7 +4535,7 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
     const { store, logger } = makeStarted();
     store.diagnosticsHub.noteConversationParticipant(peerA);
     logger.previousCall = range;
-    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 1_100_000, log: 'ours, earlier' }] };
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 200_000, log: 'ours, earlier' }] };
     await store.requestPreviousCallLogs();
     const merged = store.exportMergedLogsAll() as { range?: unknown; entries: Array<{ detail: string }> };
     expect(merged.range).toEqual(padded);

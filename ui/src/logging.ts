@@ -441,8 +441,55 @@ export function exportLogs(): FullLogExport | void {
 }
 
 /** The custom-log line every room join writes (`PresenceLogger`'s
- *  constructor). Two of them bound a call: `previousCallRange`. */
+ *  constructor), as `CallStart room=<key>`. Two of them in one room bound
+ *  a call: `previousCallRange`. A bare `CallStart` is a call whose room
+ *  is unknown (a 2026-11-23 build, or a logger built with no room). */
 export const CALL_START_MARKER = 'CallStart';
+
+const CALL_START_ROOM_PREFIX = `${CALL_START_MARKER} room=`;
+
+export function callStartMarker(roomKey: string | undefined): string {
+  return roomKey === undefined ? CALL_START_MARKER : `${CALL_START_ROOM_PREFIX}${roomKey}`;
+}
+
+/** The room a custom-log line starts a call in; `null` for a call start
+ *  with no room; `undefined` when the line is not a call start. */
+export function callStartRoom(log: string): string | null | undefined {
+  if (log === CALL_START_MARKER) return null;
+  if (log.startsWith(CALL_START_ROOM_PREFIX)) return log.slice(CALL_START_ROOM_PREFIX.length);
+  return undefined;
+}
+
+/**
+ * One stored session's entries that belong to `roomKey` (review wave
+ * 2026-11-26, C1). A session is one window, and a window visits many
+ * rooms, so an entry belongs to the room of the newest call start at or
+ * before it. Entries before the session's first call start, and entries
+ * of a call whose room is unknown, belong to no room and are served to
+ * nobody. Every room of the Tool shares one localStorage, so this filter
+ * is what keeps a diagnostic answer inside the room that asked.
+ */
+export function entriesOfRoom(
+  session: { agentEvents: SimpleEvent[]; customLogs: CustomLog[] },
+  roomKey: string,
+): { agentEvents: SimpleEvent[]; customLogs: CustomLog[] } {
+  const starts = session.customLogs
+    .map(l => ({ at: l.timestamp, room: callStartRoom(l.log) }))
+    .filter(s => s.room !== undefined)
+    .sort((a, b) => a.at - b.at);
+  const inRoom = (t: number) => {
+    let room: string | null | undefined;
+    for (const s of starts) {
+      if (s.at > t) break;
+      room = s.room;
+    }
+    return room === roomKey;
+  };
+  return {
+    agentEvents: session.agentEvents.filter(e => inRoom(e.timestamp)),
+    customLogs: session.customLogs.filter(l => inRoom(l.timestamp)),
+  };
+}
 
 export class PresenceLogger {
   /**
@@ -466,7 +513,12 @@ export class PresenceLogger {
 
   private _writeInterval: number | undefined;
 
-  constructor() {
+  /**
+   * @param roomKey the room this call is in (one logger is built per
+   *   room join). It scopes everything the logger serves to diagnostics:
+   *   with no room it serves nothing.
+   */
+  constructor(private readonly roomKey?: string) {
     if (window.__PRESENCE_LOGGER_ACTIVE__)
       throw new Error(
         'Only a single instance of PresenceLogger can be instantiated at a time. There is already another instance active.'
@@ -480,7 +532,11 @@ export class PresenceLogger {
     } else {
       const sessionId = nanoid(6);
       this.sessionId = sessionId;
-      writeSessionStorage('session_id', sessionId);
+      try {
+        writeSessionStorage('session_id', sessionId);
+      } catch (e) {
+        console.warn('PresenceLogger: could not store the session id', e);
+      }
     }
 
     // Add session info for this session if there is none yet
@@ -493,11 +549,16 @@ export class PresenceLogger {
       sessionInfos[this.sessionId] = {
         start: Date.now(),
       };
-      window.localStorage.setItem(
-        'session_infos',
-        JSON.stringify(sessionInfos)
-      );
+      try {
+        window.localStorage.setItem('session_infos', JSON.stringify(sessionInfos));
+      } catch (e) {
+        console.warn('PresenceLogger: could not store the session info', e);
+      }
     }
+
+    // Remove logs from sessions older than a day, BEFORE the first write:
+    // a full store is relieved on join, not left full (review C2).
+    this._garbageCollect();
 
     // Add an interval to write full state to localStorage every 15 seconds
     this._writeInterval = window.setInterval(() => {
@@ -510,13 +571,11 @@ export class PresenceLogger {
 
     // One logger is built per room join: mark where this call starts, so
     // a later call can ask for this one's logs (`previousCallRange`).
-    this.logCustomMessage(CALL_START_MARKER);
+    this.logCustomMessage(callStartMarker(this.roomKey));
     // Stored at once, so the marker survives a window that closes
-    // before the first periodic write.
+    // before the first periodic write. `write` never throws: a full
+    // store must not block a room join (review C2).
     this.write();
-
-    // Remove logs from sessions older than 1 week
-    this._garbageCollect();
   }
 
   destroy(): void {
@@ -603,16 +662,25 @@ export class PresenceLogger {
       {}
     );
 
+    let dropped = false;
     Object.entries(sessionInfos).forEach(([id, info]) => {
-      if (info.start && olderThanOneDay(info.start)) {
-        console.log('Deleting old logs...');
+      if (id !== this.sessionId && info.start && olderThanOneDay(info.start)) {
         // Delete all logs for this session
         window.localStorage.removeItem(`log_my_stream_${id}`);
         window.localStorage.removeItem(`log_pong_metadata_${id}`);
         window.localStorage.removeItem(`agent_events_${id}`);
         window.localStorage.removeItem(`custom_logs_${id}`);
+        delete sessionInfos[id];
+        dropped = true;
       }
     });
+    if (dropped) {
+      try {
+        writeLocalStorage('session_infos', sessionInfos);
+      } catch (_e) {
+        // Listed with no logs; the next join tries again.
+      }
+    }
   }
 
   /**
@@ -667,13 +735,69 @@ export class PresenceLogger {
       };
     }
 
-    writeLocalStorage('session_infos', sessionInfos);
+    try {
+      writeLocalStorage('session_infos', sessionInfos);
+    } catch (e) {
+      console.warn('PresenceLogger: could not store the session info', e);
+    }
 
     // write logs to localStorage
     this.write();
   }
 
-  write() {
+  /**
+   * Stores this session's logs. Never throws (review C2): logging must
+   * not break a join, the 15 s interval or a teardown. When the store is
+   * full it gives up the oldest OTHER session's logs and tries once more;
+   * if that fails too the logs stay in memory, still served to
+   * diagnostics, and the next write tries again.
+   */
+  write(): void {
+    try {
+      this._writeAll();
+      return;
+    } catch (_e) {
+      if (!this._dropOldestOtherSession()) {
+        console.warn('PresenceLogger: log store is full; keeping logs in memory');
+        return;
+      }
+    }
+    try {
+      this._writeAll();
+    } catch (e) {
+      console.warn('PresenceLogger: log store is full; keeping logs in memory', e);
+    }
+  }
+
+  /** Deletes the oldest stored session that is not this one. False when
+   *  there is none. */
+  private _dropOldestOtherSession(): boolean {
+    const infos = readLocalStorage<Record<string, SessionInfo>>('session_infos', {});
+    const oldest = Object.entries(infos)
+      .filter(([id]) => id !== this.sessionId)
+      .sort(([, a], [, b]) => (a.start ?? 0) - (b.start ?? 0))[0];
+    if (!oldest) return false;
+    const [id] = oldest;
+    for (const key of ['log_my_stream_', 'log_pong_metadata_', 'agent_events_', 'custom_logs_']) {
+      window.localStorage.removeItem(`${key}${id}`);
+    }
+    delete infos[id];
+    try {
+      writeLocalStorage('session_infos', infos);
+    } catch (_e) {
+      // The entry stays listed with no logs; harmless, and retried later.
+    }
+    return true;
+  }
+
+  private _writeAll(): void {
+    // The custom logs first: they hold the call-start markers, which
+    // decide what room every other entry belongs to.
+    writeLocalStorage<CustomLog[]>(
+      `custom_logs_${this.sessionId}`,
+      this.customLogs
+    );
+
     // Write my audio/video stream logs
     writeLocalStorage<StreamInfoLog[]>(
       `log_my_stream_${this.sessionId}`,
@@ -689,11 +813,6 @@ export class PresenceLogger {
     writeLocalStorage<Record<AgentPubKeyB64, SimpleEvent[]>>(
       `agent_events_${this.sessionId}`,
       this.agentEvents
-    );
-
-    writeLocalStorage<CustomLog[]>(
-      `custom_logs_${this.sessionId}`,
-      this.customLogs
     );
   }
 
@@ -790,10 +909,14 @@ export class PresenceLogger {
   }
 
   /**
-   * Every session's stored logs, with the current session taken from
-   * memory (it is ahead of its stored copy by up to the write interval).
+   * Every stored session's entries that belong to THIS room
+   * (`entriesOfRoom`), with the current session taken from memory (it is
+   * ahead of its stored copy by up to the write interval). Empty for a
+   * logger built with no room.
    */
-  private _allSessionLogs(): Array<{ agentEvents: SimpleEvent[]; customLogs: CustomLog[] }> {
+  private _roomLogs(): Array<{ agentEvents: SimpleEvent[]; customLogs: CustomLog[] }> {
+    const roomKey = this.roomKey;
+    if (roomKey === undefined) return [];
     const sessionInfos = readLocalStorage<Record<string, SessionInfo>>('session_infos', {});
     const others = Object.keys(sessionInfos)
       .filter(id => id !== this.sessionId)
@@ -803,22 +926,25 @@ export class PresenceLogger {
         ).flat(),
         customLogs: readLocalStorage<CustomLog[]>(`custom_logs_${id}`, []),
       }));
-    return [
-      ...others,
-      { agentEvents: Object.values(this.agentEvents).flat(), customLogs: this.customLogs },
-    ];
+    return [...others, this._memorySession()].map(s => entriesOfRoom(s, roomKey));
+  }
+
+  private _memorySession(): { agentEvents: SimpleEvent[]; customLogs: CustomLog[] } {
+    return { agentEvents: Object.values(this.agentEvents).flat(), customLogs: this.customLogs };
   }
 
   /**
-   * The time range of the call before this one: from its start marker
-   * to this call's start marker. Null when this is the first call still
-   * stored (logs are kept for a day, `_garbageCollect`). Found across
-   * sessions, so it survives an app restart between the two calls.
+   * The time range of the call before this one IN THIS ROOM: from its
+   * start marker to this call's start marker. Null when this is the
+   * room's first call still stored (logs are kept for a day,
+   * `_garbageCollect`). Found across sessions, so it survives an app
+   * restart between the two calls. Calls in other rooms in between do
+   * not count, and `getLogsInRange` leaves their entries out.
    */
   previousCallRange(): { fromMs: number; untilMs: number } | null {
-    const starts = this._allSessionLogs()
+    const starts = this._roomLogs()
       .flatMap(s => s.customLogs)
-      .filter(l => l.log === CALL_START_MARKER)
+      .filter(l => callStartRoom(l.log) !== undefined)
       .map(l => l.timestamp)
       .sort((a, b) => a - b);
     if (starts.length < 2) return null;
@@ -826,14 +952,16 @@ export class PresenceLogger {
   }
 
   /**
-   * Agent events and custom logs with `fromMs <= timestamp < untilMs`,
-   * from every stored session. Unlike `getRecentAgentEvents`, which is
-   * the current session's last `DIAGNOSTIC_WINDOW_MS`, this reaches an
-   * earlier call (a diagnostic request that names a range).
+   * This room's agent events and custom logs with
+   * `fromMs <= timestamp < untilMs`, from every stored session. Unlike
+   * `getRecentAgentEvents`, which is the current session's last
+   * `DIAGNOSTIC_WINDOW_MS`, this reaches an earlier call (a diagnostic
+   * request that names a range). It parses every stored session, so the
+   * caller bounds how often it runs (`DiagnosticsHub`).
    */
   getLogsInRange(fromMs: number, untilMs: number): { agentEvents: SimpleEvent[]; customLogs: CustomLog[] } {
     const inRange = (t: number) => t >= fromMs && t < untilMs;
-    const all = this._allSessionLogs();
+    const all = this._roomLogs();
     return {
       agentEvents: all.flatMap(s => s.agentEvents).filter(e => inRange(e.timestamp)),
       customLogs: all.flatMap(s => s.customLogs).filter(l => inRange(l.timestamp)),
@@ -841,29 +969,34 @@ export class PresenceLogger {
   }
 
   /**
-   * Get all agent events from the current session newer than `sinceMs`
-   * milliseconds ago. Default is `DIAGNOSTIC_WINDOW_MS` — see its
-   * docblock for the consumer this serves.
+   * This room's agent events from the current session newer than
+   * `sinceMs` milliseconds ago. Default is `DIAGNOSTIC_WINDOW_MS` — see
+   * its docblock for the consumer this serves. A session is one window
+   * and can hold an earlier room's call inside that window; those
+   * entries are left out (`entriesOfRoom`).
    */
   getRecentAgentEvents(sinceMs: number = DIAGNOSTIC_WINDOW_MS): Record<AgentPubKeyB64, SimpleEvent[]> {
     const cutoff = Date.now() - sinceMs;
     const result: Record<AgentPubKeyB64, SimpleEvent[]> = {};
-    Object.entries(this.agentEvents).forEach(([agent, events]) => {
-      const recent = events.filter(e => e.timestamp >= cutoff);
-      if (recent.length > 0) {
-        result[agent] = recent;
-      }
-    });
+    for (const e of this._memoryRoomEntries().agentEvents) {
+      if (e.timestamp >= cutoff) (result[e.agent] = result[e.agent] || []).push(e);
+    }
     return result;
   }
 
   /**
-   * Get all custom logs from the current session newer than `sinceMs`
-   * milliseconds ago. Default is `DIAGNOSTIC_WINDOW_MS`, matching
-   * getRecentAgentEvents.
+   * This room's custom logs from the current session newer than
+   * `sinceMs` milliseconds ago. Default is `DIAGNOSTIC_WINDOW_MS`,
+   * matching getRecentAgentEvents.
    */
   getRecentCustomLogs(sinceMs: number = DIAGNOSTIC_WINDOW_MS): CustomLog[] {
     const cutoff = Date.now() - sinceMs;
-    return this.customLogs.filter(log => log.timestamp >= cutoff);
+    return this._memoryRoomEntries().customLogs.filter(log => log.timestamp >= cutoff);
+  }
+
+  private _memoryRoomEntries(): { agentEvents: SimpleEvent[]; customLogs: CustomLog[] } {
+    return this.roomKey === undefined
+      ? { agentEvents: [], customLogs: [] }
+      : entriesOfRoom(this._memorySession(), this.roomKey);
   }
 }
