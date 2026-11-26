@@ -104,17 +104,14 @@ export const DIAGNOSTIC_RANGE_MAX_MS = 6 * 3_600_000;
  *  reporting bound, NOT a liveness threshold. */
 export const DIAGNOSTIC_RANGE_CACHE_MS = 60_000;
 
-/** At most one read of the stored logs per this long, whoever asks and
- *  whatever range: a ranged request that comes sooner (and is not a
- *  repeat the cache answers) gets the default window, which is read from
- *  memory. A reporting bound, NOT a liveness threshold. */
-export const DIAGNOSTIC_RANGE_READ_INTERVAL_MS = 10_000;
-
 /** The range a responder actually reads: ending no later than now (plus
  *  the pad), no wider than `DIAGNOSTIC_RANGE_MAX_MS`, keeping its newest
  *  part. This bounds the answer, not the cost: a read parses every
- *  stored session whatever the range (`DIAGNOSTIC_RANGE_READ_INTERVAL_MS`
- *  bounds that). Null when nothing of it is left. */
+ *  stored session of the room whatever the range, and only an exact
+ *  repeat is answered from the cache. Declared, not bounded: a peer in
+ *  the room can make us read by varying the range. A rate limit was
+ *  tried and removed (third review 2026-11-26): it answered an honest
+ *  second requester with the wrong span and no notice. Null when nothing of it is left. */
 export function clampDiagnosticRange(range: DiagnosticRange, nowMs: number): DiagnosticRange | null {
   const untilMs = Math.min(range.untilMs, nowMs + DIAGNOSTIC_RANGE_PAD_MS);
   const fromMs = Math.max(range.fromMs, untilMs - DIAGNOSTIC_RANGE_MAX_MS);

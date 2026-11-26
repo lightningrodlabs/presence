@@ -6,9 +6,7 @@
  * each call's start and reads a time range across all stored sessions.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { callStartMarker, PresenceLogger } from '../logging';
-
-const CALL_START_MARKER = callStartMarker('room-A');
+import { CALL_START_MARKER, PresenceLogger } from '../logging';
 
 let live: PresenceLogger | undefined;
 /** One room throughout: room scoping is pinned in logging-room-and-quota.test.ts. */
