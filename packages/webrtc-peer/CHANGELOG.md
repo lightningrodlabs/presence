@@ -31,8 +31,16 @@
   discard the peer that had just offered; both then waited out the
   connection timeout (7 s in the field log). The polite side now waits
   `SYMMETRIC_RECONNECT_YIELD_MS` (1.5 s, exported) before its own first
-  attempt, and a `reconnecting` FSM that receives an offer from the same
-  remote FSM at a higher peer session builds a fresh peer for it.
+  attempt for `data-channel-stall` and `negotiation-loop` (not for
+  `dtls-failed` or `ice-closed`, which can cross the same way).
+- **Changed:** an offer from the same remote FSM at a peer session higher
+  than the one the current peer negotiated with is the remote's full
+  reconnect, and is answered on a fresh peer, in `reconnecting` and in
+  `connected` (new valid transition `connected -> signaling`). Before,
+  such an offer was handed to the old RTCPeerConnection.
+- **Changed:** a negotiation loop while `reconnecting` goes through the
+  reconnect policy, so it is counted and ends in `failed` when the
+  attempts run out.
 
 ## 0.5.0 — 2026-08-11
 

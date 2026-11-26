@@ -1119,21 +1119,27 @@ class VoiceController {
     // one. Loss is counted per FRAME, when the wait ends: only seqs no
     // packet brought in time count as missing.
     const offered: OfferedFrame[] = [];
+    // A packet that waited in a queue (voice send window): acknowledged
+    // through lastSeq, never played, because it is old audio. Judged
+    // once per PACKET, by its newest frame, and recorded as ONE sample:
+    // `VOICE_TRANSIT_SAMPLES` is a count of packets. One sample per
+    // frame made that memory 5 s where the sender's rule and the link
+    // simulation assume 15 s, so a slowly growing queue never read as
+    // late and 5 s of grace audio filled it (second review 2026-11-26).
+    let stale = false;
+    const newest = fresh[fresh.length - 1];
+    if (typeof newest.wts === 'number') {
+      const transitMs = now - newest.wts;
+      const lateMs = voiceFrameLateMs(state.transits, transitMs);
+      stale = lateMs > VOICE_STALE_PLAY_MS;
+      state.lastLateMs = lateMs;
+      if (lateMs > state.peakLateMs) state.peakLateMs = lateMs;
+      if (state.lateWindow.length < LATE_WINDOW_MAX_SAMPLES) state.lateWindow.push(lateMs);
+      if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
+      state.inLateRun = stale;
+      state.transits = recordVoiceTransit(state.transits, transitMs);
+    }
     for (const payload of fresh) {
-      // A packet that waited in a queue (voice send window): acknowledged
-      // through lastSeq, never played, because it is old audio.
-      let stale = false;
-      if (typeof payload.wts === 'number') {
-        const transitMs = now - payload.wts;
-        const lateMs = voiceFrameLateMs(state.transits, transitMs);
-        stale = lateMs > VOICE_STALE_PLAY_MS;
-        state.lastLateMs = lateMs;
-        if (lateMs > state.peakLateMs) state.peakLateMs = lateMs;
-        if (state.lateWindow.length < LATE_WINDOW_MAX_SAMPLES) state.lateWindow.push(lateMs);
-        if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
-        state.inLateRun = stale;
-        state.transits = recordVoiceTransit(state.transits, transitMs);
-      }
       if (Array.isArray(payload.red)) {
         for (const f of payload.red) offered.push({ frame: f, primary: false, stale });
       }

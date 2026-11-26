@@ -93,6 +93,31 @@ describe('logs are served for this room only', () => {
   });
 });
 
+describe('an entry never lands in an earlier room (second review)', () => {
+  it('a custom event backdated to before this call started is stamped at the call start', () => {
+    const a = join('room-A');
+    vi.setSystemTime(1_100_000);
+    const b = join('room-B');
+    vi.setSystemTime(1_150_000);
+    b.logCustomMessage('said in B, backdated', 1_050_000);
+    b.logAgentEvent({ agent: 'carol', timestamp: 1_050_000, event: 'Connected' });
+    vi.setSystemTime(1_200_000);
+    const again = join('room-A');
+    const got = again.getLogsInRange(0, 9_999_999);
+    expect(got.customLogs.map(l => l.log)).not.toContain('said in B, backdated');
+    expect(agents(got)).toEqual([]);
+    void a;
+  });
+
+  it('the entry is kept, in its own room', () => {
+    join('room-A');
+    vi.setSystemTime(1_100_000);
+    const b = join('room-B');
+    b.logCustomMessage('said in B, backdated', 1_050_000);
+    expect(b.getLogsInRange(0, 9_999_999).customLogs.map(l => l.log)).toContain('said in B, backdated');
+  });
+});
+
 describe('a full store never blocks a join', () => {
   const quota = () => { throw new DOMException('full', 'QuotaExceededError'); };
 
@@ -148,5 +173,32 @@ describe('a full store never blocks a join', () => {
     const logger = join('room-A');
     expect(window.localStorage.getItem('agent_events_older')).toBeNull();
     expect(window.localStorage.getItem(`custom_logs_${logger.sessionId}`)).toContain('CallStart');
+  });
+
+  it('a session that has ended is given up before one that may still be open in another window', () => {
+    window.localStorage.setItem('session_infos', JSON.stringify({
+      liveOlder: { start: 800_000 },
+      endedNewer: { start: 900_000, end: 950_000 },
+    }));
+    for (const id of ['liveOlder', 'endedNewer']) {
+      window.localStorage.setItem(`custom_logs_${id}`, '[]');
+      window.localStorage.setItem(`agent_events_${id}`, '{}');
+    }
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith('custom_logs_') && this.getItem('agent_events_endedNewer') !== null) quota();
+      return set.call(this, k, v);
+    });
+    join('room-A');
+    expect(window.localStorage.getItem('agent_events_endedNewer')).toBeNull();
+    expect(window.localStorage.getItem('agent_events_liveOlder')).not.toBeNull();
+  });
+
+  it('a session whose listing was lost is listed again by its next write', () => {
+    const logger = join('room-A');
+    window.localStorage.setItem('session_infos', '{}'); // another window dropped us
+    vi.advanceTimersByTime(16_000);
+    const infos = JSON.parse(window.localStorage.getItem('session_infos')!);
+    expect(infos[logger.sessionId]?.start).toBeTypeOf('number');
   });
 });

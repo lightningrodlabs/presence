@@ -54,7 +54,9 @@ export const VALID_TRANSITIONS: Record<ConnectionPhase, Set<ConnectionPhase>> = 
   idle:          new Set(['signaling', 'closed']),
   signaling:     new Set(['connecting', 'disconnected', 'closed']),
   connecting:    new Set(['connected', 'signaling', 'disconnected', 'closed']),
-  connected:     new Set(['reconnecting', 'disconnected', 'failed', 'closed']),
+  // `signaling`: the remote did a full reconnect while we were still
+  // connected, and we answer its offer on a fresh peer.
+  connected:     new Set(['reconnecting', 'signaling', 'disconnected', 'failed', 'closed']),
   reconnecting:  new Set(['reconnecting', 'signaling', 'connected', 'disconnected', 'failed', 'closed']),
   disconnected:  new Set(['signaling', 'idle', 'failed', 'closed']),
   failed:        new Set(['idle', 'closed']),

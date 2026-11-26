@@ -20,7 +20,8 @@ import {
 } from '../room/annotation-policy';
 import { ManualClock } from '../clock.testing';
 import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
-import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
+import { encodeDiagnosticRange, DIAGNOSTIC_RANGE_READ_INTERVAL_MS,
+  padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
@@ -4532,6 +4533,31 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
     expect(logger.rangeReads).toHaveLength(2);
   });
 
+  it('ranges that differ are not each a fresh read of the store: one read per interval, the rest get the default window (second review)', async () => {
+    const { bus, logger, clock } = makeStarted();
+    for (let i = 0; i < 10; i++) {
+      await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 100_000 + i, untilMs: 700_000 })));
+      clock.advance(100);
+    }
+    expect(logger.rangeReads).toHaveLength(1);
+    const responses = bus.sentOfType('DiagnosticResponse').map(m => JSON.parse(m.payload!));
+    expect(responses).toHaveLength(10);
+    // The refused ones say so by carrying no range.
+    expect(responses.filter(r => r.range !== undefined)).toHaveLength(1);
+    clock.advance(DIAGNOSTIC_RANGE_READ_INTERVAL_MS);
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 100_050, untilMs: 700_000 })));
+    expect(logger.rangeReads).toHaveLength(2);
+  });
+
+  it('a per-peer request with nothing open does not reuse an old range (second review)', async () => {
+    const { store, bus } = makeStarted();
+    // A ranged request to everyone with nobody to ask leaves nothing open.
+    await store.requestRoomLogs(600_000);
+    expect(bus.sentOfType('DiagnosticRequest')).toHaveLength(0);
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual(['']);
+  });
+
   it('a responder cuts a range a peer made too wide before it reads anything (review C1)', async () => {
     const { bus, logger, clock } = makeStarted();
     await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 0, untilMs: 1e15 })));
@@ -4542,7 +4568,7 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
 
   it('a per-peer retry while a ranged request is open keeps the range (review I4)', async () => {
     const { store, bus, clock } = makeStarted();
-    await store.pingAgents();
+    store.diagnosticsHub.noteConversationParticipant(peerA); // so the request is really open
     const spanRange = padDiagnosticRange({ fromMs: clock.now() - 600_000, untilMs: clock.now() });
     await store.requestRoomLogs(600_000);
     bus.sent.length = 0;

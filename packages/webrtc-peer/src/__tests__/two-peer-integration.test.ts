@@ -425,5 +425,66 @@ describe('Two-Peer Integration', () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(restart).toHaveBeenCalled();
     });
+
+    /**
+     * Second review 2026-11-26. The first cut recognised the other
+     * side's full reconnect by "the first signal at a higher session",
+     * which a candidate arriving ahead of the offer used up, and only
+     * while `reconnecting`: when the impolite side noticed first, its
+     * offer reached a polite side that was still `connected`, went to
+     * the old peer, and the polite side then waited the whole yield.
+     * It is now recognised by comparing the offer's session with the one
+     * the current peer negotiated, in `reconnecting` AND `connected`.
+     */
+    it('only the impolite side notices: the polite side, still connected, answers on a fresh peer', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any; // polite
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      const oldPeerA = fsmA.peer;
+      fsmB._handleTransportFailure('data-channel-stall');
+      await run(channel, 400);
+      expect(fsmA.peer).not.toBe(oldPeerA);
+      expect(mock(fsmA).signalingState).toBe('stable');
+      expect(mock(fsmB).signalingState).toBe('stable');
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      expect([fsmA.state, fsmB.state]).toEqual(['connected', 'connected']);
+    });
+
+    it('a candidate that overtakes the full-reconnect offer does not hide it', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any; // polite
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      const oldPeerA = fsmA.peer;
+      fsmA._handleTransportFailure('data-channel-stall'); // A: reconnecting, yielding
+      const session = fsmB.peerSessionId + 1;
+      await fsmA.handleRemoteSignal(
+        { candidate: 'candidate:1 1 udp 1 10.0.0.9 9 typ host', sdpMid: '0' }, fsmB.connectionId, session);
+      expect(fsmA.peer).toBe(oldPeerA);
+      await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'full-reconnect-offer' }, fsmB.connectionId, session);
+      expect(fsmA.peer).not.toBe(oldPeerA);
+    });
+
+    it('an offer at the session the peer already negotiated (ICE restart, renegotiation) keeps the peer', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      const oldPeerA = fsmA.peer;
+      await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'renegotiation' }, fsmB.connectionId, fsmB.peerSessionId);
+      expect(fsmA.peer).toBe(oldPeerA);
+      expect(fsmA.state).toBe('connected');
+    });
   });
 });
