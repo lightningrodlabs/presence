@@ -1573,4 +1573,49 @@ describe('PeerConnectionFSM', () => {
       expect(ctx.fsm.state).toBe('disconnected');
     });
   });
+
+  /**
+   * The 2026-11-24 offer loop (see rtc-peer.test.ts for the mechanism).
+   * The FSM's part: a peer it builds because a remote signal arrived
+   * waits for the remote offer, and a negotiation loop goes straight to
+   * a full reconnect instead of waiting out the data-channel watchdog.
+   */
+  describe('offer loop guards', () => {
+    const offersSent = (onSignal: ReturnType<typeof vi.fn>) =>
+      onSignal.mock.calls.filter(c => c[0]?.type === 'offer').length;
+
+    it('built on a candidate that overtook its offer: sends no offer, then answers the offer', async () => {
+      const ctx = createFSM();
+      await ctx.fsm.handleRemoteSignal({ candidate: 'candidate:1 1 udp 1 10.0.0.1 1 typ host', sdpMid: '0' });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(ctx.fsm.state).toBe('signaling');
+      expect(offersSent(ctx.onSignal)).toBe(0);
+      await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: 'remote-offer' });
+      expect(ctx.onSignal.mock.calls.map(c => c[0]?.type).filter(Boolean)).toEqual(['answer']);
+    });
+
+    it('negative control: connect() offers at once', async () => {
+      const ctx = createFSM();
+      ctx.fsm.connect();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(offersSent(ctx.onSignal)).toBe(1);
+    });
+
+    it('a fresh peer built by our own full reconnect offers', async () => {
+      const ctx = await getConnectedFSM();
+      ctx.onSignal.mockClear();
+      ctx.mockPc.simulateConnectionState('failed');
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(offersSent(ctx.onSignal)).toBeGreaterThan(0);
+    });
+
+    it('a negotiation loop on a connected link goes straight to a full reconnect', async () => {
+      const ctx = await getConnectedFSM();
+      const first = ctx.mockPc;
+      (ctx.fsm.peer as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+      expect(ctx.transitionLog.some(t => t.toState === 'reconnecting' && t.trigger.includes('negotiation-loop'))).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ctx.mockPc).not.toBe(first);
+    });
+  });
 });
