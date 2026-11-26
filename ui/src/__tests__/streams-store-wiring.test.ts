@@ -29,7 +29,7 @@ import {
   SIGNAL_CARRIER_DOWN_MS,
   PRESENCE_CARRIER_HOLD_MAX_MS,
 } from '../presence-policy';
-import {
+import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_COLLAPSED_MS,
   SIGNALS_RTT_DEGRADED_MS,
 } from '../transport/signals-cadence-policy';
@@ -2249,6 +2249,38 @@ describe('signals media cadence gates the senders (Task 7)', () => {
       })
     );
   }
+
+  it('a signal from a peer stamps when we last heard from them; a leave clears it (review wave 2026-11-26)', async () => {
+    const started = makeStarted();
+    const { store, clock, bus } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    expect(store.heardFromAgoMs(peerA)).toBeNull();
+    await bus.deliver(pongEchoing(started, 100));
+    clock.advance(700);
+    expect(store.heardFromAgoMs(peerA)).toBe(700);
+    await bus.deliver(message(peerAKey, 'LeaveUi', ''));
+    expect(store.heardFromAgoMs(peerA)).toBeNull();
+  });
+
+  it('silence from every signals target sheds video and keeps voice, though the RTT average is frozen', async () => {
+    const started = makeStarted();
+    const { store, clock, bus } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await bus.deliver(pongEchoing(started, 100));
+    await store.pingAgents();
+    expect(store.signalsCadence()).toEqual({ mode: 'full', reason: 'healthy' });
+
+    // The stall: nothing arrives, so the average stays at 100 ms.
+    clock.advance(SIGNALS_SILENCE_VIDEO_MS);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    expect(store.signalsCadence()).toEqual({ mode: 'voice-only', reason: 'peers-silent' });
+
+    // Heard again: full on the next evaluation.
+    await bus.deliver(pongEchoing(started, 100));
+    await store.pingAgents();
+    expect(store.signalsCadence().mode).toBe('full');
+  });
 
   it('paused cadence (collapsed RTT) stops ModuleData sends without tearing down capture', async () => {
     const started = makeStarted();

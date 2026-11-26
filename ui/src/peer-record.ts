@@ -147,6 +147,13 @@ export type PeerRecord = {
    */
   lastPongEchoT0?: number;
   /**
+   * Store-clock time anything last arrived from this peer on the signals
+   * carrier (any `Message`). Input to the voice send window's silence
+   * rule and to the cadence's silence rule: send pacing, NOT presence
+   * (`computePresentPeers` has its own stamps). Reset on peer-leave.
+   */
+  lastHeardMs?: number;
+  /**
    * How many times the dead-track escalation closed this peer's media
    * link since the peer last left. Doubles the next connection's refresh
    * budget (`deadTrackRefreshBudget`). A close survivor by necessity:
@@ -210,6 +217,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         qualityBucket: undefined, lastDisconnectTime: undefined,
         lastReconcileTime: undefined, signalsRttEwma: undefined,
         lastPongEchoT0: undefined,
+        lastHeardMs: undefined,
         audioSilentSince: undefined, videoSilentSince: undefined,
         deadTrackEscalations: undefined,
       };
