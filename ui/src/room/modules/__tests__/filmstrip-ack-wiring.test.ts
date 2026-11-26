@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { writable } from 'svelte/store';
-import { filmstripController } from '../video-filmstrip';
+import { FILMSTRIP_STOP_REORDER_MS, filmstripController } from '../video-filmstrip';
 import { FILMSTRIP_INITIAL_WINDOW_BYTES } from '../filmstrip-ack-window';
 import type { StreamsStore } from '../../../streams-store';
 
@@ -225,5 +225,106 @@ describe('state for the stats log (2026-11-23)', () => {
     await filmstripController.stopCapture();
     capturing();
     expect(filmstripController.getSendLogState()).toMatchObject({ clipsSent: 0, dropped: 0 });
+  });
+});
+
+/**
+ * Review wave 2026-11-26. A capture restart began its clip numbers at 0
+ * again while a report from the previous capture could still arrive, and
+ * that report then "acknowledged" every new clip up to the old count:
+ * the ack window was off for the first minutes of the new capture. The
+ * stale report also read as a silent receiver and stepped the rate down.
+ */
+describe('a capture restart', () => {
+  const report = (seq: number) =>
+    filmstripController.receiveFeedback(A, JSON.stringify({ v: 1, rxBps: 50_000, delayRiseMs: 0, windowMs: 1000, seq }));
+  async function send(bytes = 100) {
+    ctl._handleClipFromWorker(workerClip(bytes));
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  test('clip numbers go on from where they were: a number is never used twice in one room visit', async () => {
+    await send(); await send();
+    ctl.cameraHandle = { release: () => {}, track: {} };
+    await filmstripController.stopCapture();
+    ctl._resetRateForNewCapture();
+    await send();
+    const seqs = clipsSent().map(c => c.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(seqs[seqs.length - 1]).toBeGreaterThan(seqs[1]);
+  });
+
+  test('a report from the previous capture that arrives after the stop acknowledges nothing of the new one', async () => {
+    await send(); report(0);
+    await send(); report(1);
+    ctl.cameraHandle = { release: () => {}, track: {} };
+    await filmstripController.stopCapture();
+    report(1); // in flight when we stopped
+    ctl._resetRateForNewCapture();
+    await send(FILMSTRIP_INITIAL_WINDOW_BYTES / 2);
+    expect(filmstripController.getAckState(A)!.unackedBytes).toBeGreaterThan(0);
+    report(1); // and once more, late
+    expect(filmstripController.getAckState(A)!.unackedBytes).toBeGreaterThan(0);
+  });
+
+  test('the new capture starts with no feedback, not stale feedback', async () => {
+    await send(); report(0);
+    ctl.cameraHandle = { release: () => {}, track: {} };
+    await filmstripController.stopCapture();
+    report(0);
+    now += 60_000;
+    ctl._resetRateForNewCapture();
+    expect(ctl._currentFeedback().status).toBe('none');
+  });
+});
+
+/**
+ * Signals do not keep their order, so the "camera off" message can pass
+ * the last clip. The clip then arrived at a cleared tile and was shown
+ * as new: the last frame came back for the 5 s display hold.
+ */
+describe('a stop that overtakes the last clip', () => {
+  const stop = (seq: number) =>
+    filmstripController.receiveFrame(A, JSON.stringify({ kind: 'stop', seq, ts: Date.now() }));
+  function shownFrames() {
+    const shown: Array<unknown> = [];
+    filmstripController.subscribe(A, f => shown.push(f ? 'frame' : null));
+    return shown;
+  }
+
+  test('the late clip is not shown', () => {
+    const shown = shownFrames();
+    filmstripController.receiveFrame(A, clip(1));
+    stop(3);
+    filmstripController.receiveFrame(A, clip(2));
+    expect(shown.filter(Boolean)).toHaveLength(1);
+    expect(shown[shown.length - 1]).toBeNull();
+  });
+
+  test('a clip with a higher number (the camera came back on) is shown at once', () => {
+    const shown = shownFrames();
+    filmstripController.receiveFrame(A, clip(1));
+    stop(3);
+    filmstripController.receiveFrame(A, clip(4));
+    expect(shown[shown.length - 1]).toBe('frame');
+  });
+
+  test('after FILMSTRIP_STOP_REORDER_MS any number is accepted again (a sender that restarts at 0)', () => {
+    const shown = shownFrames();
+    filmstripController.receiveFrame(A, clip(5));
+    stop(6);
+    now += FILMSTRIP_STOP_REORDER_MS;
+    filmstripController.receiveFrame(A, clip(0));
+    expect(shown[shown.length - 1]).toBe('frame');
+  });
+
+  test('negative control: within that time a lower number is refused', () => {
+    const shown = shownFrames();
+    filmstripController.receiveFrame(A, clip(5));
+    stop(6);
+    now += FILMSTRIP_STOP_REORDER_MS - 1;
+    filmstripController.receiveFrame(A, clip(0));
+    expect(shown[shown.length - 1]).toBeNull();
   });
 });

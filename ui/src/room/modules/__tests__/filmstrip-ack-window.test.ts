@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
+  expireUnacked,
+  FILMSTRIP_ACK_STALL_MS,
   decideClipAdmission,
   FILMSTRIP_ACK_GRACE_MS,
   FILMSTRIP_INITIAL_WINDOW_BYTES,
@@ -96,9 +98,27 @@ describe('decideClipAdmission', () => {
     expect(at(FILMSTRIP_ACK_GRACE_MS, [old], 1000)).toEqual({ admit: true, reason: 'no-acking-target' });
   });
 
-  test('a target that acked once stays waited for, however late its next ack', () => {
-    const l = recordSent(recordReport(sent([1, 10]), clean(1)), 2, 20_000, 0);
-    expect(at(60_000, [l], 1000)).toEqual({ admit: false, reason: 'window-full' });
+  // Review wave 2026-11-26: "however late" wedged video to every target
+  // when one clip or its report was lost (a send or a report that failed
+  // is swallowed, so the ledger never learns).
+  test('a target that acked once is waited for while its oldest unacknowledged clip is younger than FILMSTRIP_ACK_STALL_MS', () => {
+    const l = recordSent(recordReport(sent([1, 10]), clean(1)), 2, 20_000, 1000);
+    expect(at(1000 + FILMSTRIP_ACK_STALL_MS - 1, [l], 1000).admit).toBe(false);
+  });
+
+  test('past that, the clip is given up as lost and the next one goes out', () => {
+    const l = recordSent(recordReport(sent([1, 10]), clean(1)), 2, 20_000, 1000);
+    expect(at(1000 + FILMSTRIP_ACK_STALL_MS, [l], 1000).admit).toBe(true);
+    const expired = expireUnacked(l, 1000 + FILMSTRIP_ACK_STALL_MS);
+    expect(expired.sent).toEqual([]);
+    expect(expireUnacked(l, 1000 + FILMSTRIP_ACK_STALL_MS - 1).sent).toHaveLength(1);
+  });
+
+  test('a stalled target then gets one clip per FILMSTRIP_ACK_STALL_MS, not a stream', () => {
+    let l = recordSent(recordReport(sent([1, 10]), clean(1)), 2, 20_000, 1000);
+    const t = 1000 + FILMSTRIP_ACK_STALL_MS;
+    l = recordSent(expireUnacked(l, t), 3, 20_000, t);
+    expect(at(t + 1, [l], 1000).admit).toBe(false);
   });
 
   test('no targets admits', () => {

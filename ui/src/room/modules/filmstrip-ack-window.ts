@@ -33,10 +33,19 @@ export const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000;
  * reports within about a second of the first clip arriving.
  */
 export const FILMSTRIP_ACK_GRACE_MS = 10_000;
+/**
+ * A clip unacknowledged this long is given up as lost, so the window
+ * reopens (review wave 2026-11-26). A send that failed, or a report that
+ * failed, is swallowed, and without this one such clip kept video from
+ * every target until the capture restarted. On a link that is really
+ * stalled this admits one clip per interval, and the cadence sheds video
+ * on silence long before. Serves filmstrip send pacing; NOT liveness.
+ */
+export const FILMSTRIP_ACK_STALL_MS = 10_000;
 
 export type AckLedger = {
   /** Clips sent and not yet acknowledged, in seq order. */
-  sent: Array<{ seq: number; bytes: number }>;
+  sent: Array<{ seq: number; bytes: number; atMs: number }>;
   firstSentAtMs: number | null;
   /** The target has acknowledged at least once. */
   acking: boolean;
@@ -58,7 +67,7 @@ export function initialAckLedger(): AckLedger {
 export function recordSent(l: AckLedger, seq: number, bytes: number, nowMs: number): AckLedger {
   return {
     ...l,
-    sent: [...l.sent, { seq, bytes }],
+    sent: [...l.sent, { seq, bytes, atMs: nowMs }],
     firstSentAtMs: l.firstSentAtMs ?? nowMs,
   };
 }
@@ -86,6 +95,12 @@ export function recordReport(l: AckLedger, report: RxReport): AckLedger {
   return { ...l, windowBytes, acking: l.acking || report.seq !== undefined, ackedSeq, sent };
 }
 
+/** The ledger without the clips given up as lost (`FILMSTRIP_ACK_STALL_MS`). */
+export function expireUnacked(l: AckLedger, nowMs: number): AckLedger {
+  const sent = l.sent.filter(c => nowMs - c.atMs < FILMSTRIP_ACK_STALL_MS);
+  return sent.length === l.sent.length ? l : { ...l, sent };
+}
+
 export function outstandingBytes(l: AckLedger): number {
   return l.sent.reduce((sum, c) => sum + c.bytes, 0);
 }
@@ -106,7 +121,7 @@ export function decideClipAdmission(input: {
   clipBytes: number;
   nowMs: number;
 }): ClipAdmission {
-  const waitedFor = input.ledgers.filter(
+  const waitedFor = input.ledgers.map(l => expireUnacked(l, input.nowMs)).filter(
     l => l.acking || l.firstSentAtMs === null || input.nowMs - l.firstSentAtMs < FILMSTRIP_ACK_GRACE_MS,
   );
   if (waitedFor.length === 0) return { admit: true, reason: 'no-acking-target' };
