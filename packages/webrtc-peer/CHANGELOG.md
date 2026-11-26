@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** a peer built in answer to a remote signal makes no offer of its
+  own before the remote offer is applied (`RTCPeerOptions.awaitRemoteOffer`,
+  set by `PeerConnectionFSM` for every remote-initiated signaling entry). A
+  trickle candidate that overtook its offer made the answering side offer
+  its constructor's data channel; rolling that offer back leaves Chromium
+  with a stale data-channel mid, its answer rejects the offerer's data
+  channel ("Rejected data channel transport with mid=1"), and both sides
+  re-offer without end. Field log 2026-11-24: 226 offers per side in 16 s,
+  then a data-channel-stall teardown of a link with healthy audio.
+  Reproduced against Chromium 156.
+- **Added:** a negotiation-loop budget. More than
+  `NEGOTIATION_LOOP_MAX_OFFERS` (8) offers of our own within
+  `NEGOTIATION_LOOP_WINDOW_MS` (2 s) stops the peer offering and emits the
+  new `negotiation-loop` peer event; the FSM reports it as an error event
+  and goes straight to a full reconnect (new `ReconnectContext.retryReason`
+  value `'negotiation-loop'`, which `DefaultReconnectPolicy` maps to
+  `full-reconnect`). A custom `ReconnectPolicy` with an exhaustive switch
+  over `retryReason` needs the new arm.
+
 ## 0.5.0 — 2026-08-11
 
 - **Changed:** disconnected auto-retry uses exponential backoff with jitter

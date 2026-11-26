@@ -107,10 +107,12 @@ export class DefaultReconnectPolicy implements ReconnectPolicy {
     // data-channel stall that survived in-place recreate implies a sick SCTP
     // association, so it likewise needs a fresh peer rather than an ICE restart.
     // `ice-closed` means the pc is closed outright; `restartIce()` on a closed
-    // pc does nothing, so only a fresh peer can recover.
+    // pc does nothing, so only a fresh peer can recover. A negotiation loop
+    // is a pc whose every round leaves negotiation needed; likewise.
     if (
       context.retryReason === 'dtls-failed' ||
       context.retryReason === 'data-channel-stall' ||
+      context.retryReason === 'negotiation-loop' ||
       context.retryReason === 'ice-closed'
     ) {
       return 'full-reconnect';

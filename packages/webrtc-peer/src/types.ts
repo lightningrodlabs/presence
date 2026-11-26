@@ -412,7 +412,7 @@ export type ReconnectContext = {
   /** `ice-closed` means `pc.iceConnectionState` reached `closed` — the
    *  RTCPeerConnection itself is gone, so an ICE restart has nothing to
    *  restart. `ReconnectPolicy.strategy` forces a full reconnect for it. */
-  retryReason: 'ice-failed' | 'ice-closed' | 'ice-disconnected' | 'dtls-failed' | 'dtls-stall' | 'data-channel-stall' | 'timeout' | 'error';
+  retryReason: 'ice-failed' | 'ice-closed' | 'ice-disconnected' | 'dtls-failed' | 'dtls-stall' | 'data-channel-stall' | 'negotiation-loop' | 'timeout' | 'error';
   lastStrategy: 'ice-restart' | 'full-reconnect';
 };
 
@@ -462,6 +462,7 @@ export type RTCPeerEventType =
   | 'gathering-state-change'
   | 'data-channel-state-change'
   | 'negotiation-needed'
+  | 'negotiation-loop'    // our offers exceeded the budget; this peer stopped offering
   | 'close'
   | 'error';
 

@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { RTCPeer, shouldTrickleCandidate } from '../rtc-peer';
+import {
+  RTCPeer,
+  shouldTrickleCandidate,
+  NEGOTIATION_LOOP_MAX_OFFERS,
+  NEGOTIATION_LOOP_WINDOW_MS,
+} from '../rtc-peer';
 import type { ConnectionConfig } from '../types';
 import {
   MockRTCPeerConnection,
@@ -21,6 +26,8 @@ const DEFAULT_CONFIG: ConnectionConfig = {
 };
 
 function createPeer(options: {
+  awaitRemoteOffer?: boolean;
+  now?: () => number;
   polite?: boolean;
   onSignal?: (data: any) => void;
   trickleICE?: boolean;
@@ -31,6 +38,8 @@ function createPeer(options: {
 
   const peer = new RTCPeer({
     polite: options.polite ?? true,
+    awaitRemoteOffer: options.awaitRemoteOffer,
+    now: options.now,
     config: { ...DEFAULT_CONFIG, ...options.config },
     trickleICE: options.trickleICE,
     onSignal,
@@ -874,5 +883,90 @@ describe('shouldTrickleCandidate', () => {
   });
   it('never filters the end-of-candidates marker', () => {
     expect(shouldTrickleCandidate({ candidate: '' }, sent)).toEqual({ send: true });
+  });
+
+  /**
+   * The 2026-11-24 field defect: a trickle candidate overtook its offer
+   * (the signal channel does not keep order), the answering side built
+   * its peer on the candidate, and its constructor's data channel made
+   * it send an offer of its own. Rolling that offer back leaves Chromium
+   * with a stale data-channel mid, so its answer rejects the offerer's
+   * data channel ("Rejected data channel transport with mid=1"), and
+   * both sides then re-offer without end. Reproduced against Chromium
+   * 156 with two bare RTCPeerConnections.
+   */
+  describe('a peer built in answer to a remote signal makes no offer before the remote offer', () => {
+    const tick = () => new Promise(r => setTimeout(r, 10));
+
+    it('holds its negotiationneeded offer, and a candidate that came first is kept for the offer', async () => {
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ awaitRemoteOffer: true, onSignal });
+      await peer.handleSignal({ candidate: 'candidate:1 1 udp 1 10.0.0.1 1 typ host', sdpMid: '0' });
+      await tick();
+      expect(onSignal).not.toHaveBeenCalled();
+      expect(mockPc.signalingState).toBe('stable');
+
+      await peer.handleSignal({ type: 'offer', sdp: 'remote-offer' });
+      const sent = onSignal.mock.calls.map(c => c[0].type);
+      expect(sent).toEqual(['answer']);
+      expect(mockPc.addIceCandidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers normally once a remote description has been applied', async () => {
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ awaitRemoteOffer: true, onSignal });
+      await peer.handleSignal({ type: 'offer', sdp: 'remote-offer' });
+      onSignal.mockClear();
+      mockPc.addTrack(createMockTrack('audio'));
+      await vi.waitFor(() =>
+        expect(onSignal).toHaveBeenCalledWith(expect.objectContaining({ type: 'offer' })));
+    });
+
+    it('negative control: without the option the same peer offers at once', async () => {
+      const onSignal = vi.fn();
+      createPeer({ onSignal });
+      await vi.waitFor(() =>
+        expect(onSignal).toHaveBeenCalledWith(expect.objectContaining({ type: 'offer' })));
+    });
+  });
+
+  describe('a negotiation that keeps re-offering is stopped', () => {
+    const settle = () => new Promise(r => setTimeout(r, 5));
+
+    it('stops offering after the budget and reports a negotiation loop once', async () => {
+      let now = 1000;
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ onSignal, now: () => now });
+      const loops: unknown[] = [];
+      peer.on('negotiation-loop', e => loops.push(e.data));
+      await settle(); // the constructor's own offer
+      for (let i = 0; i < NEGOTIATION_LOOP_MAX_OFFERS + 4; i++) {
+        (mockPc as any)._setSignalingState('stable');
+        mockPc.addTrack(createMockTrack('audio'));
+        await settle();
+        now += 10;
+      }
+      const offers = onSignal.mock.calls.filter(c => c[0].type === 'offer').length;
+      expect(offers).toBe(NEGOTIATION_LOOP_MAX_OFFERS);
+      expect(loops).toHaveLength(1);
+    });
+
+    it('offers spread over more than the window never trip it', async () => {
+      let now = 1000;
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ onSignal, now: () => now });
+      const loops: unknown[] = [];
+      peer.on('negotiation-loop', e => loops.push(e.data));
+      await settle();
+      const step = Math.ceil(NEGOTIATION_LOOP_WINDOW_MS / (NEGOTIATION_LOOP_MAX_OFFERS - 1)) + 1;
+      for (let i = 0; i < NEGOTIATION_LOOP_MAX_OFFERS * 3; i++) {
+        now += step;
+        (mockPc as any)._setSignalingState('stable');
+        mockPc.addTrack(createMockTrack('audio'));
+        await settle();
+      }
+      expect(loops).toHaveLength(0);
+      expect(onSignal.mock.calls.filter(c => c[0].type === 'offer').length).toBe(NEGOTIATION_LOOP_MAX_OFFERS * 3 + 1);
+    });
   });
 });

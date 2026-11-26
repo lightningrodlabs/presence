@@ -100,6 +100,9 @@ type TransitionContext = {
   metadata?: Record<string, any>;
   /** Stream to attach after peer creation (only relevant for signaling entry). */
   localStream?: MediaStream;
+  /** The transition answers a remote signal: the peer it builds waits for
+   *  the remote offer (`RTCPeerOptions.awaitRemoteOffer`). */
+  remoteInitiated?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -368,7 +371,7 @@ export class PeerConnectionFSM {
 
     // If we're idle and receive a signal, auto-transition to signaling
     if (this._state === 'idle') {
-      this._transition('signaling', { trigger: 'remote signal received' });
+      this._transition('signaling', { trigger: 'remote signal received', remoteInitiated: true });
     }
 
     // If we're disconnected and receive an offer, treat it as a fresh
@@ -383,7 +386,7 @@ export class PeerConnectionFSM {
       if (remoteConnectionId && this._remoteConnectionId && remoteConnectionId !== this._remoteConnectionId) {
         this._abandonedRemoteConnectionIds.add(this._remoteConnectionId);
       }
-      this._transition('signaling', { trigger: 'remote signal received' });
+      this._transition('signaling', { trigger: 'remote signal received', remoteInitiated: true });
     }
 
     // When in reconnecting/connecting state and receiving an offer from a new
@@ -408,6 +411,7 @@ export class PeerConnectionFSM {
       }
       this._transition('signaling', {
         trigger: `fresh peer for new remote connection ${remoteConnectionId!.slice(0, 8)} (was ${this._remoteConnectionId?.slice(0, 8) ?? 'null'})`,
+        remoteInitiated: true,
       });
     }
 
@@ -725,7 +729,7 @@ export class PeerConnectionFSM {
         this._beginEstablishmentTimer(oldState !== 'idle');
         // Create a new RTCPeerConnection (new peer session)
         this._resetReadinessFlags();
-        this._newPeerSession();
+        this._newPeerSession(ctx.remoteInitiated === true);
         this._logTransition(`new peer session ${this._session.local}`);
         // Fall back to the cached local stream when entering signaling
         // without an explicit ctx.localStream — happens on the acceptor
@@ -909,7 +913,7 @@ export class PeerConnectionFSM {
   // RTCPeer Management
   // ---------------------------------------------------------------------------
 
-  private _newPeerSession(): void {
+  private _newPeerSession(awaitRemoteOffer = false): void {
     this._destroyPeer();
 
     this._localCandidateCount = 0;
@@ -928,6 +932,7 @@ export class PeerConnectionFSM {
 
     const options: RTCPeerOptions = {
       polite: this._polite,
+      awaitRemoteOffer,
       config: this._config,
       trickleICE: this._config.trickleICE,
       onSignal: (data) => {
@@ -1274,6 +1279,20 @@ export class PeerConnectionFSM {
 
 
     // Errors
+    // Every negotiation round left negotiation still needed and the peer
+    // stopped offering (rtc-peer.ts, the offer budget). Only a fresh peer
+    // recovers, so do not wait out the data-channel watchdog.
+    peer.on('negotiation-loop', (event) => {
+      if (this._destroyed) return;
+      this._emitEvent({
+        type: 'error',
+        connectionId: this.connectionId,
+        remoteAgent: this.remoteAgent,
+        data: new Error(`negotiation loop: ${event.data?.offers} offers in ${event.data?.windowMs} ms`),
+      });
+      this._handleTransportFailure('negotiation-loop');
+    });
+
     peer.on('error', (event) => {
       if (this._destroyed) return;
       this._emitEvent({
