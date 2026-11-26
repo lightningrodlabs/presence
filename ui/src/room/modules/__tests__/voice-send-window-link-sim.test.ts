@@ -23,11 +23,15 @@ import {
   recordVoiceAck,
   recordVoiceSent,
   recordVoiceTransit,
+  foldVoiceFloor,
+  voiceLateVsFloor,
+  type VoiceFloor,
   voiceFrameLateMs,
   VOICE_ACK_HEARTBEAT_FOR_MS,
   VOICE_ACK_HEARTBEAT_INTERVAL_MS,
   VOICE_ACK_INTERVAL_MS,
   VOICE_STALE_PLAY_MS,
+  VOICE_TRANSIT_SAMPLE_MIN_MS,
 } from '../voice-send-window';
 
 const PACKET_BYTES = 300; // about 40 kbps
@@ -50,7 +54,13 @@ function simulate(opts: {
   reverseDelayFromMs?: number;
   /** The reverse path carries nothing during this window. */
   reverseStall?: [number, number];
+  /** Packet period; 60 is a batch of three frames, 20 one frame. */
+  packetMs?: number;
+  /** From `atMs` on, the forward path takes `addMs` longer. */
+  pathShift?: { atMs: number; addMs: number };
 }) {
+  const packetMs = opts.packetMs ?? 60;
+  const packetBytes = (PACKET_BYTES * packetMs) / 60;
   const { capacity, stall, seconds } = opts;
   const rule: Rule = opts.rule ?? 'evidence';
   const reverseArrival = (t: number) => {
@@ -65,7 +75,10 @@ function simulate(opts: {
   let seq = 0;
   const inFlight: Array<{ seq: number; sentAt: number; arriveAt: number }> = [];
   /** Everything on the reverse path; `ack` is absent on a pong. */
-  const reverse: Array<{ at: number; ack?: { seq: number; late: number } }> = [];
+  const reverse: Array<{ at: number; ack?: { seq: number; lateMs: number; idleMs: number } }> = [];
+  let lastSampleAt = -Infinity;
+  let floor: VoiceFloor | null = null;
+  let floorLate = 0;
   let highest = 0;
   let ackedUpTo = 0;
   let lastAckAt = -Infinity;
@@ -82,8 +95,14 @@ function simulate(opts: {
       const p = inFlight.shift()!;
       const transit = t - p.sentAt;
       lastLate = voiceFrameLateMs(transits, transit);
+      // The report's lateness, against the session floor (as `receiveFrame`).
+      floor = foldVoiceFloor(floor, transit, t);
+      floorLate = voiceLateVsFloor(floor, transit, t);
       const stale = rule !== 'none' && lastLate > VOICE_STALE_PLAY_MS;
-      transits = recordVoiceTransit(transits, transit);
+      if (t - lastSampleAt >= VOICE_TRANSIT_SAMPLE_MIN_MS) {
+        transits = recordVoiceTransit(transits, transit);
+        lastSampleAt = t;
+      }
       if (!stale) {
         if (p.sentAt < (seconds - 1) * 1000) played++;
         maxPlayedDelay = Math.max(maxPlayedDelay, transit);
@@ -94,7 +113,7 @@ function simulate(opts: {
     // The receiver: an ack when something new arrived, a heartbeat report
     // while nothing does, and a pong every 2 s whatever happens.
     const idle = t - lastArrivalAt;
-    const report = { seq: highest, late: Math.max(lastLate, idle) };
+    const report = { seq: highest, lateMs: floorLate, idleMs: Number.isFinite(idle) ? idle : 0 };
     if (highest > ackedUpTo && t - lastAckAt >= VOICE_ACK_INTERVAL_MS) {
       reverse.push({ at: reverseArrival(t), ack: report });
       ackedUpTo = highest;
@@ -111,12 +130,15 @@ function simulate(opts: {
       heardAt = t;
       if (m.ack) {
         // The first build's acks carried no report.
-        ledger = recordVoiceAck(ledger, m.ack.seq, t, rule === 'evidence' ? m.ack.late : undefined);
+        ledger = recordVoiceAck(
+          ledger, m.ack.seq, t,
+          rule === 'evidence' ? { lateMs: m.ack.lateMs, idleMs: m.ack.idleMs } : undefined,
+        );
       }
     }
     reverse.splice(0, reverse.length, ...reverse.filter(x => x.at > t));
 
-    if (t % 60 === 0) {
+    if (t % packetMs === 0) {
       // The last second is still in flight when the run ends.
       if (t < (seconds - 1) * 1000) produced++;
       seq++;
@@ -131,13 +153,14 @@ function simulate(opts: {
         sent++;
         let start = Math.max(t, linkFreeAt);
         if (stall && start >= stall[0] && start < stall[1]) start = stall[1];
-        linkFreeAt = start + (PACKET_BYTES / capacity) * 1000;
-        inFlight.push({ seq, sentAt: t, arriveAt: linkFreeAt + UP_DELAY_MS });
+        linkFreeAt = start + (packetBytes / capacity) * 1000;
+        const extra = opts.pathShift && t >= opts.pathShift.atMs ? opts.pathShift.addMs : 0;
+        inFlight.push({ seq, sentAt: t, arriveAt: linkFreeAt + UP_DELAY_MS + extra });
         ledger = recordVoiceSent(ledger, seq, t);
       }
     }
   }
-  return { maxPlayedDelay, playedFraction: played / produced, sentFraction: sent / (seconds * 1000 / 60) };
+  return { maxPlayedDelay, playedFraction: played / produced, sentFraction: sent / (seconds * 1000 / packetMs) };
 }
 
 describe('a 10 s uplink stall (the 2026-11-20 mobile run)', () => {
@@ -256,5 +279,43 @@ describe('both directions stall for 20 s', () => {
   });
   test('the audio sent in the grace does not make the later probes look fresh', () => {
     expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 100);
+  });
+});
+
+/**
+ * Third review 2026-11-26: the band the 15 s memory still could not see.
+ * Each of these grew without bound (96%: 12.6 s behind after 5 minutes).
+ */
+describe.each([
+  ['94%', 4700], ['96%', 4800], ['98%', 4900], ['99%', 4950],
+])('a link at %s of the voice rate, for five minutes', (_name, capacity) => {
+  const run = simulate({ capacity, seconds: 300 });
+  test('the delay stays bounded', () => {
+    expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 700);
+  });
+  test('and most of the audio is still heard', () => {
+    expect(run.playedFraction).toBeGreaterThan(0.6);
+  });
+});
+
+describe('without batching (one 20 ms frame per packet)', () => {
+  // The count-based memory spans 5 s here, where the first fix assumed 15.
+  test('a link at 90% of the voice rate stays bounded', () => {
+    const run = simulate({ capacity: 4500, seconds: 300, packetMs: 20 });
+    expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 700);
+  });
+  test('a 20 s stall of both directions plays no old audio', () => {
+    const run = simulate({
+      capacity: 12_500, seconds: 80, packetMs: 20, stall: [20_000, 40_000], reverseStall: [20_000, 40_000],
+    });
+    expect(run.maxPlayedDelay).toBeLessThan(UP_DELAY_MS + VOICE_STALE_PLAY_MS + 100);
+  });
+});
+
+describe('the path itself gets 800 ms slower (a route change, not a queue)', () => {
+  const run = simulate({ capacity: 125_000, seconds: 120, pathShift: { atMs: 30_000, addMs: 800 } });
+  test('the sender holds for about VOICE_PATH_SHIFT_AFTER_MS, then takes the new level and resumes', () => {
+    // 120 s, of which a few seconds are held.
+    expect(run.playedFraction).toBeGreaterThan(0.9);
   });
 });

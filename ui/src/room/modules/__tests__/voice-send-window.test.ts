@@ -13,6 +13,10 @@ import {
   VOICE_SILENCE_MS,
   VOICE_SILENT_GRACE_MS,
   VOICE_QUEUE_BUDGET_MS,
+  VOICE_PATH_SHIFT_AFTER_MS,
+  VOICE_FLOOR_RISE_MS_PER_S,
+  foldVoiceFloor,
+  voiceLateVsFloor,
   type VoiceSendLedger,
   initialVoiceTransits,
   recordVoiceTransit,
@@ -87,7 +91,7 @@ describe('decideVoiceSend', () => {
   test('an ack that drains the queue resumes sending', () => {
     let l = recordVoiceSent(measured(300), 2, 1000);
     l = recordVoiceSent(l, 3, 1100);
-    l = recordVoiceAck(l, 3, 5000, 2000);
+    l = recordVoiceAck(l, 3, 5000, { lateMs: 2000, idleMs: 0 });
     expect(decideVoiceSend(l, 5000, 0).send).toBe(true);
   });
 });
@@ -117,7 +121,7 @@ describe('past the limit, the sender holds on evidence about the forward path', 
   }
 
   test('told late: holds, and names the age and the limit', () => {
-    const l = recordVoiceAck(overLimit(), 1, OVER - 10, VOICE_QUEUE_BUDGET_MS + 1);
+    const l = recordVoiceAck(recordVoiceAck(overLimit(), 1, OVER - 10, { lateMs: VOICE_QUEUE_BUDGET_MS + 1, idleMs: 0 }), 1, OVER - 10, { lateMs: VOICE_QUEUE_BUDGET_MS + 1, idleMs: 0 });
     expect(decideVoiceSend(l, OVER, 10)).toMatchObject({
       send: false, reason: 'told-late', oldestAgeMs: limitFor(300) + 1, limitMs: limitFor(300),
     });
@@ -126,7 +130,7 @@ describe('past the limit, the sender holds on evidence about the forward path', 
   test('told late, while holding: one probe every VOICE_PROBE_INTERVAL_MS', () => {
     let l = recordVoiceSent(measured(300), 2, 1000);
     const t = 1000 + Math.max(limitFor(300) + 1, VOICE_PROBE_INTERVAL_MS);
-    l = recordVoiceAck(l, 1, t - 10, 5000);
+    l = recordVoiceAck(recordVoiceAck(l, 1, t - 10, { lateMs: 5000, idleMs: 0 }), 1, t - 10, { lateMs: 5000, idleMs: 0 });
     expect(decideVoiceSend(l, t, 10)).toMatchObject({ send: true, reason: 'probe' });
     const probed = recordVoiceSent(l, 3, t);
     expect(decideVoiceSend(probed, t + VOICE_PROBE_INTERVAL_MS - 1, 10).send).toBe(false);
@@ -134,7 +138,7 @@ describe('past the limit, the sender holds on evidence about the forward path', 
   });
 
   test('the listener is heard and reports our audio on time: the acks are late, keep sending', () => {
-    const l = recordVoiceAck(overLimit(), 1, OVER - 10, 40);
+    const l = recordVoiceAck(overLimit(), 1, OVER - 10, { lateMs: 40, idleMs: 0 });
     expect(decideVoiceSend(l, OVER, 10)).toMatchObject({ send: true, reason: 'acks-delayed' });
   });
 
@@ -145,7 +149,7 @@ describe('past the limit, the sender holds on evidence about the forward path', 
 
   test('a late report from before the oldest unacknowledged packet was sent says nothing about it', () => {
     // The report of a muted stretch ("nothing from you for 5 s"), then we speak again.
-    let l = recordVoiceAck(measured(300), 1, 900, 5000);
+    let l = recordVoiceAck(measured(300), 1, 900, { lateMs: 5000, idleMs: 0 });
     l = recordVoiceSent(l, 2, 1000);
     l = recordVoiceSent(l, 3, OVER - 1);
     expect(decideVoiceSend(l, OVER, 10).send).toBe(true);
@@ -169,13 +173,13 @@ describe('past the limit, the sender holds on evidence about the forward path', 
   });
 
   test('a repeated ack for the same seq still delivers its report', () => {
-    let l = recordVoiceAck(overLimit(), 1, OVER - 20, 10);
-    l = recordVoiceAck(l, 1, OVER - 10, 3000);
+    let l = recordVoiceAck(overLimit(), 1, OVER - 20, { lateMs: 10, idleMs: 0 });
+    l = recordVoiceAck(recordVoiceAck(l, 1, OVER - 10, { lateMs: 3000, idleMs: 0 }), 1, OVER - 10, { lateMs: 3000, idleMs: 0 });
     expect(decideVoiceSend(l, OVER, 10).reason).toBe('told-late');
   });
 
-  test('within the limit nothing else matters', () => {
-    const l = recordVoiceAck(recordVoiceSent(measured(300), 2, 1000), 1, 1001, 9000);
+  test('within the limit, one late report and any silence change nothing', () => {
+    const l = recordVoiceAck(recordVoiceSent(measured(300), 2, 1000), 1, 1001, { lateMs: 9000, idleMs: 0 });
     expect(decideVoiceSend(l, 1000 + limitFor(300), 60_000)).toMatchObject({ send: true, reason: 'within-budget' });
   });
 });
@@ -214,5 +218,122 @@ describe('one threshold for old audio (2026-11-20 mobile run 2)', () => {
     let l = recordVoiceSent(measured(120), 2, 1000);
     l = recordVoiceSent(l, 3, 1770); // recent: no probe due, so the limit decides
     expect(decideVoiceSend(l, 1779, 0)).toMatchObject({ send: true, reason: 'within-budget' });
+  });
+});
+
+/**
+ * Third review 2026-11-26. "Late" was measured against the fastest of
+ * the receiver's recent arrivals, and a slowly growing queue drags that
+ * reference along with it: at 96% of the voice rate the audio was 12 s
+ * behind after 5 minutes and nothing was ever held. The report is now
+ * measured against a floor that does not follow a queue: the fastest
+ * arrival of the capture session, allowed to rise only as fast as two
+ * clocks can drift apart.
+ */
+describe('the lateness floor', () => {
+  test('the first arrival is the floor', () => {
+    const f = foldVoiceFloor(null, 300, 1000);
+    expect(voiceLateVsFloor(f, 300, 1000)).toBe(0);
+  });
+
+  test('a faster arrival lowers it at once', () => {
+    let f = foldVoiceFloor(null, 300, 1000);
+    f = foldVoiceFloor(f, 250, 2000);
+    expect(voiceLateVsFloor(f, 300, 2000)).toBe(50);
+  });
+
+  test('slower arrivals do not raise it: a queue that grows 40 ms a second is seen in full', () => {
+    let f = foldVoiceFloor(null, 300, 0);
+    for (let t = 1; t <= 30; t++) f = foldVoiceFloor(f, 300 + 40 * t, t * 1000);
+    // 1200 ms of queue after 30 s, less the drift allowance.
+    const late = voiceLateVsFloor(f, 300 + 40 * 30, 30_000);
+    expect(late).toBeGreaterThan(1150);
+    expect(late).toBeLessThanOrEqual(1200);
+  });
+
+  test('it rises by VOICE_FLOOR_RISE_MS_PER_S, so clocks that drift apart are not a queue', () => {
+    let f = foldVoiceFloor(null, 300, 0);
+    // An hour of 100 ppm drift: 360 ms.
+    for (let t = 1; t <= 3600; t++) f = foldVoiceFloor(f, 300 + 0.1 * t, t * 1000);
+    expect(voiceLateVsFloor(f, 300 + 360, 3_600_000)).toBeLessThan(5);
+    expect(VOICE_FLOOR_RISE_MS_PER_S).toBeGreaterThanOrEqual(0.2);
+  });
+});
+
+describe('the receiver\'s report has two parts', () => {
+  const OVER = 1000 + limitFor(300) + 1;
+  function overLimit(): VoiceSendLedger {
+    let l = recordVoiceSent(measured(300), 2, 1000);
+    l = recordVoiceSent(l, 3, OVER - 1);
+    return l;
+  }
+  const report = (l: VoiceSendLedger, at: number, lateMs: number, idleMs: number) =>
+    recordVoiceAck(l, 1, at, { lateMs, idleMs });
+
+  test('nothing arriving (idle past the budget) holds', () => {
+    const l = report(overLimit(), OVER - 10, 0, VOICE_QUEUE_BUDGET_MS + 1);
+    expect(decideVoiceSend(l, OVER, 10).reason).toBe('told-late');
+  });
+
+  test('arriving late holds', () => {
+    const l = report(report(overLimit(), OVER - 20, VOICE_QUEUE_BUDGET_MS + 1, 0), OVER - 10, VOICE_QUEUE_BUDGET_MS + 1, 0);
+    expect(decideVoiceSend(l, OVER, 10).reason).toBe('told-late');
+  });
+
+  test('one late report holds nothing: a single packet delayed on the path is not a queue', () => {
+    const l = report(overLimit(), OVER - 10, 3000, 0);
+    expect(decideVoiceSend(l, OVER, 10).send).toBe(true);
+  });
+
+  test('told late holds even while our own unacknowledged age is within its limit', () => {
+    // The limit follows our recent acks, and a slowly growing queue
+    // raises those too: the report is the evidence that does not drift.
+    let l = recordVoiceSent(measured(300), 2, 1000);
+    l = report(report(l, 1001, 3000, 0), 1002, 3000, 0);
+    l = recordVoiceSent(l, 3, 1003);
+    expect(decideVoiceSend(l, 1010, 0)).toMatchObject({ send: false, reason: 'told-late' });
+  });
+
+  /**
+   * A held sender sends only probes, so a queue drains within seconds.
+   * If the probes still arrive just as late after VOICE_PATH_SHIFT_AFTER_MS,
+   * it was no queue: the path itself got slower. The sender takes the new
+   * level as normal and resumes.
+   */
+  test('still told late after VOICE_PATH_SHIFT_AFTER_MS of arriving packets: the path got slower, resume', () => {
+    let l = overLimit();
+    const END = VOICE_PATH_SHIFT_AFTER_MS + 500;
+    for (let t = 0; t <= END; t += 250) l = report(l, OVER + t, 900, 100);
+    l = recordVoiceSent(l, 4, OVER + END + 1); // recent send: a hold would refuse, a probe is not due
+    expect(decideVoiceSend(l, OVER + END + 2, 10).send).toBe(true);
+    // And a queue ON TOP of the new level is still seen.
+    l = report(l, OVER + END + 250, 900 + VOICE_QUEUE_BUDGET_MS + 1, 100);
+    l = report(l, OVER + END + 500, 900 + VOICE_QUEUE_BUDGET_MS + 1, 100);
+    l = recordVoiceSent(l, 5, OVER + END + 501);
+    expect(decideVoiceSend(l, OVER + END + 502, 10).reason).toBe('told-late');
+  });
+
+  test('one moment before that, it still holds', () => {
+    let l = overLimit();
+    for (let t = 0; t < VOICE_PATH_SHIFT_AFTER_MS - 250; t += 250) l = report(l, OVER + t, 900, 100);
+    l = recordVoiceSent(l, 4, OVER + VOICE_PATH_SHIFT_AFTER_MS - 300);
+    expect(decideVoiceSend(l, OVER + VOICE_PATH_SHIFT_AFTER_MS - 299, 10).send).toBe(false);
+  });
+
+  test('NOTHING arriving never counts as a slower path, however long', () => {
+    let l = overLimit();
+    for (let t = 0; t <= 4 * VOICE_PATH_SHIFT_AFTER_MS; t += 500) l = report(l, OVER + t, 0, 1000 + t);
+    l = recordVoiceSent(l, 4, OVER + 4 * VOICE_PATH_SHIFT_AFTER_MS);
+    expect(decideVoiceSend(l, OVER + 4 * VOICE_PATH_SHIFT_AFTER_MS + 1, 10).reason).toBe('told-late');
+  });
+
+  test('when the path gets fast again, the accepted level comes back down with it', () => {
+    let l = overLimit();
+    for (let t = 0; t <= VOICE_PATH_SHIFT_AFTER_MS + 500; t += 250) l = report(l, OVER + t, 900, 100);
+    l = report(l, OVER + 10_000, 20, 100);
+    l = report(l, OVER + 10_250, VOICE_QUEUE_BUDGET_MS + 21, 100);
+    l = report(l, OVER + 10_500, VOICE_QUEUE_BUDGET_MS + 21, 100);
+    l = recordVoiceSent(l, 4, OVER + 10_501);
+    expect(decideVoiceSend(l, OVER + 10_502, 10).reason).toBe('told-late');
   });
 });

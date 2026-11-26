@@ -47,6 +47,17 @@ async function run(opts: {
    * the offer arrives. `both`: both notice in the same task.
    */
   thenFullReconnect?: 'impolite' | 'both';
+  /**
+   * Each signal is delivered after a random delay in this range, so
+   * signals overtake each other, as they do in the app (third review
+   * 2026-11-26: with no delay, crossing offers and signals of an old
+   * peer still in flight never happen). Applied from the reconnect on.
+   */
+  signalDelayMs?: [number, number];
+  /** Before breaking the link, have the polite side's OLD peer send one
+   *  more offer, delivered `oldOfferDelayMs` later: an offer still in
+   *  flight when the full reconnect happens. */
+  oldOfferDelayMs?: number;
 }): Promise<Result & { reconnectMs?: number; peersA?: number; peersB?: number }> {
   const errors: string[] = [];
   const trail: string[] = [];
@@ -60,7 +71,19 @@ async function run(opts: {
   let heldOffer: Signal | null = null;
   let candidateDelivered = false;
   const kind = (s: Signal) => ('type' in s ? String(s.type) : 'cand');
-  const toB = (s: Signal) => { trail.push(`  A->B ${kind(s)} s=${a.peerSessionId} Bstate=${b.state}`); void b.handleRemoteSignal(s, 'conn-a', a.peerSessionId); };
+  let delaying = false;
+  /** Delivers now, or after a random delay once `delaying` is on. The
+   *  session id is read when the signal is SENT, as on the wire. */
+  const deliver = (fn: () => void) => {
+    const d = opts.signalDelayMs;
+    if (!delaying || !d) return fn();
+    setTimeout(fn, d[0] + Math.random() * (d[1] - d[0]));
+  };
+  const toB = (s: Signal) => {
+    const session = a.peerSessionId;
+    trail.push(`  A->B ${kind(s)} s=${session} Bstate=${b.state}`);
+    deliver(() => void b.handleRemoteSignal(s, 'conn-a', session));
+  };
   const fromA = (s: Signal) => {
     const isOffer = 'type' in s && s.type === 'offer';
     if (isOffer) offersFromA++;
@@ -79,18 +102,24 @@ async function run(opts: {
   };
   const fromB = (s: Signal) => {
     if ('type' in s && s.type === 'offer') offersFromB++;
-    trail.push(`  B->A ${kind(s)} s=${b.peerSessionId} Astate=${a.state}`);
-    void a.handleRemoteSignal(s, 'conn-b', b.peerSessionId);
+    const session = b.peerSessionId;
+    trail.push(`  B->A ${kind(s)} s=${session} Astate=${a.state}`);
+    deliver(() => void a.handleRemoteSignal(s, 'conn-b', session));
   };
 
   // Host candidates are enough on one machine.
   const config = { ...DEFAULT_CONFIG, iceServers: [] };
+  // What the library only logs (a failed setRemoteDescription, say) is
+  // part of the result too, so a spec can tell a swallowed error from a
+  // slow network.
+  const warn = (...args: unknown[]) => errors.push('log: ' + args.map(String).join(' ').slice(0, 300));
+  const logger = { debug: () => {}, info: () => {}, warn, error: warn };
   const note = (e: { data?: unknown }) => errors.push(String((e.data as Error)?.message ?? e.data));
   a = new PeerConnectionFSM({
-    remoteAgent: 'b', connectionId: 'conn-a', polite: false, onSignal: fromA, config,
+    remoteAgent: 'b', connectionId: 'conn-a', polite: false, onSignal: fromA, config, logger,
   });
   b = new PeerConnectionFSM({
-    remoteAgent: 'a', connectionId: 'conn-b', polite: true, onSignal: fromB, config,
+    remoteAgent: 'a', connectionId: 'conn-b', polite: true, onSignal: fromB, config, logger,
   });
   a.on('error', note);
   b.on('error', note);
@@ -116,12 +145,27 @@ async function run(opts: {
     if (opts.thenFullReconnect) {
       const fail = (f: PeerConnectionFSM) =>
         (f as never as { _handleTransportFailure(r: string): void })._handleTransportFailure('data-channel-stall');
+      delaying = true;
+      if (opts.oldOfferDelayMs !== undefined) {
+        // B (polite) renegotiates from its current peer: a real offer of
+        // the peer that is about to be left behind.
+        const pcB = (b as never as { peer: { pc: RTCPeerConnection } }).peer.pc;
+        const oldSession = b.peerSessionId;
+        const offer = await pcB.createOffer();
+        setTimeout(
+          () => void a.handleRemoteSignal({ type: 'offer', sdp: offer.sdp }, 'conn-b', oldSession),
+          opts.oldOfferDelayMs,
+        );
+      }
       const t0 = performance.now();
       fail(a);
       if (opts.thenFullReconnect === 'both') fail(b);
       // Leave `connected` first, then wait to be back.
       await new Promise(r => setTimeout(r, 100));
       await settled(a, b, 6000);
+      // Let late signals land, then look again: settled once is not settled.
+      await new Promise(r => setTimeout(r, 800));
+      await settled(a, b, 4000);
       reconnectMs = Math.round(performance.now() - t0);
     }
     const snapA = a.transportSnapshot;

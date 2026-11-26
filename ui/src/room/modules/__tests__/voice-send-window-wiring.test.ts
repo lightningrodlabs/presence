@@ -76,17 +76,18 @@ const voiceSends = () => sent.filter(s => s.moduleId === 'voice');
 const encode = (n: number) =>
   ctl.handleEncodedChunk({ byteLength: 4, copyTo: () => {}, timestamp: n * 20_000, type: 'key' });
 const ack = (from: string, seq: number, ep = EP, late?: number) =>
-  voiceController.receiveAck(from, JSON.stringify({ v: 1, ep, seq, ...(late === undefined ? {} : { late }) }));
-/** The listener's report that our audio is arriving late: a repeat of
- *  an old seq (a heartbeat), which acknowledges nothing new. */
-const toldLate = (from: string) => ack(from, 1, EP, 5000);
+  voiceController.receiveAck(from, JSON.stringify({ v: 1, ep, seq, ...(late === undefined ? {} : { late, idle: 0 }) }));
+/** The listener's report that our audio is arriving late, twice in a row
+ *  (one late packet holds nothing): repeats of an old seq, which
+ *  acknowledge nothing new. */
+const toldLate = (from: string) => { ack(from, 1, EP, 5000); ack(from, 1, EP, 5000); };
 /** Ms since anything arrived from each peer; absent = heard just now. */
 let heardAgo: Map<string, number | null>;
 
 describe('receiver acknowledgements', () => {
   test('the first frame is acknowledged at once to its sender, naming epoch and seq', () => {
     voiceController.receiveFrame(A, frame(1));
-    expect(acks()).toEqual([{ v: 1, ep: 5, seq: 1, late: 0, to: [A] }]);
+    expect(acks()).toEqual([{ v: 1, ep: 5, seq: 1, late: 0, idle: 0, to: [A] }]);
   });
 
   test('frames within an ack interval are acknowledged once, when it ends, by the highest seq', () => {
@@ -238,16 +239,29 @@ describe('evidence for the send window', () => {
     expect(after).toBeLessThanOrEqual(6); // one probe per VOICE_PROBE_INTERVAL_MS
   });
 
-  test('the receiver reports how late our newest packet came', () => {
+  test('the receiver reports lateness against the session floor, which a queue cannot drag along', () => {
     const at = (seq: number, transitMs: number) =>
       JSON.stringify({ seq, ts: seq * 20_000, type: 'key', data: 'AA==', wts: Date.now() - transitMs, ep: 5 });
     voiceController.receiveFrame(A, at(1, 100));
-    clock.advance(VOICE_ACK_INTERVAL_MS);
-    voiceController.receiveFrame(A, at(2, 900));
+    // 400 arrivals, each 5 ms slower than the last: 2 s of queue, grown
+    // slowly enough that the fastest of the last 250 arrivals grew with it.
+    for (let n = 2; n <= 401; n++) {
+      clock.advance(VOICE_ACK_INTERVAL_MS);
+      voiceController.receiveFrame(A, at(n, 100 + 5 * (n - 1)));
+    }
     const last = acks()[acks().length - 1];
-    expect(last.seq).toBe(2);
-    expect(last.late).toBeGreaterThanOrEqual(790);
-    expect(last.late).toBeLessThan(900);
+    expect(last.seq).toBe(401);
+    // 2000 ms above the floor, less the drift allowance over 100 s (50 ms).
+    expect(last.late).toBeGreaterThan(1900);
+    expect(last.late).toBeLessThanOrEqual(2000);
+  });
+
+  test('the lateness memory takes at most one sample per 60 ms, batched or not', () => {
+    const at = (seq: number) =>
+      JSON.stringify({ seq, ts: seq * 20_000, type: 'key', data: 'AA==', wts: Date.now() - 100, ep: 5 });
+    for (let n = 1; n <= 30; n++) { voiceController.receiveFrame(A, at(n)); clock.advance(20); }
+    // 600 ms of one-frame packets: 10 samples, not 30.
+    expect(ctl.peers.get(A).transits).toHaveLength(10);
   });
 
   test('after packets stop, the receiver keeps reporting how long it has heard nothing, then goes quiet', () => {
@@ -257,7 +271,8 @@ describe('evidence for the send window', () => {
     clock.advance(VOICE_ACK_HEARTBEAT_INTERVAL_MS);
     const beats = acks().slice(first);
     expect(beats.map(a => a.seq)).toEqual([1, 1]);
-    expect(beats[1].late).toBe(2 * VOICE_ACK_HEARTBEAT_INTERVAL_MS);
+    expect(beats[1].idle).toBe(2 * VOICE_ACK_HEARTBEAT_INTERVAL_MS);
+    expect(beats[1].late).toBe(0);
     clock.advance(VOICE_ACK_HEARTBEAT_FOR_MS * 2);
     const total = acks().length;
     expect(total - first).toBeLessThanOrEqual(VOICE_ACK_HEARTBEAT_FOR_MS / VOICE_ACK_HEARTBEAT_INTERVAL_MS + 1);
@@ -285,9 +300,12 @@ describe('evidence for the send window', () => {
   test('a report that is not a non-negative number is ignored, the ack is not', () => {
     measure(300);
     encode(2);
-    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: 'soon' }));
+    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: 'soon', idle: 0 }));
     expect(ctl._sendLedgers.get(A)).toMatchObject({ ackedSeq: 2, reportedLateMs: null });
-    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: -5 }));
+    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: -5, idle: 0 }));
+    expect(ctl._sendLedgers.get(A).reportedLateMs).toBeNull();
+    // A report with one part only (this week's field builds) is no report.
+    voiceController.receiveAck(A, JSON.stringify({ v: 1, ep: EP, seq: 2, late: 5000 }));
     expect(ctl._sendLedgers.get(A).reportedLateMs).toBeNull();
   });
 });

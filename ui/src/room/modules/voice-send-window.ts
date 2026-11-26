@@ -56,6 +56,16 @@ export const VOICE_SILENT_GRACE_MS = 5000;
  *  while the reverse path still works. */
 export const VOICE_ACK_HEARTBEAT_INTERVAL_MS = 500;
 export const VOICE_ACK_HEARTBEAT_FOR_MS = 10_000;
+/** Told "late" for this long while our packets kept arriving means the
+ *  path itself got slower (a held sender's queue would have drained):
+ *  the sender takes the new level as normal and resumes. */
+export const VOICE_PATH_SHIFT_AFTER_MS = 5000;
+/** Consecutive late reports before the sender holds. */
+export const VOICE_LATE_REPORTS_TO_HOLD = 2;
+/** How fast the receiver's lateness floor may rise: 0.5 ms per second is
+ *  500 ppm, several times what two machines' clocks drift apart, and a
+ *  queue must grow slower than that to go unseen (30 ms a minute). */
+export const VOICE_FLOOR_RISE_MS_PER_S = 0.5;
 /** A target that has not acked within this long of our first send is an
  *  older build and is not waited for. */
 export const VOICE_ACK_GRACE_MS = 10_000;
@@ -79,8 +89,19 @@ export interface VoiceSendLedger {
    *  larger. Null before the first report (or from a build that sends
    *  none). */
   reportedLateMs: number | null;
+  /** The same report's other part: how long since the listener received
+   *  anything from us. */
+  reportedIdleMs: number | null;
   /** When that report reached us. */
   reportedAtMs: number | null;
+  /** Since when every report said "late" while packets kept arriving;
+   *  null when the newest one did not. Input to the path-shift rule. */
+  lateSinceMs: number | null;
+  /** Lateness accepted as the path's own (`VOICE_PATH_SHIFT_AFTER_MS`):
+   *  subtracted from every later report. */
+  lateOffsetMs: number;
+  /** Consecutive reports that said our audio arrives late. */
+  lateStreak: number;
 }
 
 export type VoiceSendReason =
@@ -103,7 +124,7 @@ export interface VoiceSendDecision {
 
 export function initialVoiceSendLedger(): VoiceSendLedger {
   return { sent: [], firstSentAtMs: null, lastSentAtMs: null, acking: false, ackedSeq: 0, rttSamples: [],
-    reportedLateMs: null, reportedAtMs: null };
+    reportedLateMs: null, reportedIdleMs: null, reportedAtMs: null, lateSinceMs: null, lateOffsetMs: 0, lateStreak: 0 };
 }
 
 function pastGrace(l: VoiceSendLedger, nowMs: number): boolean {
@@ -121,17 +142,48 @@ export function recordVoiceSent(l: VoiceSendLedger, seq: number, nowMs: number):
   };
 }
 
+/** What a listener's ack says about our audio (`voice-rx`): how late
+ *  our newest packet arrived, against the lateness floor, and how long
+ *  since anything arrived. Two parts, because only the first can mean
+ *  "the path got slower"; the second means "nothing is getting through". */
+export type VoiceRxReport = { lateMs: number; idleMs: number };
+
 export function recordVoiceAck(
   l: VoiceSendLedger,
   seq: number,
   nowMs: number,
-  reportedLateMs?: number,
+  report?: VoiceRxReport,
 ): VoiceSendLedger {
   // The report is kept from every ack, also a repeat of the same seq (a
   // heartbeat while nothing new arrives is exactly that).
-  const report =
-    reportedLateMs === undefined ? {} : { reportedLateMs, reportedAtMs: nowMs };
-  l = { ...l, ...report };
+  if (report) {
+    // The accepted level follows the path back down.
+    let lateOffsetMs = Math.min(l.lateOffsetMs, report.lateMs);
+    const arriving = report.idleMs <= VOICE_QUEUE_BUDGET_MS;
+    const late = arriving && report.lateMs - lateOffsetMs > VOICE_QUEUE_BUDGET_MS;
+    // Two reports in a row, so one late packet (a spike on the path) holds
+    // nothing: reports come every `VOICE_ACK_INTERVAL_MS`.
+    let streak = late ? l.lateStreak + 1 : 0;
+    // The sender holds from the second late report on, sending only
+    // probes, so a queue drains within seconds. Still late after
+    // `VOICE_PATH_SHIFT_AFTER_MS` of that: the path itself got slower.
+    // Take the new level as normal.
+    let lateSinceMs = streak >= VOICE_LATE_REPORTS_TO_HOLD ? l.lateSinceMs ?? nowMs : null;
+    if (lateSinceMs !== null && nowMs - lateSinceMs >= VOICE_PATH_SHIFT_AFTER_MS) {
+      lateOffsetMs = report.lateMs;
+      lateSinceMs = null;
+      streak = 0;
+    }
+    l = {
+      ...l,
+      reportedLateMs: report.lateMs,
+      reportedIdleMs: report.idleMs,
+      reportedAtMs: nowMs,
+      lateSinceMs,
+      lateOffsetMs,
+      lateStreak: streak,
+    };
+  }
   if (seq <= l.ackedSeq) return { ...l, acking: true };
   const acked = l.sent.filter(s => s.seq <= seq);
   const newest = acked[acked.length - 1];
@@ -163,23 +215,33 @@ export function decideVoiceSend(l: VoiceSendLedger, nowMs: number, heardAgoMs: n
   if (!l.acking || base === null) return open('awaiting-first-ack');
   const oldestAgeMs = nowMs - l.sent[0].atMs;
   const limitMs = base + VOICE_ACK_INTERVAL_MS + VOICE_QUEUE_BUDGET_MS;
+  const probeOrHold = (reason: 'told-late' | 'silent'): VoiceSendDecision =>
+    l.lastSentAtMs === null || nowMs - l.lastSentAtMs >= VOICE_PROBE_INTERVAL_MS
+      ? { send: true, reason: 'probe', oldestAgeMs, limitMs }
+      : { send: false, reason, oldestAgeMs, limitMs };
+
+  // A report counts only if it reached us after the oldest unacknowledged
+  // packet was sent: an older one (a muted stretch, "nothing from you for
+  // 5 s") says nothing about that packet.
+  const fresh = l.reportedAtMs !== null && l.reportedAtMs >= l.sent[0].atMs;
+  // "Your audio arrives late" is evidence by itself, whatever our own
+  // unacknowledged age says: our base round trip is the smallest of our
+  // RECENT acks, and a slowly growing queue raises it along with the age,
+  // so the limit below is never reached (third review: 3 s of queue, age
+  // 4.3 s, limit 4.7 s).
+  if (fresh && l.lateStreak >= VOICE_LATE_REPORTS_TO_HOLD) return probeOrHold('told-late');
   if (oldestAgeMs <= limitMs) return { send: true, reason: 'within-budget', oldestAgeMs, limitMs };
 
-  // Past the limit. A report counts only if it reached us after the
-  // oldest unacknowledged packet was sent: an older one (a muted stretch,
-  // "nothing from you for 5 s") says nothing about that packet.
-  const toldLate =
-    l.reportedLateMs !== null && l.reportedAtMs !== null &&
-    l.reportedAtMs >= l.sent[0].atMs && l.reportedLateMs > VOICE_QUEUE_BUDGET_MS;
+  // Past the limit. "Nothing arrives" needs the limit too: after a mute
+  // the listener's last report says the same, and only our own packet
+  // going unacknowledged tells the two apart.
+  const toldLate = fresh && l.reportedIdleMs !== null && l.reportedIdleMs > VOICE_QUEUE_BUDGET_MS;
   // Never heard from: silent for as long as this packet has waited.
   const silentMs = heardAgoMs ?? oldestAgeMs;
   const silent = !toldLate && silentMs >= VOICE_SILENCE_MS;
   if (!toldLate && !silent) return { send: true, reason: 'acks-delayed', oldestAgeMs, limitMs };
   if (silent && silentMs < VOICE_SILENT_GRACE_MS) return { send: true, reason: 'silent-grace', oldestAgeMs, limitMs };
-  if (l.lastSentAtMs === null || nowMs - l.lastSentAtMs >= VOICE_PROBE_INTERVAL_MS) {
-    return { send: true, reason: 'probe', oldestAgeMs, limitMs };
-  }
-  return { send: false, reason: toldLate ? 'told-late' : 'silent', oldestAgeMs, limitMs };
+  return probeOrHold(toldLate ? 'told-late' : 'silent');
 }
 
 // ----- receive side ------------------------------------------------------
@@ -190,6 +252,11 @@ export function decideVoiceSend(l: VoiceSendLedger, nowMs: number, heardAgoMs: n
  *  of batched audio. The sender's `told-late` rule depends on that span:
  *  a queue growing slower than the budget per span is not seen. */
 export const VOICE_TRANSIT_SAMPLES = 250;
+/** At most one arrival per this long goes into that memory, so it spans
+ *  at least 15 s whatever the packet size (a batch is 60 ms of audio, an
+ *  unbatched packet 20 ms: counted per packet, the unbatched memory was
+ *  5 s, and 5 s of stale audio after a stall filled it). */
+export const VOICE_TRANSIT_SAMPLE_MIN_MS = 60;
 
 /** Recent one-way transits (receive time minus the sender's `wts`; the
  *  two clocks' offset cancels in the comparison). */
@@ -206,4 +273,28 @@ export function recordVoiceTransit(t: VoiceTransits, transitMs: number): VoiceTr
 /** How much slower than the fastest recent transit this one is. */
 export function voiceFrameLateMs(t: VoiceTransits, transitMs: number): number {
   return t.length === 0 ? 0 : Math.max(0, transitMs - Math.min(...t));
+}
+
+/**
+ * The receiver's lateness floor for its REPORT to the sender: the
+ * fastest transit of the capture session, rising by
+ * `VOICE_FLOOR_RISE_MS_PER_S`. Unlike the play decision's reference (the
+ * fastest of the last `VOICE_TRANSIT_SAMPLES` arrivals, which adapts to
+ * a new path within seconds), it does not follow a queue: a queue grows
+ * the transit of every arrival, so the fastest RECENT one grows with it,
+ * and a slow enough queue was never reported (third review 2026-11-26).
+ */
+export type VoiceFloor = { transitMs: number; atMs: number };
+
+function floorAt(f: VoiceFloor, nowMs: number): number {
+  return f.transitMs + ((nowMs - f.atMs) / 1000) * VOICE_FLOOR_RISE_MS_PER_S;
+}
+
+export function foldVoiceFloor(f: VoiceFloor | null, transitMs: number, nowMs: number): VoiceFloor {
+  return f === null || transitMs < floorAt(f, nowMs) ? { transitMs, atMs: nowMs } : f;
+}
+
+/** How far above the floor this transit is. */
+export function voiceLateVsFloor(f: VoiceFloor | null, transitMs: number, nowMs: number): number {
+  return f === null ? 0 : Math.max(0, transitMs - floorAt(f, nowMs));
 }

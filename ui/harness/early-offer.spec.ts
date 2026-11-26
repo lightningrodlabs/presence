@@ -69,3 +69,28 @@ test('both sides notice at once: the polite side yields, one fresh peer each, no
   expect([r.peersA, r.peersB]).toEqual([2, 2]);
   expect(r.reconnectMs!).toBeLessThan(3000);
 });
+
+/**
+ * Third review 2026-11-26: the same two cases with every signal delayed
+ * by 20 to 250 ms, so offers cross and signals overtake each other, and
+ * with an offer of the old peer still in flight. Repeated, because the
+ * order is random.
+ */
+for (const mode of ['impolite', 'both'] as const) {
+  test(`full reconnect (${mode}) with delayed, reordered signals and an old offer in flight: 8 runs`, async ({ page }) => {
+    test.setTimeout(120_000);
+    for (let i = 0; i < 8; i++) {
+      const r = await run(page, {
+        candidateFirst: false, holdEarlyOffer: true, thenFullReconnect: mode,
+        signalDelayMs: [20, 250], oldOfferDelayMs: 60,
+      });
+      const where = `run ${i}: ${JSON.stringify({ ...r, trail: undefined })}\n${((r as any).trail ?? []).slice(-25).join('\n')}`;
+      expect(r.ok, where).toBe(true);
+      expect([r.aState, r.bState], where).toEqual(['connected', 'connected']);
+      expect([r.aDataChannel, r.bDataChannel], where).toEqual(['open', 'open']);
+      // One new session for the reconnect, at most one more for a crossing.
+      expect(Math.max(r.peersA!, r.peersB!), where).toBeLessThanOrEqual(3);
+      expect(r.errors.filter(e => /Rejected data channel/.test(e)), where).toEqual([]);
+    }
+  });
+}

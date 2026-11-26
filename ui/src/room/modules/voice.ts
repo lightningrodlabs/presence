@@ -34,6 +34,10 @@ import {
   VOICE_ACK_INTERVAL_MS,
   VOICE_ACK_HEARTBEAT_FOR_MS,
   VOICE_ACK_HEARTBEAT_INTERVAL_MS,
+  VOICE_TRANSIT_SAMPLE_MIN_MS,
+  foldVoiceFloor,
+  voiceLateVsFloor,
+  type VoiceFloor,
   type VoiceSendDecision,
   type VoiceSendLedger,
 } from './voice-send-window';
@@ -190,6 +194,12 @@ interface PeerVoiceState {
   holdTimer: number | undefined;
   /** Longest a played frame waited, since `takeReceivePeaks`. */
   peakHoldMs: number;
+  /** The lateness floor of this capture session, and the newest packet's
+   *  lateness against it: what the ack reports. */
+  floor: VoiceFloor | null;
+  reportLateMs: number;
+  /** Store-clock time of the last sample put into `transits`. */
+  lastTransitSampleMs: number;
   /** Lateness of each packet since `takeReceivePeaks` (log only). */
   lateWindow: number[];
 }
@@ -887,7 +897,7 @@ class VoiceController {
   /** A receiver's ack: the highest seq it played in our capture session
    *  `ep`. An ack for another session is stale and ignored. */
   receiveAck(agentPubKeyB64: string, chunk: string): void {
-    let msg: { v?: unknown; ep?: unknown; seq?: unknown; late?: unknown };
+    let msg: { v?: unknown; ep?: unknown; seq?: unknown; late?: unknown; idle?: unknown };
     try {
       msg = JSON.parse(chunk);
     } catch {
@@ -898,8 +908,11 @@ class VoiceController {
     const ledger = this._sendLedgers.get(agentPubKeyB64);
     if (!ledger) return;
     // The listener's report on our audio; absent from an older build.
-    const late = typeof msg.late === 'number' && Number.isFinite(msg.late) && msg.late >= 0 ? msg.late : undefined;
-    this._sendLedgers.set(agentPubKeyB64, recordVoiceAck(ledger, msg.seq, this._clock.now(), late));
+    const ms = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+    const lateMs = ms(msg.late);
+    const idleMs = ms(msg.idle);
+    const report = lateMs !== undefined && idleMs !== undefined ? { lateMs, idleMs } : undefined;
+    this._sendLedgers.set(agentPubKeyB64, recordVoiceAck(ledger, msg.seq, this._clock.now(), report));
   }
 
   /** Owe `peer` an ack for `seq`; sent at once if none went out within
@@ -927,12 +940,12 @@ class VoiceController {
   }
 
   /**
-   * Sends the ack: the playhead, and our report on the sender's audio
-   * (`late`): how late its newest packet arrived or how long since any
-   * arrived, whichever is larger. The sender's hold decision reads the
-   * report (`decideVoiceSend`), because the ack's own timing cannot say
-   * which direction is slow. After packets stop, the report repeats
-   * every `VOICE_ACK_HEARTBEAT_INTERVAL_MS` for
+   * Sends the ack: the playhead, and our report on the sender's audio:
+   * `late`, how late its newest packet arrived against the session
+   * floor, and `idle`, how long since any arrived. The sender's hold
+   * decision reads the report (`decideVoiceSend`), because the ack's own
+   * timing cannot say which direction is slow. After packets stop, the
+   * report repeats every `VOICE_ACK_HEARTBEAT_INTERVAL_MS` for
    * `VOICE_ACK_HEARTBEAT_FOR_MS`: a sender whose path is blocked is told
    * so while our path to it still works.
    */
@@ -943,9 +956,13 @@ class VoiceController {
     owed.lastAtMs = now;
     const st = this.peers.get(peer);
     const idleMs = st && st.lastAcceptedMs > 0 ? now - st.lastAcceptedMs : 0;
-    const late = Math.round(Math.max(st?.lastLateMs ?? 0, idleMs));
+    const late = Math.round(st?.reportLateMs ?? 0);
     this.store
-      .sendModuleData(VOICE_ACK_MODULE_ID, JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq, late }), [peer])
+      .sendModuleData(
+        VOICE_ACK_MODULE_ID,
+        JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq, late, idle: Math.round(idleMs) }),
+        [peer],
+      )
       .catch(() => {});
     this._clock.clearTimeout(owed.heartbeat);
     owed.heartbeat = undefined;
@@ -1064,6 +1081,9 @@ class VoiceController {
           st.lastPlayedWtsMs = null;
           // Frames still waiting belong to the old session.
           st.held = [];
+          // The new session has its own clock stamps and its own floor.
+          st.floor = null;
+          st.reportLateMs = 0;
           this._clock.clearTimeout(st.holdTimer);
           st.holdTimer = undefined;
           this.store?.logger.logCustomMessage(
@@ -1137,7 +1157,16 @@ class VoiceController {
       if (state.lateWindow.length < LATE_WINDOW_MAX_SAMPLES) state.lateWindow.push(lateMs);
       if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
       state.inLateRun = stale;
-      state.transits = recordVoiceTransit(state.transits, transitMs);
+      // At most one sample per `VOICE_TRANSIT_SAMPLE_MIN_MS`, so the
+      // memory spans at least 15 s with or without batching.
+      if (nowClockMs - state.lastTransitSampleMs >= VOICE_TRANSIT_SAMPLE_MIN_MS) {
+        state.transits = recordVoiceTransit(state.transits, transitMs);
+        state.lastTransitSampleMs = nowClockMs;
+      }
+      // What we report to the sender is measured against the session
+      // floor, which a queue cannot drag along (`foldVoiceFloor`).
+      state.floor = foldVoiceFloor(state.floor, transitMs, nowClockMs);
+      state.reportLateMs = voiceLateVsFloor(state.floor, transitMs, nowClockMs);
     }
     for (const payload of fresh) {
       if (Array.isArray(payload.red)) {
@@ -1300,6 +1329,9 @@ class VoiceController {
       held: [],
       holdTimer: undefined,
       peakHoldMs: 0,
+      floor: null,
+      reportLateMs: 0,
+      lastTransitSampleMs: -Infinity,
       lateWindow: [],
     };
     try {

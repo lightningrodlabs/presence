@@ -156,6 +156,7 @@ describe('the lateness memory holds one sample per packet', () => {
   test('a batch of three frames is one arrival', () => {
     const f = (seq: number) => JSON.parse(timed(seq, 100));
     voiceController.receiveFrame(A, JSON.stringify({ v: 2, frames: [f(1), f(2), f(3)] }));
+    clock.advance(60);
     voiceController.receiveFrame(A, JSON.stringify({ v: 2, frames: [f(4), f(5), f(6)] }));
     expect(ctl.peers.get(A).transits).toHaveLength(2);
   });

@@ -21,7 +21,6 @@ import {
   padDiagnosticRange,
   clampDiagnosticRange,
   DIAGNOSTIC_RANGE_CACHE_MS,
-  DIAGNOSTIC_RANGE_READ_INTERVAL_MS,
   parseDiagnosticRange,
   type DiagnosticRange,
 } from './diagnostic-snapshot-policy';
@@ -88,7 +87,6 @@ export class DiagnosticsHub {
   private _requestRange: DiagnosticRange | null = null;
   /** The last answer to a ranged request, reused for repeats. */
   private _rangeAnswer: { key: string; payload: string; atMs: number } | null = null;
-  private _lastRangeReadAt: number | null = null;
 
   constructor(private readonly bindings: DiagnosticsHubBindings) {}
 
@@ -163,11 +161,13 @@ export class DiagnosticsHub {
     // the request in progress and keeps its range, so the export stays
     // one range throughout (review I4).
     if (!pubKeyB64) this._requestRange = range;
-    // "In progress" means a request is out or its logs wait to be
-    // downloaded. With neither, an old range is not this request's.
+    // "In progress" means a request is out, its logs wait to be
+    // downloaded, or a peer of it failed (that is what the retry is
+    // for). With none of those, an old range is not this request's.
     else if (
       Object.keys(get(this._pendingDiagnosticRequests)).length === 0 &&
-      Object.keys(get(this._receivedDiagnosticLogs)).length === 0
+      Object.keys(get(this._receivedDiagnosticLogs)).length === 0 &&
+      Object.keys(get(this._failedDiagnosticRequests)).length === 0
     ) {
       this._requestRange = range;
     }
@@ -456,24 +456,13 @@ export class DiagnosticsHub {
     // answer a repeat (the requester's retries) from the last answer,
     // because a read parses every stored session (review C1/I1). What a
     // range can reach is this room's calls only (`PresenceLogger`).
-    let range = named ? clampDiagnosticRange(named, this.bindings.now()) : null;
+    const range = named ? clampDiagnosticRange(named, this.bindings.now()) : null;
     if (range) {
       const key = `${named!.fromMs}-${named!.untilMs}`;
       const cached = this._rangeAnswer;
       if (cached && cached.key === key && this.bindings.now() - cached.atMs < DIAGNOSTIC_RANGE_CACHE_MS) {
         await this.bindings.sendMessage([signal.from_agent], 'DiagnosticResponse', cached.payload);
         return;
-      }
-      // Not a repeat. One read of the store per interval, whoever asks:
-      // sooner than that, the request gets the default window (memory
-      // only), and its snapshot says so by carrying no range.
-      if (
-        this._lastRangeReadAt !== null &&
-        this.bindings.now() - this._lastRangeReadAt < DIAGNOSTIC_RANGE_READ_INTERVAL_MS
-      ) {
-        range = null;
-      } else {
-        this._lastRangeReadAt = this.bindings.now();
       }
     }
     const ranged = range ? this.bindings.logger.getLogsInRange(range.fromMs, range.untilMs) : null;

@@ -93,6 +93,74 @@ describe('logs are served for this room only', () => {
   });
 });
 
+/**
+ * Third review 2026-11-26: sorting one window's entries into rooms by
+ * their clock time failed whenever the clock stepped back. Each room now
+ * has its own stored keys and its own memory, so a logger cannot read
+ * another room's entries, whatever their timestamps.
+ */
+describe('each room has its own storage', () => {
+  it('the clock steps back between two calls: nothing crosses', () => {
+    const a = join('room-A');
+    vi.setSystemTime(1_300_000);
+    event(a, 'alice');
+    vi.setSystemTime(900_000); // corrected backwards, past A's start
+    const b = join('room-B');
+    vi.setSystemTime(1_050_000);
+    event(b, 'carol'); b.logCustomMessage('in B');
+    vi.setSystemTime(1_400_000);
+    const again = join('room-A');
+    const got = again.getLogsInRange(0, 9_999_999);
+    expect(agents(got)).toEqual(['alice']);
+    expect(got.customLogs.map(l => l.log)).not.toContain('in B');
+    expect(agents(join('room-B').getLogsInRange(0, 9_999_999))).toEqual(['carol']);
+  });
+
+  it('the clock steps back during a call: its later entries stay its own', () => {
+    const a = join('room-A');
+    vi.setSystemTime(1_300_000);
+    event(a, 'alice');
+    vi.setSystemTime(1_100_000);
+    const b = join('room-B');
+    expect(agents(b.getLogsInRange(0, 9_999_999))).toEqual([]);
+    expect(Object.keys(b.getRecentAgentEvents())).toEqual([]);
+  });
+
+  it('a future-dated entry stays in its room', () => {
+    const a = join('room-A');
+    a.logCustomMessage('planned', 5_000_000);
+    vi.setSystemTime(1_100_000);
+    expect(join('room-B').getLogsInRange(0, 9_999_999).customLogs.map(l => l.log)).not.toContain('planned');
+  });
+
+  it('a logger holds only its own room in memory after a room switch in one window', () => {
+    const a = join('room-A');
+    event(a, 'alice');
+    vi.setSystemTime(1_100_000);
+    const b = join('room-B');
+    expect(Object.keys(b.agentEvents)).toEqual([]);
+    expect(b.customLogs.every(l => l.log !== 'in A')).toBe(true);
+  });
+
+  it('a rejoin of the same room in the same window continues that room\'s log', () => {
+    const a = join('room-A');
+    event(a, 'alice');
+    vi.setSystemTime(1_100_000);
+    join('room-B');
+    vi.setSystemTime(1_200_000);
+    expect(Object.keys(join('room-A').agentEvents)).toEqual(['alice']);
+  });
+
+  it('a window that joins a room again is not listed as ended', () => {
+    const a = join('room-A');
+    a.endSession();
+    vi.setSystemTime(1_100_000);
+    const again = join('room-A');
+    const infos = JSON.parse(window.localStorage.getItem('session_infos')!);
+    expect(infos[again.sessionId].end).toBeUndefined();
+  });
+});
+
 describe('an entry never lands in an earlier room (second review)', () => {
   it('a custom event backdated to before this call started is stamped at the call start', () => {
     const a = join('room-A');
