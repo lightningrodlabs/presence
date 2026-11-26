@@ -567,7 +567,7 @@ class VoiceController {
           // buffered before a mute are stale by the whole mute duration —
           // left in place they would lead the first post-unmute flush,
           // resetting playout and poisoning av-sync on the receiver.
-          this.batchBuffer = [];
+          this._discardBatch();
           continue;
         }
         if (this.encoder && this.encoder.state === 'configured') {
@@ -597,10 +597,10 @@ class VoiceController {
       // I1): a pause lasts seconds-to-minutes, so frames buffered before
       // it are stale audio by resume time — left in place they led the
       // first post-resume batch (a playout reset, and their old `wts`
-      // briefly poisoning av-sync). The dropped seqs read as ordinary
-      // loss at the receiver — truthful accounting.
+      // briefly poisoning av-sync). Their sequence numbers are given
+      // back (`_discardBatch`), so the receiver sees no gap.
       this._framesPaused += 1 + this.batchBuffer.length;
-      this.batchBuffer = [];
+      this._discardBatch();
       return;
     }
     const buf = new Uint8Array(chunk.byteLength);
@@ -646,6 +646,18 @@ class VoiceController {
       }
     }
     this._sendVoice(JSON.stringify(frame), frame.seq, 1, targets);
+  }
+
+  /**
+   * Drops the frames buffered for the next batch and gives their
+   * sequence numbers back. They were never sent to anyone, and a number
+   * left unused is a gap the receiver's reorder window waits
+   * `VOICE_REORDER_HOLD_MS` for before it plays what follows (review
+   * wave 2026-11-26).
+   */
+  private _discardBatch(): void {
+    this.seq -= this.batchBuffer.length;
+    this.batchBuffer = [];
   }
 
   /**

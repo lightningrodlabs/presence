@@ -3541,6 +3541,7 @@ export class StreamsStore {
             limitation: rtc.limitation,
             remoteLossPercent: rtc.remoteLossPercent,
             remoteJitterMs: rtc.remoteJitterMs,
+            received: this._peerRecords.get(peer)?.lastLossCounters ?? null,
           }
         : null,
       bytes: this.signalsTraffic.peerTotals(peer),

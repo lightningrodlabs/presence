@@ -2559,7 +2559,9 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(batch.frames.map(f => f.ts)).toEqual([444, 555, 666]);
     // seqs 1,2 (buffered pre-pause) never reached the wire; the frame
     // encoded while paused never consumed a seq at all.
-    expect(batch.frames.map(f => f.seq)).toEqual([3, 4, 5]);
+    // The discarded frames gave their numbers back (review wave
+    // 2026-11-26): a gap here would hold the receiver's reorder window.
+    expect(batch.frames.map(f => f.seq)).toEqual([1, 2, 3]);
   });
 
   it('a cap flip mid-batch flushes the buffered frames per-frame, in seq order (review I2)', async () => {
@@ -2700,7 +2702,9 @@ describe('signals media cadence gates the senders (Task 7)', () => {
       frames: Array<{ seq: number; ts: number }>;
     };
     expect(batch.frames.map(f => f.ts)).toEqual([444, 555, 666]);
-    expect(batch.frames.map(f => f.seq)).toEqual([3, 4, 5]);
+    // The discarded frames gave their numbers back (review wave
+    // 2026-11-26): a gap here would hold the receiver's reorder window.
+    expect(batch.frames.map(f => f.seq)).toEqual([1, 2, 3]);
   });
 
   it('recovery walks paused → voice-only → full via the per-tick re-evaluation, and sends resume (review I3)', async () => {

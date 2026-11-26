@@ -87,6 +87,11 @@ export type PeerStatsRecord = {
     limitation: SendLimitation | null;
     remoteLossPercent: number | null;
     remoteJitterMs: number | null;
+    /** Packets received from the peer and lost, cumulative for the
+     *  connection. The link's `loss=` is the last 2 s poll only, so a
+     *  reader takes the window's loss from two records of this (review
+     *  wave 2026-11-26). Null before the first poll. */
+    received: { received: number; lost: number } | null;
   } | null;
   bytes: { txBytes: number; rxBytes: number };
 };
@@ -163,7 +168,8 @@ export function formatPeerStats(r: PeerStatsRecord): string {
       `rtc kbps=${v(x.kbps)}` +
       (x.video ? ` vid=${x.video.width}x${x.video.height}@${v(x.video.fps)}` : '') +
       ` rloss=${v(x.remoteLossPercent)} rjit=${v(x.remoteJitterMs)}` +
-      (x.limitation ? ` lim=${x.limitation}` : ''),
+      (x.limitation ? ` lim=${x.limitation}` : '') +
+      (x.received ? ` rxpk=${x.received.received}/${x.received.lost}` : ''),
     );
   }
   parts.push(`bytes tx=${r.bytes.txBytes} rx=${r.bytes.rxBytes}`);

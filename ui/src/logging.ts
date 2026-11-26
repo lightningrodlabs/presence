@@ -244,6 +244,9 @@ export type SimpleEventType =
   // `reord` are frames that arrived out of order and were played in order
   // by the reorder window (`voice-reorder.ts`); `stale` arrived after the
   // playhead passed them; `holdMax` is the longest a frame waited there.
+  // `rxpk=received/lost` (WebRTC) is cumulative for the connection: the
+  // link's `loss=` is the last 2 s poll, so take a window's loss from two
+  // records of `rxpk`.
   // `late=p50/p90/p99` is the spread of packet lateness in the window
   // (`lateMax` is its worst), for sizing the playout buffer.
   | 'CarrierStats'

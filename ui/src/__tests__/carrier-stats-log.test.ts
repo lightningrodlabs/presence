@@ -80,10 +80,11 @@ describe('formatPeerStats', () => {
           limitation: 'cpu',
           remoteLossPercent: 1,
           remoteJitterMs: 4,
+          received: { received: 50_000, lost: 120 },
         },
       }),
     ).toBe(
-      'carrier=webrtc rtt=45 jit=3 loss=0.2 | rtc kbps=1000 vid=640x360@30 rloss=1 rjit=4 lim=cpu | bytes tx=1000 rx=2000',
+      'carrier=webrtc rtt=45 jit=3 loss=0.2 | rtc kbps=1000 vid=640x360@30 rloss=1 rjit=4 lim=cpu rxpk=50000/120 | bytes tx=1000 rx=2000',
     );
   });
 
@@ -92,7 +93,7 @@ describe('formatPeerStats', () => {
       formatPeerStats({
         ...base,
         carrier: 'webrtc',
-        rtc: { kbps: null, video: null, limitation: null, remoteLossPercent: null, remoteJitterMs: null },
+        rtc: { kbps: null, video: null, limitation: null, remoteLossPercent: null, remoteJitterMs: null, received: null },
       }),
     ).toContain('| rtc kbps=- rloss=- rjit=- |');
   });
