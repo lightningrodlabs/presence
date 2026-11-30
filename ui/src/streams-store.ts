@@ -873,6 +873,10 @@ export class StreamsStore {
         });
         return true;
       },
+      peerCameraOn: k => {
+        const peerConv = get(this._peerModuleStates)[k]?.['conversation'];
+        return peerConv ? parseConversationPayload(peerConv)?.cameraOn : undefined;
+      },
       logger: this.logger,
       now: () => this.clock.now(),
     });

@@ -86,6 +86,15 @@ function qualityOf(bucket: string | undefined): PeerTileState['quality'] {
   return seg === 'ok' || seg === 'poor' || seg === 'bad' ? seg : 'unknown';
 }
 
+/** Whether a peer's camera may be on: true unless the peer said it is off.
+ *  `undefined` (no payload yet, or a build before `cameraOn`) is unknown
+ *  and counts as may-be-on (spec decision 7's show rule). The ONE read of
+ *  that rule: the tile's video and filmstrip arms below and the track-health
+ *  poll's video expectation (`transport/track-health-policy.ts`). */
+export function peerCameraMayBeOn(peerCameraOn: boolean | undefined): boolean {
+  return peerCameraOn !== false;
+}
+
 /** A video track that can carry frames: the slot is `connected` (a track
  *  before DTLS carries nothing — the circle-tile oval fix's measured
  *  trigger), present, unmuted, and the peer has not said the camera is
@@ -95,7 +104,7 @@ export function webrtcVideoLive(
   peerCameraOn: boolean | undefined,
 ): boolean {
   return (
-    !!slot?.connected && !!slot.video && !slot.videoMuted && peerCameraOn !== false
+    !!slot?.connected && !!slot.video && !slot.videoMuted && peerCameraMayBeOn(peerCameraOn)
   );
 }
 
@@ -107,7 +116,7 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
       // MEDIA_LIVE_WINDOW_MS: the payload arrives as a ModuleState push
       // when the camera goes off, so the avatar returns at once instead
       // of when the last clip ages out (2026-11-19 field report).
-      s.filmstripLive && s.peerCameraOn !== false
+      s.filmstripLive && peerCameraMayBeOn(s.peerCameraOn)
       ? 'filmstrip'
       : 'avatar';
   const audio: PeerTileState['audio'] = s.peerMicMuted
@@ -164,7 +173,7 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
     s.slot?.connected &&
     s.slot.video &&
     s.slot.videoMuted &&
-    s.peerCameraOn !== false
+    peerCameraMayBeOn(s.peerCameraOn)
   ) {
     return out(CONNECTING_VIDEO_COPY, 'wait', 'video-track-muted');
   }

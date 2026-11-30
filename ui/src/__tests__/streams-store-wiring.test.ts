@@ -3977,6 +3977,83 @@ describe('dead-track escalation (2026-09-24 incident, spec Part 1)', () => {
     await poll(store, 1);
     expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
   });
+
+  // 2026-11-30 field export (0.17.2): the peer turned its camera off on a
+  // WebRTC link, its static canvas keepalive sent no video bytes, and the
+  // slot's `video` flag (set on track arrival, cleared only by the legacy
+  // `video-off` action no build since v0.16.3 sends) kept video expected,
+  // so this seat spent its budget and closed a healthy audio link.
+  describe('a peer that said its camera is off (cameraOn: false)', () => {
+    /** Audio flowing (counter advances every poll), video frozen at
+     *  `videoBytes`; the slot expects both, as after a video track arrived. */
+    function openCameraOffLink(cameraOn: boolean | undefined) {
+      const started = makeStarted();
+      const media = started.transports.media!;
+      const counter = { audio: 1000, video: 50_000 };
+      media.getStats = async () => {
+        counter.audio += 1000;
+        return {
+          raw: new Map([
+            ['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: counter.audio, packetsReceived: 1 }],
+            ['v', { type: 'inbound-rtp', kind: 'video', bytesReceived: counter.video, packetsReceived: 1 }],
+          ]) as unknown as RTCStatsReport,
+        };
+      };
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      const slot = get(started.store._openConnections)[peerA];
+      slot.audio = true;
+      slot.video = true;
+      setCameraOn(started, cameraOn);
+      return { ...started, media, counter };
+    }
+
+    function setCameraOn(started: ReturnType<typeof makeStarted>, cameraOn: boolean | undefined) {
+      const payload: Record<string, unknown> = { micMuted: false, caps: ['sdp-fsm'] };
+      if (cameraOn !== undefined) payload.cameraOn = cameraOn;
+      started.store._peerModuleStates.update(s => ({
+        ...s,
+        [peerA]: {
+          conversation: { moduleId: 'conversation', active: true, payload: JSON.stringify(payload), updatedAt: started.clock.now() },
+        },
+      }));
+    }
+
+    it('(h) frozen video bytes neither request a refresh nor escalate', async () => {
+      const { store, media, logger } = openCameraOffLink(false);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(refreshFramesTo(media, peerA)).toBe(0);
+      expect(media.closeCalls.some(c => c.peer === peerA)).toBe(false);
+      expect(logger.eventsNamed('DeadTrackEscalation')).toHaveLength(0);
+      expect(store._peerRecord(peerA)?.staleCycles).toEqual({ audio: 0, video: 0 });
+    });
+
+    it('(h-control) the same link with cameraOn: true escalates', async () => {
+      const { store, media } = openCameraOffLink(true);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
+    });
+
+    it('(h-unknown) cameraOn absent keeps the pre-fix behavior: escalates', async () => {
+      const { store, media } = openCameraOffLink(undefined);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
+    });
+
+    it('(i) a camera-off clears a stale video count, so a later camera-on starts from zero', async () => {
+      const started = openCameraOffLink(true);
+      const { store, media } = started;
+      await poll(store, 2); // poll 2: video stale 1
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(1);
+      setCameraOn(started, false);
+      await poll(store, 1);
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(0);
+      setCameraOn(started, true);
+      await poll(store, 1); // frozen again: stale 1, not 2
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(1);
+      expect(refreshFramesTo(media, peerA)).toBe(0);
+    });
+  });
 });
 
 describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Focus 3)', () => {

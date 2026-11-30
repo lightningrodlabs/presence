@@ -79,6 +79,10 @@ export type TrackHealthBindings = {
     connectionId: string,
     relay: { relayed: boolean; relayLocal: boolean; relayForced: boolean },
   ) => boolean;
+  /** The peer's broadcast `cameraOn` from its conversation payload
+   *  (`parseConversationPayload` over `_peerModuleStates`); undefined =
+   *  unknown. */
+  peerCameraOn: (k: AgentPubKeyB64) => boolean | undefined;
   logger: PresenceLogger;
   now: () => number;
 };
@@ -173,6 +177,7 @@ export class TrackHealthMonitor {
           refreshBudget,
           transportPhase: this.bindings.mediaTransport().getPhase(pubKeyB64),
           iceDisconnected: record?.iceDisconnectedAt !== undefined,
+          peerCameraOn: this.bindings.peerCameraOn(pubKeyB64),
         });
 
         this.bindings.ensurePeerRecord(pubKeyB64).lastBytesReceived = {
