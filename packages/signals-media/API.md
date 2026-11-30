@@ -1685,3 +1685,513 @@ function base64ToBytes(b64: string): Uint8Array
 
 Inverse. Exported for hosts that record or replay payloads; the carriers use
 both internally.
+
+---
+
+## Filmstrip rate, feedback, acknowledgement window and send timings
+
+Copies of Presence's pure filmstrip policies and the send-timing store. Every constant is a send-pacing or display-order value, declared NOT a liveness predicate. See each source docblock for detail.
+
+### `FILMSTRIP_FPS_STEPS`
+
+```ts
+const FILMSTRIP_FPS_STEPS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_AUTO_SIDES`
+
+```ts
+const FILMSTRIP_AUTO_SIDES = [128, 160, 192, 256, 320, 384] as const
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_START`
+
+```ts
+const FILMSTRIP_START = { fps: 6, side: 192 } as const
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_AWAIT_HISTORY`
+
+```ts
+const FILMSTRIP_AWAIT_HISTORY = 20
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CAPACITY_SAMPLE_MIN_MS`
+
+```ts
+const FILMSTRIP_CAPACITY_SAMPLE_MIN_MS = 50
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_DELAY_BUDGET_MS`
+
+```ts
+const FILMSTRIP_CLIP_DELAY_BUDGET_MS = 60
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS`
+
+```ts
+const FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS = 150
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_VOICE_RESERVE_BPS`
+
+```ts
+const FILMSTRIP_VOICE_RESERVE_BPS = 64_000
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PER_SEND_MAX_MS`
+
+```ts
+const FILMSTRIP_PER_SEND_MAX_MS = 15
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_VOICE_SLOW_MS`
+
+```ts
+const FILMSTRIP_VOICE_SLOW_MS = 2 * FILMSTRIP_CLIP_DELAY_BUDGET_MS  // 120
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_BUSY_TARGET`
+
+```ts
+const FILMSTRIP_BUSY_TARGET = 0.8
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_BUSY_CONGESTED`
+
+```ts
+const FILMSTRIP_BUSY_CONGESTED = 0.9
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_BUSY_CLEAN`
+
+```ts
+const FILMSTRIP_BUSY_CLEAN = 0.5
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PREFERRED_MIN_FPS`
+
+```ts
+const FILMSTRIP_PREFERRED_MIN_FPS = 6
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLEAN_WINDOWS_TO_PROBE`
+
+```ts
+const FILMSTRIP_CLEAN_WINDOWS_TO_PROBE = 3
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PROBE_BACKOFF_MAX`
+
+```ts
+const FILMSTRIP_PROBE_BACKOFF_MAX = 4
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_DELAY_RISE_CONGESTED_MS`
+
+```ts
+const FILMSTRIP_DELAY_RISE_CONGESTED_MS = 400
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_DELAY_RISE_CLEAN_MS`
+
+```ts
+const FILMSTRIP_DELAY_RISE_CLEAN_MS = 150
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_RX_RATIO_MIN`
+
+```ts
+const FILMSTRIP_FEEDBACK_RX_RATIO_MIN = 0.85
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS`
+
+```ts
+const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PROBE_WATCH_WINDOWS`
+
+```ts
+const FILMSTRIP_PROBE_WATCH_WINDOWS = 6
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_SATURATED_RX_RATIO`
+
+```ts
+const FILMSTRIP_SATURATED_RX_RATIO = 0.95
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `SendSample`
+
+```ts
+type SendSample
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `RateWindow`
+
+```ts
+type RateWindow
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `Feedback`
+
+```ts
+type Feedback
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `LinkEstimate`
+
+```ts
+type LinkEstimate
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `RateState`
+
+```ts
+type RateState
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `RateDecision`
+
+```ts
+type RateDecision
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `initialRateState`
+
+```ts
+function initialRateState(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `clipBytesModel`
+
+```ts
+function clipBytesModel(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `chooseByEstimate`
+
+```ts
+function chooseByEstimate(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `windowBusyFraction`
+
+```ts
+function windowBusyFraction(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `decideFilmstripRate`
+
+```ts
+function decideFilmstripRate(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_WINDOW_MS`
+
+```ts
+const FILMSTRIP_FEEDBACK_WINDOW_MS = 1000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_WINDOW_MAX_MS`
+
+```ts
+const FILMSTRIP_FEEDBACK_WINDOW_MAX_MS = 2 * FILMSTRIP_FEEDBACK_WINDOW_MS  // 2000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_DELAY_BASELINE_MS`
+
+```ts
+const FILMSTRIP_DELAY_BASELINE_MS = 60_000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `RxReport`
+
+```ts
+type RxReport
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `RxWindowState`
+
+```ts
+type RxWindowState
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `initialRxWindow`
+
+```ts
+function initialRxWindow(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_STALE_DISPLAY_MS`
+
+```ts
+const FILMSTRIP_STALE_DISPLAY_MS = 2000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `clipStaleMs`
+
+```ts
+function clipStaleMs(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `closeIdleWindow`
+
+```ts
+function closeIdleWindow(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `recordClipArrival`
+
+```ts
+function recordClipArrival(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `parseRxReport`
+
+```ts
+function parseRxReport(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_STALE_MS`
+
+```ts
+const FILMSTRIP_FEEDBACK_STALE_MS = 3000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `feedbackStaleMs`
+
+```ts
+function feedbackStaleMs(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `combineFeedback`
+
+```ts
+function combineFeedback(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_INITIAL_WINDOW_BYTES`
+
+```ts
+const FILMSTRIP_INITIAL_WINDOW_BYTES = 4000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_MAX_QUEUE_MS`
+
+```ts
+const FILMSTRIP_MAX_QUEUE_MS = 2000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_MAX_WINDOW_BYTES`
+
+```ts
+const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_GRACE_MS`
+
+```ts
+const FILMSTRIP_ACK_GRACE_MS = 10_000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_STALL_MS`
+
+```ts
+const FILMSTRIP_ACK_STALL_MS = 10_000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `AckLedger`
+
+```ts
+type AckLedger
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `initialAckLedger`
+
+```ts
+function initialAckLedger(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `recordSent`
+
+```ts
+function recordSent(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `recordReport`
+
+```ts
+function recordReport(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `expireUnacked`
+
+```ts
+function expireUnacked(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `outstandingBytes`
+
+```ts
+function outstandingBytes(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `ClipAdmission`
+
+```ts
+type ClipAdmission
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `decideClipAdmission`
+
+```ts
+function decideClipAdmission(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `SendKind`
+
+```ts
+type SendKind
+```
+
+See the source docblock in `src/send-timing.ts`.
+
+### `SEND_TIMINGS_MAX_SAMPLES`
+
+```ts
+const SEND_TIMINGS_MAX_SAMPLES = 200
+```
+
+See the source docblock in `src/send-timing.ts`.
+
+### `SendTimings`
+
+```ts
+class SendTimings
+```
+
+See the source docblock in `src/send-timing.ts`.

@@ -157,3 +157,86 @@ export {
   createInlineFilmstripWorker,
   voiceWorkletModuleUrl,
 } from './inline-sources.js';
+
+export {
+  FILMSTRIP_FPS_STEPS,
+  FILMSTRIP_AUTO_SIDES,
+  FILMSTRIP_START,
+  FILMSTRIP_AWAIT_HISTORY,
+  FILMSTRIP_CAPACITY_SAMPLE_MIN_MS,
+  FILMSTRIP_CLIP_DELAY_BUDGET_MS,
+  FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS,
+  FILMSTRIP_VOICE_RESERVE_BPS,
+  FILMSTRIP_PER_SEND_MAX_MS,
+  FILMSTRIP_VOICE_SLOW_MS,
+  FILMSTRIP_BUSY_TARGET,
+  FILMSTRIP_BUSY_CONGESTED,
+  FILMSTRIP_BUSY_CLEAN,
+  FILMSTRIP_PREFERRED_MIN_FPS,
+  FILMSTRIP_CLEAN_WINDOWS_TO_PROBE,
+  FILMSTRIP_PROBE_BACKOFF_MAX,
+  FILMSTRIP_DELAY_RISE_CONGESTED_MS,
+  FILMSTRIP_DELAY_RISE_CLEAN_MS,
+  FILMSTRIP_FEEDBACK_RX_RATIO_MIN,
+  FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
+  FILMSTRIP_PROBE_WATCH_WINDOWS,
+  FILMSTRIP_SATURATED_RX_RATIO,
+  initialRateState,
+  clipBytesModel,
+  chooseByEstimate,
+  windowBusyFraction,
+  decideFilmstripRate,
+} from './filmstrip-rate-policy.js';
+export type {
+  SendSample,
+  RateWindow,
+  Feedback,
+  LinkEstimate,
+  RateState,
+  RateDecision,
+} from './filmstrip-rate-policy.js';
+
+export {
+  FILMSTRIP_FEEDBACK_WINDOW_MS,
+  FILMSTRIP_FEEDBACK_WINDOW_MAX_MS,
+  FILMSTRIP_DELAY_BASELINE_MS,
+  initialRxWindow,
+  FILMSTRIP_STALE_DISPLAY_MS,
+  clipStaleMs,
+  closeIdleWindow,
+  recordClipArrival,
+  parseRxReport,
+  FILMSTRIP_FEEDBACK_STALE_MS,
+  feedbackStaleMs,
+  combineFeedback,
+} from './filmstrip-feedback-policy.js';
+export type {
+  RxReport,
+  RxWindowState,
+} from './filmstrip-feedback-policy.js';
+
+export {
+  FILMSTRIP_INITIAL_WINDOW_BYTES,
+  FILMSTRIP_MAX_QUEUE_MS,
+  FILMSTRIP_MAX_WINDOW_BYTES,
+  FILMSTRIP_ACK_GRACE_MS,
+  FILMSTRIP_ACK_STALL_MS,
+  initialAckLedger,
+  recordSent,
+  recordReport,
+  expireUnacked,
+  outstandingBytes,
+  decideClipAdmission,
+} from './filmstrip-ack-window.js';
+export type {
+  AckLedger,
+  ClipAdmission,
+} from './filmstrip-ack-window.js';
+
+export {
+  SEND_TIMINGS_MAX_SAMPLES,
+  SendTimings,
+} from './send-timing.js';
+export type {
+  SendKind,
+} from './send-timing.js';
