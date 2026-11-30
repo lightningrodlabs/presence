@@ -2099,13 +2099,30 @@ export class StreamsStore {
    * module if it isn't already. Merges into the existing payload (so
    * toggling `micMuted` preserves `disableWebrtcWith` and vice versa).
    */
+  /**
+   * The conversation payload a session starts from: the defaults plus
+   * what `localIntent` already holds at join. The kill switch is the one
+   * intent field seeded from storage (`initialLocalIntent`, intent.ts), so
+   * a join with WebRTC off must announce it — the default said `false`,
+   * and the peer sent an InitRequest every retry interval that
+   * `handleInitRequest` dropped (field run 2026-11-30). The ONE base for
+   * both first writes: `activateModule('conversation')` with no payload
+   * and `_syncConversationPayload` with no envelope yet.
+   */
+  private _initialConversationPayload(): ConversationPayload {
+    return {
+      ...DEFAULT_CONVERSATION_PAYLOAD,
+      webrtcDisabled: this.webrtcGloballyDisabled,
+    };
+  }
+
   async _syncConversationPayload(
     patch: Partial<ConversationPayload>,
   ): Promise<void> {
     const existing = get(this._myModuleStates)['conversation'];
     const prev: ConversationPayload = existing
-      ? (parseConversationPayload(existing) ?? { ...DEFAULT_CONVERSATION_PAYLOAD })
-      : { ...DEFAULT_CONVERSATION_PAYLOAD };
+      ? (parseConversationPayload(existing) ?? this._initialConversationPayload())
+      : this._initialConversationPayload();
     const next: ConversationPayload = { ...prev, ...patch };
     const payload = JSON.stringify(next);
     if (existing) {
@@ -2812,7 +2829,11 @@ export class StreamsStore {
 
   async activateModule(moduleId: string, payload?: string): Promise<void> {
     const mod = getModule(moduleId);
-    let actualPayload = payload ?? mod?.defaultState?.() ?? '{}';
+    let actualPayload =
+      payload ??
+      (moduleId === 'conversation'
+        ? JSON.stringify(this._initialConversationPayload())
+        : (mod?.defaultState?.() ?? '{}'));
     // Share annotations (spec "Clearing"): every share-type module's
     // payload carries `annotationsEpoch`, stamped HERE on the injected
     // clock — the ONE generic site — so a share restart mints a new epoch

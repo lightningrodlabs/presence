@@ -44,6 +44,7 @@ import {
 import { VOICE_BATCH_FRAMES } from '../room/modules/voice';
 import { voiceController } from '../room/modules/voice';
 import { filmstripController } from '../room/modules/video-filmstrip';
+import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
@@ -4620,5 +4621,39 @@ describe('diagnostic requests that name a time range (2026-11-23)', () => {
 
     store.clearReceivedDiagnostics();
     expect((store.exportMergedLogsAll() as { range?: unknown }).range).toBeUndefined();
+  });
+});
+
+describe('a join with WebRTC already off announces it (field run 2026-11-30)', () => {
+  // The kill switch survives in local storage across sessions, but the
+  // join activated the conversation module with the default payload
+  // (`webrtcDisabled: false`); only the toggle wrote the true value. The
+  // peer then sent an InitRequest every retry interval for the whole call
+  // and this side dropped each one without a log line.
+  const myConversation = (store: StreamsStore) =>
+    parseConversationPayload(get(store._myModuleStates)['conversation']);
+
+  it('activateModule("conversation") with no payload carries the stored kill switch', async () => {
+    const { store } = makeStarted(f => {
+      f.local.setItem('disableAllWebrtc', 'true');
+    });
+    await store.activateModule('conversation');
+    expect(myConversation(store)?.webrtcDisabled).toBe(true);
+  });
+
+  it('the first payload sync of a session carries it too', async () => {
+    const { store } = makeStarted(f => {
+      f.local.setItem('disableAllWebrtc', 'true');
+    });
+    await store._syncConversationPayload({ micMuted: false });
+    const payload = myConversation(store);
+    expect(payload?.webrtcDisabled).toBe(true);
+    expect(payload?.micMuted).toBe(false);
+  });
+
+  it('negative control: with the switch not stored, the join announces WebRTC on', async () => {
+    const { store } = makeStarted();
+    await store.activateModule('conversation');
+    expect(myConversation(store)?.webrtcDisabled).toBe(false);
   });
 });
