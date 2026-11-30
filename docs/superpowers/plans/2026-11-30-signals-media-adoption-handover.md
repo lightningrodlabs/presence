@@ -136,13 +136,12 @@ Add a resolution guard for the new dependency. `ui/src/__tests__/webrtc-peer-res
 
 ## Open items this round must not lose
 
-- **Quiet-path video.** On 2026-11-30, a short network drop on the signals carrier led to Holochain outages of 36 to 154 seconds. On WebRTC the same drop cleared in 10 to 12 seconds. The outage length followed the amount of unacknowledged video at the cut. The likely cause is a full transport send window, but it is not proven.
-  - The deciding experiment is the same drop with both cameras off.
-  - If it holds, the mitigation is to stop video on the first missed feedback and to lower the window cap.
+- **Quiet-path video: ruled out on 2026-11-30.** The deciding run (`~/Downloads/Presence_merged_0.17.2_2026-11-30-15_04_03.json`) had both cameras off and no video traffic. Two momentary hotspot toggles still cost 62 s and about 100 s of pong path. Gossip in `we1.log` resumed at the same moments. The outage is the Holochain transport's, and the filmstrip rules need no change for it.
+- **A camera turned off tears down the WebRTC link.** This defect is separate from this round, with its own handover: `docs/superpowers/plans/2026-11-30-camera-off-dead-track-handover.md`.
 - **Holochain reconnect.** Moss `we.log` shows `failed closing path err=LastOpenPath` after 30 seconds and `ConnectionLost(TimedOut)` after 60. That belongs to the Holochain side. It is not a Presence change.
 - **Stopped video after an in-place WebRTC recovery.** Seen twice on 2026-11-30. The sender reports `kbps=0 lim=bandwidth`. The cause is not investigated. It is outside the signals package.
 - **Playout buffer depth.** The buffer sits near its 480 ms limit where the path needs about 200 ms. An adaptive buffer was considered and not built.
-- **The first packet of a voice session.** If the second packet overtakes it, the first is dropped (60 ms).
+- **The first packet of a voice session.** The second packet can overtake the first. The receiver then drops the first, which loses 60 ms.
 - **The lateness probes** (`ui/src/loop-lag.ts`, `takeSendSpread`) stay until the lateness source is settled. The Nagle fix in Moss 0.16.0-rc.7 removed about 40 ms.
 - **Recorded minors** from the fourth review are listed in its `CLAUDE.md` bullet.
 
