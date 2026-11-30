@@ -464,8 +464,8 @@ for the gap to fill, because a message channel need not keep order (Holochain
 direct signals do not). The sender counts unacknowledged packets per target.
 When a target reports its audio late, or goes silent, the sender holds that
 target and sends one probe packet every `VOICE_PROBE_INTERVAL_MS`. A target
-that has never acked is sent to in full (`awaiting-first-ack`), so a peer that
-does not route `'voice-ack'` still hears voice.
+that has never acked is sent to in full (`awaiting-first-ack`), so a listener that
+sends no `'voice-ack'` (a 0.1.0 build) still hears voice.
 
 **Video.** `setRateMode({ mode: 'auto', maxFps, maxSide })` is the default
 (start 6 fps at 192 px, maximums 15 fps and 384 px, restored at each capture
