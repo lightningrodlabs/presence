@@ -47,6 +47,10 @@ async function run(opts: {
    * the offer arrives. `both`: both notice in the same task.
    */
   thenFullReconnect?: 'impolite' | 'both';
+  /** The failure both sides are given. `data-channel-stall` (default)
+   *  makes the polite side yield, so fresh-peer offers do not cross;
+   *  `dtls-failed` has no yield, so they do (fourth review 2026-11-30). */
+  failureReason?: 'data-channel-stall' | 'dtls-failed';
   /**
    * Each signal is delivered after a random delay in this range, so
    * signals overtake each other, as they do in the app (third review
@@ -82,7 +86,10 @@ async function run(opts: {
   const toB = (s: Signal) => {
     const session = a.peerSessionId;
     trail.push(`  A->B ${kind(s)} s=${session} Bstate=${b.state}`);
-    deliver(() => void b.handleRemoteSignal(s, 'conn-a', session));
+    deliver(() => {
+      if (delaying) trail.push(`      B got ${kind(s)} s=${session} in ${b.state}`);
+      void b.handleRemoteSignal(s, 'conn-a', session);
+    });
   };
   const fromA = (s: Signal) => {
     const isOffer = 'type' in s && s.type === 'offer';
@@ -104,7 +111,10 @@ async function run(opts: {
     if ('type' in s && s.type === 'offer') offersFromB++;
     const session = b.peerSessionId;
     trail.push(`  B->A ${kind(s)} s=${session} Astate=${a.state}`);
-    deliver(() => void a.handleRemoteSignal(s, 'conn-b', session));
+    deliver(() => {
+      if (delaying) trail.push(`      A got ${kind(s)} s=${session} in ${a.state}`);
+      void a.handleRemoteSignal(s, 'conn-b', session);
+    });
   };
 
   // Host candidates are enough on one machine.
@@ -144,7 +154,7 @@ async function run(opts: {
     let reconnectMs: number | undefined;
     if (opts.thenFullReconnect) {
       const fail = (f: PeerConnectionFSM) =>
-        (f as never as { _handleTransportFailure(r: string): void })._handleTransportFailure('data-channel-stall');
+        (f as never as { _handleTransportFailure(r: string): void })._handleTransportFailure(opts.failureReason ?? 'data-channel-stall');
       delaying = true;
       if (opts.oldOfferDelayMs !== undefined) {
         // B (polite) renegotiates from its current peer: a real offer of

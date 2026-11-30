@@ -19,10 +19,10 @@
   and goes straight to a full reconnect (new `ReconnectContext.retryReason`
   value `'negotiation-loop'`, which `DefaultReconnectPolicy` maps to
   `full-reconnect`). A custom `ReconnectPolicy` with an exhaustive switch
-  over `retryReason` needs the new arm. A trip while the FSM is already
-  `reconnecting` replaces the halted peer at once, and a trip in
-  `signaling` gives the attempt up for the ordinary retry, so no state
-  keeps a peer that has stopped offering. The hold on a remote-initiated
+  over `retryReason` needs the new arm. A trip in `signaling` gives the attempt up for the ordinary retry, so no
+  state keeps a peer that has stopped offering (for a trip while
+  `reconnecting`, see below). `NEGOTIATION_LOOP_MAX_OFFERS`,
+  `NEGOTIATION_LOOP_WINDOW_MS` and `decideOfferBudget` are exported. The hold on a remote-initiated
   peer ends only when a remote description was actually applied, not
   when a stale answer was swallowed.
 - **Fixed:** both sides starting a full reconnect at the same moment. A
@@ -53,6 +53,28 @@
 - **Changed:** a negotiation loop while `reconnecting` goes through the
   reconnect policy, so it is counted and ends in `failed` when the
   attempts run out.
+- **Fixed:** the crossing rule when a candidate arrives before the
+  crossing offer. The candidate set the remote-connection latch, the
+  offer then no longer looked like a new remote, and it was handed to the
+  peer that had just offered: the rollback the hold above exists to
+  avoid. A polite side that is `reconnecting` on a peer that has
+  exchanged no description now answers any offer on a fresh peer,
+  whatever the latch holds.
+- **Fixed:** remote candidates are no longer lost to the order they
+  arrive in. A candidate of a remote peer session the FSM holds no
+  description from is kept and handed to the peer once that session's
+  offer or answer has been applied. Before, a candidate ahead of a
+  crossing offer went to the peer about to be replaced, and the
+  answering peer's candidates ahead of its answer reached a peer still
+  ignoring a colliding offer, which ignores candidates with it; either
+  left one side with nothing to check until the connection timeout.
+  Against Chromium 156 with every signal delayed 20 to 250 ms, both
+  sides fully reconnecting at once with no yield (`dtls-failed`):
+  22 of 30 runs took over 3 s or ended in the data-channel rejection
+  before these two fixes, 0 of 70 after.
+- **Fixed:** the session a peer negotiated at is not carried over to a
+  different remote FSM, whose sessions start again; carried over, the new
+  FSM's signals were dropped as left behind.
 
 ## 0.5.0 — 2026-08-11
 

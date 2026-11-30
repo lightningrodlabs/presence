@@ -1019,12 +1019,19 @@ describe('PeerConnectionFSM', () => {
         1,
       );
 
-      // Must NOT log a stale drop; the candidate must reach the peer.
+      // Must NOT log a stale drop. The candidate belongs to a remote peer
+      // we hold no description from yet, so it is kept (2026-11-30: it
+      // used to go to the pc holding remote-A's description) and reaches
+      // the peer once remote-B's own description has been applied.
       expect(
         ctx.transitionLog.slice(logBefore).some(t => t.trigger.includes('Dropped stale'))
       ).toBe(false);
-      expect(ctx.mockPc.addIceCandidate).toHaveBeenCalledTimes(1);
       expect(ctx.fsm.remotePeerSessionId).toBe(1);
+      expect(ctx.mockPc.addIceCandidate).toHaveBeenCalledTimes(0);
+      await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: 'mock-b' }, 'remote-B', 1);
+      await Promise.resolve();
+      const pcNow = (ctx.fsm as any).peer.pc;
+      expect(pcNow.addIceCandidate).toHaveBeenCalledTimes(1);
     });
 
     it('still drops non-offers from an abandoned (tombstoned) remote FSM', async () => {

@@ -94,3 +94,27 @@ for (const mode of ['impolite', 'both'] as const) {
     }
   });
 }
+
+/**
+ * Fourth review 2026-11-30: a failure with no yield (`dtls-failed`), so
+ * the offers of the two fresh peers really cross, with signals reordered
+ * so that a candidate can arrive ahead of the crossing offer. The polite
+ * side must answer on another fresh peer; when it applied the offer to
+ * the peer that had just offered, the rollback left Chromium rejecting
+ * the data channel.
+ */
+test('both sides fully reconnect at once with no yield, signals reordered: 12 runs', async ({ page }) => {
+  test.setTimeout(180_000);
+  for (let i = 0; i < 12; i++) {
+    const r = await run(page, {
+      candidateFirst: false, holdEarlyOffer: true, thenFullReconnect: 'both', failureReason: 'dtls-failed',
+      signalDelayMs: [20, 250],
+    });
+    const where = `run ${i}: ${JSON.stringify({ ...r, trail: undefined })}\n${((r as any).trail ?? []).slice(-25).join('\n')}`;
+    expect(r.ok, where).toBe(true);
+    expect([r.aState, r.bState], where).toEqual(['connected', 'connected']);
+    expect([r.aDataChannel, r.bDataChannel], where).toEqual(['open', 'open']);
+    expect(r.errors.filter(e => /Rejected data channel/.test(e)), where).toEqual([]);
+    expect(r.reconnectMs!, where).toBeLessThan(3000);
+  }
+});
