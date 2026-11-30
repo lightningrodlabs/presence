@@ -44,6 +44,74 @@ export {
 } from './signals-cadence-policy.js';
 export type { SignalsMediaCadence } from './signals-cadence-policy.js';
 
+export {
+  VOICE_REORDER_HOLD_MS,
+  holdFrames,
+  drainReorder,
+} from './voice-reorder.js';
+export type {
+  OfferedFrame,
+  HeldFrame,
+  PlayedFrame,
+  ReorderDrain,
+} from './voice-reorder.js';
+
+export {
+  VOICE_ACK_INTERVAL_MS,
+  VOICE_STALE_PLAY_MS,
+  VOICE_QUEUE_BUDGET_MS,
+  VOICE_PROBE_INTERVAL_MS,
+  VOICE_SILENCE_MS,
+  VOICE_SILENT_GRACE_MS,
+  VOICE_ACK_HEARTBEAT_INTERVAL_MS,
+  VOICE_ACK_HEARTBEAT_FOR_MS,
+  VOICE_PATH_SHIFT_AFTER_MS,
+  VOICE_PATH_SHIFT_STEADY_MS,
+  VOICE_PATH_SHIFT_MAX_MS,
+  VOICE_LATE_REPORTS_TO_HOLD,
+  VOICE_FLOOR_RISE_MS_PER_S,
+  VOICE_ACK_GRACE_MS,
+  VOICE_BASE_RTT_SAMPLES,
+  initialVoiceSendLedger,
+  recordVoiceSent,
+  recordVoiceAck,
+  voiceBaseRttMs,
+  decideVoiceSend,
+  VOICE_TRANSIT_SAMPLES,
+  VOICE_TRANSIT_SAMPLE_MIN_MS,
+  initialVoiceTransits,
+  recordVoiceTransit,
+  voiceFrameLateMs,
+  foldVoiceFloor,
+  voiceLateVsFloor,
+} from './voice-send-window.js';
+export type {
+  VoiceSendLedger,
+  VoiceSendReason,
+  VoiceSendDecision,
+  VoiceRxReport,
+  VoiceTransits,
+  VoiceFloor,
+} from './voice-send-window.js';
+
+export {
+  VOICE_GAP_MIN_MS,
+  VOICE_GAP_WINDOW_MS,
+  isAudibleGap,
+  recordGap,
+  countGaps,
+  VOICE_FRAME_MS,
+  initialVoiceRxCounters,
+  silenceInsertedMs,
+  latenessPercentiles,
+} from './voice-quality.js';
+export type {
+  PlayoutEvent,
+  VoiceRxCounters,
+} from './voice-quality.js';
+
+export { SIGNALS_SILENCE_VIDEO_MS } from './signals-cadence-policy.js';
+
 export { bytesToBase64, base64ToBytes } from './base64.js';
 
 export {

@@ -970,6 +970,8 @@ function decideSignalsMediaCadence(inputs: {
   carrierDown: boolean;
   bestRttEwmaMs: number | undefined;
   prevMode: SignalsMediaCadence['mode'];
+  quietestMs?: number;
+  prevReason?: SignalsMediaCadence['reason'];
 }): SignalsMediaCadence
 ```
 
@@ -978,7 +980,7 @@ How much media to keep sending as the channel degrades. Hysteretic: escalates
 one level per evaluation and only below half the threshold that would re-trigger
 it. `bestRttEwmaMs` is the **minimum** across current targets; `undefined` (no
 sample) is `'full'`. `carrierDown` is a liveness fact the host supplies — this
-function does not re-derive it. A worked host-side RTT loop is in
+function does not re-derive it. `quietestMs` is how long since anything was heard from the quietest-heard signals target; at or above `SIGNALS_SILENCE_VIDEO_MS` the result is `voice-only` / `peers-silent`. `prevReason` lets a `peers-silent` result count as `full` for the RTT hysteresis. A worked host-side RTT loop is in
 [README, Carrier switching](README.md#carrier-switching).
 
 ### `SignalsMediaCadence`
@@ -986,7 +988,7 @@ function does not re-derive it. A worked host-side RTT loop is in
 ```ts
 type SignalsMediaCadence =
   | { mode: 'full'; reason: 'healthy' | 'no-sample' }
-  | { mode: 'voice-only'; reason: 'rtt-degraded' }
+  | { mode: 'voice-only'; reason: 'rtt-degraded' | 'peers-silent' }
   | { mode: 'paused'; reason: 'carrier-down' | 'rtt-collapsed' };
 ```
 
@@ -1010,6 +1012,468 @@ const SIGNALS_RTT_COLLAPSED_MS = 5_000
 ```
 
 Escalation threshold to `'paused'`. Same declaration.
+
+### `VOICE_REORDER_HOLD_MS`
+
+```ts
+export const VOICE_REORDER_HOLD_MS
+```
+
+How long a frame waits for the frames before it. Serves voice playout
+order only, on the store clock; NOT a liveness predicate. Two batch
+periods (`VOICE_BATCH_FRAMES` x 20 ms = 60 ms): long enough for a batch
+overtaken by its successor, short enough that the wait, which the
+playout buffer absorbs as depth, stays well under
+`PLAYBACK_RESET_DRIFT_MS`. The `arx` log record's `stale` count says
+whether it is long enough: a primary that arrives after its gap was
+declared is counted there.
+
+### `OfferedFrame`
+
+```ts
+export type OfferedFrame
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `HeldFrame`
+
+```ts
+export type HeldFrame
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `PlayedFrame`
+
+```ts
+export type PlayedFrame
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `holdFrames`
+
+```ts
+export function holdFrames
+```
+
+Adds frames to the held set, sorted by seq. One entry per seq: a
+primary replaces a redundant copy (and not the other way round), and
+the entry keeps the earliest arrival time, which is what bounds the
+wait.
+
+### `ReorderDrain`
+
+```ts
+export type ReorderDrain
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `drainReorder`
+
+```ts
+export function drainReorder(input:
+```
+
+Plays every held frame that is next in order. At a gap: waits, unless
+the oldest held frame has waited the full window, in which case the
+gap is declared (`gapBefore`) and play resumes at the lowest held seq.
+`lastSeq` 0 is a session with nothing played yet: its first frame
+plays whatever its seq.
+
+### `VOICE_ACK_INTERVAL_MS`
+
+```ts
+export const VOICE_ACK_INTERVAL_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_STALE_PLAY_MS`
+
+```ts
+export const VOICE_STALE_PLAY_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_QUEUE_BUDGET_MS`
+
+```ts
+export const VOICE_QUEUE_BUDGET_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PROBE_INTERVAL_MS`
+
+```ts
+export const VOICE_PROBE_INTERVAL_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_SILENCE_MS`
+
+```ts
+export const VOICE_SILENCE_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_SILENT_GRACE_MS`
+
+```ts
+export const VOICE_SILENT_GRACE_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_ACK_HEARTBEAT_INTERVAL_MS`
+
+```ts
+export const VOICE_ACK_HEARTBEAT_INTERVAL_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_ACK_HEARTBEAT_FOR_MS`
+
+```ts
+export const VOICE_ACK_HEARTBEAT_FOR_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PATH_SHIFT_AFTER_MS`
+
+```ts
+export const VOICE_PATH_SHIFT_AFTER_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PATH_SHIFT_STEADY_MS`
+
+```ts
+export const VOICE_PATH_SHIFT_STEADY_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PATH_SHIFT_MAX_MS`
+
+```ts
+export const VOICE_PATH_SHIFT_MAX_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_LATE_REPORTS_TO_HOLD`
+
+```ts
+export const VOICE_LATE_REPORTS_TO_HOLD
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_FLOOR_RISE_MS_PER_S`
+
+```ts
+export const VOICE_FLOOR_RISE_MS_PER_S
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_ACK_GRACE_MS`
+
+```ts
+export const VOICE_ACK_GRACE_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_BASE_RTT_SAMPLES`
+
+```ts
+export const VOICE_BASE_RTT_SAMPLES
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceSendLedger`
+
+```ts
+export interface VoiceSendLedger
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceSendReason`
+
+```ts
+export type VoiceSendReason
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceSendDecision`
+
+```ts
+export interface VoiceSendDecision
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `initialVoiceSendLedger`
+
+```ts
+export function initialVoiceSendLedger(): VoiceSendLedger
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `recordVoiceSent`
+
+```ts
+export function recordVoiceSent(l: VoiceSendLedger, seq: number, nowMs: number): VoiceSendLedger
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceRxReport`
+
+```ts
+export type VoiceRxReport
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `recordVoiceAck`
+
+```ts
+export function recordVoiceAck
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `voiceBaseRttMs`
+
+```ts
+export function voiceBaseRttMs(l: VoiceSendLedger): number | null
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `decideVoiceSend`
+
+```ts
+export function decideVoiceSend(l: VoiceSendLedger, nowMs: number, heardAgoMs: number | null): VoiceSendDecision
+```
+
+@param heardAgoMs how long since ANYTHING arrived from this listener
+  (any signal, not only acks); null if nothing ever did.
+
+### `VOICE_TRANSIT_SAMPLES`
+
+```ts
+export const VOICE_TRANSIT_SAMPLES
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_TRANSIT_SAMPLE_MIN_MS`
+
+```ts
+export const VOICE_TRANSIT_SAMPLE_MIN_MS
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceTransits`
+
+```ts
+export type VoiceTransits
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `initialVoiceTransits`
+
+```ts
+export function initialVoiceTransits(): VoiceTransits
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `recordVoiceTransit`
+
+```ts
+export function recordVoiceTransit(t: VoiceTransits, transitMs: number): VoiceTransits
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `voiceFrameLateMs`
+
+```ts
+export function voiceFrameLateMs(t: VoiceTransits, transitMs: number): number
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceFloor`
+
+```ts
+export type VoiceFloor
+```
+
+The receiver's lateness floor for its REPORT to the sender: the
+fastest transit of the capture session, rising by
+`VOICE_FLOOR_RISE_MS_PER_S`. Unlike the play decision's reference (the
+fastest of the last `VOICE_TRANSIT_SAMPLES` arrivals, which adapts to
+a new path within seconds), it does not follow a queue: a queue grows
+the transit of every arrival, so the fastest RECENT one grows with it,
+and a slow enough queue was never reported (third review 2026-11-26).
+
+### `foldVoiceFloor`
+
+```ts
+export function foldVoiceFloor(f: VoiceFloor | null, transitMs: number, nowMs: number): VoiceFloor
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `voiceLateVsFloor`
+
+```ts
+export function voiceLateVsFloor(f: VoiceFloor | null, transitMs: number, nowMs: number): number
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_GAP_MIN_MS`
+
+```ts
+export const VOICE_GAP_MIN_MS
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `VOICE_GAP_WINDOW_MS`
+
+```ts
+export const VOICE_GAP_WINDOW_MS
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `PlayoutEvent`
+
+```ts
+export type PlayoutEvent
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `isAudibleGap`
+
+```ts
+export function isAudibleGap(e: PlayoutEvent): boolean
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `recordGap`
+
+```ts
+export function recordGap(times: readonly number[], nowMs: number): number[]
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `countGaps`
+
+```ts
+export function countGaps(times: readonly number[], nowMs: number): number
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `VOICE_FRAME_MS`
+
+```ts
+export const VOICE_FRAME_MS
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `VoiceRxCounters`
+
+```ts
+export type VoiceRxCounters
+```
+
+What arrived from one sender in its current capture session, and the
+audio that did not reach the ear, by cause (2026-11-23). Cumulative, so
+two log records subtract. Each cause has its own knob:
+  - `lostMissingMs`: frames no packet carried. The sender withheld them
+    (send window, cadence pause) or they were lost in transit; the
+    sender's own counters tell the two apart.
+  - `lostLateMs`: frames skipped as old audio (`VOICE_STALE_PLAY_MS`).
+  - `lostBurstMs`: frames dropped because the playout buffer was too
+    deep (`PLAYBACK_RESET_DRIFT_MS`).
+  - `silenceMs`: silence inserted when the buffer ran dry
+    (`JITTER_BUFFER_MS`). Not lost audio: it plays, later.
+
+### `initialVoiceRxCounters`
+
+```ts
+export function initialVoiceRxCounters(): VoiceRxCounters
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `silenceInsertedMs`
+
+```ts
+export function silenceInsertedMs(i:
+```
+
+Silence the playout inserted when its buffer ran dry: the gap between
+where the next frame would have started (`prevHeadSec`) and where it
+was scheduled (`atSec`), less the pause the sender made itself (the gap
+in its own stamps beyond one frame: a mute, or frames it withheld,
+which `lostMissingMs` counts). Without both stamps the cause is unknown
+and nothing is counted (a declared under-count for senders with no
+`wts`).
+
+### `latenessPercentiles`
+
+```ts
+export function latenessPercentiles
+```
+
+The spread of how late voice packets arrived in one log window
+(nearest-rank percentiles, rounded ms); null when none arrived. For the
+stats log only (2026-11-24): the playout buffer must be about as deep
+as the lateness it is to absorb, and the window's maximum alone does
+not say whether that is every packet or one in a hundred.
+
+### `SIGNALS_SILENCE_VIDEO_MS`
+
+```ts
+export const SIGNALS_SILENCE_VIDEO_MS
+```
+
+Nothing heard from ANY signals target for this long sheds video
+(review wave 2026-11-26). The RTT average above moves only when a pong
+arrives, so a stall freezes it; silence is the input that moves during
+one. Above one ping interval (2 s), so a quiet healthy peer, whose
+only traffic is its pongs, never trips it. Serves signals send
+cadence; NOT a liveness predicate.
 
 ### `estimatePlayoutSenderTimeMs`
 
