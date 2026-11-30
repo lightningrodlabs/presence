@@ -284,7 +284,9 @@ export type TrackRefreshDecision =
  * establishment path's problem, not a dead track. The threshold check
  * reads the advanced counters unconditionally, so a counter that crossed
  * the threshold in an earlier cycle still fires even if its kind stopped
- * being expected this cycle — exactly what the inline code did.
+ * being expected this cycle — exactly what the inline code did. The one
+ * exception is a peer camera declared off, below: that clears the video
+ * counter before the check.
  *
  * The caller resets the counters to zero only after the refresh request
  * was actually sent; a send failure keeps them, so the next cycle retries.
