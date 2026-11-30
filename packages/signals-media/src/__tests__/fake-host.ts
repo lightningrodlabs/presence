@@ -1,5 +1,22 @@
 import type { VoiceHost, FilmstripHost, PeerId, MediaKind, TrackHandle } from '../types.js';
+import type { SendTimings } from '../send-timing.js';
 import { ManualClock } from './manual-clock.js';
+
+/**
+ * The inbound entry points `deliver` calls, as a structural type so the fake
+ * compiles before `receiveAck`/`receiveFeedback` exist on the carriers
+ * (Tasks 4 and 5 add them); a missing method is skipped.
+ */
+export interface DeliverTargets {
+  voice?: {
+    receiveFrame(peer: PeerId, payload: string): unknown;
+    receiveAck?(peer: PeerId, payload: string): unknown;
+  };
+  filmstrip?: {
+    receiveFrame(peer: PeerId, payload: string): unknown;
+    receiveFeedback?(peer: PeerId, payload: string): unknown;
+  };
+}
 
 export interface SentPayload {
   kind: MediaKind;
@@ -26,6 +43,8 @@ export function makeFakeHost(
   let targets = new Set<PeerId>(opts.targets ?? []);
   let cadence = opts.cadence ?? 'full';
   let batchEligible = opts.batchEligible ?? false;
+  let heardFromAgo: ((peer: PeerId) => number | null) | undefined;
+  let carriers: DeliverTargets = {};
   const track = {
     readyState: 'live',
     enabled: true,
@@ -46,6 +65,7 @@ export function makeFakeHost(
     acquireCamera: async () => ({ track, release: () => {} } satisfies TrackHandle),
     audioContext: () => ({ currentTime: 0, sampleRate: 48000 } as unknown as AudioContext),
     batchEligible: () => batchEligible,
+    heardFromAgoMs: peer => (heardFromAgo ? heardFromAgo(peer) : null),
   };
   return {
     host,
@@ -60,6 +80,35 @@ export function makeFakeHost(
     },
     setBatchEligible: (b: boolean) => {
       batchEligible = b;
+    },
+    setHeardFromAgo: (f: ((peer: PeerId) => number | null) | undefined) => {
+      heardFromAgo = f;
+    },
+    /** Absent until set, so a test can exercise a host with no shared timings. */
+    setSendTimings: (t: SendTimings | undefined) => {
+      if (t) host.sendTimings = () => t;
+      else delete host.sendTimings;
+    },
+    /** Tell `deliver` which carriers to route to. */
+    attach: (c: DeliverTargets) => {
+      carriers = c;
+    },
+    /** Hand an inbound payload to the carrier entry point for `kind`. */
+    deliver: (kind: MediaKind, from: PeerId, payload: string) => {
+      switch (kind) {
+        case 'voice':
+          carriers.voice?.receiveFrame(from, payload);
+          break;
+        case 'filmstrip':
+          carriers.filmstrip?.receiveFrame(from, payload);
+          break;
+        case 'voice-ack':
+          carriers.voice?.receiveAck?.(from, payload);
+          break;
+        case 'filmstrip-feedback':
+          carriers.filmstrip?.receiveFeedback?.(from, payload);
+          break;
+      }
     },
   };
 }

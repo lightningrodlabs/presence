@@ -586,6 +586,8 @@ interface MediaHost {
   send(kind: MediaKind, payload: string, targets: ReadonlySet<PeerId>): Promise<void>;
   clock: MediaClock;
   log(line: string): void;
+  heardFromAgoMs?(peer: PeerId): number | null;
+  sendTimings?(): SendTimings;
 }
 ```
 
@@ -595,6 +597,12 @@ interface MediaHost {
   returns `'full'`.
 - `send` is broadcast: one payload for the whole target set. A rejection is
   swallowed by the carriers (`.catch(() => {})`); retry policy is the host's.
+- `heardFromAgoMs` (optional) is the time since anything at all arrived from
+  the peer, or `null` if nothing has. It paces sending only; it is not
+  presence. Absent means unknown.
+- `sendTimings` (optional) returns one [`SendTimings`](#sendtimings) shared by
+  both carriers, so the filmstrip rate policy sees voice sends too. Absent
+  means each carrier keeps its own.
 - `log` receives the library's few narrative lines (session adoption, throttled
   rx and playout-reset lines). Failure paths use `console.error` instead — see
   [README, Stats and forensics](README.md#stats-and-forensics).
@@ -653,8 +661,15 @@ host sharing one device between consumers refcounts behind `release`.
 ```ts
 interface MediaClock {
   now(): number;
+  setTimeout?(fn: () => void, ms: number): number;
+  clearTimeout?(id: number | undefined): void;
 }
 ```
+
+`setTimeout` and `clearTimeout` are optional. A clock that supplies both owns
+every carrier timer (reorder hold, ack heartbeat, idle report window, send
+stall). A clock with only `now()` (a 0.1.0 host) gets the platform timers; see
+[`timersOf`](#timersof).
 
 Adopted at `bind`. Every host-visible stamp (`peerLastSentMs`,
 `peerLastRecvMs`, admission's quiet window) rides it. Wire-timestamp
@@ -673,11 +688,23 @@ opaque and only slices it for log lines; Presence uses a base64 agent pubkey.
 ### `MediaKind`
 
 ```ts
-type MediaKind = 'voice' | 'filmstrip'
+type MediaKind = 'voice' | 'voice-ack' | 'filmstrip' | 'filmstrip-feedback'
 ```
 
 Which carrier a payload belongs to, passed to `MediaHost.send`. Map it onto
 your channel's own type field — Presence sends it as the zome's `msg_type`.
+`voice-ack` and `filmstrip-feedback` travel from a receiver back to the sender
+of the media; the host hands them to the sender's carrier.
+
+### `timersOf`
+
+```ts
+function timersOf(clock: MediaClock): Required<MediaClock>
+```
+
+Returns the clock itself when it has both `setTimeout` and `clearTimeout`;
+otherwise returns `now()` from the clock with the platform `setTimeout` and
+`clearTimeout`. The carriers call it once at `bind`.
 
 ### `VoiceRxStats`
 

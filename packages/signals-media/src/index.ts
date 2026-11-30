@@ -24,6 +24,8 @@ export type {
   OpusCodec,
 } from './types.js';
 
+export { timersOf } from './timers.js';
+
 export { decidePlayout, decidePlayoutLegacy } from './voice-playout.js';
 export type { PlayoutDecision, PlayoutReason } from './voice-playout.js';
 

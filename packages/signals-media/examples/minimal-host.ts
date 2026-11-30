@@ -109,7 +109,8 @@ const filmstrip = new FilmstripCarrier();
 
 channel.onMessage((peer, kind, payload) => {
   if (kind === 'voice') voice.receiveFrame(peer, payload);
-  else filmstrip.receiveFrame(peer, payload);
+  else if (kind === 'filmstrip') filmstrip.receiveFrame(peer, payload);
+  // 'voice-ack' and 'filmstrip-feedback' are ignored here; Task 8 routes them.
 });
 
 /** One `<img>` and one playback queue per peer. */

@@ -8,11 +8,18 @@
  */
 
 import type { SignalsMediaCadence } from './signals-cadence-policy.js';
+import type { SendTimings } from './send-timing.js';
 
 export type PeerId = string;
 
 export interface MediaClock {
   now(): number;
+  /**
+   * Optional timers. A clock that supplies both owns every carrier timer;
+   * without them the carriers use the platform timers (`timersOf`).
+   */
+  setTimeout?(fn: () => void, ms: number): number;
+  clearTimeout?(id: number | undefined): void;
 }
 
 export interface TrackHandle {
@@ -20,7 +27,7 @@ export interface TrackHandle {
   release(): void;
 }
 
-export type MediaKind = 'voice' | 'filmstrip';
+export type MediaKind = 'voice' | 'voice-ack' | 'filmstrip' | 'filmstrip-feedback';
 
 // One authority for the cadence union: `signals-cadence-policy.ts`, whose
 // `decideSignalsMediaCadence` produces it. Re-exported, never redeclared.
@@ -34,6 +41,16 @@ export interface MediaHost {
   send(kind: MediaKind, payload: string, targets: ReadonlySet<PeerId>): Promise<void>;
   clock: MediaClock;
   log(line: string): void;
+  /**
+   * Milliseconds since anything at all arrived from `peer`, or null if
+   * nothing has. Send pacing only, not presence. Absent = unknown.
+   */
+  heardFromAgoMs?(peer: PeerId): number | null;
+  /**
+   * One `SendTimings` shared by both carriers, so the filmstrip rate policy
+   * sees voice sends too. Absent = each carrier keeps its own.
+   */
+  sendTimings?(): SendTimings;
 }
 
 export interface VoiceHost extends MediaHost {
