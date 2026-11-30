@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { FilmstripCarrier, MAX_CLIP_FRAMES } from '../filmstrip-carrier.js';
+import {
+  FilmstripCarrier,
+  FILMSTRIP_STOP_REORDER_MS,
+  MAX_CLIP_FRAMES,
+} from '../filmstrip-carrier.js';
 import { makeFakeHost } from './fake-host.js';
 
 /**
@@ -120,8 +124,12 @@ describe('FilmstripCarrier lifecycle', () => {
     expect(carrier.getLatest(PEER)).toBeNull();
     expect(carrier.signalsVideoStats.has(PEER)).toBe(false);
 
-    // A restarted sender begins at seq 1 again; without the reset this
-    // clip would be dropped as a duplicate against the old high-water.
+    // A sender that restarts its numbering (an older build, or a rebind)
+    // begins at seq 1 again; without the reset this clip would be dropped
+    // as a duplicate against the old high-water. Within
+    // FILMSTRIP_STOP_REORDER_MS of the stop a lower number is a clip the
+    // stop overtook, so the restart is taken after it.
+    f.clock.advance(FILMSTRIP_STOP_REORDER_MS);
     carrier.receiveFrame(PEER, clip(1, 20));
     expect(seen).toHaveLength(2);
     expect(carrier.getLatest(PEER)).not.toBeNull();
@@ -186,7 +194,7 @@ describe('FilmstripCarrier lifecycle', () => {
     expect(f.sent).toHaveLength(1);
   });
 
-  it("the send site ships a 'filmstrip' payload to the host's targets and stamps them on the host clock", () => {
+  it("the send site ships a 'filmstrip' payload to the host's targets and stamps them on the host clock", async () => {
     const f = makeFakeHost({ targets: [PEER, OTHER], cadence: 'full' });
     f.clock.set(777);
     carrier.bind(f.host);
@@ -214,7 +222,9 @@ describe('FilmstripCarrier lifecycle', () => {
     expect(carrier.peerLastSentMs.get(PEER)).toBe(777);
     expect(carrier.peerLastSentMs.get(OTHER)).toBe(777);
 
-    // seq advances per clip.
+    // seq advances per clip, once the first send has settled (one clip
+    // in flight at a time).
+    for (let i = 0; i < 5; i++) await Promise.resolve();
     (carrier as any)._handleClipFromWorker(workerClip());
     expect(JSON.parse(f.sent[1].payload).seq).toBe(1);
   });
@@ -322,16 +332,13 @@ describe('FilmstripCarrier lifecycle', () => {
     expect(acquireCamera).toHaveBeenCalledTimes(2);
   });
 
-  it('fps and capture-side setters reject values outside the declared options', () => {
-    carrier.setFps(3);
-    expect(carrier.getFps()).toBe(3);
-    carrier.setFps(9 as never);
-    expect(carrier.getFps()).toBe(3);
-
-    carrier.setCaptureSide(96);
-    expect(carrier.getCaptureSide()).toBe(96);
-    carrier.setCaptureSide(1000 as never);
-    expect(carrier.getCaptureSide()).toBe(96);
+  it('a Fixed rate mode sets the sending rate; the rate setters of 0.1.0 are gone', () => {
+    carrier.setRateMode({ mode: 'fixed', fps: 3, side: 96 });
+    expect(carrier.getSendingRate()).toEqual({ fps: 3, side: 96 });
+    expect(carrier.getRateMode()).toEqual({ mode: 'fixed', fps: 3, side: 96 });
+    for (const removed of ['setFps', 'getFps', 'setCaptureSide', 'getCaptureSide']) {
+      expect((carrier as unknown as Record<string, unknown>)[removed]).toBeUndefined();
+    }
   });
 });
 

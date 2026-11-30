@@ -8,6 +8,13 @@
  * An `ImageBitmap` — not a stream — is what crosses into the worker, so the
  * worker's protocol is one `frame` message per sample.
  *
+ * Timer-driven: a tick samples whatever frame the element shows, so the
+ * rate change of the carrier's rate policy is one `setPeriod` call. For that
+ * reason Presence's `filmstrip-sampling-policy.ts` (`decideSample`, which
+ * schedules samples on frame ARRIVALS in its worker and fixed samples being
+ * held back up to a whole period after a rate change) is not ported: that
+ * defect cannot arise here.
+ *
  * Constrains: src/filmstrip-carrier.ts (its only caller in this package).
  */
 

@@ -17,7 +17,7 @@ contract in one line and links it rather than repeating the prose.
 new VoiceCarrier() / new FilmstripCarrier()
   → bind(host)            // the RECEIVE side is live from here: receiveFrame works
   → startCapture()        // the SEND side; resolves false rather than throwing
-  → … setFps / setCaptureSide / playSquelch / receiveFrame / stats reads …
+  → … setRateMode / receiveFeedback / playSquelch / receiveFrame / stats reads …
   → stopCapture()         // idempotent; filmstrip sends a courtesy stop payload
   → unbind()              // stops capture, tears down playout, clears per-peer state
 ```
@@ -307,42 +307,6 @@ getLatest(peer: PeerId): FilmstripFrame | null
 ```
 
 Most recent frame for a first paint outside the subscription.
-
-#### `FilmstripCarrier.getFps()`
-
-```ts
-getFps(): FilmstripFps
-```
-
-Current sender frame rate, derived from the capture period; falls back to 6
-when the period does not round to a listed option.
-
-#### `FilmstripCarrier.setFps(fps)`
-
-```ts
-setFps(fps: FilmstripFps): void
-```
-
-Ignores anything outside `FILMSTRIP_FPS_OPTIONS`. The sampler re-arms
-immediately and the period rides the next frame message, so the receiver's
-playback period follows on the next clip.
-
-#### `FilmstripCarrier.getCaptureSide()`
-
-```ts
-getCaptureSide(): FilmstripCaptureSize
-```
-
-Current per-frame edge length in px; falls back to 192.
-
-#### `FilmstripCarrier.setCaptureSide(side)`
-
-```ts
-setCaptureSide(side: FilmstripCaptureSize): void
-```
-
-Ignores anything outside `FILMSTRIP_CAPTURE_SIZES`. Takes effect on the next
-frame.
 
 #### `FilmstripCarrier.setBufferDepth(peer, depth)`
 
@@ -1625,12 +1589,10 @@ that could wedge the playback loop.
 ### `FILMSTRIP_FPS_OPTIONS`
 
 ```ts
-const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 7] as const
+const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
 ```
 
-Sender frame rates `setFps` accepts. 6 is the tested reliable ceiling and the
-default; 7 is one step above it for experimentation; 8 was tested and proved
-unreliable.
+Sender frame rates: the Fixed rate mode's choices and the Auto policy's steps.
 
 ### `FilmstripFps`
 
@@ -1641,11 +1603,11 @@ type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number]
 ### `FILMSTRIP_CAPTURE_SIZES`
 
 ```ts
-const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256] as const
+const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as const
 ```
 
-Sender capture resolutions in px per (square) frame, accepted by
-`setCaptureSide`. Larger = crisper, more bytes/s.
+Sender capture resolutions in px per (square) frame for the Fixed rate mode.
+Auto uses `FILMSTRIP_AUTO_SIDES`.
 
 ### `FilmstripCaptureSize`
 
@@ -1653,15 +1615,43 @@ Sender capture resolutions in px per (square) frame, accepted by
 type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number]
 ```
 
-### `FILMSTRIP_RX_LOG_INTERVAL_MS`
+### `FilmstripRateMode`
 
 ```ts
-const FILMSTRIP_RX_LOG_INTERVAL_MS = 30_000
+type FilmstripRateMode =
+  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
+  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize }
 ```
 
-How often, at most, the receive side writes one `FilmstripRx` line per peer
-into `host.log`. A reporting cadence that bounds log volume, **not** a liveness
-window.
+The sender's quality setting (`FilmstripCarrier.setRateMode`). Auto, max 15
+fps and 384 px, is the default.
+
+### `FILMSTRIP_MAX_SENDS_IN_FLIGHT`
+
+```ts
+const FILMSTRIP_MAX_SENDS_IN_FLIGHT = 1
+```
+
+Most filmstrip sends unresolved at once; a clip that arrives while one is in
+flight is dropped and consumes no seq. Send pacing, not liveness.
+
+### `FILMSTRIP_SEND_STALL_MS`
+
+```ts
+const FILMSTRIP_SEND_STALL_MS = 5000
+```
+
+A send unresolved this long is abandoned and counted as a drop. Send pacing,
+not liveness.
+
+### `FILMSTRIP_STOP_REORDER_MS`
+
+```ts
+const FILMSTRIP_STOP_REORDER_MS = 2000
+```
+
+For this long after a stop, a clip numbered at or below it is one the stop
+overtook and is not shown. Display order, not liveness.
 
 ---
 
@@ -2158,6 +2148,15 @@ function recordSent(…)
 ```
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `isOlderReport`
+
+```ts
+function isOlderReport(l: AckLedger, report: RxReport): boolean
+```
+
+True for a report whose seq is below the one already acknowledged: it was
+overtaken on the way and changes nothing. Not in Presence dfb7458.
 
 ### `recordReport`
 

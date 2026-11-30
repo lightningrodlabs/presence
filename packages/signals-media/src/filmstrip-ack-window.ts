@@ -1,4 +1,5 @@
 // Copied from presence ui/src/room/modules/filmstrip-ack-window.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Declared divergence from Presence dfb7458: `isOlderReport` names a report whose seq is below the acknowledged one, and `recordReport` leaves the ledger unchanged for it (a reordered report must not move the window back to an older picture of the link). `FilmstripCarrier.receiveFeedback` drops such a report before it reaches the policy's feedback too. The Presence adoption round carries this to Presence.
 /**
  * Sender-side acknowledgement window for filmstrip clips (spec
  * `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`, D7).
@@ -82,7 +83,21 @@ export function recordSent(l: AckLedger, seq: number, bytes: number, nowMs: numb
  * is growing, so what arrived is the link: the window becomes
  * `FILMSTRIP_MAX_QUEUE_MS` of it.
  */
+/**
+ * A report that acknowledges less than one already applied: it was sent
+ * before that one and overtaken on the way (direct signals do not keep
+ * their order). Its rate and delay describe an older window, so it
+ * changes nothing (port divergence from Presence dfb7458, see the file
+ * header). A report at the same seq is new (an idle window closing while
+ * the sender holds clips back reports the same seq again), and one
+ * without a seq (a pre-D7 receiver) cannot be ordered.
+ */
+export function isOlderReport(l: AckLedger, report: RxReport): boolean {
+  return report.seq !== undefined && l.ackedSeq !== null && report.seq < l.ackedSeq;
+}
+
 export function recordReport(l: AckLedger, report: RxReport): AckLedger {
+  if (isOlderReport(l, report)) return l;
   const ackedSeq =
     report.seq === undefined ? l.ackedSeq : l.ackedSeq === null ? report.seq : Math.max(l.ackedSeq, report.seq);
   const sent = ackedSeq === null ? l.sent : l.sent.filter(c => c.seq > ackedSeq);

@@ -9,6 +9,7 @@ import {
   FILMSTRIP_MAX_QUEUE_MS,
   FILMSTRIP_MAX_WINDOW_BYTES,
   initialAckLedger,
+  isOlderReport,
   outstandingBytes,
   recordReport,
   recordSent,
@@ -141,5 +142,32 @@ describe('window growth needs the pipe to keep up (closed-loop simulation, 2026-
     l = recordSent(l, 2, FILMSTRIP_INITIAL_WINDOW_BYTES / 2, 0);
     l = recordReport(l, clean(1));
     expect(l.windowBytes).toBe(2 * FILMSTRIP_INITIAL_WINDOW_BYTES);
+  });
+});
+
+/**
+ * The port's own (Review Focus 1): reports ride direct signals, which do
+ * not keep their order. Declared divergence from Presence dfb7458, see
+ * the header of `filmstrip-ack-window.ts`.
+ */
+describe('a report older than the newest one', () => {
+  test('changes nothing: no window collapse, no acknowledgement lowered', () => {
+    const l = recordReport(sent([0, 1000], [1, 1000], [2, 1000]), clean(2));
+    expect(l.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES * 2);
+    const after = recordReport(l, rising(1000, 1));
+    expect(after).toBe(l);
+    expect(isOlderReport(l, rising(1000, 1))).toBe(true);
+  });
+
+  test('changes nothing: no window growth either', () => {
+    const l = recordReport(sent([0, 1000], [1, 3000], [2, 1000]), rising(8_000, 2));
+    expect(recordReport(l, clean(1))).toBe(l);
+  });
+
+  test('a report at the same seq, or with no seq, is not older', () => {
+    const l = recordReport(sent([0, 1000]), clean(0));
+    expect(isOlderReport(l, clean(0))).toBe(false);
+    expect(isOlderReport(l, clean())).toBe(false);
+    expect(isOlderReport(initialAckLedger(), clean(0))).toBe(false);
   });
 });

@@ -136,12 +136,15 @@ export {
   FilmstripCarrier,
   FILMSTRIP_FPS_OPTIONS,
   FILMSTRIP_CAPTURE_SIZES,
-  FILMSTRIP_RX_LOG_INTERVAL_MS,
+  FILMSTRIP_MAX_SENDS_IN_FLIGHT,
+  FILMSTRIP_SEND_STALL_MS,
+  FILMSTRIP_STOP_REORDER_MS,
   MAX_CLIP_FRAMES,
 } from './filmstrip-carrier.js';
 export type {
   FilmstripFps,
   FilmstripCaptureSize,
+  FilmstripRateMode,
   FilmstripFrame,
   VideoSignalsStats,
 } from './filmstrip-carrier.js';
@@ -225,6 +228,7 @@ export {
   FILMSTRIP_ACK_STALL_MS,
   initialAckLedger,
   recordSent,
+  isOlderReport,
   recordReport,
   expireUnacked,
   outstandingBytes,
