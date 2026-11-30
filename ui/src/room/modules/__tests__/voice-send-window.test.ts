@@ -14,6 +14,7 @@ import {
   VOICE_SILENT_GRACE_MS,
   VOICE_QUEUE_BUDGET_MS,
   VOICE_PATH_SHIFT_AFTER_MS,
+  VOICE_PATH_SHIFT_MAX_MS,
   VOICE_FLOOR_RISE_MS_PER_S,
   foldVoiceFloor,
   voiceLateVsFloor,
@@ -311,6 +312,40 @@ describe('the receiver\'s report has two parts', () => {
     l = report(l, OVER + END + 500, 900 + VOICE_QUEUE_BUDGET_MS + 1, 100);
     l = recordVoiceSent(l, 5, OVER + END + 501);
     expect(decideVoiceSend(l, OVER + END + 502, 10).reason).toBe('told-late');
+  });
+
+  test('a level that is still FALLING is a queue draining, not a slower path: keep holding', () => {
+    // 33 ms a second: other traffic leaves the stream almost full, so a
+    // held sender's queue drains slowly (fourth review, 2026-11-30).
+    let l = overLimit();
+    const END = 3 * VOICE_PATH_SHIFT_AFTER_MS;
+    for (let t = 0; t <= END; t += 250) l = report(l, OVER + t, 3000 - t * 0.033, 100);
+    expect(l.lateOffsetMs).toBe(0);
+    l = recordVoiceSent(l, 4, OVER + END + 1);
+    expect(decideVoiceSend(l, OVER + END + 2, 10).send).toBe(false);
+  });
+
+  test('a level that is still RISING is not taken either', () => {
+    let l = overLimit();
+    const END = 3 * VOICE_PATH_SHIFT_AFTER_MS;
+    for (let t = 0; t <= END; t += 250) l = report(l, OVER + t, 900 + t * 0.05, 100);
+    expect(l.lateOffsetMs).toBe(0);
+  });
+
+  test('spikes on a steady level do not stop it being taken (the level is the smallest report)', () => {
+    let l = overLimit();
+    const END = VOICE_PATH_SHIFT_AFTER_MS + 500;
+    for (let t = 0, i = 0; t <= END; t += 250, i++) l = report(l, OVER + t, 900 + (i % 4 === 0 ? 400 : 10), 100);
+    expect(l.lateOffsetMs).toBeGreaterThanOrEqual(900);
+    expect(l.lateOffsetMs).toBeLessThanOrEqual(910);
+  });
+
+  test('no more than VOICE_PATH_SHIFT_MAX_MS is ever taken as the path', () => {
+    let l = overLimit();
+    for (let t = 0; t <= 4 * VOICE_PATH_SHIFT_AFTER_MS; t += 250) l = report(l, OVER + t, 20_000, 100);
+    expect(l.lateOffsetMs).toBe(VOICE_PATH_SHIFT_MAX_MS);
+    l = recordVoiceSent(l, 4, OVER + 4 * VOICE_PATH_SHIFT_AFTER_MS + 1);
+    expect(decideVoiceSend(l, OVER + 4 * VOICE_PATH_SHIFT_AFTER_MS + 2, 10).send).toBe(false);
   });
 
   test('one moment before that, it still holds', () => {
