@@ -1749,6 +1749,8 @@ export class PresenceApp extends LitElement {
            not the viewport (vw). Container units shrink when a vertical
            scrollbar appears, so the toggle never forces a horizontal one. */
         container-type: inline-size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
       }
 
       /* Landing page scrolls inside this container. The two axes are

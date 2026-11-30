@@ -4793,6 +4793,8 @@ export class RoomView extends LitElement {
         user-select: none;
         -webkit-user-select: none;
         container-type: inline-size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
       }
 
       .video-container:not(.square-view):not(.screen-share) {
@@ -4946,6 +4948,8 @@ export class RoomView extends LitElement {
         align-content: center;
         overflow: hidden;
         container-type: size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
       }
 
       .screen-share-panel {
@@ -5135,6 +5139,8 @@ export class RoomView extends LitElement {
         justify-content: center;
         align-content: safe center;
         container-type: size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
         box-sizing: border-box;
         padding-bottom: 90px;
         overflow-y: auto;
