@@ -8,6 +8,10 @@ is corrected per ruling R13. The extraction rehearsal (decision 13) landed
 pass found. Not landed: the macOS, iOS and Windows testbed runs (decision 9)
 and the Android on-device runs (decision 9, ruling R14).
 
+The 0.2.0 port (branch `signals-media-port`, 2026-11-30, prepared and not yet
+published) adds dated "Amended" lines to decisions 1, 3, 7, 8 and 11 and to the
+declared limitations. Decisions it did not change carry no new marker.
+
 Written 2026-09-08; revised the same day after the WebKitGTK media probe
 (`packages/signals-media/docs/webkitgtk-probe/FINDINGS.md`, moved there with
 the package on 2026-09-10) and on 2026-09-10 for the
@@ -76,6 +80,8 @@ Two things block reuse:
 
    _Landed._ The host record is `src/types.ts`; nothing in `src/` mentions Holochain, zomes, presence or rosters.
 
+   _Amended 2026-11-30 (0.2.0, branch `signals-media-port`)._ The host record gains optional members and `MediaKind` gains two kinds: `MediaClock.setTimeout?`/`clearTimeout?`, `MediaHost.heardFromAgoMs?` and `MediaHost.sendTimings?`, and the kinds `'voice-ack'` and `'filmstrip-feedback'` (`src/types.ts`). All are additive except the two kinds, which a host that switches on `kind` must route; the package still names no roster, zome or envelope.
+
 2. **Copy, don't move — Presence is untouched this round, by
    declaration.** The two controllers and the pure helpers are COPIED into
    the package and adapted; nothing under `ui/src` changes. This is a
@@ -98,6 +104,8 @@ Two things block reuse:
    singletons.
 
    _Landed._ `src/voice-carrier.ts` and `src/filmstrip-carrier.ts`, bodies under the substitution table, `bind`/`unbind` kept.
+
+   _Amended 2026-11-30 (0.2.0)._ `bind` on a bound carrier now unbinds first, `unbind` disarms every carrier timer, and `FilmstripCarrier.receiveFrame` does nothing while unbound (`voice-carrier-lifecycle.test.ts`, `filmstrip-carrier-lifecycle.test.ts`). The carriers gained the send window, the reorder window, the acknowledgement window and the rate policy, copied from Presence `dfb7458` under the same substitution table plus the rows the 0.2.0 port plan lists (`docs/superpowers/plans/2026-11-30-signals-media-port.md`).
 
 4. **The pure helpers ship in the package**: `decidePlayout`,
    `decideVoiceAdmission`/`nextVoiceEpoch`, `estimatePlayoutSenderTimeMs`/
@@ -165,6 +173,8 @@ Two things block reuse:
 
    _Landed._ Pinned by the copied suites and reviewed per task against the substitution table.
 
+   _Amended 2026-11-30 (0.2.0)._ The reorder hold, ack, ack heartbeat, idle report window and send-stall timers run on `host.clock`'s `setTimeout`/`clearTimeout` when it has them, and on the platform timers otherwise (`src/timers.ts`, `timers.test.ts`). The display-hold, URL-revoke and receive-inactivity timers still use `globalThis.setTimeout`.
+
 8. **Wire format byte-identical to Presence 0.15.6, pinned by a golden
    fixture** (`src/__tests__/fixtures/wire.json`: voice v1 frame with `red`,
    voice v2 batch, filmstrip clip, filmstrip stop) with a test asserting
@@ -174,6 +184,8 @@ Two things block reuse:
    _Landed, with the claim narrowed to what is actually tested, and with one declared receive-side divergence._ `src/__tests__/fixtures/wire.json` records the four shapes, derived by reading Presence's construction sites at `ab90584`; `src/__tests__/wire-fixture.test.ts` pins the fixture's own key sets, order and nesting AND drives `VoiceCarrier`/`FilmstripCarrier` through a fake host, asserting the payloads they hand to `host.send` carry exactly those keys in that order (mutation-checked: a field added to the voice frame literal or dropped from the clip literal reddens it), plus `packVoiceFrames` byte-equality and `unpackVoicePayload` round-trips including the legacy single-frame arm. NOT tested by any suite: a package peer against a real Presence peer. "Byte-identical to Presence 0.15.6" is therefore an inference from the fixture's provenance plus these sender assertions plus the root drift script's field-name check — the wording in the package README and CHANGELOG says so (corrected in the Task 7 fix round). The test reads only the fixture; the cross-tree check is the root drift script.
 
    _Declared divergence (ruling R20), receive side only, wire format unchanged._ `FilmstripCarrier.receiveFrame` validates clip GEOMETRY before touching any per-peer state: `n` must be an integer in `1..MAX_CLIP_FRAMES` (exported; 64) and `p` finite and positive, otherwise the clip is dropped and one `console.warn` is emitted per peer. Presence's `ui/src/room/modules/video-filmstrip.ts` passes both straight through to its playback loop, where `n` bounds the loop and `p` paces the timer chain — tolerable inside an app that only ever receives from its own build, not in a library whose hosts take remote input, and incompatible with the package README's promise that a malformed payload is dropped. Nothing an honest sender emits is affected (this package sends `n: 1`; the legacy batching senders the receive path still accepts stayed far below 64), so the wire format and the fixture are unchanged. The adoption round carries this validation into Presence.
+
+   _Amended 2026-11-30 (0.2.0), wire format extended, sender changed._ `fixtures/wire.json` gained `voiceAckV1` and `filmstripFeedbackV1` (from Presence `dfb7458`), pinned by `wire-fixture.test.ts` and by the root drift script. A 0.2.0 sender emits no `red` (`voice-batch.test.ts`, the send-path block); a receiver still reads it, so the voice fixture cases keep their `red` fields. Interop with 0.1.0 and with Presence 0.17.1 and earlier is declared in `CHANGELOG.md`, 0.2.0 "Interop with 0.1.0 and with Presence 0.17.1 and earlier": a receiver without a reorder window loses the frames that arrive out of order, about 15% on Holochain direct signals in the 2026-11-24 field logs. The claim is still an inference: no suite runs a package peer against a Presence peer.
 
 9. **A standalone Tauri testbed proves the library on real platforms.**
    `packages/signals-media/testbed/`: a Tauri 2 app with no Holochain, whose
@@ -224,6 +236,8 @@ Two things block reuse:
     to change before publish.
 
     _Landed._ Name, version and directory as written; `testbed/` and `docs/` are outside the npm tarball (`npm pack --dry-run` lists `dist/`, README, CHANGELOG, LICENSE only).
+
+    _Amended 2026-11-30._ Version 0.2.0 is prepared on branch `signals-media-port` and is not published. The 0.2.0 port to Presence `dfb7458` is `docs/superpowers/plans/2026-11-30-signals-media-port.md`.
 
 12. **Zero change to Presence is the definition of done for this round**
     (`git diff --stat main-0.7 -- ui/` empty). Root scripts gain the
@@ -408,8 +422,9 @@ Chromium gate:
   untested here — Volla runs the testbed on Apple hardware.
 - **Legacy senders without `ep`** keep the pre-epoch restart-deafness
   behavior (`decideVoiceAdmission`'s declared limitation) — unchanged.
-- **No AEC beyond `getUserMedia`'s, no PLC, no FEC beyond the 2-frame
-  `red` redundancy, no per-peer subscription** — unchanged from the wire.
+- **No AEC beyond `getUserMedia`'s, no PLC, no FEC, no per-peer
+  subscription.** (Through 0.1.0 the sender added a 2-frame `red`
+  redundancy; a 0.2.0 sender emits none, receivers still read it.)
 - **AudioWorklet capture adds up to one 128-frame block of latency over
   the MSTP path** (~2.7 ms). Measured, not assumed, in the Chromium
   testbed run.
