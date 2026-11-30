@@ -34,6 +34,9 @@ describe('applyIntentGesture: each gesture from the initial state', () => {
     ],
     ['video-on', { type: 'video-on' }, { camera: { wanted: true } }],
     ['video-off', { type: 'video-off' }, { camera: { wanted: false } }],
+    // A failed camera open (the device is busy or the ask was refused): the
+    // camera turns off so only a click asks again (2026-11-20).
+    ['camera-open-failed', { type: 'camera-open-failed' }, { camera: { wanted: false } }],
     ['screen-share-on', { type: 'screen-share-on' }, { screenShare: { wanted: true } }],
     ['screen-share-off', { type: 'screen-share-off' }, { screenShare: { wanted: false } }],
     [

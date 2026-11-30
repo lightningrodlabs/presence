@@ -5,6 +5,40 @@ import type { ModuleDefinition } from './types';
 import type { StreamsStore } from '../../streams-store';
 import type { CameraAcquireResult } from '../../camera-source';
 import { Clock, systemClock } from '../../clock';
+import { signalsSendTimings } from './send-timing';
+import {
+  decideFilmstripRate,
+  initialRateState,
+  windowBusyFraction,
+  FILMSTRIP_AUTO_SIDES,
+  type RateState,
+} from './filmstrip-rate-policy';
+import {
+  combineFeedback,
+  feedbackStaleMs,
+  clipStaleMs,
+  closeIdleWindow,
+  FILMSTRIP_FEEDBACK_WINDOW_MS,
+  FILMSTRIP_STALE_DISPLAY_MS,
+  initialRxWindow,
+  parseRxReport,
+  recordClipArrival,
+  type RxReport,
+  type RxWindowState,
+} from './filmstrip-feedback-policy';
+import {
+  decideClipAdmission,
+  initialAckLedger,
+  expireUnacked,
+  outstandingBytes,
+  recordReport,
+  recordSent,
+  type AckLedger,
+} from './filmstrip-ack-window';
+
+/** Module id of the receiver feedback reports (spec D6). Older builds
+ *  register no such module, so they ignore the reports. */
+export const FILMSTRIP_FEEDBACK_MODULE_ID = 'video-filmstrip-rx';
 
 /**
  * Video-filmstrip module — sends low-fps JPEG video frames over Holochain
@@ -37,23 +71,50 @@ import { Clock, systemClock } from '../../clock';
 const DEFAULT_CAPTURE_PERIOD_MS = 167; // 6 fps
 
 /**
- * Sender frame rates the UI exposes via setFps(). 8 fps was tested but
- * proved unreliable (the encode pipeline can't keep up consistently
- * once you add receiver-side decode + display); 6 is the tested
- * reliable ceiling and the default. 7 is exposed as a single step
- * above it for experimentation, staying below the known-bad 8.
+ * Most filmstrip sends in flight at once (spec 2026-11-19, D1). A clip
+ * that arrives while a send is unresolved is dropped, not queued: the
+ * conductor writes every frame onto one ordered stream, so a queue of
+ * clips delays voice and grows the receiver's delay without limit.
+ * Send-pacing control, declared NOT liveness (working agreement 2).
  */
-export const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 7] as const;
+export const FILMSTRIP_MAX_SENDS_IN_FLIGHT = 1;
+
+/**
+ * A send unresolved this long is abandoned so it cannot hold the slot
+ * for the session; the window counts it as a drop (congested).
+ * Send-pacing control, declared NOT liveness (working agreement 2).
+ */
+export const FILMSTRIP_SEND_STALL_MS = 5000;
+
+let maxSendsInFlight: number = FILMSTRIP_MAX_SENDS_IN_FLIGHT;
+
+/** Test seam for the cap's negative control. */
+export function __setMaxSendsInFlightForTest(n: number): void {
+  maxSendsInFlight = n;
+}
+
+/**
+ * Sender frame rates: the Fixed menu's choices and the Auto policy's
+ * steps (`FILMSTRIP_FPS_STEPS` in `filmstrip-rate-policy.ts`).
+ */
+export const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const;
 export type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number];
 
 /**
- * Sender capture resolutions (square, in pixels per frame). Larger =
- * crisper image but more bytes/sec on the wire. The receiver's size
- * slider interpolates display size between the capture size and the
- * full pane, so larger captures stay crisp when scaled up.
+ * Sender capture resolutions (square, in pixels per frame) for the
+ * Fixed menu. Auto uses `FILMSTRIP_AUTO_SIDES`, from 128 px up. The
+ * receiver's size slider interpolates display size between the capture
+ * size and the full pane, so larger captures stay crisp when scaled up.
  */
-export const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256] as const;
+export const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as const;
 export type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number];
+
+/** The sender's quality setting (spec 2026-11-19, D4). Auto is the default. */
+export type FilmstripRateMode =
+  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
+  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize };
+
+const DEFAULT_RATE_MODE: FilmstripRateMode = { mode: 'auto', maxFps: 15, maxSide: 384 };
 
 const DEFAULT_CAPTURE_SIDE = 192;
 
@@ -116,18 +177,6 @@ type FilmstripPayload = FilmstripClipPayload | FilmstripStopPayload;
  */
 const RECEIVE_INACTIVITY_TTL_MS = 5000;
 
-/**
- * How often (at most) the receive side writes one `FilmstripRx` stats
- * line per peer into the PresenceLogger. A reporting cadence, NOT a
- * liveness window (working agreement 2 — the media-flowing predicate is
- * `MEDIA_LIVE_WINDOW_MS` in presence-policy.ts): it exists purely to
- * bound log volume, the same role as VoicePlayoutReset's 2 s throttle
- * in voice.ts. Motivating gap (2026-08-25 field diagnosis): the rx
- * stats were console.log-only, so exported logs could not answer "was
- * video still flowing from this peer?" during an audio outage.
- */
-export const FILMSTRIP_RX_LOG_INTERVAL_MS = 30_000;
-
 export interface FilmstripFrame {
   /** Blob URL of the JPEG filmstrip. Revoked ~1 s after replacement. */
   url: string;
@@ -142,6 +191,14 @@ export interface FilmstripFrame {
    */
   captureT0Ms: number;
 }
+
+/**
+ * How long after a stop a clip numbered at or below it is treated as one
+ * the stop overtook (review wave 2026-11-26). Signals reorder within tens
+ * of ms in the field logs; this is generous. Serves display order; NOT a
+ * liveness threshold.
+ */
+export const FILMSTRIP_STOP_REORDER_MS = 2000;
 
 interface PeerFilmstripState {
   latest: FilmstripFrame | null;
@@ -158,6 +215,11 @@ interface PeerFilmstripState {
   clipsReceived: number;
   /** Clips inferred lost (seq gaps) in the current rolling window. */
   clipsLost: number;
+  /** The newest stop from this sender, while its reorder window runs. */
+  stop: { seq: number; atMs: number } | null;
+  /** Clips that arrived after a newer one and were not shown.
+   *  Cumulative, so two log records subtract. */
+  clipsLate: number;
   /** Wall-clock ms of the rolling window start. */
   windowStartMs: number;
   /** Inactivity TTL timer — clears the display if no clip arrives in time. */
@@ -218,6 +280,31 @@ class FilmstripController {
    */
   private worker: Worker | null = null;
   private seq = 0;
+  /** Start times of the filmstrip sends still unresolved, by token. */
+  private _sendsInFlight = new Map<number, number>();
+  private _nextSendToken = 0;
+  /** Clips dropped by the cap (and abandoned stalls) this stats window. */
+  private _droppedThisWindow = 0;
+  /** Receive-side feedback window per sender we receive clips from. */
+  private _rxWindows = new Map<string, RxWindowState>();
+  /** Latest feedback report per target we send clips to. */
+  private _feedbackByPeer = new Map<string, { report: RxReport; atMs: number }>();
+  /** Unacknowledged clips per target (D7). */
+  private _ackLedgers = new Map<string, AckLedger>();
+  /** Clips the ack window held back this stats window (D7); not policy drops. */
+  private _heldBackThisWindow = 0;
+  /** Cumulative since the capture started, for the stats log
+   *  (`getSendLogState`): clips sent, dropped by the cap, held back by
+   *  the ack window, and suppressed by the signals cadence. */
+  private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+  /** The worker's last stats window, for the stats log. */
+  private _lastWorker: { clipsPerSec: number; maxGapMs: number } | null = null;
+  /** The worker's last stats-window bitrate, for display; null when not capturing. */
+  private _lastTxKbps: number | null = null;
+  /** Clip bytes put on the wire since the last stats window. */
+  private _sentBytesThisWindow = 0;
+  /** Timer that closes a sender's report window no arrival closed (D7). */
+  private _rxIdleTimers = new Map<string, number>();
 
   /**
    * Inter-frame period in ms for the capture loop. Settable via
@@ -233,6 +320,10 @@ class FilmstripController {
    * clip; should be tuned to network conditions.
    */
   private _captureSide: number = DEFAULT_CAPTURE_SIDE;
+
+  private _rateMode: FilmstripRateMode = DEFAULT_RATE_MODE;
+  /** Auto-mode policy state; reset to the start point on each capture start. */
+  private _rateState: RateState = initialRateState(15, 384);
 
   // ----- receive side -----
   private peers = new Map<string, PeerFilmstripState>();
@@ -256,13 +347,6 @@ class FilmstripController {
    * Updated in receiveFrame.
    */
   peerLastRecvMs = new Map<string, number>();
-
-  /**
-   * Wall-clock ms of the last `FilmstripRx` logger line per peer —
-   * throttle state for `FILMSTRIP_RX_LOG_INTERVAL_MS`. Wall-clock like
-   * the stats windows it summarizes, not the store clock.
-   */
-  private lastRxLogMs = new Map<string, number>();
 
   /**
    * Per-peer signals-video stats. Updated by `receiveFrame` on a ~1 s
@@ -301,6 +385,8 @@ class FilmstripController {
   }
 
   bind(store: StreamsStore) {
+    // Clip numbers are unique per room visit (see `stopCapture`).
+    this.seq = 0;
     this.store = store;
     // Presence-relevant stamps (peerLastRecvMs) share the store's clock so
     // the freshness comparisons in streams-store read the same timebase.
@@ -324,8 +410,14 @@ class FilmstripController {
     this.subscribers.clear();
     this.peerLastSentMs.clear();
     this.peerLastRecvMs.clear();
-    this.lastRxLogMs.clear();
     this.signalsVideoStats.clear();
+    this._rxWindows.clear();
+    this._feedbackByPeer.clear();
+    this._ackLedgers.clear();
+    this._heldBackThisWindow = 0;
+    this._resetLogState();
+    for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
+    this._rxIdleTimers.clear();
     this.store = null;
     this._clock = systemClock;
   }
@@ -336,6 +428,7 @@ class FilmstripController {
     if (!this.store) return false;
     if (this.cameraHandle) return true;
 
+    this._resetRateForNewCapture();
     const handle = await this.store.cameraSource.acquire({
       id: 'video-filmstrip',
       onTrackChanged: (newTrack) => {
@@ -428,12 +521,19 @@ class FilmstripController {
         this._handleClipFromWorker(msg);
         break;
       case 'stats':
-        console.log(
-          `[filmstrip tx] clips/s=${msg.clipsPerSec.toFixed(2)} ` +
-          `bw=${msg.kbps.toFixed(1)}kbps cycle=${msg.cycleMs.toFixed(0)}ms ` +
-          `reads=${msg.reads.toFixed(1)}/s ` +
-          `avgGap=${msg.avgGapMs.toFixed(0)}ms maxGap=${msg.maxGapMs.toFixed(0)}ms`
+        // The per-second console line is gone (2026-11-23): the stats log
+        // carries these in the export (`getSendLogState`).
+        this._lastWorker = {
+          clipsPerSec: Math.round(msg.clipsPerSec * 10) / 10,
+          maxGapMs: Math.round(msg.maxGapMs),
+        };
+        // What went on the wire, not what the worker encoded: held and
+        // paced clips are encoded but never sent.
+        this._lastTxKbps = Math.round(
+          (this._sentBytesThisWindow * 8) / (typeof msg.windowMs === 'number' ? msg.windowMs : 1000),
         );
+        this._sentBytesThisWindow = 0;
+        this._onStatsWindow(typeof msg.windowMs === 'number' ? msg.windowMs : 1000);
         break;
       case 'trackSettings':
         console.log('[filmstrip tx] track settings:', msg.settings);
@@ -457,9 +557,41 @@ class FilmstripController {
     // is the heaviest signals payload, so clips go out only at 'full'
     // cadence — 'voice-only' and 'paused' both drop them. Gates the SEND
     // only: capture teardown stays owned by the reconcilers.
-    if (this.store.signalsCadence().mode !== 'full') return;
+    if (this.store.signalsCadence().mode !== 'full') {
+      this._totals.paced++;
+      return;
+    }
 
+    // One-in-flight cap (D1). Checked before `seq` is consumed, so a
+    // deliberate drop leaves no seq gap at the receiver.
+    const now = this._clock.now();
+    if (this._sendsInFlight.size >= maxSendsInFlight) {
+      const oldest = Math.min(...this._sendsInFlight.values());
+      if (now - oldest < FILMSTRIP_SEND_STALL_MS) {
+        this._droppedThisWindow++;
+        this._totals.dropped++;
+        return;
+      }
+      this._sendsInFlight.clear();
+      this._droppedThisWindow++;
+      this._totals.dropped++;
+    }
+
+    // Ack window (D7): hold the clip back while the bytes our targets
+    // have not acknowledged would exceed the window. Checked before
+    // `seq` is consumed; not a policy drop, because the receivers'
+    // delay and rate reports already show the link the window protects.
     const buf = new Uint8Array(msg.bytes);
+    const admission = decideClipAdmission({
+      ledgers: [...targets].map(t => this._ackLedgers.get(t) ?? initialAckLedger()),
+      clipBytes: Math.ceil(buf.byteLength / 3) * 4 + 120,
+      nowMs: now,
+    });
+    if (!admission.admit) {
+      this._heldBackThisWindow++;
+      this._totals.heldBack++;
+      return;
+    }
     const payload: FilmstripClipPayload = {
       seq: this.seq++,
       ts: msg.capturedAt,
@@ -473,59 +605,261 @@ class FilmstripController {
     for (const peer of targets) {
       this.peerLastSentMs.set(peer, sentAt);
     }
-    this.store
-      .sendModuleData('video-filmstrip', JSON.stringify(payload), targets)
+    const body = JSON.stringify(payload);
+    for (const peer of targets) {
+      this._ackLedgers.set(
+        peer,
+        recordSent(
+          expireUnacked(this._ackLedgers.get(peer) ?? initialAckLedger(), now),
+          payload.seq, body.length, now,
+        ),
+      );
+    }
+    this._sentBytesThisWindow += body.length;
+    this._totals.clipsSent++;
+    const token = this._nextSendToken++;
+    this._sendsInFlight.set(token, now);
+    void signalsSendTimings
+      .timeSend(
+        'filmstrip',
+        body.length,
+        () => this._clock.now(),
+        this.store.sendModuleData('video-filmstrip', body, targets),
+      )
+      .then(() => {
+        this._sendsInFlight.delete(token);
+      });
+  }
+
+  /**
+   * One stats window ended: in Auto mode, run the rate policy over the
+   * window's send timings and apply what it decides (spec 2026-11-19, D2).
+   */
+  private _onStatsWindow(windowMs: number): void {
+    const timings = signalsSendTimings.drain();
+    const window = {
+      clips: timings.filmstrip,
+      voice: timings.voice,
+      dropped: this._droppedThisWindow,
+      heldBack: this._heldBackThisWindow,
+      windowMs,
+      feedback: this._currentFeedback(),
+    };
+    this._droppedThisWindow = 0;
+    this._heldBackThisWindow = 0;
+    // We sent nothing, so receivers had nothing to report on: their last
+    // reports no longer describe the link (second review F6). A window
+    // whose clips were all held back is waiting on those reports (D7).
+    if (window.clips.length === 0 && window.dropped === 0 && window.heldBack === 0) {
+      this._feedbackByPeer.clear();
+    }
+    if (this._rateMode.mode !== 'auto') return;
+    const from = this._rateState;
+    const decision = decideFilmstripRate({
+      window,
+      state: from,
+      maxFps: this._rateMode.maxFps,
+      maxSide: this._rateMode.maxSide,
+    });
+    this._rateState = decision.state;
+    if (decision.state.fps === from.fps && decision.state.side === from.side) return;
+    this._applyRate(decision.state.fps, decision.state.side);
+    const est = decision.state.estimate;
+    this.store?.logger.logCustomMessage(
+      `FilmstripRateChange from=${from.fps}fps/${from.side}px ` +
+      `to=${decision.state.fps}fps/${decision.state.side}px reason=${decision.reason} ` +
+      `perSendMs=${est.perSendMs === null ? '-' : Math.round(est.perSendMs)} ` +
+      `capacityBps=${est.capacityBytesPerSec === null ? '-' : Math.round(est.capacityBytesPerSec * 8)} ` +
+      `busyFraction=${windowBusyFraction(window).toFixed(2)} dropped=${window.dropped} held=${window.heldBack}`,
+    );
+  }
+
+  /** Our current signals targets' feedback, combined for the policy. */
+  private _currentFeedback() {
+    const targets = this.store ? get(this.store._signalsTargets) : new Set<string>();
+    // A peer that left the targets returns unreported, not stale
+    // (second review F6).
+    for (const peer of [...this._feedbackByPeer.keys()]) {
+      if (!targets.has(peer)) this._feedbackByPeer.delete(peer);
+    }
+    for (const peer of [...this._ackLedgers.keys()]) {
+      if (!targets.has(peer)) this._ackLedgers.delete(peer);
+    }
+    return combineFeedback(
+      targets,
+      this._feedbackByPeer,
+      this._clock.now(),
+      feedbackStaleMs(this._sendingFps),
+    );
+  }
+
+  /** A receiver's report on the clips we sent it (spec D6). Reports
+   *  from peers we do not send to are ignored. */
+  receiveFeedback(agentPubKeyB64: string, chunk: string): void {
+    if (!this.store) return;
+    if (!get(this.store._signalsTargets).has(agentPubKeyB64)) return;
+    const report = parseRxReport(chunk);
+    if (!report) return;
+    this._feedbackByPeer.set(agentPubKeyB64, { report, atMs: this._clock.now() });
+    this._ackLedgers.set(
+      agentPubKeyB64,
+      recordReport(this._ackLedgers.get(agentPubKeyB64) ?? initialAckLedger(), report),
+    );
+  }
+
+  /** Records one received clip and, once per window, reports back to its sender. */
+  private _recordArrival(agentPubKeyB64: string, bytes: number, transitMs: number, seq: number): void {
+    const { state, report } = recordClipArrival(
+      this._rxWindows.get(agentPubKeyB64) ?? initialRxWindow(),
+      { nowMs: this._clock.now(), bytes, transitMs, seq },
+    );
+    this._rxWindows.set(agentPubKeyB64, state);
+    if (report) this._sendReport(agentPubKeyB64, report);
+    this._armRxIdleTimer(agentPubKeyB64);
+  }
+
+  private _sendReport(agentPubKeyB64: string, report: RxReport): void {
+    if (!this.store) return;
+    void this.store
+      .sendModuleData(FILMSTRIP_FEEDBACK_MODULE_ID, JSON.stringify(report), [agentPubKeyB64])
       .catch(() => {});
   }
 
-  /**
-   * Get the current sender frame rate in fps. Reciprocal of the
-   * inter-frame period.
-   */
-  getFps(): FilmstripFps {
-    const fps = Math.round(1000 / this._capturePeriodMs) as FilmstripFps;
-    return (FILMSTRIP_FPS_OPTIONS as readonly number[]).includes(fps)
-      ? fps
-      : 6;
+  /** Arms the timer that closes this sender's open report window at its
+   *  end, so a sender holding clips back still gets its ack (D7). */
+  private _armRxIdleTimer(agentPubKeyB64: string): void {
+    this._clearRxIdleTimer(agentPubKeyB64);
+    const start = this._rxWindows.get(agentPubKeyB64)?.windowStartMs;
+    if (start === null || start === undefined) return;
+    const delay = Math.max(0, start + FILMSTRIP_FEEDBACK_WINDOW_MS - this._clock.now()) + 50;
+    const id = this._clock.setTimeout(() => {
+      this._rxIdleTimers.delete(agentPubKeyB64);
+      const w = this._rxWindows.get(agentPubKeyB64);
+      if (!w) return;
+      const { state, report } = closeIdleWindow(w, this._clock.now());
+      this._rxWindows.set(agentPubKeyB64, state);
+      if (report) this._sendReport(agentPubKeyB64, report);
+    }, delay);
+    this._rxIdleTimers.set(agentPubKeyB64, id);
   }
 
-  /**
-   * Set the sender frame rate. Takes effect on the next clip — the
-   * worker reads the period fresh per clip and tells the next sample
-   * apart from the previous by absolute wall-clock time, so changes
-   * apply at the next clip boundary (≤ 1 s).
-   */
-  setFps(fps: FilmstripFps): void {
-    if (!(FILMSTRIP_FPS_OPTIONS as readonly number[]).includes(fps)) return;
-    this._capturePeriodMs = Math.round(1000 / fps);
-    if (this.worker) {
-      this.worker.postMessage({
-        type: 'setFps',
-        capturePeriodMs: this._capturePeriodMs,
-      });
+  private _clearRxIdleTimer(agentPubKeyB64: string): void {
+    const id = this._rxIdleTimers.get(agentPubKeyB64);
+    if (id === undefined) return;
+    this._clock.clearTimeout(id);
+    this._rxIdleTimers.delete(agentPubKeyB64);
+  }
+
+  /** Sets the worker's fps and size, posting only the dimensions that changed. */
+  private _applyRate(fps: number, side: number): void {
+    const periodMs = Math.round(1000 / fps);
+    if (periodMs !== this._capturePeriodMs) {
+      this._capturePeriodMs = periodMs;
+      this.worker?.postMessage({ type: 'setFps', capturePeriodMs: periodMs });
+    }
+    if (side !== this._captureSide) {
+      this._captureSide = side;
+      this.worker?.postMessage({ type: 'setCaptureSide', captureSide: side });
+    }
+    this._sendingFps = fps;
+  }
+
+  private _sendingFps = Math.round(1000 / DEFAULT_CAPTURE_PERIOD_MS);
+
+  private _resetRateForNewCapture(): void {
+    // Timings from before this capture (voice while video was off, late
+    // clip settles of the previous capture) describe no window of it
+    // (final review F3).
+    signalsSendTimings.drain();
+    // Reports of the previous capture can arrive after its stop
+    // (`receiveFeedback` takes them whenever the peer is a target): the
+    // new capture starts with no acks and no feedback, not stale ones.
+    this._feedbackByPeer.clear();
+    this._ackLedgers.clear();
+    const m = this._rateMode;
+    if (m.mode === 'auto') {
+      this._rateState = initialRateState(m.maxFps, m.maxSide);
+      this._applyRate(this._rateState.fps, this._rateState.side);
+    } else {
+      this._applyRate(m.fps, m.side);
     }
   }
 
-  getCaptureSide(): FilmstripCaptureSize {
-    const s = this._captureSide as FilmstripCaptureSize;
-    return (FILMSTRIP_CAPTURE_SIZES as readonly number[]).includes(s)
-      ? s
-      : DEFAULT_CAPTURE_SIDE as FilmstripCaptureSize;
+  /** Sets Auto (with maximums) or Fixed. A lowered maximum applies at once. */
+  setRateMode(m: FilmstripRateMode): void {
+    const prev = this._rateMode;
+    this._rateMode = m;
+    if (m.mode === 'fixed') {
+      this._applyRate(m.fps, m.side);
+      return;
+    }
+    if (prev.mode !== 'auto') {
+      this._rateState = initialRateState(m.maxFps, m.maxSide);
+    } else {
+      const fps = Math.min(this._rateState.fps, m.maxFps);
+      const side = Math.min(this._rateState.side, m.maxSide);
+      const autoSide = [...FILMSTRIP_AUTO_SIDES].reverse().find(s => s <= side) ?? FILMSTRIP_AUTO_SIDES[0];
+      const autoFps = [...FILMSTRIP_FPS_OPTIONS].reverse().find(f => f <= fps) ?? 1;
+      this._rateState = { ...this._rateState, fps: autoFps, side: autoSide };
+    }
+    this._applyRate(this._rateState.fps, this._rateState.side);
   }
 
-  /**
-   * Set the sender capture-frame edge length (px). Takes effect on the
-   * next clip. Larger = crisper image, more bytes/sec.
-   */
-  setCaptureSide(side: FilmstripCaptureSize): void {
-    if (!(FILMSTRIP_CAPTURE_SIZES as readonly number[]).includes(side)) return;
-    this._captureSide = side;
-    if (this.worker) {
-      this.worker.postMessage({
-        type: 'setCaptureSide',
-        captureSide: side,
-      });
-    }
+  getRateMode(): FilmstripRateMode {
+    return this._rateMode;
+  }
+
+  /** The fps and size the worker is set to now. */
+  /** For display: what the camera's clips cost per second, from the
+   *  worker's last stats window; null when not capturing. */
+  getSendKbps(): number | null {
+    return this._lastTxKbps;
+  }
+
+  getSendingRate(): { fps: number; side: number } {
+    return { fps: this._sendingFps, side: this._captureSide };
+  }
+
+  private _resetLogState(): void {
+    this._totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+    this._lastWorker = null;
+  }
+
+  /** For the stats log: the rate policy's state and what it did since
+   *  the capture started; null while the camera is not sending. */
+  getSendLogState(): {
+    mode: 'auto' | 'fixed';
+    fps: number;
+    side: number;
+    capacityBps: number | null;
+    perSendMs: number | null;
+    encodedClipsPerSec: number | null;
+    maxGapMs: number | null;
+    clipsSent: number;
+    dropped: number;
+    heldBack: number;
+    paced: number;
+  } | null {
+    if (!this.cameraHandle) return null;
+    const est = this._rateState.estimate;
+    return {
+      mode: this._rateMode.mode,
+      fps: this._sendingFps,
+      side: this._captureSide,
+      capacityBps: est.capacityBytesPerSec === null ? null : Math.round(est.capacityBytesPerSec * 8),
+      perSendMs: est.perSendMs === null ? null : Math.round(est.perSendMs),
+      encodedClipsPerSec: this._lastWorker?.clipsPerSec ?? null,
+      maxGapMs: this._lastWorker?.maxGapMs ?? null,
+      ...this._totals,
+    };
+  }
+
+  /** For the stats log: what we have queued to `peer` against their ack
+   *  window (D7); null if we sent them no clip. */
+  getAckState(agentPubKeyB64: string): { unackedBytes: number; windowBytes: number; acking: boolean } | null {
+    const l = this._ackLedgers.get(agentPubKeyB64);
+    if (!l) return null;
+    return { unackedBytes: outstandingBytes(l), windowBytes: l.windowBytes, acking: l.acking };
   }
 
   async stopCapture(): Promise<void> {
@@ -565,11 +899,29 @@ class FilmstripController {
       try { this.cameraHandle.release(); } catch {}
       this.cameraHandle = null;
     }
-    this.seq = 0;
+    // `seq` is NOT reset: clip numbers stay unique for the whole room
+    // visit, so a report from this capture that arrives after the next
+    // one starts cannot acknowledge the new capture's clips (review wave
+    // 2026-11-26). `bind` resets it.
+    this._sendsInFlight.clear();
+    this._droppedThisWindow = 0;
+    this._resetLogState();
+    this._lastTxKbps = null;
+    this._sentBytesThisWindow = 0;
+    this._heldBackThisWindow = 0;
+    this._feedbackByPeer.clear();
+    this._ackLedgers.clear();
+    signalsSendTimings.drain();
   }
 
 
   // ----- receive side -----------------------------------------------------
+
+  /** For the stats log: clips from `peer` that arrived after a newer one
+   *  and were not shown, cumulative; null if we have none from them. */
+  getLateClips(agentPubKeyB64: string): number | null {
+    return this.peers.get(agentPubKeyB64)?.clipsLate ?? null;
+  }
 
   receiveFrame(agentPubKeyB64: string, chunk: string): void {
     let payload: FilmstripPayload;
@@ -590,13 +942,36 @@ class FilmstripController {
         bytesReceived: 0,
         clipsReceived: 0,
         clipsLost: 0,
+        clipsLate: 0,
+        stop: null,
         windowStartMs: Date.now(),
         inactivityTimer: null,
       };
       this.peers.set(agentPubKeyB64, state);
     }
+    // A stop can overtake the clips sent before it. For a short while
+    // after one, a clip numbered at or below it is one of those: not
+    // shown. A higher number is the camera back on. Past the window any
+    // number is taken again (a sender on a build that restarts at 0).
+    if (
+      state.stop !== null && payload.kind !== 'stop' &&
+      payload.seq <= state.stop.seq &&
+      this._clock.now() - state.stop.atMs < FILMSTRIP_STOP_REORDER_MS
+    ) {
+      state.clipsLate += 1;
+      return;
+    }
     if (payload.seq <= state.lastSeq && state.lastSeq !== 0) {
-      // out-of-order or duplicate; cheap drop
+      // Arrived after a newer clip: the conductor does not keep the
+      // order of direct signals (see `voice-reorder.ts`). Not shown, the
+      // picture never steps back. But it arrived, so it is not a loss
+      // (its seq gap was counted when the newer clip came), and its
+      // bytes belong in the report the sender's rate control reads.
+      if (payload.kind !== 'stop') {
+        state.clipsLate += 1;
+        if (state.clipsLost > 0) state.clipsLost -= 1;
+        this._recordArrival(agentPubKeyB64, chunk.length, Date.now() - payload.ts, payload.seq);
+      }
       return;
     }
 
@@ -605,8 +980,10 @@ class FilmstripController {
     if (payload.kind === 'stop') {
       state.lastSeq = payload.seq;
       this._clearPeerDisplay(agentPubKeyB64);
+      state.stop = { seq: payload.seq, atMs: this._clock.now() };
       return;
     }
+    state.stop = null;
 
     const now = Date.now();
     this.peerLastRecvMs.set(agentPubKeyB64, this._clock.now());
@@ -646,8 +1023,13 @@ class FilmstripController {
 
     const bytes = base64ToBytes(payload.data);
     state.bytesReceived += bytes.byteLength;
-    const blob = new Blob([bytes], { type: 'image/jpeg' });
-    const url = URL.createObjectURL(blob);
+    // The chunk is exactly the sender's `body`, the basis of its send
+    // timings; the decoded JPEG is about 3/4 of it (second review F1).
+    this._recordArrival(agentPubKeyB64, chunk.length, transit, payload.seq);
+    // A clip that waited in a queue is counted and acknowledged but not
+    // shown (D7): showing it puts the picture seconds behind the voice.
+    const rxWindow = this._rxWindows.get(agentPubKeyB64);
+    const stale = rxWindow !== undefined && clipStaleMs(rxWindow, transit) > FILMSTRIP_STALE_DISPLAY_MS;
 
     // Publish stats on a ~1 s cadence (one window per ~fps clip
     // arrivals with per-frame clips).
@@ -669,37 +1051,25 @@ class FilmstripController {
           this.signalsVideoStats.get(agentPubKeyB64)?.avSkewMs ?? null,
       };
       this.signalsVideoStats.set(agentPubKeyB64, stats);
-      // Also log so a user testing in DevTools can see the numbers
-      // without wiring up the panel yet. One line per peer per second.
-      console.log(
-        `[filmstrip rx ${agentPubKeyB64.slice(0, 8)}] ` +
-        `jitter=${stats.jitterMs}ms transit=${stats.transitMs}ms ` +
-        `loss=${stats.lossPercent}% ` +
-        `bw=${stats.kbps}kbps fps=${stats.fpsActual} ` +
-        `buf=${stats.bufferDepth ?? '-'} ` +
-        `avSkew=${stats.avSkewMs ?? '-'}ms`
-      );
-      // Also write a throttled line into the PresenceLogger so exported
-      // diagnostics can answer "was signals video flowing from this
-      // peer?" directly — the console line above never leaves DevTools.
-      const lastRxLog = this.lastRxLogMs.get(agentPubKeyB64);
-      if (
-        lastRxLog === undefined ||
-        now - lastRxLog >= FILMSTRIP_RX_LOG_INTERVAL_MS
-      ) {
-        this.lastRxLogMs.set(agentPubKeyB64, now);
-        this.store.logger.logCustomMessage(
-          `FilmstripRx [${agentPubKeyB64.slice(0, 8)}] ` +
-          `fps=${stats.fpsActual} bw=${stats.kbps}kbps ` +
-          `loss=${stats.lossPercent}% jitter=${stats.jitterMs}ms ` +
-          `transit=${stats.transitMs}ms`,
-        );
-      }
+      // No log line here (2026-11-23): the stats log's `CarrierStats`
+      // event carries these per peer (`vrx`), replacing the per-second
+      // console line and the 30 s `FilmstripRx` line.
       state.bytesReceived = 0;
       state.clipsReceived = 0;
       state.clipsLost = 0;
       state.windowStartMs = now;
     }
+
+    if (stale) {
+      // Keep the last shown frame up rather than letting the inactivity
+      // TTL blank the strip while clips are still arriving.
+      if (state.inactivityTimer !== null) window.clearTimeout(state.inactivityTimer);
+      state.inactivityTimer = window.setTimeout(() => {
+        this._clearPeerDisplay(agentPubKeyB64);
+      }, RECEIVE_INACTIVITY_TTL_MS);
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
 
     // Revoke prior URL after a short delay (in case any consumer is
     // mid-read on the old one).
@@ -755,6 +1125,9 @@ class FilmstripController {
    * from the stop.
    */
   private _clearPeerDisplay(agentPubKeyB64: string): void {
+    // A gap ends the feedback window too (second review F6).
+    this._rxWindows.delete(agentPubKeyB64);
+    this._clearRxIdleTimer(agentPubKeyB64);
     const state = this.peers.get(agentPubKeyB64);
     if (!state) return;
     if (state.inactivityTimer !== null) {
@@ -864,3 +1237,18 @@ const filmstripModule: ModuleDefinition = {
 };
 
 registerModule(filmstripModule);
+
+/** Receiver feedback reports (spec D6): no UI, data only. */
+const filmstripFeedbackModule: ModuleDefinition = {
+  id: FILMSTRIP_FEEDBACK_MODULE_ID,
+  type: 'agent',
+  label: 'Filmstrip feedback',
+  icon: mdiVideo,
+  activationControl: 'sender',
+
+  onData(agentPubKeyB64, chunk) {
+    controller.receiveFeedback(agentPubKeyB64, chunk);
+  },
+};
+
+registerModule(filmstripFeedbackModule);

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   summarizeRtcStats,
+  windowLossPercent,
   decideTrackRefresh,
   deadTrackRefreshBudget,
   DEAD_TRACK_ESCALATION_BACKOFF_CAP,
@@ -60,6 +61,7 @@ describe('summarizeRtcStats', () => {
       rttMs: null,
       jitterMs: null,
       lossPercent: null,
+      lossCounters: null,
     });
   });
 
@@ -389,5 +391,41 @@ describe('deadTrackRefreshBudget', () => {
     expect(deadTrackRefreshBudget(DEAD_TRACK_ESCALATION_BACKOFF_CAP + 5)).toBe(
       DEAD_TRACK_REFRESH_BUDGET << DEAD_TRACK_ESCALATION_BACKOFF_CAP
     );
+  });
+});
+
+describe('loss between two polls (2026-11-23)', () => {
+  it('summarizeRtcStats reports the counters behind its loss figure, audio preferred', () => {
+    const s = summarizeRtcStats([
+      { type: 'inbound-rtp', kind: 'audio', packetsReceived: 990, packetsLost: 10 },
+      { type: 'inbound-rtp', kind: 'video', packetsReceived: 5000, packetsLost: 500 },
+    ]);
+    expect(s.lossCounters).toEqual({ received: 990, lost: 10 });
+  });
+
+  it('the first poll has only the totals since the connection began', () => {
+    expect(windowLossPercent(undefined, { received: 990, lost: 10 })).toBe(1);
+  });
+
+  it('later polls measure only what happened since the previous poll', () => {
+    // A call with 1% loss overall, and a burst of 20% in the last window.
+    const prev = { received: 99_000, lost: 1000 };
+    expect(windowLossPercent(prev, { received: 99_080, lost: 1020 })).toBe(20);
+    // And a clean window after an early burst reads clean.
+    expect(windowLossPercent(prev, { received: 99_100, lost: 1000 })).toBe(0);
+  });
+
+  it('a window with no packets (a muted peer) has no loss figure', () => {
+    const c = { received: 500, lost: 5 };
+    expect(windowLossPercent(c, c)).toBeNull();
+    expect(windowLossPercent(undefined, { received: 0, lost: 0 })).toBeNull();
+  });
+
+  it('counters that went back belong to a new connection: start again from its totals', () => {
+    expect(windowLossPercent({ received: 5000, lost: 50 }, { received: 90, lost: 10 })).toBe(10);
+  });
+
+  it('a lost count that went down (late duplicates) is no loss, not negative loss', () => {
+    expect(windowLossPercent({ received: 1000, lost: 10 }, { received: 1100, lost: 8 })).toBe(0);
   });
 });

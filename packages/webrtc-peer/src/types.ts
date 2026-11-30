@@ -54,7 +54,9 @@ export const VALID_TRANSITIONS: Record<ConnectionPhase, Set<ConnectionPhase>> = 
   idle:          new Set(['signaling', 'closed']),
   signaling:     new Set(['connecting', 'disconnected', 'closed']),
   connecting:    new Set(['connected', 'signaling', 'disconnected', 'closed']),
-  connected:     new Set(['reconnecting', 'disconnected', 'failed', 'closed']),
+  // `signaling`: the remote did a full reconnect while we were still
+  // connected, and we answer its offer on a fresh peer.
+  connected:     new Set(['reconnecting', 'signaling', 'disconnected', 'failed', 'closed']),
   reconnecting:  new Set(['reconnecting', 'signaling', 'connected', 'disconnected', 'failed', 'closed']),
   disconnected:  new Set(['signaling', 'idle', 'failed', 'closed']),
   failed:        new Set(['idle', 'closed']),
@@ -412,7 +414,7 @@ export type ReconnectContext = {
   /** `ice-closed` means `pc.iceConnectionState` reached `closed` — the
    *  RTCPeerConnection itself is gone, so an ICE restart has nothing to
    *  restart. `ReconnectPolicy.strategy` forces a full reconnect for it. */
-  retryReason: 'ice-failed' | 'ice-closed' | 'ice-disconnected' | 'dtls-failed' | 'dtls-stall' | 'data-channel-stall' | 'timeout' | 'error';
+  retryReason: 'ice-failed' | 'ice-closed' | 'ice-disconnected' | 'dtls-failed' | 'dtls-stall' | 'data-channel-stall' | 'negotiation-loop' | 'timeout' | 'error';
   lastStrategy: 'ice-restart' | 'full-reconnect';
 };
 
@@ -462,6 +464,7 @@ export type RTCPeerEventType =
   | 'gathering-state-change'
   | 'data-channel-state-change'
   | 'negotiation-needed'
+  | 'negotiation-loop'    // our offers exceeded the budget; this peer stopped offering
   | 'close'
   | 'error';
 

@@ -1,9 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
+  DIAGNOSTIC_PAYLOAD_MAX_CHARS,
+  clampDiagnosticRange,
+  DIAGNOSTIC_RANGE_MAX_MS,
   buildDiagnosticSnapshot,
   DIAGNOSTIC_PAYLOAD_BUDGET_CHARS,
   DIAGNOSTIC_TRUNCATED_EVENTS_KEPT,
   DIAGNOSTIC_TRUNCATED_CUSTOM_LOGS_KEPT,
+  DIAGNOSTIC_RANGE_PAD_MS,
+  encodeDiagnosticRange,
+  padDiagnosticRange,
+  parseDiagnosticRange,
 } from '../diagnostic-snapshot-policy';
 import type { SimpleEvent, CustomLog } from '../logging';
 
@@ -166,17 +173,27 @@ describe('buildDiagnosticSnapshot', () => {
     expect(snapshot.customLogs.map(l => l.timestamp)).toEqual([4_000, 5_000]);
   });
 
-  it('inherited edge, pinned as fact: truncation trusts the kept-counts, not re-measurement', () => {
-    // A single enormous event (bigger than the whole budget) still
-    // yields a "truncated" payload over the budget — the guard slices
-    // by count, it does not re-check size after slicing. Inherited from
-    // the pre-Phase-5 inline guard; declared here so the reader of
-    // `truncated` knows the bound is by-count, not by-bytes.
-    const { snapshot, payload } = buildDiagnosticSnapshot(
-      input({ agentEvents: events(1, DIAGNOSTIC_PAYLOAD_BUDGET_CHARS + 1_000) }),
+  it('the truncated payload is under the budget whatever the entry size (review I2)', () => {
+    // The 2026-11-23 stats records are about 550 characters each: the
+    // newest 1000 of them alone are past the budget.
+    const big = buildDiagnosticSnapshot(
+      input({ agentEvents: events(3_000, 430), customLogs: customLogs(2_000) }),
     );
-    expect(snapshot.truncated).toEqual({ events: 0, customLogs: 0 });
-    expect(payload.length).toBeGreaterThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS);
+    expect(big.payload.length).toBeLessThanOrEqual(DIAGNOSTIC_PAYLOAD_MAX_CHARS);
+    const kept = big.snapshot.agentEvents;
+    // Still the newest tail, still declared.
+    expect(kept[kept.length - 1].timestamp).toBe(1_000 + 2_999);
+    expect(big.snapshot.truncated!.events).toBe(3_000 - kept.length);
+    expect(big.snapshot.truncated!.customLogs).toBe(2_000 - big.snapshot.customLogs.length);
+    expect(kept.length).toBeGreaterThan(200);
+  });
+
+  it('one entry bigger than the whole budget is dropped, not sent', () => {
+    const { snapshot, payload } = buildDiagnosticSnapshot(
+      input({ agentEvents: events(1, DIAGNOSTIC_PAYLOAD_MAX_CHARS + 1_000) }),
+    );
+    expect(snapshot.truncated).toEqual({ events: 1, customLogs: 0 });
+    expect(payload.length).toBeLessThanOrEqual(DIAGNOSTIC_PAYLOAD_MAX_CHARS);
   });
 });
 
@@ -206,5 +223,71 @@ describe('field-derived floor (2026-08-25 forensics)', () => {
     );
     expect(snapshot.agentEvents.length).toBeGreaterThanOrEqual(1_000);
     expect(snapshot.customLogs.length).toBeGreaterThanOrEqual(500);
+  });
+});
+
+describe('a request that names a time range (2026-11-23)', () => {
+  it('round-trips through its wire encoding', () => {
+    const range = { fromMs: 1_000_000, untilMs: 1_600_000 };
+    expect(parseDiagnosticRange(encodeDiagnosticRange(range))).toEqual(range);
+  });
+
+  it('the empty payload every earlier build sends means the default window', () => {
+    expect(parseDiagnosticRange('')).toBeNull();
+    expect(encodeDiagnosticRange(null)).toBe('');
+  });
+
+  it.each([
+    ['not json', 'nope'],
+    ['another version', JSON.stringify({ v: 2, fromMs: 1, untilMs: 2 })],
+    ['a missing end', JSON.stringify({ v: 1, fromMs: 1 })],
+    ['an empty range', JSON.stringify({ v: 1, fromMs: 5, untilMs: 5 })],
+    ['a backwards range', JSON.stringify({ v: 1, fromMs: 9, untilMs: 5 })],
+    ['a non-finite bound', '{"v":1,"fromMs":1,"untilMs":null}'],
+  ])('%s is treated as no range', (_name, payload) => {
+    expect(parseDiagnosticRange(payload)).toBeNull();
+  });
+
+  it('the requester pads the range for clock differences between seats', () => {
+    expect(padDiagnosticRange({ fromMs: 1_000_000, untilMs: 1_600_000 })).toEqual({
+      fromMs: 1_000_000 - DIAGNOSTIC_RANGE_PAD_MS,
+      untilMs: 1_600_000 + DIAGNOSTIC_RANGE_PAD_MS,
+    });
+  });
+
+  it('a snapshot built for a range says which range it answers', () => {
+    const range = { fromMs: 1, untilMs: 9 };
+    const { snapshot, payload } = buildDiagnosticSnapshot({
+      fromAgent: 'me', sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 10, range,
+    });
+    expect(snapshot.range).toEqual(range);
+    expect(JSON.parse(payload).range).toEqual(range);
+  });
+
+  it('a snapshot for the default window carries no range field', () => {
+    const { payload } = buildDiagnosticSnapshot({
+      fromAgent: 'me', sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 10,
+    });
+    expect(payload).not.toContain('range');
+  });
+});
+
+describe('clampDiagnosticRange (review C1/I1: a peer names the range)', () => {
+  const now = 100 * 3_600_000;
+  it('leaves an ordinary previous-call range alone', () => {
+    const r = { fromMs: now - 3_600_000, untilMs: now - 60_000 };
+    expect(clampDiagnosticRange(r, now)).toEqual(r);
+  });
+  it('a range wider than the cap keeps its newest part', () => {
+    const r = clampDiagnosticRange({ fromMs: 0, untilMs: now }, now)!;
+    expect(r.untilMs).toBe(now);
+    expect(r.untilMs - r.fromMs).toBe(DIAGNOSTIC_RANGE_MAX_MS);
+  });
+  it('an end in the future is cut to now plus the pad', () => {
+    const r = clampDiagnosticRange({ fromMs: now - 1000, untilMs: 1e15 }, now)!;
+    expect(r.untilMs).toBe(now + DIAGNOSTIC_RANGE_PAD_MS);
+  });
+  it('a range wholly in the future is no range', () => {
+    expect(clampDiagnosticRange({ fromMs: now + 10 * 3_600_000, untilMs: 1e15 }, now)).toBeNull();
   });
 });

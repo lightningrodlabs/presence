@@ -15,9 +15,17 @@ import {
 import { get, writable, type Writable } from '@holochain-open-dev/stores';
 import type { DiagnosticSnapshot, RoomSignal } from './types';
 import type { SignalMsgType } from './transport/wire-contract';
-import { buildDiagnosticSnapshot } from './diagnostic-snapshot-policy';
+import {
+  buildDiagnosticSnapshot,
+  encodeDiagnosticRange,
+  padDiagnosticRange,
+  clampDiagnosticRange,
+  DIAGNOSTIC_RANGE_CACHE_MS,
+  parseDiagnosticRange,
+  type DiagnosticRange,
+} from './diagnostic-snapshot-policy';
 import { parseSignalPayload } from './signal-payload';
-import type { PresenceLogger } from './logging';
+import type { CustomLog, PresenceLogger, SimpleEvent } from './logging';
 
 export type DiagnosticsHubBindings = {
   /** deps.bus.sendMessage, late-bound. */
@@ -70,6 +78,16 @@ export class DiagnosticsHub {
    */
   private _conversationParticipants = new Set<AgentPubKeyB64>();
 
+  /**
+   * The time range the request in progress named, or null for the
+   * default window. Every attempt and retry sends it, and the merged
+   * export reads our own logs from the same range, so every seat's
+   * entries cover the same time. Reset when the results are consumed.
+   */
+  private _requestRange: DiagnosticRange | null = null;
+  /** The last answer to a ranged request, reused for repeats. */
+  private _rangeAnswer: { key: string; payload: string; atMs: number } | null = null;
+
   constructor(private readonly bindings: DiagnosticsHubBindings) {}
 
   /**
@@ -87,6 +105,7 @@ export class DiagnosticsHub {
    * (results consumed). With no argument, clears every peer.
    */
   clearReceivedDiagnostics(pubKeyB64?: AgentPubKeyB64): void {
+    if (!pubKeyB64) this._requestRange = null;
     this._receivedDiagnosticLogs.update(curr => {
       if (!pubKeyB64) return {};
       const next = { ...curr };
@@ -136,7 +155,22 @@ export class DiagnosticsHub {
    * Calling again for a peer already in pending/failed re-starts the
    * retry loop from attempt 1 — lets the user manually retry from the UI.
    */
-  async requestDiagnosticLogs(pubKeyB64?: AgentPubKeyB64) {
+  async requestDiagnosticLogs(pubKeyB64?: AgentPubKeyB64, range: DiagnosticRange | null = null) {
+    // A request to everyone sets the range the whole export is built
+    // from. A request to one peer (a manual retry from the panel) joins
+    // the request in progress and keeps its range, so the export stays
+    // one range throughout (review I4).
+    if (!pubKeyB64) this._requestRange = range;
+    // "In progress" means a request is out, its logs wait to be
+    // downloaded, or a peer of it failed (that is what the retry is
+    // for). With none of those, an old range is not this request's.
+    else if (
+      Object.keys(get(this._pendingDiagnosticRequests)).length === 0 &&
+      Object.keys(get(this._receivedDiagnosticLogs)).length === 0 &&
+      Object.keys(get(this._failedDiagnosticRequests)).length === 0
+    ) {
+      this._requestRange = range;
+    }
     const targetKeys = pubKeyB64
       ? [pubKeyB64]
       : [
@@ -157,8 +191,37 @@ export class DiagnosticsHub {
     targetKeys.forEach(k => this._startDiagnosticAttempt(k, 1));
 
     this.bindings.logger.logCustomMessage(
-      `Requested diagnostic logs from ${targetKeys.map(k => k.slice(0, 8)).join(', ')}`
+      `Requested diagnostic logs from ${targetKeys.map(k => k.slice(0, 8)).join(', ')}` +
+      (range ? ` range=${range.fromMs}..${range.untilMs}` : '')
     );
+  }
+
+  /**
+   * Ask everyone for this room's logs over the last `spanMs`, padded
+   * for clock differences between seats. Each peer answers from its own
+   * stored logs for this room in that time, whatever its own joins and
+   * leaves were, so this works after an app restart and reaches further
+   * back than the default window.
+   */
+  async requestRoomLogs(spanMs: number): Promise<void> {
+    const now = this.bindings.now();
+    await this.requestDiagnosticLogs(undefined, padDiagnosticRange({ fromMs: now - spanMs, untilMs: now }));
+  }
+
+  /** Our own logs for the request in progress: its range, or the
+   *  default window. */
+  private _localLogs(): { agentEvents: Record<AgentPubKeyB64, SimpleEvent[]>; customLogs: CustomLog[] } {
+    const range = this._requestRange;
+    if (!range) {
+      return {
+        agentEvents: this.bindings.logger.getRecentAgentEvents(),
+        customLogs: this.bindings.logger.getRecentCustomLogs(),
+      };
+    }
+    const logs = this.bindings.logger.getLogsInRange(range.fromMs, range.untilMs);
+    const agentEvents: Record<AgentPubKeyB64, SimpleEvent[]> = {};
+    for (const e of logs.agentEvents) (agentEvents[e.agent] = agentEvents[e.agent] || []).push(e);
+    return { agentEvents, customLogs: logs.customLogs };
   }
 
   /**
@@ -197,7 +260,7 @@ export class DiagnosticsHub {
     }));
 
     const peerHash = decodeHashFromBase64(peerB64);
-    this.bindings.sendMessage([peerHash], 'DiagnosticRequest', '').catch(e => {
+    this.bindings.sendMessage([peerHash], 'DiagnosticRequest', encodeDiagnosticRange(this._requestRange)).catch(e => {
       this.bindings.logger.logCustomMessage(
         `DiagnosticRequest send failed [${peerB64.slice(0, 8)}] attempt ${attempt}: ${e?.message ?? e}`
       );
@@ -232,8 +295,7 @@ export class DiagnosticsHub {
    * Build a merged diagnostic log combining local and received remote events for a peer.
    */
   exportMergedLogs(pubKeyB64: AgentPubKeyB64): object {
-    const localAgentEvents = this.bindings.logger.getRecentAgentEvents();
-    const localCustomLogs = this.bindings.logger.getRecentCustomLogs();
+    const { agentEvents: localAgentEvents, customLogs: localCustomLogs } = this._localLogs();
     const remoteSnapshot = get(this._receivedDiagnosticLogs)[pubKeyB64];
 
     type MergedEntry = { timestamp: number; source: 'local' | 'remote'; type: string; detail: string; connectionId?: string };
@@ -310,8 +372,7 @@ export class DiagnosticsHub {
    * the room-level bulk download path.
    */
   exportMergedLogsAll(): object {
-    const localAgentEvents = this.bindings.logger.getRecentAgentEvents();
-    const localCustomLogs = this.bindings.logger.getRecentCustomLogs();
+    const { agentEvents: localAgentEvents, customLogs: localCustomLogs } = this._localLogs();
     const allRemote = get(this._receivedDiagnosticLogs);
 
     type MergedEntry = {
@@ -376,6 +437,9 @@ export class DiagnosticsHub {
       generatedAt: this.bindings.now(),
       localAgent: this.bindings.myPubKeyB64(),
       respondingPeers,
+      // Present iff the request named a time range. A responder older
+      // than 2026-11-23 ignores it and answers with its default window.
+      ...(this._requestRange ? { range: this._requestRange } : {}),
       entries: merged,
     };
   }
@@ -384,9 +448,28 @@ export class DiagnosticsHub {
    * Handle a DiagnosticRequest signal — gather recent logs and send back.
    */
   async handleDiagnosticRequest(signal: Extract<RoomSignal, { type: 'Message' }>) {
-    const allRecentEvents = this.bindings.logger.getRecentAgentEvents();
-    const flatEvents = Object.values(allRecentEvents).flat();
-    const recentCustomLogs = this.bindings.logger.getRecentCustomLogs();
+    // A request that names a time range is answered from every stored
+    // session in that range (an earlier call); a plain one from the
+    // current session's default window.
+    const named = parseDiagnosticRange(signal.payload);
+    // A peer names the range: cut it to what one call can span, and
+    // answer a repeat (the requester's retries) from the last answer,
+    // because a read parses every stored session (review C1/I1). What a
+    // range can reach is this room's calls only (`PresenceLogger`).
+    const range = named ? clampDiagnosticRange(named, this.bindings.now()) : null;
+    if (range) {
+      const key = `${named!.fromMs}-${named!.untilMs}`;
+      const cached = this._rangeAnswer;
+      if (cached && cached.key === key && this.bindings.now() - cached.atMs < DIAGNOSTIC_RANGE_CACHE_MS) {
+        await this.bindings.sendMessage([signal.from_agent], 'DiagnosticResponse', cached.payload);
+        return;
+      }
+    }
+    const ranged = range ? this.bindings.logger.getLogsInRange(range.fromMs, range.untilMs) : null;
+    const flatEvents = ranged
+      ? ranged.agentEvents
+      : Object.values(this.bindings.logger.getRecentAgentEvents()).flat();
+    const recentCustomLogs = ranged ? ranged.customLogs : this.bindings.logger.getRecentCustomLogs();
 
     // The size guard and its self-declaring truncation live in
     // diagnostic-snapshot-policy.ts (Phase 5 item 2).
@@ -396,7 +479,11 @@ export class DiagnosticsHub {
       agentEvents: flatEvents,
       customLogs: recentCustomLogs,
       generatedAt: this.bindings.now(),
+      ...(range ? { range } : {}),
     });
+    if (range) {
+      this._rangeAnswer = { key: `${named!.fromMs}-${named!.untilMs}`, payload, atMs: this.bindings.now() };
+    }
     await this.bindings.sendMessage(
       [signal.from_agent],
       'DiagnosticResponse',

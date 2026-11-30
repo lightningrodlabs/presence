@@ -12,6 +12,7 @@ import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
   mdiChartLine,
+  mdiChartBar,
   mdiChevronUp,
   mdiClose,
   mdiCog,
@@ -21,7 +22,6 @@ import {
   mdiMicrophone,
   mdiMicrophoneOff,
   mdiMinus,
-  mdiNoteEditOutline,
   mdiCubeOutline,
   mdiPaperclip,
   mdiPhoneHangup,
@@ -66,6 +66,7 @@ import './elements/agent-connection-status';
 import './elements/agent-connection-status-icon';
 import './elements/audio-level-meter';
 import './elements/peer-stats-panel';
+import './elements/own-stats-panel';
 import './elements/peer-filmstrip';
 import './elements/toggle-switch';
 import {
@@ -75,6 +76,8 @@ import {
   FilmstripFps,
   FilmstripCaptureSize,
 } from './modules/video-filmstrip';
+import { clampPanelPosition, dragPosition, type PanelPos } from './floating-panel';
+import { FILMSTRIP_AUTO_SIDES } from './modules/filmstrip-rate-policy';
 import './elements/transcription-request-dialog';
 import './transcripts/transcript-view';
 import { pubkeyPrefixLabel, transcriptLines } from './transcripts/export';
@@ -132,6 +135,19 @@ import {
 declare const __APP_VERSION__: string;
 
 /**
+ * The spans a log request can name (2026-11-26). A span of this room's
+ * logs means the same thing on every seat, where "the previous call"
+ * depended on whose joins were counted. The responder caps a range at
+ * `DIAGNOSTIC_RANGE_MAX_MS`. A reporting choice, NOT a liveness window.
+ */
+const LOG_SPAN_OPTIONS: ReadonlyArray<{ ms: number; label: string }> = [
+  { ms: 0, label: 'last 15 minutes' },
+  { ms: 30 * 60_000, label: 'last 30 minutes' },
+  { ms: 60 * 60_000, label: 'last hour' },
+  { ms: 3 * 60 * 60_000, label: 'last 3 hours' },
+];
+
+/**
  * The Leave button's budget for transcript finalization (stopAndAnnounce
  * plus the last speaker-label lookup) before the store disconnects. A
  * UI teardown budget, declared NOT-liveness: it bounds how long a wedged
@@ -139,6 +155,7 @@ declare const __APP_VERSION__: string;
  * mic and camera live, and says nothing about whether a peer is present.
  */
 export const QUIT_FINALIZE_MAX_MS = 5000;
+
 
 @localized()
 @customElement('room-view')
@@ -447,8 +464,36 @@ export class RoomView extends LitElement {
   @state()
   _panelMode: 'assets' | 'people' = 'assets';
 
+  /** "Show stats per person": the stats overlays on every person's tile,
+   *  our own included. */
   @state()
   _showConnectionDetails = false;
+
+  /** The live transcript pane (its own choice since 2026-11-20; it rode
+   *  on the tile-stats switch and opened under the connection panel). */
+  @state()
+  _showTranscriptPane = false;
+
+  /** Where the transcript pane was dragged to; null = its default place. */
+  @state()
+  _transcriptPanePos: PanelPos | null = null;
+
+  /** Removes an in-progress drag's document listeners (no-op otherwise). */
+  _releasePanelDrag: () => void = () => {};
+
+  /** The connection button's chevron menu: carrier, video quality,
+   *  logging (2026-11-21; it replaced a floating panel). */
+  @state()
+  _showConnectionMenu = false;
+
+  /** How far back a log request reaches (`LOG_SPAN_OPTIONS`); 0 is the
+   *  default window, sent as the plain request every build answers. */
+  @state()
+  _logSpanMs = 0;
+
+  /** The transcription button's chevron menu: "Show live transcript". */
+  @state()
+  _showTranscriptionMenu = false;
 
   @state()
   _splitRatio = 70;
@@ -497,6 +542,12 @@ export class RoomView extends LitElement {
     }
     if (this._showViewSettings) {
       this._showViewSettings = false;
+    }
+    if (this._showConnectionMenu) {
+      this._showConnectionMenu = false;
+    }
+    if (this._showTranscriptionMenu) {
+      this._showTranscriptionMenu = false;
     }
     if (this._showCustomLogDialog) {
       this.closeCustomLogDialog();
@@ -631,11 +682,12 @@ export class RoomView extends LitElement {
   /**
    * Live transcript of the visit in progress, from every speaker,
    * rendered by the same `transcript-view` the transcripts dialog uses.
-   * Visible only while "connection details" is toggled on. Auto-scrolls
-   * to bottom on update — see the scroll logic in `updated()`.
+   * Shown by "Show live transcript" in the transcription button's menu;
+   * draggable by its title bar. Auto-scrolls to bottom on update — see the
+   * scroll logic in `updated()`.
    */
   private _renderTranscriptionPane() {
-    if (!this._showConnectionDetails) return html``;
+    if (!this._showTranscriptPane) return html``;
     const visit = this._liveVisit.value ?? null;
     const labelFor = (pk: AgentPubKeyB64) => this._speakerLabels.get(pk);
     const count = visit ? transcriptLines(visit, labelFor).length : 0;
@@ -648,8 +700,17 @@ export class RoomView extends LitElement {
     const nameFor = (pk: AgentPubKeyB64) =>
       pk === myPubKeyB64 ? msg('you') : this._speakerLabels.get(pk) ?? pubkeyPrefixLabel(pk);
     return html`
-      <div class="transcription-pane">
-        <div class="transcription-pane-title">
+      <div
+        class="transcription-pane floating-pane"
+        style=${this._transcriptPanePos
+          ? `left: ${this._transcriptPanePos.x}px; top: ${this._transcriptPanePos.y}px; right: auto;`
+          : ''}
+        @click=${(e: Event) => e.stopPropagation()}
+      >
+        <div
+          class="floating-pane-title"
+          @pointerdown=${(e: PointerEvent) => this._startPanelDrag(e)}
+        >
           <sl-icon .src=${wrapPathInSvg(mdiSubtitlesOutline)}></sl-icon>
           <span>Transcription (${count})</span>
           <span class="transcription-pane-subtitle">
@@ -657,6 +718,14 @@ export class RoomView extends LitElement {
               ? `· ${msg('transcribing')}: ${transcribing.map(nameFor).join(', ')}`
               : `· ${msg('nobody transcribing')}`}
           </span>
+          <button
+            class="floating-pane-close"
+            title="Close"
+            @click=${(e: Event) => {
+              e.stopPropagation();
+              this._showTranscriptPane = false;
+            }}
+          >×</button>
         </div>
         <div class="transcription-pane-body">
           <transcript-view
@@ -773,8 +842,10 @@ export class RoomView extends LitElement {
   private _renderTranscriptionToolbarButton() {
     // A host with no local-model seam (a Moss older than the feature)
     // cannot transcribe, and its settings have no Services →
-    // Transcription page to point at: the entry is absent, not disabled.
-    if (!this.streamsStore.localModels) return html``;
+    // Transcription page to point at. Since 2026-11-21 the button still
+    // renders there, because its menu shows the live transcript peers
+    // send; a click on it opens that menu.
+    const noSeam = !this.streamsStore.localModels;
     // Hide until the capability probe completes; avoids flicker where
     // the button first renders disabled and then enables.
     if (this._asrAvailable === undefined) return html``;
@@ -799,7 +870,9 @@ export class RoomView extends LitElement {
     const offClass = activated ? '' : 'btn-off';
     const iconOffClass = activated ? '' : 'btn-icon-off';
 
-    const tooltip = asrUnavailable
+    const tooltip = noSeam
+      ? msg('This Moss cannot transcribe — you can show the live transcript of others')
+      : asrUnavailable
       ? msg('Local transcription not enabled in Moss — click for details')
       : starting
         ? msg('Starting transcription…')
@@ -809,20 +882,36 @@ export class RoomView extends LitElement {
             ? msg('Transcription on (paused while mic is muted)')
             : msg('Transcribe this call');
 
+    const toggleMenu = (e: Event) => {
+      e.stopPropagation();
+      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+    };
+
     return html`
       <sl-tooltip content=${tooltip} hoist>
         <div
           class="toggle-btn ${offClass}"
           tabindex="0"
-          @click=${() => this._handleTranscriptionButtonClick()}
+          @click=${(e: Event) => this._handleTranscriptionButtonClick(e)}
           @keypress=${(e: KeyboardEvent) => {
-            if (e.key === 'Enter') this._handleTranscriptionButtonClick();
+            if (e.key === 'Enter') this._handleTranscriptionButtonClick(e);
           }}
         >
           <sl-icon
             class="toggle-btn-icon ${iconOffClass}"
             .src=${wrapPathInSvg(mdiSubtitlesOutline)}
           ></sl-icon>
+          <div
+            class="toggle-sub-btn column center-content"
+            tabindex="0"
+            @click=${toggleMenu}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter') toggleMenu(e);
+            }}
+          >
+            <sl-icon class="sub-btn-icon" .src=${wrapPathInSvg(mdiChevronUp)}></sl-icon>
+          </div>
+          ${this._showTranscriptionMenu ? this._renderTranscriptionMenu() : html``}
           ${activated
             ? html`<div
                 class="transcription-status-dot ${starting
@@ -842,7 +931,43 @@ export class RoomView extends LitElement {
     `;
   }
 
-  private _handleTranscriptionButtonClick() {
+  /** The transcription button's menu (2026-11-21). Its clicks stop here,
+   *  so it stays open; closeClosables closes it. */
+  private _renderTranscriptionMenu() {
+    const toggle = () => {
+      this._showTranscriptPane = !this._showTranscriptPane;
+    };
+    return html`
+      <div
+        class="column audio-input-sources transcription-menu secondary-font"
+        @click=${(e: Event) => e.stopPropagation()}
+        @keypress=${(e: KeyboardEvent) => e.stopPropagation()}
+        @mouseover=${(e: Event) => e.stopPropagation()}
+      >
+        <div
+          class="audio-source column"
+          tabindex="0"
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggle();
+          }}
+        >
+          <div class="row">
+            <div style="${this._showTranscriptPane ? '' : 'color: transparent'}">&#10003;&nbsp;</div>
+            <div>Show live transcript</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private _handleTranscriptionButtonClick(e: Event) {
+    if (!this.streamsStore.localModels) {
+      // Nothing to transcribe with: the click opens the menu instead.
+      e.stopPropagation();
+      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+      return;
+    }
     if (!this._asrAvailable) {
       this.notifyError(
         msg(
@@ -1346,7 +1471,7 @@ export class RoomView extends LitElement {
     // when content didn't grow. If the user has manually scrolled
     // up to read, this will fight them — acceptable for a debug
     // pane; revisit if it becomes annoying.
-    if (this._showConnectionDetails) {
+    if (this._showTranscriptPane) {
       const pane = this.shadowRoot?.querySelector(
         '.transcription-pane-body',
       ) as HTMLElement | null;
@@ -1563,6 +1688,7 @@ export class RoomView extends LitElement {
     if (this._unsubscribe) this._unsubscribe();
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
+    this._releasePanelDrag();
     this.removeEventListener('click', this.sideClickListener);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
@@ -1630,38 +1756,196 @@ export class RoomView extends LitElement {
     }, 200);
   }
 
-  renderConnectionDetailsToggle() {
+  /**
+   * Drags the transcript pane by its title bar (2026-11-20). Positions are viewport coordinates, kept on screen by
+   * `clampPanelPosition`. The document listeners live only for the drag;
+   * `_releasePanelDrag` removes them, also on teardown mid-drag.
+   */
+  _startPanelDrag(e: PointerEvent) {
+    if ((e.target as HTMLElement).closest?.('button')) return;
+    e.preventDefault();
+    this._releasePanelDrag();
+    const panel = (e.currentTarget as HTMLElement).parentElement as HTMLElement;
+    const rect = panel.getBoundingClientRect();
+    const start = this._transcriptPanePos ?? { x: rect.left, y: rect.top };
+    const pointerStart = { x: e.clientX, y: e.clientY };
+    const move = (ev: PointerEvent) => {
+      const pos = clampPanelPosition(
+        dragPosition(start, pointerStart, { x: ev.clientX, y: ev.clientY }),
+        { w: rect.width, h: rect.height },
+        { w: window.innerWidth, h: window.innerHeight },
+      );
+      this._transcriptPanePos = pos;
+    };
+    const up = () => this._releasePanelDrag();
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    this._releasePanelDrag = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      this._releasePanelDrag = () => {};
+    };
+  }
+
+
+  /**
+   * The connection button (2026-11-21), in the bottom toolbar before the
+   * settings gear. Like the other toolbar buttons, its click toggles the
+   * thing it names ("Show stats per person") and it is lit while that is
+   * on; its chevron opens the menu with the carrier, video quality and
+   * logging. The menu stops its own clicks, so it stays open while its
+   * controls are used; an outside click or Escape closes it
+   * (closeClosables). A dot on the button shows a log request in flight
+   * (amber) or logs ready to download (green), which the closed menu
+   * would otherwise hide.
+   */
+  _renderConnectionButton() {
+    const on = this._showConnectionDetails;
+    const toggleStats = () => {
+      this._showConnectionDetails = !this._showConnectionDetails;
+    };
+    const toggleMenu = (e: Event) => {
+      e.stopPropagation();
+      this._showConnectionMenu = !this._showConnectionMenu;
+    };
+    const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
+    const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
+    const logsDot = pending > 0 ? 'pending' : received > 0 ? 'ready' : null;
     return html`
-      <div class="row toggle-switch-container" style="align-items: center; gap: 16px;">
-        <div class="row" style="align-items: center;">
-          <toggle-switch
-            class="toggle-switch ${this._showConnectionDetails ? 'active' : ''}"
-            .toggleState=${this._showConnectionDetails}
-            @click=${(e: Event) => {
-              e.stopPropagation();
+      <sl-tooltip content=${on ? 'Hide stats per person' : 'Show stats per person'} hoist>
+        <div
+          class="toggle-btn connection-button ${on ? '' : 'btn-off'}"
+          tabindex="0"
+          @click=${toggleStats}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleStats();
+          }}
+        >
+          <sl-icon
+            class="toggle-btn-icon ${on ? '' : 'btn-icon-off'}"
+            .src=${wrapPathInSvg(mdiChartBar)}
+          ></sl-icon>
+          ${logsDot
+            ? html`<div
+                class="logs-status-dot ${logsDot}"
+                title=${logsDot === 'pending' ? 'requesting logs' : 'logs ready to download'}
+              ></div>`
+            : html``}
+          <div
+            class="toggle-sub-btn column center-content"
+            tabindex="0"
+            title="Connection"
+            @click=${toggleMenu}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter') toggleMenu(e);
             }}
-            @toggle-on=${() => {
-              this._showConnectionDetails = true;
-            }}
-            @toggle-off=${() => {
-              this._showConnectionDetails = false;
-            }}
-          ></toggle-switch>
-          <span
-            class="secondary-font"
-            style="cursor: default; margin-left: 7px; ${this
-              ._showConnectionDetails
-              ? 'opacity: 0.8;'
-              : 'opacity: 0.5;'}"
-            >${this._showConnectionDetails
-              ? 'Hide connection details'
-              : 'Show connection details'}</span
           >
+            <sl-icon class="sub-btn-icon" .src=${wrapPathInSvg(mdiChevronUp)}></sl-icon>
+          </div>
+          ${this._showConnectionMenu ? this._renderConnectionMenu() : html``}
         </div>
-        ${this._showConnectionDetails
-          ? this._renderCarrierSelector()
-          : html``}
+      </sl-tooltip>
+    `;
+  }
+
+  _renderConnectionMenu() {
+    return html`
+      <div
+        class="column audio-input-sources connection-menu secondary-font"
+        @click=${(e: Event) => e.stopPropagation()}
+        @keypress=${(e: KeyboardEvent) => e.stopPropagation()}
+        @mouseover=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="cp-body">
+          <div class="cp-section">Carrier</div>
+          ${this._renderCarrierSelector()}
+
+          <div class="cp-section">Video</div>
+          ${this._renderFilmstripRateControls()}
+
+          <div class="cp-section">Logging</div>
+          ${this._renderDiagnosticLogsButton()}
+          <div class="cp-row">
+            <button
+              class="cp-button"
+              @click=${(e: Event) => {
+                e.stopPropagation();
+                this.openCustomEventLogDialog();
+              }}
+            >Log a custom event</button>
+          </div>
+        </div>
       </div>
+    `;
+  }
+
+  /**
+   * The diagnostic-logs button (in the connection menu since 2026-11-21;
+   * it left the toolbar 2026-11-20): request every peer's logs, wait, then download the
+   * merged file. Its label states which of those it will do.
+   */
+  private _renderDiagnosticLogsButton() {
+    const received = this._receivedDiagnosticLogs?.value ?? {};
+    const pending = this._pendingDiagnosticRequests?.value ?? {};
+    const failed = this._failedDiagnosticRequests?.value ?? {};
+    const receivedCount = Object.keys(received).length;
+    const pendingCount = Object.keys(pending).length;
+    const failedKeys = Object.keys(failed);
+    const plural = (n: number) => `${n} peer${n === 1 ? '' : 's'}`;
+    const label =
+      pendingCount > 0
+        ? `Requesting logs from ${plural(pendingCount)}…`
+        : receivedCount > 0
+          ? `Download logs (${plural(receivedCount)} + local)`
+          : failedKeys.length > 0
+            ? 'Request logs again'
+            : 'Request logs from everyone';
+    const color =
+      pendingCount > 0 ? '#e7a008' : receivedCount > 0 ? '#7adc7a' : failedKeys.length > 0 ? '#e07070' : '';
+    return html`
+      <div class="cp-row">
+        <button
+          class="cp-button"
+          style=${color ? `border-color: ${color}; color: ${color};` : ''}
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            if (pendingCount > 0) return;
+            if (receivedCount > 0) {
+              downloadJson(
+                `Presence_merged_${__APP_VERSION__}_${formattedDate()}.json`,
+                JSON.stringify(this.streamsStore.exportMergedLogsAll(), undefined, 2)
+              );
+              // Results consumed — reset the button to requestable.
+              this.streamsStore.clearReceivedDiagnostics();
+            } else if (this._logSpanMs > 0) {
+              this.streamsStore.requestRoomLogs(this._logSpanMs);
+            } else {
+              // The default window: the plain request every build answers.
+              this.streamsStore.requestDiagnosticLogs();
+            }
+          }}
+        >${label}</button>
+      </div>
+      <div class="cp-row">
+        <select
+          class="log-span cp-select"
+          title="How far back the request reaches, in this room's logs"
+          ?disabled=${pendingCount > 0 || receivedCount > 0}
+          @click=${(e: Event) => e.stopPropagation()}
+          @change=${(e: Event) => {
+            this._logSpanMs = Number((e.target as HTMLSelectElement).value);
+          }}
+        >
+          ${LOG_SPAN_OPTIONS.map(
+            o => html`<option value=${String(o.ms)} ?selected=${o.ms === this._logSpanMs}>${o.label}</option>`,
+          )}
+        </select>
+      </div>
+      ${failedKeys.length > 0
+        ? html`<div class="cp-row cp-value"
+            >${plural(failedKeys.length)} did not answer: ${failedKeys.map(k => k.slice(0, 8)).join(', ')}</div
+          >`
+        : html``}
     `;
   }
 
@@ -1670,6 +1954,109 @@ export class RoomView extends LitElement {
    * WebRTC implementation, so the choice is the honest pair: WebRTC on,
    * or signals-only.
    */
+  /**
+   * Filmstrip quality (spec 2026-11-19, D4): Auto, the default, adapts fps
+   * and size to the link within the two maximums; Fixed pins both. The
+   * one-in-flight cap applies in both modes.
+   */
+  private _renderFilmstripRateControls() {
+    const mode = filmstripController.getRateMode();
+    const sending = filmstripController.getSendingRate();
+    const selectStyle = `
+      cursor: pointer;
+      padding: 3px 6px;
+      border-radius: 4px;
+      border: 1px solid rgba(255,255,255,0.3);
+      background: transparent;
+      color: #e4e8ff;
+      font-family: system-ui, sans-serif;
+    `;
+    const label = (text: string) => html`<span class="cp-label">${text}</span>`;
+    const select = (
+      title: string,
+      value: number | string,
+      options: readonly (number | string)[],
+      onChange: (v: string) => void,
+    ) => html`
+      <select
+        title=${title}
+        style=${selectStyle}
+        .value=${String(value)}
+        @change=${(e: Event) => {
+          onChange((e.target as HTMLSelectElement).value);
+          this.requestUpdate();
+        }}
+      >
+        ${options.map(
+          v => html`<option value=${v} ?selected=${String(v) === String(value)}>${v}</option>`
+        )}
+      </select>
+    `;
+    const modeSelect = select(
+      'Filmstrip quality: Auto adapts to the link, Fixed uses the values you pick',
+      mode.mode,
+      ['auto', 'fixed'],
+      v => {
+        if (v === mode.mode) return;
+        filmstripController.setRateMode(
+          v === 'fixed'
+            ? {
+                mode: 'fixed',
+                fps: sending.fps as FilmstripFps,
+                side: sending.side as FilmstripCaptureSize,
+              }
+            : { mode: 'auto', maxFps: 15, maxSide: 384 },
+        );
+      },
+    );
+    if (mode.mode === 'auto') {
+      return html`
+        <div class="cp-row">${label('Quality')} ${modeSelect}</div>
+        <div class="cp-row">
+          ${label('Max')}
+          ${select('Most frames per second Auto may send', mode.maxFps, FILMSTRIP_FPS_OPTIONS, v =>
+            filmstripController.setRateMode({
+              mode: 'auto',
+              maxFps: Number(v) as FilmstripFps,
+              maxSide: mode.maxSide,
+            }),
+          )}
+          fps
+          ${select('Largest capture size Auto may send', mode.maxSide, FILMSTRIP_AUTO_SIDES, v =>
+            filmstripController.setRateMode({
+              mode: 'auto',
+              maxFps: mode.maxFps,
+              maxSide: Number(v) as FilmstripCaptureSize,
+            }),
+          )}
+          px
+        </div>
+      `;
+    }
+    return html`
+      <div class="cp-row">${label('Quality')} ${modeSelect}</div>
+      <div class="cp-row">
+        ${label('Fixed')}
+        ${select('Frames per second (sender)', mode.fps, FILMSTRIP_FPS_OPTIONS, v =>
+          filmstripController.setRateMode({
+            mode: 'fixed',
+            fps: Number(v) as FilmstripFps,
+            side: mode.side,
+          }),
+        )}
+        fps
+        ${select('Capture size in px (sender)', mode.side, FILMSTRIP_CAPTURE_SIZES, v =>
+          filmstripController.setRateMode({
+            mode: 'fixed',
+            fps: mode.fps,
+            side: Number(v) as FilmstripCaptureSize,
+          }),
+        )}
+        px
+      </div>
+    `;
+  }
+
   private _renderCarrierSelector() {
     const mode = this.streamsStore.carrierMode();
     const options: Array<{
@@ -1691,11 +2078,8 @@ export class RoomView extends LitElement {
         title: 'No WebRTC — audio (Opus) and low-bandwidth video (JPEG filmstrip) flow via Holochain remote signals',
       },
     ];
-    const currentFps = filmstripController.getFps();
-    const currentSize = filmstripController.getCaptureSide();
     return html`
-      <div class="row" style="align-items: center; gap: 8px; flex-wrap: wrap;">
-        <span class="secondary-font" style="opacity: 0.7;">Carrier:</span>
+      <div class="cp-row">
         ${options.map(opt => {
           const active = mode === opt.value;
           return html`
@@ -1706,10 +2090,9 @@ export class RoomView extends LitElement {
                 cursor: pointer;
                 padding: 3px 10px;
                 border-radius: 4px;
-                border: 1px solid ${active ? opt.color : 'rgba(255,255,255,0.15)'};
+                border: 1px solid ${active ? opt.color : 'rgba(255,255,255,0.3)'};
                 background: ${active ? `${opt.color}22` : 'transparent'};
-                color: ${active ? opt.color : '#c3c9eb'};
-                opacity: ${active ? 1 : 0.7};
+                color: ${active ? opt.color : '#e4e8ff'};
                 font-weight: ${active ? 600 : 400};
               "
               @click=${async (e: Event) => {
@@ -1721,62 +2104,6 @@ export class RoomView extends LitElement {
             >${opt.label}</button>
           `;
         })}
-        <span
-          class="secondary-font"
-          style="opacity: 0.7; margin-left: 8px;"
-          title="Filmstrip frame rate when video flows over signals"
-        >fps:</span>
-        <select
-          class="secondary-font"
-          title="Filmstrip frame rate (sender). Higher fps = more bandwidth."
-          style="
-            cursor: pointer;
-            padding: 3px 6px;
-            border-radius: 4px;
-            border: 1px solid rgba(255,255,255,0.15);
-            background: transparent;
-            color: #c3c9eb;
-            font-family: inherit;
-          "
-          .value=${String(currentFps)}
-          @change=${(e: Event) => {
-            const fps = Number((e.target as HTMLSelectElement).value) as FilmstripFps;
-            filmstripController.setFps(fps);
-            this.requestUpdate();
-          }}
-        >
-          ${FILMSTRIP_FPS_OPTIONS.map(
-            v => html`<option value=${v} ?selected=${v === currentFps}>${v}</option>`
-          )}
-        </select>
-        <span
-          class="secondary-font"
-          style="opacity: 0.7; margin-left: 8px;"
-          title="Filmstrip capture resolution (px square). Higher = crisper, more bandwidth."
-        >px:</span>
-        <select
-          class="secondary-font"
-          title="Filmstrip capture resolution. Higher = crisper picture, more bytes/sec."
-          style="
-            cursor: pointer;
-            padding: 3px 6px;
-            border-radius: 4px;
-            border: 1px solid rgba(255,255,255,0.15);
-            background: transparent;
-            color: #c3c9eb;
-            font-family: inherit;
-          "
-          .value=${String(currentSize)}
-          @change=${(e: Event) => {
-            const size = Number((e.target as HTMLSelectElement).value) as FilmstripCaptureSize;
-            filmstripController.setCaptureSide(size);
-            this.requestUpdate();
-          }}
-        >
-          ${FILMSTRIP_CAPTURE_SIZES.map(
-            v => html`<option value=${v} ?selected=${v === currentSize}>${v}</option>`
-          )}
-        </select>
       </div>
     `;
   }
@@ -2162,84 +2489,6 @@ export class RoomView extends LitElement {
     // new module's toolbar button means adding one line below, not nothing.
     return html`
       <div class="toggles-panel">
-        ${this._showConnectionDetails
-          ? (() => {
-              const received = this._receivedDiagnosticLogs?.value ?? {};
-              const pending = this._pendingDiagnosticRequests?.value ?? {};
-              const failed = this._failedDiagnosticRequests?.value ?? {};
-              const receivedCount = Object.keys(received).length;
-              const pendingCount = Object.keys(pending).length;
-              const failedCount = Object.keys(failed).length;
-              const isPending = pendingCount > 0;
-              const hasAnyReceived = receivedCount > 0;
-              const failedSuffix = failedCount > 0
-                ? ` — ${failedCount} peer${failedCount === 1 ? '' : 's'} failed: ${Object.keys(failed).map(k => k.slice(0, 8)).join(', ')}`
-                : '';
-              const tooltip = isPending
-                ? `Requesting logs from ${pendingCount} peer${pendingCount === 1 ? '' : 's'}...${failedSuffix}`
-                : hasAnyReceived
-                  ? `Download merged logs from ${receivedCount} peer${receivedCount === 1 ? '' : 's'} + local${failedSuffix}`
-                  : failedCount > 0
-                    ? `No peers responded after 3 attempts${failedSuffix} — click to retry`
-                    : 'Request diagnostic logs from all peers on call';
-              const color = isPending
-                ? '#e7a008'
-                : hasAnyReceived
-                  ? '#09b500'
-                  : failedCount > 0
-                    ? '#d23030'
-                    : '';
-              return html`
-              <sl-tooltip content="${tooltip}" hoist>
-                <div
-                  class="toggle-btn"
-                  style="position: absolute; left: -130px;"
-                  tabindex="0"
-                  @click=${(e: any) => {
-                    e.stopPropagation();
-                    if (isPending) return;
-                    if (hasAnyReceived) {
-                      downloadJson(
-                        `Presence_merged_${__APP_VERSION__}_${formattedDate()}.json`,
-                        JSON.stringify(this.streamsStore.exportMergedLogsAll(), undefined, 2)
-                      );
-                      // Results consumed — reset the button to requestable.
-                      this.streamsStore.clearReceivedDiagnostics();
-                    } else {
-                      this.streamsStore.requestDiagnosticLogs();
-                    }
-                  }}
-                  @keypress=${() => undefined}
-                >
-                  <sl-icon
-                    class="toggle-btn-icon"
-                    style="color: ${color};"
-                    .src=${wrapPathInSvg(mdiCloudDownloadOutline)}
-                  ></sl-icon>
-                </div>
-              </sl-tooltip>
-              <sl-tooltip content="${msg('Log Custom Event')}" hoist>
-                <div
-                  class="toggle-btn"
-                  style="position: absolute; left: -80px;"
-                  tabindex="0"
-                  @click=${(e: any) => {
-                    this.openCustomEventLogDialog();
-                    e.stopPropagation();
-                  }}
-                  @keypress=${() => {
-                    this.openCustomEventLogDialog();
-                  }}
-                >
-                  <sl-icon
-                    class="toggle-btn-icon"
-                    .src=${wrapPathInSvg(mdiNoteEditOutline)}
-                  ></sl-icon>
-                </div>
-              </sl-tooltip>
-            `;
-            })()
-          : html``}
         <sl-tooltip
           content="${this._micOn
             ? msg('Turn Audio Off')
@@ -2548,6 +2797,10 @@ export class RoomView extends LitElement {
         ${this._renderModuleToolbarButton('screen-share')}
         ${this._renderModuleToolbarButton('timer')}
 
+        ${this._renderTranscriptionToolbarButton()}
+
+        ${this._renderConnectionButton()}
+
         <sl-tooltip content="${msg('Call Settings')}" hoist>
           <div
             class="toggle-btn"
@@ -2707,9 +2960,6 @@ export class RoomView extends LitElement {
               : html``}
           </div>
         </sl-tooltip>
-
-
-        ${this._renderTranscriptionToolbarButton()}
 
         ${this._renderLeaveButton()}
       </div>
@@ -4032,8 +4282,13 @@ export class RoomView extends LitElement {
             ? html`<div
                 style="display: flex; flex-direction: row; align-items: center; gap: 6px; position: absolute; top: 10px; left: 10px; z-index: 10; background: none;"
               >
-                ${this.renderAgentConnectionStatuses('my-video')}
-                ${this._renderTranscribingIcon(this._myModuleStates.value)}
+                <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px;">
+                  <div style="display: flex; flex-direction: row; align-items: center; gap: 6px;">
+                    ${this.renderAgentConnectionStatuses('my-video')}
+                    ${this._renderTranscribingIcon(this._myModuleStates.value)}
+                  </div>
+                  <own-stats-panel .streamsStore=${this.streamsStore}></own-stats-panel>
+                </div>
               </div>`
             : html``}
 
@@ -4132,7 +4387,6 @@ export class RoomView extends LitElement {
       ${this.renderToggles()}
       ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
       ${this._showAttachmentsPanel ? undefined : this.renderAttachmentButton()}
-      ${this._maximizedVideo ? html`` : this.renderConnectionDetailsToggle()}
 
       <div
         class="error-message secondary-font"
@@ -4323,12 +4577,86 @@ export class RoomView extends LitElement {
       }
 
 
-      .toggle-switch-container {
+      /* The connection button's log-request dot, placed like the
+         transcription button's status dot. */
+      .logs-status-dot {
         position: absolute;
-        top: 10px;
-        left: 10px;
-        color: #c3c9eb;
-        font-size: 20px;
+        top: 2px;
+        right: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 2px solid #0e142c;
+        box-sizing: border-box;
+      }
+
+      .logs-status-dot.pending {
+        background: #e7a008;
+      }
+
+      .logs-status-dot.ready {
+        background: #7adc7a;
+      }
+
+      .cp-body {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 12px 10px;
+        overflow: auto;
+      }
+
+      .cp-button {
+        padding: 3px 10px;
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 4px;
+        background: transparent;
+        color: #e4e8ff;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .cp-select {
+        padding: 2px 6px;
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        border-radius: 4px;
+        background: #2a2d45;
+        color: #e4e8ff;
+        font: inherit;
+      }
+
+      .cp-section {
+        margin-top: 6px;
+        font-size: 12px;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        color: #a4c3ff;
+      }
+
+      .cp-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .cp-label {
+        min-width: 64px;
+        max-width: 140px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #a4c3ff;
+      }
+
+      .connection-menu option {
+        background: #0e142c;
+        color: #e4e8ff;
+      }
+
+      .cp-value {
+        font-family: monospace;
+        font-size: 13px;
       }
 
       .toggle-switch {
@@ -4465,6 +4793,8 @@ export class RoomView extends LitElement {
         user-select: none;
         -webkit-user-select: none;
         container-type: inline-size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
       }
 
       .video-container:not(.square-view):not(.screen-share) {
@@ -4618,6 +4948,8 @@ export class RoomView extends LitElement {
         align-content: center;
         overflow: hidden;
         container-type: size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
       }
 
       .screen-share-panel {
@@ -4807,6 +5139,8 @@ export class RoomView extends LitElement {
         justify-content: center;
         align-content: safe center;
         container-type: size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
         box-sizing: border-box;
         padding-bottom: 90px;
         overflow-y: auto;
@@ -5135,6 +5469,7 @@ export class RoomView extends LitElement {
         left: calc(100% - 20px);
         z-index: 1;
         background: #0e142c;
+        color: #e4e8ff;
         border-radius: 8px;
         font-size: 15px;
         width: 170px;
@@ -5155,6 +5490,28 @@ export class RoomView extends LitElement {
         right: 8px;
         bottom: 34px;
         width: 130px;
+      }
+
+      /* The connection and transcription buttons sit at the right of the
+         toolbar, so their menus open leftward, like the gear's. After
+         .audio-input-sources, whose left they override. */
+      .connection-menu,
+      .transcription-menu {
+        left: auto;
+        right: 8px;
+        bottom: 34px;
+        text-align: left;
+      }
+
+      .connection-menu {
+        width: max-content;
+        max-width: min(380px, calc(100vw - 32px));
+        padding: 0;
+        font-size: 14px;
+      }
+
+      .transcription-menu {
+        width: 180px;
       }
 
       /* Title flush left; items flush left but indented under it. */
@@ -5336,41 +5693,70 @@ export class RoomView extends LitElement {
         background: #bdbbf2;
       }
 
-      .transcription-pane {
+      /* The room's draggable pane (the live transcript): its container,
+         title bar and close button. */
+      .floating-pane {
         position: fixed;
-        top: 90px;
-        left: 10px;
-        z-index: 9;
-        width: 360px;
-        max-height: 260px;
+        box-sizing: border-box;
         display: flex;
         flex-direction: column;
-        background: rgba(14, 20, 44, 0.92);
-        border: 1px solid #2a3660;
-        border-radius: 6px;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-        font-family: sans-serif;
-        font-size: 12px;
-        color: #d8dce8;
         overflow: hidden;
+        background: rgba(14, 20, 44, 0.96);
+        border: 1px solid #2a3660;
+        border-radius: 8px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        /* Unselected items read as plain text, not as disabled ones
+           (disabled keeps opacity 0.5, as in the source menus). */
+        color: #e4e8ff;
+        font-family: system-ui, sans-serif;
         text-align: left;
       }
 
-      .transcription-pane-title {
+      .floating-pane-title {
         display: flex;
+        flex-shrink: 0;
         align-items: center;
         gap: 6px;
-        padding: 6px 6px;
+        padding: 6px 6px 6px 10px;
         background: rgba(42, 54, 96, 0.6);
+        font-size: 14px;
         font-weight: 500;
-        font-size: 13px;
+        white-space: nowrap;
+        cursor: move;
+        user-select: none;
+        touch-action: none;
       }
 
-      .transcription-pane-title sl-icon {
+      .floating-pane-title sl-icon {
+        flex-shrink: 0;
         font-size: 16px;
       }
 
+      .floating-pane-close {
+        flex-shrink: 0;
+        margin-left: auto;
+        padding: 0 4px;
+        border: none;
+        background: transparent;
+        color: #e4e8ff;
+        font-size: 18px;
+        line-height: 1;
+        cursor: pointer;
+      }
+
+      .transcription-pane {
+        /* Top right by default;
+           dragging writes left/top inline. */
+        top: 60px;
+        right: 10px;
+        z-index: 9;
+        width: 360px;
+        max-height: 260px;
+        font-size: 12px;
+      }
+
       .transcription-pane-subtitle {
+        min-width: 0;
         color: #9aa5c9;
         font-weight: 400;
         overflow: hidden;

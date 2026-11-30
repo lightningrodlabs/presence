@@ -34,6 +34,18 @@ import type { DiagnosticSnapshot } from './types';
  */
 export const DIAGNOSTIC_PAYLOAD_BUDGET_CHARS = 300_000;
 
+/**
+ * No response is larger than this. The budget above decides WHETHER a
+ * snapshot is cut; the first cut is by count and, with large entries,
+ * can still be far over it (675,000 characters measured in review, with
+ * the stats records). This cap is the bound by size. It sits above the
+ * budget so the field floor (1000 events, 500 custom logs at about 150
+ * characters of detail, some 310,000 characters) is still sent whole,
+ * and well under the 1 MiB direct-signal ceiling. A reporting bound, NOT
+ * a liveness threshold.
+ */
+export const DIAGNOSTIC_PAYLOAD_MAX_CHARS = 400_000;
+
 /** Newest agent events kept when the payload exceeds the budget.
  *  Sized with the budget: ~1000 × ~200-char entries ≈ 200 KB. */
 export const DIAGNOSTIC_TRUNCATED_EVENTS_KEPT = 1_000;
@@ -58,7 +70,82 @@ export type DiagnosticSnapshotInput = {
   customLogs: CustomLog[];
   /** This node's wall clock at gather time (`DiagnosticSnapshot.generatedAt`). */
   generatedAt: number;
+  /** The range the request named, when it named one. */
+  range?: DiagnosticRange;
 };
+
+/**
+ * A time range a `DiagnosticRequest` can name (2026-11-23), in wall-clock
+ * ms, half-open. With no range the responder answers with its current
+ * session's last `DIAGNOSTIC_WINDOW_MS`, as every earlier build does.
+ * With one it answers from every stored session, which is how a call
+ * fetches the logs of the call before it (`PresenceLogger.getLogsInRange`).
+ * The size budget applies inside the range.
+ */
+export type DiagnosticRange = { fromMs: number; untilMs: number };
+
+/**
+ * The requester widens the range by this much at both ends: the range
+ * is in its own wall clock, and the responder filters by its own. A
+ * reporting-window pad, NOT a liveness threshold.
+ */
+export const DIAGNOSTIC_RANGE_PAD_MS = 60_000;
+
+/**
+ * The widest range a responder reads, and how far back. A peer names the
+ * range, and reading it parses every stored session on the main thread
+ * during a call, so the responder bounds it (review C1/I1). A reporting
+ * bound, NOT a liveness threshold.
+ */
+export const DIAGNOSTIC_RANGE_MAX_MS = 6 * 3_600_000;
+
+/** How long a responder reuses its answer to the same range: a
+ *  requester retries, and each read parses every stored session. A
+ *  reporting bound, NOT a liveness threshold. */
+export const DIAGNOSTIC_RANGE_CACHE_MS = 60_000;
+
+/** The range a responder actually reads: ending no later than now (plus
+ *  the pad), no wider than `DIAGNOSTIC_RANGE_MAX_MS`, keeping its newest
+ *  part. This bounds the answer, not the cost: a read parses every
+ *  stored session of the room whatever the range, and only an exact
+ *  repeat is answered from the cache. Declared, not bounded: a peer in
+ *  the room can make us read by varying the range. A rate limit was
+ *  tried and removed (third review 2026-11-26): it answered an honest
+ *  second requester with the wrong span and no notice. Null when nothing of it is left. */
+export function clampDiagnosticRange(range: DiagnosticRange, nowMs: number): DiagnosticRange | null {
+  const untilMs = Math.min(range.untilMs, nowMs + DIAGNOSTIC_RANGE_PAD_MS);
+  const fromMs = Math.max(range.fromMs, untilMs - DIAGNOSTIC_RANGE_MAX_MS);
+  return fromMs < untilMs ? { fromMs, untilMs } : null;
+}
+
+export function padDiagnosticRange(range: DiagnosticRange): DiagnosticRange {
+  return { fromMs: range.fromMs - DIAGNOSTIC_RANGE_PAD_MS, untilMs: range.untilMs + DIAGNOSTIC_RANGE_PAD_MS };
+}
+
+/** The `DiagnosticRequest` payload: empty for the default window (what
+ *  every earlier build sends and expects), `{ v: 1, fromMs, untilMs }`
+ *  for a range. An earlier build ignores the payload and answers with
+ *  its default window; its snapshot then carries no `range`. */
+export function encodeDiagnosticRange(range: DiagnosticRange | null): string {
+  return range ? JSON.stringify({ v: 1, fromMs: range.fromMs, untilMs: range.untilMs }) : '';
+}
+
+/** Inverse of `encodeDiagnosticRange`. Anything that is not a valid
+ *  range reads as none: a bad request gets the default window. */
+export function parseDiagnosticRange(payload: string): DiagnosticRange | null {
+  if (!payload) return null;
+  let parsed: { v?: unknown; fromMs?: unknown; untilMs?: unknown };
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (parsed?.v !== 1) return null;
+  const { fromMs, untilMs } = parsed;
+  if (typeof fromMs !== 'number' || typeof untilMs !== 'number') return null;
+  if (!Number.isFinite(fromMs) || !Number.isFinite(untilMs) || fromMs >= untilMs) return null;
+  return { fromMs, untilMs };
+}
 
 /**
  * Build the snapshot that goes on the wire. If the serialized payload
@@ -90,24 +177,43 @@ export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): {
     agentEvents,
     customLogs,
     generatedAt: input.generatedAt,
+    ...(input.range ? { range: input.range } : {}),
   };
   const completePayload = JSON.stringify(complete);
   if (completePayload.length <= DIAGNOSTIC_PAYLOAD_BUDGET_CHARS) {
     return { snapshot: complete, payload: completePayload };
   }
 
-  const keptEvents = agentEvents.slice(-DIAGNOSTIC_TRUNCATED_EVENTS_KEPT);
-  const keptCustomLogs = customLogs.slice(
-    -DIAGNOSTIC_TRUNCATED_CUSTOM_LOGS_KEPT,
-  );
-  const truncated: DiagnosticSnapshot = {
-    ...complete,
-    agentEvents: keptEvents,
-    customLogs: keptCustomLogs,
-    truncated: {
-      events: agentEvents.length - keptEvents.length,
-      customLogs: customLogs.length - keptCustomLogs.length,
-    },
-  };
-  return { snapshot: truncated, payload: JSON.stringify(truncated) };
+  // Start from the newest-N of each (the field floor: with entries of
+  // the size that floor was measured on, this lands a little over the
+  // budget and is sent as is). While the payload is over the hard cap,
+  // shrink both. Entries vary from 100 to several hundred characters
+  // (the 2026-11-23 stats records), and the response rides the same
+  // ordered stream as the media (review I2).
+  let keepEvents = Math.min(agentEvents.length, DIAGNOSTIC_TRUNCATED_EVENTS_KEPT);
+  let keepCustom = Math.min(customLogs.length, DIAGNOSTIC_TRUNCATED_CUSTOM_LOGS_KEPT);
+  for (;;) {
+    const keptEvents = keepEvents > 0 ? agentEvents.slice(-keepEvents) : [];
+    const keptCustomLogs = keepCustom > 0 ? customLogs.slice(-keepCustom) : [];
+    const truncated: DiagnosticSnapshot = {
+      ...complete,
+      agentEvents: keptEvents,
+      customLogs: keptCustomLogs,
+      truncated: {
+        events: agentEvents.length - keptEvents.length,
+        customLogs: customLogs.length - keptCustomLogs.length,
+      },
+    };
+    const payload = JSON.stringify(truncated);
+    if (payload.length <= DIAGNOSTIC_PAYLOAD_MAX_CHARS || (keepEvents === 0 && keepCustom === 0)) {
+      return { snapshot: truncated, payload };
+    }
+    // Shrink both in proportion to the overshoot, and always by at
+    // least one entry so the loop ends.
+    const scale = (DIAGNOSTIC_PAYLOAD_MAX_CHARS / payload.length) * 0.95;
+    keepEvents = Math.min(keepEvents - (keepEvents > 0 ? 1 : 0), Math.floor(keepEvents * scale));
+    keepCustom = Math.min(keepCustom - (keepCustom > 0 ? 1 : 0), Math.floor(keepCustom * scale));
+    keepEvents = Math.max(0, keepEvents);
+    keepCustom = Math.max(0, keepCustom);
+  }
 }

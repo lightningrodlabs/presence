@@ -363,6 +363,20 @@ export class FakeLogger {
     return [];
   }
 
+  /** Every `getLogsInRange` call, in order. */
+  readonly rangeReads: Array<{ fromMs: number; untilMs: number }> = [];
+
+  /** What `getLogsInRange` answers with. */
+  rangeLogs: { agentEvents: SimpleEvent[]; customLogs: Array<{ timestamp: number; log: string }> } = {
+    agentEvents: [],
+    customLogs: [],
+  };
+
+  getLogsInRange(fromMs: number, untilMs: number) {
+    this.rangeReads.push({ fromMs, untilMs });
+    return this.rangeLogs;
+  }
+
   eventsNamed(name: string): SimpleEvent[] {
     return this.agentEvents.filter(e => e.event === name);
   }

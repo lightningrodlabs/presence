@@ -198,7 +198,7 @@ function onSignalsNow(): boolean {
  */
 function start(): void {
   if (store) return;
-  store = new StreamsStore(deps, async () => '', new PresenceLogger());
+  store = new StreamsStore(deps, async () => '', new PresenceLogger('harness-room'));
   store.start();
 
   // Observe (never apply): record the timeline AFTER the store's own

@@ -34,7 +34,45 @@ export type RTCPeerOptions = {
   trickleICE?: boolean;
   /** Optional sink for non-fatal diagnostics. Defaults to a no-op. */
   logger?: Logger;
+  /**
+   * True when this peer was built in answer to a remote signal. It then
+   * makes no offer of its own until a remote description has been
+   * applied. Why: a trickle candidate can overtake its offer on a signal
+   * channel that does not keep order; a peer built on that candidate
+   * would send an offer for its constructor's data channel, and rolling
+   * that offer back when the real one arrives leaves Chromium with a
+   * stale data-channel mid, so its answer rejects the offerer's data
+   * channel and both sides re-offer without end (field log 2026-11-24).
+   * A candidate implies its offer is on the way; if it never comes, the
+   * owner's connection timeout recovers.
+   */
+  awaitRemoteOffer?: boolean;
+  /** Clock for the negotiation-loop budget (testing). Defaults to Date.now. */
+  now?: () => number;
 };
+
+/**
+ * The negotiation-loop budget: more than `NEGOTIATION_LOOP_MAX_OFFERS`
+ * offers of our own within `NEGOTIATION_LOOP_WINDOW_MS` means every round
+ * leaves negotiation still needed (the 2026-11-24 loop ran at 14 offers a
+ * second for 16 s). The peer then stops offering and emits
+ * `negotiation-loop`; only a fresh peer recovers. Normal use makes a
+ * handful of offers per connection (the join, a track add, a channel
+ * rebuild every `dataChannelStallTimeoutMs`). Serves negotiation health
+ * only; not a liveness threshold.
+ */
+export const NEGOTIATION_LOOP_MAX_OFFERS = 8;
+export const NEGOTIATION_LOOP_WINDOW_MS = 2000;
+
+/** Whether one more offer fits the budget, and the offer times to keep. */
+export function decideOfferBudget(
+  offerTimes: readonly number[],
+  nowMs: number,
+): { allow: boolean; offerTimes: number[] } {
+  const recent = offerTimes.filter(t => nowMs - t < NEGOTIATION_LOOP_WINDOW_MS);
+  if (recent.length >= NEGOTIATION_LOOP_MAX_OFFERS) return { allow: false, offerTimes: recent };
+  return { allow: true, offerTimes: [...recent, nowMs] };
+}
 
 /**
  * Outbound trickle filter, two independent arms. Active-TCP candidates
@@ -94,6 +132,12 @@ export class RTCPeer {
 
   // Perfect Negotiation state
   private _makingOffer = false;
+  /** See `RTCPeerOptions.awaitRemoteOffer`; cleared by the first remote description. */
+  private _awaitingRemoteOffer: boolean;
+  private _now: () => number;
+  private _offerTimes: number[] = [];
+  /** Set when the offer budget ran out; this peer offers no more. */
+  private _offersHalted = false;
   private _ignoreOffer = false;
   private _isSettingRemoteAnswerPending = false;
 
@@ -121,6 +165,8 @@ export class RTCPeer {
 
   constructor(options: RTCPeerOptions) {
     this._polite = options.polite;
+    this._awaitingRemoteOffer = options.awaitRemoteOffer ?? false;
+    this._now = options.now ?? Date.now;
     this._trickleICE = options.trickleICE ?? true;
     this._onSignal = options.onSignal;
     this._logger = options.logger ?? NOOP_LOGGER;
@@ -184,6 +230,19 @@ export class RTCPeer {
   private _enqueueNegotiation(): void {
     this._enqueueTask(async () => {
       if (this._destroyed) return;
+      // Decided when the task runs, not when the event fired: a remote
+      // offer handled in between satisfies the wait.
+      if (this._awaitingRemoteOffer || this._offersHalted) return;
+      const budget = decideOfferBudget(this._offerTimes, this._now());
+      this._offerTimes = budget.offerTimes;
+      if (!budget.allow) {
+        this._offersHalted = true;
+        this._emit({
+          type: 'negotiation-loop',
+          data: { offers: NEGOTIATION_LOOP_MAX_OFFERS, windowMs: NEGOTIATION_LOOP_WINDOW_MS },
+        });
+        return;
+      }
       try {
         this._makingOffer = true;
         await this.pc.setLocalDescription();
@@ -434,8 +493,10 @@ export class RTCPeer {
     }
 
     this._isSettingRemoteAnswerPending = description.type === 'answer';
+    let applied = false;
     try {
       await this.pc.setRemoteDescription(description);
+      applied = true;
     } catch (e: any) {
       // A stale/duplicate answer arriving in stable state is harmless — the
       // exchange already completed. This can happen when Holochain delivers
@@ -455,6 +516,9 @@ export class RTCPeer {
     // After a collision rollback, the queue was cleared — only candidates
     // arriving AFTER the new remote description belong to the correct session.
     await this._flushPendingCandidates();
+    // Only a description the browser took ends the wait: a swallowed
+    // stale answer leaves us where we were (review L3).
+    if (applied) this._awaitingRemoteOffer = false;
 
     if (description.type === 'offer') {
       await this.pc.setLocalDescription();

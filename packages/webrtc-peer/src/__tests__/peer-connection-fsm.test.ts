@@ -1019,12 +1019,19 @@ describe('PeerConnectionFSM', () => {
         1,
       );
 
-      // Must NOT log a stale drop; the candidate must reach the peer.
+      // Must NOT log a stale drop. The candidate belongs to a remote peer
+      // we hold no description from yet, so it is kept (2026-11-30: it
+      // used to go to the pc holding remote-A's description) and reaches
+      // the peer once remote-B's own description has been applied.
       expect(
         ctx.transitionLog.slice(logBefore).some(t => t.trigger.includes('Dropped stale'))
       ).toBe(false);
-      expect(ctx.mockPc.addIceCandidate).toHaveBeenCalledTimes(1);
       expect(ctx.fsm.remotePeerSessionId).toBe(1);
+      expect(ctx.mockPc.addIceCandidate).toHaveBeenCalledTimes(0);
+      await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: 'mock-b' }, 'remote-B', 1);
+      await Promise.resolve();
+      const pcNow = (ctx.fsm as any).peer.pc;
+      expect(pcNow.addIceCandidate).toHaveBeenCalledTimes(1);
     });
 
     it('still drops non-offers from an abandoned (tombstoned) remote FSM', async () => {
@@ -1571,6 +1578,92 @@ describe('PeerConnectionFSM', () => {
       // _handleTransportFailure during 'connecting' transitions to
       // 'disconnected' (FSM phase, not iceState) — see fsm code.
       expect(ctx.fsm.state).toBe('disconnected');
+    });
+  });
+
+  /**
+   * The 2026-11-24 offer loop (see rtc-peer.test.ts for the mechanism).
+   * The FSM's part: a peer it builds because a remote signal arrived
+   * waits for the remote offer, and a negotiation loop goes straight to
+   * a full reconnect instead of waiting out the data-channel watchdog.
+   */
+  describe('offer loop guards', () => {
+    const offersSent = (onSignal: ReturnType<typeof vi.fn>) =>
+      onSignal.mock.calls.filter(c => c[0]?.type === 'offer').length;
+
+    it('built on a candidate that overtook its offer: sends no offer, then answers the offer', async () => {
+      const ctx = createFSM();
+      await ctx.fsm.handleRemoteSignal({ candidate: 'candidate:1 1 udp 1 10.0.0.1 1 typ host', sdpMid: '0' });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(ctx.fsm.state).toBe('signaling');
+      expect(offersSent(ctx.onSignal)).toBe(0);
+      await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: 'remote-offer' });
+      expect(ctx.onSignal.mock.calls.map(c => c[0]?.type).filter(Boolean)).toEqual(['answer']);
+    });
+
+    it('negative control: connect() offers at once', async () => {
+      const ctx = createFSM();
+      ctx.fsm.connect();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(offersSent(ctx.onSignal)).toBe(1);
+    });
+
+    it('a fresh peer built by our own full reconnect offers', async () => {
+      const ctx = await getConnectedFSM();
+      ctx.onSignal.mockClear();
+      ctx.mockPc.simulateConnectionState('failed');
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(offersSent(ctx.onSignal)).toBeGreaterThan(0);
+    });
+
+    it('a negotiation loop while already reconnecting replaces the halted peer (review L2)', async () => {
+      const ctx = await getConnectedFSM({ polite: false });
+      ctx.mockPc.simulateConnectionState('failed');
+      expect(ctx.fsm.state).toBe('reconnecting');
+      const halted = ctx.fsm.peer;
+      (halted as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+      // Through the reconnect policy (counted and paced): at once for the
+      // first attempt on the impolite side.
+      await vi.advanceTimersByTimeAsync(50);
+      // The halted peer offers nothing more (no ICE restart, no track
+      // add), so it must not be the one the FSM keeps: a fresh peer
+      // session replaces it, a full reconnect whatever the first reason was.
+      expect(ctx.fsm.peer).not.toBe(halted);
+      expect(ctx.fsm.state).toBe('reconnecting');
+    });
+
+    it('negotiation loops while reconnecting are counted, and end in failed like any other retry (second review)', async () => {
+      const ctx = await getConnectedFSM({ polite: false, reconnectPolicy: new DefaultReconnectPolicy({ maxAttempts: 3, baseDelayMs: 0, jitterMs: 0 }) });
+      ctx.mockPc.simulateConnectionState('failed');
+      for (let i = 0; i < 20 && ctx.fsm.state === 'reconnecting'; i++) {
+        (ctx.fsm.peer as any)?._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(ctx.fsm.state).not.toBe('reconnecting');
+    });
+
+    it('a higher-session offer with no remote connection id does not throw', async () => {
+      const ctx = await getConnectedFSM();
+      await expect(ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: 'x' }, undefined, 99)).resolves.toBeUndefined();
+    });
+
+    it('a negotiation loop before the link ever connected gives the attempt up for a retry', async () => {
+      const ctx = createFSM();
+      ctx.fsm.connect();
+      expect(ctx.fsm.state).toBe('signaling');
+      (ctx.fsm.peer as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+      expect(ctx.fsm.state).toBe('disconnected');
+    });
+
+    it('a negotiation loop on a connected link goes straight to a full reconnect (the polite side after its yield)', async () => {
+      // Impolite here: the polite side waits SYMMETRIC_RECONNECT_YIELD_MS
+      // first, pinned in two-peer-integration.test.ts.
+      const ctx = await getConnectedFSM({ polite: false });
+      const first = ctx.mockPc;
+      (ctx.fsm.peer as any)._emit({ type: 'negotiation-loop', data: { offers: 8, windowMs: 2000 } });
+      expect(ctx.transitionLog.some(t => t.toState === 'reconnecting' && t.trigger.includes('negotiation-loop'))).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ctx.mockPc).not.toBe(first);
     });
   });
 });

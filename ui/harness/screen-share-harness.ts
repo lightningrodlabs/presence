@@ -150,7 +150,7 @@ channel.onmessage = (msg: MessageEvent) => {
   deliver(from, msgType, payload ?? '');
 };
 
-const logger = new PresenceLogger();
+const logger = new PresenceLogger('harness-room');
 
 const deps: StreamsStoreDeps = {
   clock: systemClock,

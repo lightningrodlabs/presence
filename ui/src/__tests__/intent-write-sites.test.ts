@@ -55,6 +55,9 @@ const ALLOWED_CALL_SITES: Array<[name: string, header: RegExp]> = [
   // outside the app, delivered as an event, like `screen-share-track-ended`.
   // Not a gesture method; listed so the write has exactly one home.
   ['_systemAudioLost', /^  private _systemAudioLost\(/],
+  // The gesture-equivalent 'camera-open-failed' (intent.ts header): the
+  // platform refused or failed a camera open; only a click asks again.
+  ['_cameraOpenFailed', /^  private _cameraOpenFailed\(/],
   ['setCarrierMode', /^  async setCarrierMode\(mode: 'webrtc' \| 'signals'\): Promise<void> \{/],
   ['setPeerCarrier', /^  async setPeerCarrier\(/],
 ];

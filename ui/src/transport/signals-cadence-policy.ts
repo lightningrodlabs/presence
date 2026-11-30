@@ -20,15 +20,51 @@
 
 export const SIGNALS_RTT_DEGRADED_MS = 2_000;
 export const SIGNALS_RTT_COLLAPSED_MS = 5_000;
+/**
+ * Nothing heard from ANY signals target for this long sheds video
+ * (review wave 2026-11-26). The RTT average above moves only when a pong
+ * arrives, so a stall freezes it; silence is the input that moves during
+ * one. Above one ping interval (2 s), so a quiet healthy peer, whose
+ * only traffic is its pongs, never trips it. Serves signals send
+ * cadence; NOT a liveness predicate.
+ */
+export const SIGNALS_SILENCE_VIDEO_MS = 2_500;
 
 export type SignalsMediaCadence =
   | { mode: 'full'; reason: 'healthy' | 'no-sample' }
-  | { mode: 'voice-only'; reason: 'rtt-degraded' }
+  | { mode: 'voice-only'; reason: 'rtt-degraded' | 'peers-silent' }
   | { mode: 'paused'; reason: 'carrier-down' | 'rtt-collapsed' };
 
 export function decideSignalsMediaCadence(inputs: {
   carrierDown: boolean;
   /** Min of the peer records' `signalsRttEwma` across current signals targets. */
+  bestRttEwmaMs: number | undefined;
+  prevMode: SignalsMediaCadence['mode'];
+  /** Ms since anything arrived from the signals target heard most
+   *  recently; undefined with no target. */
+  quietestMs?: number;
+  /** The previous decision's reason. Silence is not a degraded link: a
+   *  `voice-only` that silence caused is `full` as far as the RTT
+   *  hysteresis is concerned, or one blip would shed video until the RTT
+   *  fell under half its threshold (second review 2026-11-26). */
+  prevReason?: SignalsMediaCadence['reason'];
+}): SignalsMediaCadence {
+  const byRtt = decideByRtt(
+    inputs.prevReason === 'peers-silent' ? { ...inputs, prevMode: 'full' } : inputs,
+  );
+  // Silence sheds video and nothing more: it never lifts a pause, and
+  // voice is scaled back per listener by the voice send window.
+  if (
+    byRtt.mode === 'full' &&
+    inputs.quietestMs !== undefined && inputs.quietestMs >= SIGNALS_SILENCE_VIDEO_MS
+  ) {
+    return { mode: 'voice-only', reason: 'peers-silent' };
+  }
+  return byRtt;
+}
+
+function decideByRtt(inputs: {
+  carrierDown: boolean;
   bestRttEwmaMs: number | undefined;
   prevMode: SignalsMediaCadence['mode'];
 }): SignalsMediaCadence {

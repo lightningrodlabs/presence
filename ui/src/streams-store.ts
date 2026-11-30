@@ -22,7 +22,25 @@ import type { PeerTransport } from './transport';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
-import { decideMeterLevel, foldSignalsRtt, statsForPeer } from './transport/carrier-stats-policy';
+import {
+  decideMeterLevel,
+  displayRtt,
+  foldSignalsRtt,
+  pendingPingAgeMs,
+  statsForPeer,
+} from './transport/carrier-stats-policy';
+import { meterBus, SignalsTraffic } from './signals-traffic';
+import { LoopLagMonitor } from './loop-lag';
+import {
+  CarrierStatsLog,
+  type PeerStatsRecord,
+  type SeatStatsRecord,
+} from './carrier-stats-log';
+import {
+  combineOwnWebrtcSend,
+  type OwnWebrtcSend,
+  type WebrtcSendStats,
+} from './transport/webrtc-send-stats';
 import { decideSignalsMediaCadence } from './transport/signals-cadence-policy';
 import type { SignalsMediaCadence } from './transport/signals-cadence-policy';
 import type { PeerStats } from './transport/carrier-stats-policy';
@@ -235,6 +253,13 @@ export class StreamsStore {
    * out-of-scope media paths is a regression against the Phase 6 seam.
    */
   private readonly deps: StreamsStoreDeps;
+
+  /** Cumulative signals-carrier traffic by kind (signals-traffic.ts);
+   *  read by our own tile and the periodic stats log. */
+  readonly signalsTraffic = new SignalsTraffic();
+  /** This page's timer lag, for the stats log (`loop-lag.ts`). Armed in
+   *  `_startPresenceTicking`, disarmed in `_teardownTimers`. */
+  private _loopLag: LoopLagMonitor | undefined;
 
   /**
    * The single time authority (Phase 2 item 1). Every timing read and
@@ -536,6 +561,8 @@ export class StreamsStore {
    *  constructor body (or in `start()`). `_applyStaleTeardown` stays on
    *  the store — it is a shared teardown bridge, not track-health-only. */
   trackHealth!: TrackHealthMonitor;
+  /** The periodic stats record in the exported log (carrier-stats-log.ts). */
+  carrierStatsLog!: CarrierStatsLog;
 
   /** The ONE owner of the two screen-share FSM transports and their
    *  signal/event wiring (store-decomposition round two, Task 5; see
@@ -609,7 +636,9 @@ export class StreamsStore {
     logger: PresenceLogger,
     captureAudioSources?: CaptureAudioSourcesFn
   ) {
-    this.deps = deps;
+    // The one wire seam, metered: every send and every received Message
+    // is counted by kind (signals-traffic.ts).
+    this.deps = { ...deps, bus: meterBus(deps.bus, this.signalsTraffic) };
     this.screenSourceSelection = screenSourceSelection;
     this.logger = logger;
     this.captureAudioSources = captureAudioSources;
@@ -645,6 +674,7 @@ export class StreamsStore {
         this.screenShareLinks.updateScreenShareConnectionStatus(peer, status),
       othersConnectionStatuses: () => this._othersConnectionStatuses,
       webrtcStats: this.webrtcStats,
+      webrtcSendStats: this.webrtcSendStats,
       peerRecord: k => this._peerRecord(k),
       ensurePeerRecord: k => this._ensurePeerRecord(k),
       setPeerRecord: (k, r) => { this._peerRecords.set(k, r); },
@@ -807,6 +837,14 @@ export class StreamsStore {
       globalPresenceSet: () => this.globalPresenceSet(),
       peerRttEwma: k => this._peerRecord(k)?.signalsRttEwma,
     });
+    this.carrierStatsLog = new CarrierStatsLog({
+      now: () => this.clock.now(),
+      myPubKeyB64: () => this.myPubKeyB64,
+      peers: () => get(this._presentPeers),
+      peerRecord: peer => this._carrierStatsPeerRecord(peer),
+      seatRecord: () => this._carrierStatsSeatRecord(),
+      logger: this.logger,
+    });
     this.trackHealth = new TrackHealthMonitor({
       mediaTransport: () => this.mediaTransport,
       openConnections: () => get(this._openConnections),
@@ -819,6 +857,7 @@ export class StreamsStore {
       cameraLifecycle: () => this.cameraSource.lifecycle,
       mainStream: () => this.mainStream,
       webrtcStats: this.webrtcStats,
+      webrtcSendStats: this.webrtcSendStats,
       logger: this.logger,
       now: () => this.clock.now(),
     });
@@ -884,6 +923,8 @@ export class StreamsStore {
       () => this.presenceLoop.onPresenceTick(),
       PING_INTERVAL
     );
+    this._loopLag ??= new LoopLagMonitor(this.clock);
+    this._loopLag.start();
   }
 
   /** Load the blocked-agents list and the signal-delay override from
@@ -1026,8 +1067,11 @@ export class StreamsStore {
       onTrackChange: (newTrack, oldTrack) => {
         this._onCameraTrackChange(newTrack, oldTrack);
       },
-      // See MicSource's onLifecycleChange comment above.
-      onLifecycleChange: () => {},
+      // A failed open turns the camera off (`_cameraOpenFailed`); the
+      // reconciler still polls the lifecycle on the tick for the rest.
+      onLifecycleChange: lifecycle => {
+        if (lifecycle.state === 'failed') this._cameraOpenFailed(lifecycle.error);
+      },
       now: () => this.clock.now(),
     });
 
@@ -1100,6 +1144,8 @@ export class StreamsStore {
       this._recomputeIntentDiffs();
       this._stampTileSilence();
       this._syncCameraOnPayload();
+      // The periodic stats record: at most one per interval.
+      this.carrierStatsLog.tick();
     });
   }
 
@@ -1582,6 +1628,7 @@ export class StreamsStore {
    *  timer/pending state (sdpTimeoutTimer + sdpBackstop, screenShareStream,
    *  pendingInits). */
   private _teardownTimers(): void {
+    this._loopLag?.stop();
     if (this.pingInterval) this.clock.clearInterval(this.pingInterval);
     if (this._presenceTickInterval !== undefined) {
       this.clock.clearInterval(this._presenceTickInterval);
@@ -1732,18 +1779,34 @@ export class StreamsStore {
     }
   }
 
+  /**
+   * Ms since anything arrived from `peer` on the signals carrier; null
+   * if nothing has since they joined. Send pacing only (the voice send
+   * window's and the cadence's silence rules), NOT presence.
+   */
+  heardFromAgoMs(peer: AgentPubKeyB64): number | null {
+    const at = this._peerRecords.get(peer)?.lastHeardMs;
+    return at === undefined ? null : this.clock.now() - at;
+  }
+
   private _evaluateSignalsCadence(): void {
     let bestRttEwmaMs: number | undefined;
+    let quietestMs: number | undefined;
     for (const target of get(this._signalsTargets)) {
       const rtt = this._peerRecords.get(target)?.signalsRttEwma;
       if (rtt !== undefined && (bestRttEwmaMs === undefined || rtt < bestRttEwmaMs)) {
         bestRttEwmaMs = rtt;
       }
+      // A target never heard from says nothing yet (it has just joined).
+      const quiet = this.heardFromAgoMs(target);
+      if (quiet !== null && (quietestMs === undefined || quiet < quietestMs)) quietestMs = quiet;
     }
     this._signalsCadence = decideSignalsMediaCadence({
       carrierDown: this._signalCarrierDownSince !== undefined,
       bestRttEwmaMs,
+      quietestMs,
       prevMode: this._signalsCadence.mode,
+      prevReason: this._signalsCadence.reason,
     });
 
     // Voice batching eligibility: same once-per-tick cadence as the
@@ -2036,13 +2099,30 @@ export class StreamsStore {
    * module if it isn't already. Merges into the existing payload (so
    * toggling `micMuted` preserves `disableWebrtcWith` and vice versa).
    */
+  /**
+   * The conversation payload a session starts from: the defaults plus
+   * what `localIntent` already holds at join. The kill switch is the one
+   * intent field seeded from storage (`initialLocalIntent`, intent.ts), so
+   * a join with WebRTC off must announce it — the default said `false`,
+   * and the peer sent an InitRequest every retry interval that
+   * `handleInitRequest` dropped (field run 2026-11-30). The ONE base for
+   * both first writes: `activateModule('conversation')` with no payload
+   * and `_syncConversationPayload` with no envelope yet.
+   */
+  private _initialConversationPayload(): ConversationPayload {
+    return {
+      ...DEFAULT_CONVERSATION_PAYLOAD,
+      webrtcDisabled: this.webrtcGloballyDisabled,
+    };
+  }
+
   async _syncConversationPayload(
     patch: Partial<ConversationPayload>,
   ): Promise<void> {
     const existing = get(this._myModuleStates)['conversation'];
     const prev: ConversationPayload = existing
-      ? (parseConversationPayload(existing) ?? { ...DEFAULT_CONVERSATION_PAYLOAD })
-      : { ...DEFAULT_CONVERSATION_PAYLOAD };
+      ? (parseConversationPayload(existing) ?? this._initialConversationPayload())
+      : this._initialConversationPayload();
     const next: ConversationPayload = { ...prev, ...patch };
     const payload = JSON.stringify(next);
     if (existing) {
@@ -2305,6 +2385,23 @@ export class StreamsStore {
       detail: `reason=${reason}; via=${via}`,
     });
     this._reconcileSignalsAudio();
+  }
+
+  /**
+   * A camera open failed (the device is held by another app or node, or
+   * the ask was refused). Both reconcile paths would ask again every few
+   * seconds, each ask a permission prompt; instead the camera turns off
+   * and only a click asks again (the 'camera-open-failed'
+   * gesture-equivalent, intent.ts header). A failure while the camera is
+   * not wanted is another consumer's and changes nothing here.
+   */
+  private _cameraOpenFailed(error: string): void {
+    if (!get(this._localIntent).camera.wanted) return;
+    this._applyIntent({ type: 'camera-open-failed' });
+    this._syncCameraOnPayload();
+    this._reconcileSignalsVideo();
+    this.logger.logCustomMessage(`CameraOpenFailed: camera turned off; error=${error}`);
+    this.eventCallback({ type: 'error', error: 'Camera unavailable — click the camera to try again' });
   }
 
   /** The menu row's off gesture: stop the host grant and swap back to the device track. */
@@ -2732,7 +2829,11 @@ export class StreamsStore {
 
   async activateModule(moduleId: string, payload?: string): Promise<void> {
     const mod = getModule(moduleId);
-    let actualPayload = payload ?? mod?.defaultState?.() ?? '{}';
+    let actualPayload =
+      payload ??
+      (moduleId === 'conversation'
+        ? JSON.stringify(this._initialConversationPayload())
+        : (mod?.defaultState?.() ?? '{}'));
     // Share annotations (spec "Clearing"): every share-type module's
     // payload carries `annotationsEpoch`, stamped HERE on the injected
     // clock — the ONE generic site — so a share restart mints a new epoch
@@ -3297,8 +3398,8 @@ export class StreamsStore {
 
     const existing = get(this._myModuleStates)['conversation'];
     const payload: ConversationPayload = existing
-      ? (parseConversationPayload(existing) ?? { ...DEFAULT_CONVERSATION_PAYLOAD })
-      : { ...DEFAULT_CONVERSATION_PAYLOAD };
+      ? (parseConversationPayload(existing) ?? this._initialConversationPayload())
+      : this._initialConversationPayload();
 
     const nextPeerImpl = { ...payload.peerImpl };
     delete nextPeerImpl[peerB64];
@@ -3418,6 +3519,90 @@ export class StreamsStore {
     });
   }
 
+  /**
+   * The signals round trip to show and log for a peer: the average, or
+   * the age of a ping they have not answered when that is larger
+   * (`displayRtt`, carrier-stats-policy.ts). Display and logging only:
+   * the cadence policy and the SDP timeouts keep reading the average.
+   */
+  signalsRttFor(pubKeyB64: AgentPubKeyB64): { rttMs: number | null; atLeast: boolean } {
+    const record = this._peerRecords.get(pubKeyB64);
+    return displayRtt({
+      ewmaMs: record?.signalsRttEwma ?? null,
+      pendingAgeMs: pendingPingAgeMs(
+        this.presenceLoop.pingsSent(),
+        record?.lastPongEchoT0,
+        this.clock.now(),
+      ),
+    });
+  }
+
+  /**
+   * One peer's record for the stats log. Gathering only: every number
+   * comes from the authority that owns it. Called once per record by
+   * `CarrierStatsLog`, its one caller, because it takes the window peaks.
+   */
+  private _carrierStatsPeerRecord(peer: AgentPubKeyB64): PeerStatsRecord {
+    const stats = this.statsFor(peer);
+    const signals = stats.carrier === 'signals';
+    const sigRtt = signals ? this.signalsRttFor(peer) : null;
+    const rxCounters = signals ? voiceController.getReceiveCounters(peer) : null;
+    const rxPeaks = signals ? voiceController.takeReceivePeaks(peer) : null;
+    const txCounters = signals ? voiceController.getSendCounters(peer) : null;
+    const vrx = signals ? filmstripController.signalsVideoStats.get(peer) : undefined;
+    const rtc = this.webrtcSendFor(peer);
+    return {
+      carrier: stats.carrier,
+      rttMs: sigRtt && sigRtt.rttMs !== null ? sigRtt.rttMs : stats.rttMs,
+      rttAtLeast: !!sigRtt?.atLeast,
+      jitterMs: stats.jitterMs,
+      lossPercent: stats.lossPercent,
+      audioRx:
+        rxCounters && rxPeaks
+          ? { ...rxCounters, ...rxPeaks, gaps: voiceController.getReceiveQuality(peer)?.gaps ?? 0 }
+          : null,
+      audioTx: txCounters
+        ? { ...txCounters, queueMaxMs: voiceController.takeSendPeakQueueMs(peer) ?? 0 }
+        : null,
+      videoRx:
+        vrx && vrx.fpsActual !== null
+          ? {
+              fps: vrx.fpsActual,
+              kbps: vrx.kbps ?? 0,
+              transitMs: vrx.transitMs ?? 0,
+              lossPercent: vrx.lossPercent ?? 0,
+              lateClips: filmstripController.getLateClips(peer) ?? 0,
+              bufferDepth: vrx.bufferDepth,
+            }
+          : null,
+      videoTx: signals ? filmstripController.getAckState(peer) : null,
+      rtc: rtc
+        ? {
+            kbps: rtc.kbps,
+            video: rtc.video,
+            limitation: rtc.limitation,
+            remoteLossPercent: rtc.remoteLossPercent,
+            remoteJitterMs: rtc.remoteJitterMs,
+            received: this._peerRecords.get(peer)?.lastLossCounters ?? null,
+          }
+        : null,
+      bytes: this.signalsTraffic.peerTotals(peer),
+    };
+  }
+
+  /** This seat's record for the stats log. */
+  private _carrierStatsSeatRecord(): SeatStatsRecord {
+    return {
+      traffic: this.signalsTraffic.totals(),
+      cadence: this._signalsCadence.mode,
+      framesPaused: voiceController.getFramesPaused(),
+      video: filmstripController.getSendLogState(),
+      loopLag: this._loopLag?.take() ?? null,
+      voiceSend: voiceController.takeSendSpread(),
+      rtc: this.ownWebrtcSend(),
+    };
+  }
+
   /** Current OpenConnectionInfo for a peer, or undefined. */
   openConnectionInfo(pubKeyB64: string): OpenConnectionInfo | undefined {
     return get(this._openConnections)[pubKeyB64];
@@ -3435,6 +3620,30 @@ export class StreamsStore {
    * the periodic getStats() poll. Plain Map — not reactive.
    */
   webrtcStats = new Map<string, import('./types').CarrierStats>();
+
+  /**
+   * What we send each person over WebRTC (2026-11-21), from the same
+   * getStats() poll; cleared with webrtcStats. Plain Map — display only.
+   */
+  webrtcSendStats = new Map<string, WebrtcSendStats>();
+
+  /** What we send this person over WebRTC, while WebRTC carries the link
+   *  (statsFor's carrier); undefined otherwise. */
+  webrtcSendFor(pubKeyB64: AgentPubKeyB64): WebrtcSendStats | undefined {
+    if (this.statsFor(pubKeyB64).carrier !== 'webrtc') return undefined;
+    return this.webrtcSendStats.get(pubKeyB64);
+  }
+
+  /** Our own WebRTC upload over every person WebRTC carries, for our
+   *  tile (`combineOwnWebrtcSend`); null when there is none. */
+  ownWebrtcSend(): OwnWebrtcSend | null {
+    const list: WebrtcSendStats[] = [];
+    for (const peer of this.webrtcSendStats.keys()) {
+      const s = this.webrtcSendFor(peer);
+      if (s) list.push(s);
+    }
+    return combineOwnWebrtcSend(list);
+  }
 
   /**
    * The **signal-carrier-down** authority's state: `this.clock` timestamp
@@ -3710,6 +3919,12 @@ export class StreamsStore {
     return this.diagnosticsHub.requestDiagnosticLogs(pubKeyB64);
   }
 
+  /** Ask everyone for this room's logs over the last `spanMs`
+   *  (`DiagnosticsHub.requestRoomLogs`). */
+  async requestRoomLogs(spanMs: number): Promise<void> {
+    return this.diagnosticsHub.requestRoomLogs(spanMs);
+  }
+
   /**
    * Build a merged diagnostic log combining local and received remote
    * events for a peer. Delegates to `diagnosticsHub`.
@@ -3940,6 +4155,17 @@ export class StreamsStore {
   // ********************************************************************************************
 
   async handleSignal(signal: RoomSignal) {
+    // Stamped on arrival, before the queue: when we last heard anything
+    // from this peer (`heardFromAgoMs`).
+    // Guarded: nothing ahead of the queue push may throw, or the signal
+    // is lost (see the latch note below).
+    try {
+      if (signal.type === 'Message') {
+        this._ensurePeerRecord(encodeHashToBase64(signal.from_agent)).lastHeardMs = this.clock.now();
+      }
+    } catch (_e) {
+      // A stamp for send pacing only; the signal itself is what matters.
+    }
     this._signalQueue.push(signal);
     if (this._processingSignal) return;
 
@@ -4287,6 +4513,12 @@ export class StreamsStore {
     pubkeyB64: AgentPubKeyB64,
     metaData: PongMetaData<PongMetaDataV1>
   ): void {
+    // The newest ping this peer echoed, whatever the fold decides below:
+    // `signalsRttFor` reads it to show an unanswered ping's age.
+    if (typeof metaData.data.pingT0 === 'number') {
+      const record = this._ensurePeerRecord(pubkeyB64);
+      record.lastPongEchoT0 = Math.max(record.lastPongEchoT0 ?? 0, metaData.data.pingT0);
+    }
     const rttFold = foldSignalsRtt({
       pingT0:
         typeof metaData.data.pingT0 === 'number'

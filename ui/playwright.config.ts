@@ -22,9 +22,16 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         launchOptions: {
           args: [
-            // Force classic, space-stealing scrollbars (like Linux hc-spin) so the
-            // forceScroll probe can reproduce the width-steal that broke flex-wrap.
-            '--disable-features=OverlayScrollbar',
+            // OverlayScrollbar off: classic, space-stealing scrollbars (like
+            // Linux hc-spin), so the forceScroll probe can reproduce the
+            // width-steal that broke flex-wrap.
+            // WebRtcHideLocalIpsWithMdns off: real host addresses in ICE
+            // candidates. With the default (mDNS names) a fresh
+            // RTCPeerConnection's gathering stalls now and then in the
+            // headless browser: no candidates, ICE stays `new` (seen
+            // 2026-11-26 in early-offer.spec.ts, 2 runs in 8; 0 in 10 with
+            // this off). An artifact of the environment, not of the code.
+            '--disable-features=OverlayScrollbar,WebRtcHideLocalIpsWithMdns',
             // A fake microphone with no permission prompt, for the harnesses
             // that run MicSource against real getUserMedia (system-audio-mix).
             '--use-fake-device-for-media-stream',

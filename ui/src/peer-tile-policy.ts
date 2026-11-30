@@ -103,7 +103,11 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
   const audioFlowing = s.audioLink === 'webrtc' || s.audioLink === 'signals';
   const background: PeerTileState['background'] = webrtcVideoLive(s.slot, s.peerCameraOn)
     ? 'video'
-    : s.filmstripLive
+    : // An explicit cameraOn:false beats a clip still inside
+      // MEDIA_LIVE_WINDOW_MS: the payload arrives as a ModuleState push
+      // when the camera goes off, so the avatar returns at once instead
+      // of when the last clip ages out (2026-11-19 field report).
+      s.filmstripLive && s.peerCameraOn !== false
       ? 'filmstrip'
       : 'avatar';
   const audio: PeerTileState['audio'] = s.peerMicMuted

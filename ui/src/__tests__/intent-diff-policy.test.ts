@@ -6,6 +6,7 @@ import {
 } from '../intent-diff-policy';
 import type { IntentDiffInput } from '../intent-diff-policy';
 import { CAPTURE_REOPEN_MAX_ATTEMPTS } from '../capture-reconcile-policy';
+import { PRESENCE_CARRIER_HOLD_MAX_MS } from '../presence-policy';
 import type { CaptureLifecycle } from '../mic-source';
 import type { LocalIntent } from '../intent';
 
@@ -339,15 +340,27 @@ describe('describeIntentDiffs — carrier arm', () => {
     ]);
   });
 
-  it('carrierDownSince set, well past grace → carrier/pending diff', () => {
-    const diffs = describeIntentDiffs(input({ carrierDownSince: NOW - 60_000 }));
+  it('carrierDownSince set, still inside the presence hold → "Your connection dropped"', () => {
+    const since = NOW - (PRESENCE_CARRIER_HOLD_MAX_MS - 1);
+    expect(describeIntentDiffs(input({ carrierDownSince: since }))[0].copy).toBe(
+      'Your connection dropped — reconnecting…'
+    );
+  });
+
+  // 2026-11-20 field report: when the only other participant left
+  // without its LeaveUi arriving, the carrier read as down forever, and
+  // the banner kept claiming our connection had dropped after their tile
+  // was gone. "No pong from anyone" cannot tell the two apart, so past
+  // the presence hold (when tiles drop) the copy claims only what is known.
+  it('carrierDownSince past the presence hold → "Can\'t reach anyone"', () => {
+    const diffs = describeIntentDiffs(input({ carrierDownSince: NOW - PRESENCE_CARRIER_HOLD_MAX_MS }));
     expect(diffs).toEqual([
       {
         scope: 'carrier',
         severity: 'pending',
-        since: NOW - 60_000,
+        since: NOW - PRESENCE_CARRIER_HOLD_MAX_MS,
         reason: 'carrier-down',
-        copy: 'Your connection dropped — reconnecting…',
+        copy: "Can't reach anyone — still trying…",
       },
     ]);
   });
@@ -364,7 +377,7 @@ describe('describeIntentDiffs — coexisting diffs (Incident B vs C confusabilit
         intent,
         micLifecycle: ended,
         micAttempts: 0,
-        carrierDownSince: NOW - 60_000,
+        carrierDownSince: NOW - 20_000,
       })
     );
     expect(diffs).toHaveLength(2);

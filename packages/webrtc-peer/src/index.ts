@@ -10,10 +10,10 @@
  * for lower-level use.
  */
 
-export { RTCPeer } from './rtc-peer.js';
+export { RTCPeer, decideOfferBudget, NEGOTIATION_LOOP_MAX_OFFERS, NEGOTIATION_LOOP_WINDOW_MS } from './rtc-peer.js';
 export type { RTCPeerOptions } from './rtc-peer.js';
 
-export { PeerConnectionFSM } from './peer-connection-fsm.js';
+export { PeerConnectionFSM, SYMMETRIC_RECONNECT_YIELD_MS } from './peer-connection-fsm.js';
 export type { PeerConnectionFSMOptions, PeerCreatedContext } from './peer-connection-fsm.js';
 
 export { ConnectionManager } from './connection-manager.js';

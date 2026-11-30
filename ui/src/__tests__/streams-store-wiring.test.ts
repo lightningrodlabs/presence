@@ -19,6 +19,8 @@ import {
   visibleStrokes,
 } from '../room/annotation-policy';
 import { ManualClock } from '../clock.testing';
+import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
+import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
@@ -27,7 +29,7 @@ import {
   SIGNAL_CARRIER_DOWN_MS,
   PRESENCE_CARRIER_HOLD_MAX_MS,
 } from '../presence-policy';
-import {
+import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_COLLAPSED_MS,
   SIGNALS_RTT_DEGRADED_MS,
 } from '../transport/signals-cadence-policy';
@@ -42,6 +44,7 @@ import {
 import { VOICE_BATCH_FRAMES } from '../room/modules/voice';
 import { voiceController } from '../room/modules/voice';
 import { filmstripController } from '../room/modules/video-filmstrip';
+import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
@@ -1287,6 +1290,10 @@ describe('encoder-start retry (the §9 item 2 flag wedge)', () => {
       .spyOn(filmstripController, 'startCapture')
       .mockRejectedValue(new Error('camera busy'));
     const started = makeStarted();
+    // Keep the WebRTC reconciler's own camera open from failing (node has
+    // no getUserMedia): a failed open now turns the camera off
+    // (`_cameraOpenFailed`), and this test is about the encoder flag.
+    vi.spyOn(started.store.cameraSource, 'acquire').mockResolvedValue(null);
     started.store._knownAgents.set(knownFresh(started.clock, peerA));
     started.store._localIntent.update(i => ({ ...i, camera: { wanted: true } }));
 
@@ -1615,45 +1622,60 @@ describe('the capture reconciler (Task 3): intent reconciled against capture lif
     ).toBe(false);
   });
 
-  it('(f) videoOn whose first acquire fails still reaches peers + fires my-video-on when a later tick acquires', async () => {
-    // Review finding #1: the camera peer attach and `my-video-on` must be
-    // reachable from a RECONCILER-driven fresh acquire, not only from
-    // videoOn. If videoOn's first acquire fails transiently (camera busy —
-    // the exact class this reconciler handles), intent stays wanted and a
-    // later bare tick acquires; the track must still reach RTCRtpSenders
-    // and my-video-on must fire, else WebRTC peers see no video until a
-    // manual off/on.
+  it('(f) a failed camera open turns the camera off; the next click acquires and reaches peers', async () => {
+    // Declared behavior change (2026-11-20): two nodes on one machine, the
+    // second camera open failed (the first node held the camera) and the
+    // reconcilers asked again every few seconds, each ask a permission
+    // prompt. A failed open now turns the camera intent off, so asking
+    // again takes a click. Supersedes review finding #1's transient retry.
     const camTrack = new FakeTrack('video');
-    let call = 0;
+    let calls = 0;
     installNavigator(async () => {
-      call += 1;
-      if (call === 1) throw new Error('NotReadableError: camera busy');
+      calls += 1;
+      if (calls === 1) throw new Error('NotReadableError: camera busy');
       return new FakeStream([camTrack]);
     });
     const started = makeStarted();
     const media = started.transports.media!;
     media.emitPhase(peerA, 'conn-1', 'signaling');
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    started.store._knownAgents.set(knownFresh(started.clock, peerA));
 
-    // First videoOn: acquire fails. No handle, but intent stays wanted.
     await started.store.videoOn();
     await flush();
-    expect(started.store.cameraSource.lifecycle.state).not.toBe('live');
-    expect(get(started.store.localIntent).camera.wanted).toBe(true);
-    expect(started.events.some(e => e.type === 'my-video-on')).toBe(false);
+    expect(get(started.store.localIntent).camera.wanted).toBe(false);
+    expect(started.events.filter(e => e.type === 'error')).toHaveLength(1);
+
+    // No more asks: later ticks leave the camera alone.
+    for (let i = 0; i < 4; i++) {
+      started.clock.advance(CAPTURE_REOPEN_MIN_INTERVAL_MS);
+      await presenceTick(started);
+    }
+    expect(calls).toBe(1);
+
+    // The click asks again, and this time the track reaches the peer.
     media.addTrackCalls.length = 0;
-
-    // A later bare presence tick (paced) — the reconciler acquires.
-    started.clock.advance(CAPTURE_REOPEN_MIN_INTERVAL_MS);
-    await presenceTick(started);
-
-    expect(started.store.cameraSource.track).toBe(camTrack as unknown as MediaStreamTrack);
-    // The freshly-acquired track reached the peer transport (addTrack: no
-    // prior video sender existed) — not stranded on mainStream.
+    await started.store.videoOn();
+    await flush();
+    expect(calls).toBe(2);
+    expect(get(started.store.localIntent).camera.wanted).toBe(true);
     expect(
       media.addTrackCalls.some(t => t === (camTrack as unknown as MediaStreamTrack))
     ).toBe(true);
     expect(started.events.some(e => e.type === 'my-video-on')).toBe(true);
+  });
+
+  it('(f2) a camera that is already off is not touched by a failed open', async () => {
+    installNavigator(async () => {
+      throw new Error('NotReadableError: camera busy');
+    });
+    const started = makeStarted();
+    // A failure with nothing wanted (another consumer's open): no intent
+    // write, no error.
+    await started.store.cameraSource.acquire({ id: 'other' }).catch(() => null);
+    await flush();
+    expect(get(started.store.localIntent).camera.wanted).toBe(false);
+    expect(started.events.filter(e => e.type === 'error')).toHaveLength(0);
   });
 
   // Task 6: the store recomputes `intentDiffs` at the SAME presence-tick
@@ -2248,6 +2270,38 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     );
   }
 
+  it('a signal from a peer stamps when we last heard from them; a leave clears it (review wave 2026-11-26)', async () => {
+    const started = makeStarted();
+    const { store, clock, bus } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    expect(store.heardFromAgoMs(peerA)).toBeNull();
+    await bus.deliver(pongEchoing(started, 100));
+    clock.advance(700);
+    expect(store.heardFromAgoMs(peerA)).toBe(700);
+    await bus.deliver(message(peerAKey, 'LeaveUi', ''));
+    expect(store.heardFromAgoMs(peerA)).toBeNull();
+  });
+
+  it('silence from every signals target sheds video and keeps voice, though the RTT average is frozen', async () => {
+    const started = makeStarted();
+    const { store, clock, bus } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await bus.deliver(pongEchoing(started, 100));
+    await store.pingAgents();
+    expect(store.signalsCadence()).toEqual({ mode: 'full', reason: 'healthy' });
+
+    // The stall: nothing arrives, so the average stays at 100 ms.
+    clock.advance(SIGNALS_SILENCE_VIDEO_MS);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    expect(store.signalsCadence()).toEqual({ mode: 'voice-only', reason: 'peers-silent' });
+
+    // Heard again: full on the next evaluation.
+    await bus.deliver(pongEchoing(started, 100));
+    await store.pingAgents();
+    expect(store.signalsCadence().mode).toBe('full');
+  });
+
   it('paused cadence (collapsed RTT) stops ModuleData sends without tearing down capture', async () => {
     const started = makeStarted();
     const { store, clock, bus } = started;
@@ -2411,12 +2465,12 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(batch1.v).toBe(2);
     expect(batch1.frames.map(f => f.seq)).toEqual([1, 2, 3]);
     expect(batch1.frames).toHaveLength(VOICE_BATCH_FRAMES);
-    // Nothing preceded the first batch: no red anywhere.
     expect(batch1.frames.every(f => f.red === undefined)).toBe(true);
 
-    // Second batch: RED (redundancy 2) rides the batch's FIRST frame and
-    // carries exactly the two frames preceding the batch; later members
-    // carry none (their predecessors travel in the same packet).
+    // Second batch: no redundant copies either. They were removed
+    // 2026-11-24: the receiver's reorder window (`voice-reorder.ts`)
+    // made them recover nothing, on wifi and on a mobile link, at 40% of
+    // the voice bytes.
     encodeVoiceFrame();
     encodeVoiceFrame();
     encodeVoiceFrame();
@@ -2425,9 +2479,7 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(sent2).toHaveLength(2);
     const batch2 = JSON.parse(sent2[1].chunk) as typeof batch1;
     expect(batch2.frames.map(f => f.seq)).toEqual([4, 5, 6]);
-    expect(batch2.frames[0].red!.map(f => f.seq)).toEqual([2, 3]);
-    expect(batch2.frames[1].red).toBeUndefined();
-    expect(batch2.frames[2].red).toBeUndefined();
+    expect(batch2.frames.every(f => f.red === undefined)).toBe(true);
   });
 
   it('a mixed room (one target without the cap) falls back to legacy per-frame for everyone', async () => {
@@ -2527,7 +2579,9 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(batch.frames.map(f => f.ts)).toEqual([444, 555, 666]);
     // seqs 1,2 (buffered pre-pause) never reached the wire; the frame
     // encoded while paused never consumed a seq at all.
-    expect(batch.frames.map(f => f.seq)).toEqual([3, 4, 5]);
+    // The discarded frames gave their numbers back (review wave
+    // 2026-11-26): a gap here would hold the receiver's reorder window.
+    expect(batch.frames.map(f => f.seq)).toEqual([1, 2, 3]);
   });
 
   it('a cap flip mid-batch flushes the buffered frames per-frame, in seq order (review I2)', async () => {
@@ -2668,7 +2722,9 @@ describe('signals media cadence gates the senders (Task 7)', () => {
       frames: Array<{ seq: number; ts: number }>;
     };
     expect(batch.frames.map(f => f.ts)).toEqual([444, 555, 666]);
-    expect(batch.frames.map(f => f.seq)).toEqual([3, 4, 5]);
+    // The discarded frames gave their numbers back (review wave
+    // 2026-11-26): a gap here would hold the receiver's reorder window.
+    expect(batch.frames.map(f => f.seq)).toEqual([1, 2, 3]);
   });
 
   it('recovery walks paused → voice-only → full via the per-tick re-evaluation, and sends resume (review I3)', async () => {
@@ -4051,7 +4107,7 @@ describe('peer tile (spec 2026-09-30): cameraOn on the wire, silence stamps on t
     expect(tile.reason).toBe('silent-under-grace');
   });
 
-  it('I3: cameraOn on the wire means wanted AND live — a failed acquire writes false, a later reconciler acquire writes true', async () => {
+  it('I3: cameraOn on the wire means wanted AND live — a failed acquire writes false, the next click\'s acquire writes true', async () => {
     let fail = true;
     const track = new FakeTrack('video');
     Object.defineProperty(globalThis, 'navigator', {
@@ -4072,11 +4128,8 @@ describe('peer tile (spec 2026-09-30): cameraOn on the wire, silence stamps on t
     expect(myConversation(started)?.cameraOn).toBe(false);
 
     fail = false;
-    started.clock.advance(CAPTURE_REOPEN_MIN_INTERVAL_MS);
-    await started.store.captureReconciler.tick(); // the reconciler acquires
+    await started.store.videoOn(); // a failed open turned the camera off: asking again is a click
     await flush();
-    started.clock.advance(PING_INTERVAL); // the next presence tick picks it up
-    await flush(); await flush();
     expect(myConversation(started)?.cameraOn).toBe(true);
   });
 });
@@ -4245,5 +4298,362 @@ describe('share annotations: the wire round trip (spec "Approaches considered", 
     // Review Focus 5: peerB leaves; the viewer drops peerB's module states.
     await viewer.bus.deliver(message(peerBKey, 'LeaveUi', ''));
     expect(get(viewer.store._peerModuleStates)[peerB]).toBeUndefined();
+  });
+});
+
+describe('WebRTC send stats (2026-11-21)', () => {
+  const statsOf = (bytesSent: number, extra: Record<string, unknown>[] = []) => ({
+    raw: new Map(
+      [
+        { type: 'outbound-rtp', kind: 'audio', bytesSent },
+        ...extra,
+      ].map((r, i) => [`r${i}`, r]),
+    ) as unknown as RTCStatsReport,
+  });
+
+  function connectedTo(peers: string[], bytesFor: (peer: string) => number, extra: Record<string, unknown>[] = []) {
+    const started = makeStarted();
+    const media = started.transports.media!;
+    media.getStats = async (peer: string) => statsOf(bytesFor(peer), extra);
+    for (const p of peers) {
+      media.emitPhase(p, `conn-${p.slice(0, 4)}`, 'signaling');
+      media.emitPhase(p, `conn-${p.slice(0, 4)}`, 'connected', 'connecting');
+    }
+    return { ...started, media };
+  }
+
+  it('two polls give each person a rate, and our tile the sum', async () => {
+    const bytes = { [peerA]: 0, [peerB]: 0 };
+    const { store, clock } = connectedTo([peerA, peerB], p => bytes[p], [
+      { type: 'outbound-rtp', kind: 'video', bytesSent: 0, frameWidth: 640, frameHeight: 360, framesPerSecond: 30 },
+      { type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.01, jitter: 0.004 },
+    ]);
+    await store.trackHealth.checkTrackHealth();
+    expect(store.webrtcSendFor(peerA)?.kbps).toBeNull();
+    expect(store.ownWebrtcSend()).toBeNull();
+
+    clock.advance(2000);
+    bytes[peerA] = 250_000; // 1000 kbps
+    bytes[peerB] = 125_000; // 500 kbps
+    await store.trackHealth.checkTrackHealth();
+    expect(store.webrtcSendFor(peerA)).toMatchObject({
+      kbps: 1000,
+      video: { width: 640, height: 360, fps: 30 },
+      remoteLossPercent: 1,
+      remoteJitterMs: 4,
+    });
+    expect(store.ownWebrtcSend()).toEqual({ kbps: 1500, peers: 2, limitation: null });
+  });
+
+  it('a closed link drops its send stats, so neither tile shows them', async () => {
+    let bytes = 0;
+    const { store, clock, media } = connectedTo([peerA], () => bytes);
+    await store.trackHealth.checkTrackHealth();
+    clock.advance(2000);
+    bytes = 250_000;
+    await store.trackHealth.checkTrackHealth();
+    expect(store.webrtcSendFor(peerA)?.kbps).toBe(1000);
+
+    media.emitPhase(peerA, `conn-${peerA.slice(0, 4)}`, 'failed', 'connected');
+    expect(store.webrtcSendFor(peerA)).toBeUndefined();
+    expect(store.ownWebrtcSend()).toBeNull();
+    // The close cleanup row deletes the entry, not just hides it.
+    expect(store.webrtcSendStats.has(peerA)).toBe(false);
+  });
+});
+
+describe('signals traffic accounting (2026-11-23)', () => {
+  it('every store send and every received Message is counted at the bus seam', async () => {
+    const { store, bus } = makeStarted();
+    await store.sendModuleData('voice', 'abcd', [peerA, peerB]);
+    const each = JSON.stringify({ moduleId: 'voice', chunk: 'abcd' }).length + 'ModuleData'.length;
+    expect(store.signalsTraffic.totals().tx.voice).toEqual({ msgs: 1, bytes: 2 * each });
+    expect(store.signalsTraffic.peerTotals(peerA).txBytes).toBe(each);
+
+    await bus.deliver(message(peerBKey, 'LeaveUi', ''));
+    expect(store.signalsTraffic.totals().rx.other).toEqual({ msgs: 1, bytes: 'LeaveUi'.length });
+    expect(store.signalsTraffic.peerTotals(peerB).rxBytes).toBe('LeaveUi'.length);
+  });
+});
+
+describe('signals RTT during a stall (2026-11-23)', () => {
+  it('with pongs arriving, the displayed round trip is the average', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: 200, atLeast: false });
+  });
+
+  it('with no pong, it rises with the age of the unanswered ping, marked as a lower bound', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+
+    clock.advance(1800);
+    await store.pingAgents(); // unanswered from here on
+    clock.advance(2000);
+    await store.pingAgents();
+    clock.advance(1500);
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: 3500, atLeast: true });
+    // The average the cadence policy and the SDP timeouts read is unchanged.
+    expect(store._peerRecord(peerA)?.signalsRttEwma).toBe(200);
+
+    // The late pong for the first unanswered ping moves the bound to the next one.
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 3500));
+    expect(store.signalsRttFor(peerA).rttMs).toBeGreaterThanOrEqual(1500);
+  });
+
+  it('a peer that never answered a ping shows no round trip', async () => {
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(9000);
+    expect(store.signalsRttFor(peerA)).toEqual({ rttMs: null, atLeast: false });
+  });
+});
+
+describe('WebRTC loss between polls (2026-11-23)', () => {
+  it('the tile shows the last window\'s loss, not the average since the call began', async () => {
+    const { store, transports } = makeStarted();
+    const media = transports.media!;
+    let counters = { packetsReceived: 99_000, packetsLost: 1000 };
+    media.getStats = async () => ({
+      raw: new Map([['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: 1, ...counters }]]) as unknown as RTCStatsReport,
+    });
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(1);
+
+    counters = { packetsReceived: 99_080, packetsLost: 1020 };
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(20);
+
+    counters = { packetsReceived: 99_180, packetsLost: 1020 };
+    await store.trackHealth.checkTrackHealth();
+    expect(store.statsFor(peerA).lossPercent).toBe(0);
+  });
+});
+
+describe('the periodic stats record (2026-11-23)', () => {
+  const statsEvents = (logger: FakeLogger, name: string) => logger.eventsNamed(name);
+
+  it('logs one CarrierStats per present peer and one SignalsTraffic for the seat on the presence tick, per interval', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    clock.advance(200);
+    await bus.deliver(pongEchoingRtt(peerAKey, clock, 200));
+
+    // The presence tick drives it; nothing before one interval has passed.
+    clock.advance(PING_INTERVAL);
+    expect(statsEvents(logger, 'CarrierStats')).toHaveLength(0);
+    for (let t = 0; t < CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer).toHaveLength(1);
+    expect(peer[0].agent).toBe(peerA);
+    expect(peer[0].detail).toMatch(/^carrier=(signals|none) rtt=\d+\+? /);
+    expect(peer[0].detail).toMatch(/ \| bytes tx=\d+ rx=\d+$/);
+
+    const seat = statsEvents(logger, 'SignalsTraffic');
+    expect(seat).toHaveLength(1);
+    expect(seat[0].agent).toBe(store.myPubKeyB64);
+    // The ping we sent and the pong we received are in the seat's traffic.
+    expect(seat[0].detail).toMatch(/^tx .*ping=\d+\/\d+/);
+    expect(seat[0].detail).toMatch(/ \| rx .*pong=1\/\d+ \| cadence=full paused=0/);
+    // The page's own timer lag (loop-lag.ts), armed by start().
+    expect(seat[0].detail).toMatch(/ \| lag=\d+\/\d+\/\d+\/\d+/);
+  });
+
+  it('a WebRTC peer\'s record carries what we send them', async () => {
+    const { store, clock, logger, transports } = makeStarted();
+    const media = transports.media!;
+    let bytes = 0;
+    media.getStats = async () => ({
+      raw: new Map([['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: bytes }]]) as unknown as RTCStatsReport,
+    });
+    store._knownAgents.set(knownFresh(clock, peerA));
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+      bytes += 250_000;
+      await store.trackHealth.checkTrackHealth();
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer.length).toBeGreaterThanOrEqual(1);
+    expect(peer[0].detail).toMatch(/^carrier=webrtc .* \| rtc kbps=1000 /);
+    expect(peer[0].detail).not.toContain('arx');
+  });
+});
+
+describe('diagnostic requests that name a time range (2026-11-23)', () => {
+  // In the past of the suite's clock (1,000,000): a responder cuts a
+  // range that ends in the future.
+  const range = { fromMs: 100_000, untilMs: 700_000 };
+
+  it('a plain request still sends the empty payload every build understands', async () => {
+    const { store, bus } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual(['']);
+  });
+
+  it('requesting a span sends the range now minus the span to now, padded, and retries carry the same range', async () => {
+    const { store, bus, clock } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    const expected = padDiagnosticRange({ fromMs: clock.now() - 600_000, untilMs: clock.now() });
+    await store.requestRoomLogs(600_000);
+    clock.advance(8_000); // the first attempt times out
+    const payloads = bus.sentOfType('DiagnosticRequest').map(m => m.payload);
+    expect(payloads).toHaveLength(2);
+    expect(payloads.map(p => parseDiagnosticRange(p!))).toEqual([expected, expected]);
+  });
+
+  it('a responder answers a range from its stored logs in that range, and says so', async () => {
+    const { bus, logger } = makeStarted();
+    logger.rangeLogs = {
+      agentEvents: [{ agent: peerB, timestamp: 300_000, event: 'Connected' }],
+      customLogs: [{ timestamp: 200_000, log: 'from the earlier call' }],
+    };
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+    expect(logger.rangeReads).toEqual([range]);
+    const [response] = bus.sentOfType('DiagnosticResponse');
+    expect(response.to).toEqual([peerA]);
+    const snapshot = JSON.parse(response.payload!);
+    expect(snapshot.range).toEqual(range);
+    expect(snapshot.customLogs.map((l: { log: string }) => l.log)).toEqual(['from the earlier call']);
+    expect(snapshot.agentEvents).toHaveLength(1);
+  });
+
+  it('a repeated request for the same range is answered without reading the store again (review I1)', async () => {
+    const { bus, logger, clock } = makeStarted();
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 200_000, log: 'earlier' }] };
+    for (let i = 0; i < 4; i++) {
+      await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+      clock.advance(1_000);
+    }
+    expect(logger.rangeReads).toHaveLength(1);
+    expect(bus.sentOfType('DiagnosticResponse')).toHaveLength(4);
+    clock.advance(120_000);
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange(range)));
+    expect(logger.rangeReads).toHaveLength(2);
+  });
+
+  it('a second requester with another range gets that range, not a silent default (third review)', async () => {
+    // The 10 s read limit of the second round answered it with the
+    // default window and no notice; the export then carried the wrong span.
+    const { bus, logger, clock } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 100_000, untilMs: 700_000 })));
+    clock.advance(3_000);
+    await bus.deliver(message(peerBKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 200_000, untilMs: 700_000 })));
+    expect(logger.rangeReads).toHaveLength(2);
+    const responses = bus.sentOfType('DiagnosticResponse').map(m => JSON.parse(m.payload!));
+    expect(responses.map(r => r.range?.fromMs)).toEqual([100_000, 200_000]);
+  });
+
+  it('a ranged request where everyone failed: the retry of a failed peer keeps the range (third review)', async () => {
+    const { store, bus, clock } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    const spanRange = padDiagnosticRange({ fromMs: clock.now() - 600_000, untilMs: clock.now() });
+    await store.requestRoomLogs(600_000);
+    clock.advance(120_000); // every attempt timed out
+    expect(Object.keys(get(store._failedDiagnosticRequests))).toEqual([peerA]);
+    bus.sent.length = 0;
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest')[0].payload).toBe(encodeDiagnosticRange(spanRange));
+  });
+
+  it('a per-peer request with nothing open does not reuse an old range (second review)', async () => {
+    const { store, bus } = makeStarted();
+    // A ranged request to everyone with nobody to ask leaves nothing open.
+    await store.requestRoomLogs(600_000);
+    expect(bus.sentOfType('DiagnosticRequest')).toHaveLength(0);
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual(['']);
+  });
+
+  it('a responder cuts a range a peer made too wide before it reads anything (review C1)', async () => {
+    const { bus, logger, clock } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', encodeDiagnosticRange({ fromMs: 0, untilMs: 1e15 })));
+    const [read] = logger.rangeReads;
+    expect(read.untilMs).toBeLessThanOrEqual(clock.now() + 60_000);
+    expect(read.untilMs - read.fromMs).toBeLessThanOrEqual(6 * 3_600_000);
+  });
+
+  it('a per-peer retry while a ranged request is open keeps the range (review I4)', async () => {
+    const { store, bus, clock } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA); // so the request is really open
+    const spanRange = padDiagnosticRange({ fromMs: clock.now() - 600_000, untilMs: clock.now() });
+    await store.requestRoomLogs(600_000);
+    bus.sent.length = 0;
+    await store.requestDiagnosticLogs(peerA);
+    expect(bus.sentOfType('DiagnosticRequest').map(m => m.payload)).toEqual([encodeDiagnosticRange(spanRange)]);
+    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toEqual(spanRange);
+  });
+
+  it('a responder answers a plain request from its default window: no range read, no range field', async () => {
+    const { bus, logger } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', ''));
+    expect(logger.rangeReads).toEqual([]);
+    expect(JSON.parse(bus.sentOfType('DiagnosticResponse')[0].payload!).range).toBeUndefined();
+  });
+
+  it('the merged export reads our own logs from the same range, names it, and a consumed export resets it', async () => {
+    const { store, logger, clock } = makeStarted();
+    store.diagnosticsHub.noteConversationParticipant(peerA);
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 200_000, log: 'ours, earlier' }] };
+    const spanRange = padDiagnosticRange({ fromMs: clock.now() - 900_000, untilMs: clock.now() });
+    await store.requestRoomLogs(900_000);
+    const merged = store.exportMergedLogsAll() as { range?: unknown; entries: Array<{ detail: string }> };
+    expect(merged.range).toEqual(spanRange);
+    expect(merged.entries.map(e => e.detail)).toContain('ours, earlier');
+    expect(logger.rangeReads).toEqual([spanRange]);
+
+    store.clearReceivedDiagnostics();
+    expect((store.exportMergedLogsAll() as { range?: unknown }).range).toBeUndefined();
+  });
+});
+
+describe('a join with WebRTC already off announces it (field run 2026-11-30)', () => {
+  // The kill switch survives in local storage across sessions, but the
+  // join activated the conversation module with the default payload
+  // (`webrtcDisabled: false`); only the toggle wrote the true value. The
+  // peer then sent an InitRequest every retry interval for the whole call
+  // and this side dropped each one without a log line.
+  const myConversation = (store: StreamsStore) =>
+    parseConversationPayload(get(store._myModuleStates)['conversation']);
+
+  it('activateModule("conversation") with no payload carries the stored kill switch', async () => {
+    const { store } = makeStarted(f => {
+      f.local.setItem('disableAllWebrtc', 'true');
+    });
+    await store.activateModule('conversation');
+    expect(myConversation(store)?.webrtcDisabled).toBe(true);
+  });
+
+  it('the first payload sync of a session carries it too', async () => {
+    const { store } = makeStarted(f => {
+      f.local.setItem('disableAllWebrtc', 'true');
+    });
+    await store._syncConversationPayload({ micMuted: false });
+    const payload = myConversation(store);
+    expect(payload?.webrtcDisabled).toBe(true);
+    expect(payload?.micMuted).toBe(false);
+  });
+
+  it('negative control: with the switch not stored, the join announces WebRTC on', async () => {
+    const { store } = makeStarted();
+    await store.activateModule('conversation');
+    expect(myConversation(store)?.webrtcDisabled).toBe(false);
   });
 });
