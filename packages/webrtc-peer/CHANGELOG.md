@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1 — 2026-11-30
 
 - **Fixed:** a peer built in answer to a remote signal makes no offer of its
   own before the remote offer is applied (`RTCPeerOptions.awaitRemoteOffer`,
