@@ -26,6 +26,10 @@ export interface TestbedStats {
   uptimeMs: number;
   voiceSent: number;
   clipsSent: number;
+  /** What the filmstrip sampler is set to now (Auto steps it). */
+  sendingRate: { fps: number; side: number };
+  /** The filmstrip sender's totals (clips, drops, held back, paced). */
+  sendStats: unknown;
   voiceRecvPeers: string[];
   voiceSentPeers: string[];
   /** peer -> host-clock ms of the last voice frame received from it. */
@@ -33,7 +37,7 @@ export interface TestbedStats {
   sentMs: Record<string, number>;
   audioLevel: Record<string, number>;
   framesPainted: Record<string, number>;
-  /** Whole-run painted rate. The >= 5 fps assertions read this. */
+  /** Whole-run painted rate. The >= 3 fps assertions read this. */
   fpsIn: Record<string, number>;
   /** Trailing-5 s painted rate. Display only. */
   fpsRecent: Record<string, number>;

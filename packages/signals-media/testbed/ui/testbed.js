@@ -40,6 +40,7 @@ import {
   createInlineFilmstripWorker,
   voiceWorkletModuleUrl,
   unpackVoicePayload,
+  SendTimings,
 } from '@lightningrodlabs/signals-media';
 
 /**
@@ -189,6 +190,13 @@ function report(step, ok, detail) {
  */
 const seen = new Map();
 /**
+ * peer -> wall-clock ms of the last message of ANY kind (`heardFromAgoMs`).
+ * @type {Map<string, number>}
+ */
+const heardAt = new Map();
+/** One instance shared by both carriers. */
+const sendTimings = new SendTimings();
+/**
  * Set by `__testbed.setTargets`; null = derive from `seen`.
  * @type {string[] | null}
  */
@@ -278,6 +286,11 @@ const host = {
   batchEligible: () => true,
   clock: { now: () => Date.now() },
   log: line => logLine(line),
+  heardFromAgoMs: peer => {
+    const at = heardAt.get(peer);
+    return at === undefined ? null : Date.now() - at;
+  },
+  sendTimings: () => sendTimings,
   audioContext: () => audioContext(),
 
   async send(kind, payload, to) {
@@ -396,12 +409,12 @@ async function resolveCodec() {
 }
 
 // ---------------------------------------------------------------------------
-// Tiles: one <img> per remote peer, painted by FilmstripPlayback
+// Tiles: one <canvas> per remote peer, painted by FilmstripPlayback
 // ---------------------------------------------------------------------------
 /**
  * @typedef {object} Tile
  * @property {string} peer
- * @property {HTMLImageElement} img
+ * @property {HTMLCanvasElement} canvas
  * @property {HTMLDivElement} meta
  * @property {HTMLElement} levelBar
  * @property {number} painted
@@ -429,14 +442,14 @@ function ensureTile(peer) {
 
   const wrap = document.createElement('div');
   wrap.className = 'tile';
-  const img = document.createElement('img');
+  const canvas = document.createElement('canvas');
   const meta = document.createElement('div');
   meta.className = 'meta';
   const level = document.createElement('div');
   level.className = 'level';
   const levelBar = document.createElement('i');
   level.appendChild(levelBar);
-  wrap.append(img, level, meta);
+  wrap.append(canvas, level, meta);
   tilesEl.appendChild(wrap);
 
   // Construction order matters twice over. The playback sinks close over
@@ -447,8 +460,20 @@ function ensureTile(peer) {
   /** @type {Tile} */
   let tile;
   const playback = new FilmstripPlayback({
+    // Decode on arrival; paint draws row `index` of the decoded strip, so a
+    // frame never depends on the blob URL still being loadable.
+    decode: async url => createImageBitmap(await (await fetch(url)).blob()),
     paint: frame => {
-      img.src = frame.url;
+      if (frame.image) {
+        const srcH = frame.image.height / frame.count;
+        if (canvas.width !== frame.width || canvas.height !== frame.height) {
+          canvas.width = frame.width;
+          canvas.height = frame.height;
+        }
+        canvas
+          .getContext('2d')
+          ?.drawImage(frame.image, 0, frame.index * srcH, frame.image.width, srcH, 0, 0, canvas.width, canvas.height);
+      }
       const now = performance.now();
       tile.painted++;
       if (tile.firstPaintMs === null) tile.firstPaintMs = now;
@@ -462,7 +487,7 @@ function ensureTile(peer) {
   });
   tile = {
     peer,
-    img,
+    canvas,
     meta,
     levelBar,
     painted: 0,
@@ -484,7 +509,7 @@ function ensureTile(peer) {
 
 /**
  * Painted frames per second across the whole run: (frames - 1) over the span
- * between the first and last paint. This is what the >= 5 fps assertions read.
+ * between the first and last paint. This is what the >= 3 fps assertions read.
  * Deliberately NOT a trailing window — a 5 s window on a 6 fps stream swings
  * between 4 and 7 depending on where the sample lands, which made the room
  * assertion flap (observed 2026-09-10: 105 frames over 19 s read as
@@ -548,12 +573,13 @@ function noteEpoch(peer, payload) {
  * @typedef {object} RelayFrame
  * @property {string} from
  * @property {string[] | null} [to]
- * @property {'hello' | 'voice' | 'filmstrip'} kind
+ * @property {'hello' | 'voice' | 'voice-ack' | 'filmstrip' | 'filmstrip-feedback'} kind
  * @property {string} payload
  */
 
 /** @param {RelayFrame} frame */
 function deliver({ from, kind, payload }) {
+  heardAt.set(from, Date.now());
   if (kind === 'hello') {
     seen.set(from, Date.now());
     ensureTile(from);
@@ -563,8 +589,12 @@ function deliver({ from, kind, payload }) {
   if (kind === 'voice') {
     noteEpoch(from, payload);
     voice.receiveFrame(from, payload);
+  } else if (kind === 'voice-ack') {
+    voice.receiveAck(from, payload);
   } else if (kind === 'filmstrip') {
     filmstrip.receiveFrame(from, payload);
+  } else if (kind === 'filmstrip-feedback') {
+    filmstrip.receiveFeedback(from, payload);
   }
 }
 
@@ -641,6 +671,8 @@ function stats() {
     uptimeMs: captureStartedMs === null ? 0 : Math.round(performance.now() - captureStartedMs),
     voiceSent,
     clipsSent,
+    sendingRate: filmstrip.getSendingRate(),
+    sendStats: filmstrip.getSendLogState(),
     voiceRecvPeers: [...voice.peerLastRecvMs.keys()],
     voiceSentPeers: [...voice.peerLastSentMs.keys()],
     recvMs: mapObj(voice.peerLastRecvMs, identity),
@@ -733,7 +765,7 @@ function evaluateRoom() {
     );
     report(
       `room.${p}.video`,
-      (s.fpsIn[p] ?? 0) >= 5,
+      (s.fpsIn[p] ?? 0) >= 3,
       `fpsIn=${s.fpsIn[p] ?? 0} painted=${s.framesPainted[p] ?? 0}`
     );
   }
@@ -794,7 +826,7 @@ async function start() {
   const vOk = await voice.startCapture();
   report('voice.startCapture', vOk, `bound=${voice.isBound}`);
   const fOk = await filmstrip.startCapture();
-  report('filmstrip.startCapture', fOk, `fps=${filmstrip.getFps()} side=${filmstrip.getCaptureSide()}`);
+  report('filmstrip.startCapture', fOk, `rate=${JSON.stringify(filmstrip.getSendingRate())}`);
 
   setTimeout(finish, durationS * 1000);
 }

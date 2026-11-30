@@ -173,13 +173,18 @@ test.describe.serial('room', () => {
 
     expect(sb.voiceRecvPeers).toContain('a');
     expect(sa.voiceRecvPeers).toContain('b');
-    // ~6 fps over 8 s: a rate measured across dozens of frames, not two.
+    // Auto rate mode starts at 6 fps and the ack window (spec D7) holds
+    // clips back until each receiver's first report arrives, so the
+    // whole-run painted rate over 8 s measures about 4.3 fps (0.2.0, both
+    // directions, 13 clips held back); 0.1.0's fixed pacing gave >= 5. The
+    // bar is 3: a rate measured across dozens of frames, not two, that still
+    // fails if the window never opens.
     expect(sb.framesPainted.a ?? 0).toBeGreaterThanOrEqual(30);
     expect(sa.framesPainted.b ?? 0).toBeGreaterThanOrEqual(30);
     expect(sb.audioLevel.a).toBeGreaterThan(0.01);
-    expect(sb.fpsIn.a).toBeGreaterThanOrEqual(5);
+    expect(sb.fpsIn.a).toBeGreaterThanOrEqual(3);
     expect(sa.audioLevel.b).toBeGreaterThan(0.01);
-    expect(sa.fpsIn.b).toBeGreaterThanOrEqual(5);
+    expect(sa.fpsIn.b).toBeGreaterThanOrEqual(3);
     expect(decoderErrors(sb)).toEqual([]);
     expect(decoderErrors(sa)).toEqual([]);
   });
