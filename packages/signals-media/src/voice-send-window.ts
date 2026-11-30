@@ -1,4 +1,5 @@
 // Copied from presence ui/src/room/modules/voice-send-window.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Declared divergence from Presence dfb7458: `recordVoiceAck` ignores the report of an ack whose seq is below the acknowledged one (a reordered ack must not end a hold or restart the path-shift watch). The Presence adoption round carries this to Presence.
 /**
  * Voice send window (2026-11-20, from the 2026-11-20 mobile run): do not
  * send audio that would arrive old.
@@ -177,8 +178,11 @@ export function recordVoiceAck(
   report?: VoiceRxReport,
 ): VoiceSendLedger {
   // The report is kept from every ack, also a repeat of the same seq (a
-  // heartbeat while nothing new arrives is exactly that).
-  if (report) {
+  // heartbeat while nothing new arrives is exactly that). An ack for a seq
+  // BELOW the acknowledged one was overtaken on the way: its report is
+  // older than one already applied and is ignored (port divergence from
+  // Presence dfb7458, see the file header).
+  if (report && seq >= l.ackedSeq) {
     // The accepted level follows the path back down.
     let lateOffsetMs = Math.min(l.lateOffsetMs, report.lateMs);
     const arriving = report.idleMs <= VOICE_QUEUE_BUDGET_MS;

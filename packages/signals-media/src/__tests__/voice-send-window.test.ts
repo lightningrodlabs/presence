@@ -282,6 +282,39 @@ describe('the receiver\'s report has two parts', () => {
     expect(decideVoiceSend(l, OVER, 10).reason).toBe('told-late');
   });
 
+  /**
+   * Port divergence from Presence dfb7458 (signals-media 0.2.0): an ack for
+   * a seq below the acknowledged one was reordered on the way, so its report
+   * is older than the one already applied and must not end a hold.
+   */
+  function heldAtSeq2(): VoiceSendLedger {
+    let l = recordVoiceSent(measured(300), 2, 400);
+    l = recordVoiceAck(l, 2, 700); // ackedSeq 2
+    l = recordVoiceSent(l, 3, 1000);
+    l = recordVoiceAck(l, 2, 1001, { lateMs: 3000, idleMs: 0 });
+    l = recordVoiceAck(l, 2, 1002, { lateMs: 3000, idleMs: 0 });
+    l = recordVoiceSent(l, 4, 1003);
+    return l;
+  }
+
+  test('an older ack carrying an on-time report ends no hold and restarts no path-shift watch', () => {
+    const held = heldAtSeq2();
+    expect(decideVoiceSend(held, 1010, 0)).toMatchObject({ send: false, reason: 'told-late' });
+    const l = recordVoiceAck(held, 1, 1005, { lateMs: 0, idleMs: 0 });
+    expect(l.lateStreak).toBe(held.lateStreak);
+    expect(l.lateSinceMs).toBe(held.lateSinceMs);
+    expect(l.lateSinceMs).not.toBeNull();
+    expect(l).toEqual(held);
+    expect(decideVoiceSend(l, 1010, 0)).toMatchObject({ send: false, reason: 'told-late' });
+  });
+
+  test('a same-seq ack (a heartbeat) still applies its report', () => {
+    const l = recordVoiceAck(heldAtSeq2(), 2, 1005, { lateMs: 0, idleMs: 0 });
+    expect(l.lateStreak).toBe(0);
+    expect(l.lateSinceMs).toBeNull();
+    expect(decideVoiceSend(l, 1010, 0).send).toBe(true);
+  });
+
   test('one late report holds nothing: a single packet delayed on the path is not a queue', () => {
     const l = report(overLimit(), OVER - 10, 3000, 0);
     expect(decideVoiceSend(l, OVER, 10).send).toBe(true);

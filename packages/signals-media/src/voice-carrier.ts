@@ -362,6 +362,8 @@ export class VoiceCarrier {
   private _lastPlayoutLogMs = new Map<PeerId, number>();
 
   bind(host: VoiceHost) {
+    // A rebind without `unbind` would leave the old clock's timers armed.
+    if (this.host) this.unbind();
     this.host = host;
     // Presence-relevant stamps (peerLastRecvMs) share the host's clock so
     // the host's freshness comparisons read the same timebase.

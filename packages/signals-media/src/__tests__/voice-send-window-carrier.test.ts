@@ -455,20 +455,29 @@ describe('port review focus: out-of-order acks, hosts without acks, unbind', () 
     expect(ctl._sendLedgers.get(A)).toEqual(after);
   });
 
-  test('an older ack carrying a report lowers neither the acknowledged seq nor the round-trip samples', () => {
+  test('an older ack carrying a report lowers neither the acknowledged seq nor the round-trip samples, and ends no hold', () => {
     measure(300);
     encode(2);
-    clock.advance(20);
+    clock.advance(300);
+    ack(A, 2, EP, 0); // ackedSeq 2
     encode(3);
-    clock.advance(280);
-    ack(A, 3, EP, 0);
-    const after = structuredClone(ctl._sendLedgers.get(A));
-    clock.advance(10);
-    ack(A, 2, EP, 0);
-    const now = ctl._sendLedgers.get(A);
-    expect(now.ackedSeq).toBe(after.ackedSeq);
-    expect(now.sent).toEqual(after.sent);
-    expect(now.rttSamples).toEqual(after.rttSamples);
+    clock.advance(2000);
+    ack(A, 2, EP, 5000);
+    ack(A, 2, EP, 5000); // told late twice: holding
+    encode(4); // probe
+    clock.advance(20);
+    encode(5); // held
+    expect(ctl._holding.size).toBe(1);
+    const held = structuredClone(ctl._sendLedgers.get(A));
+    expect(held.lateStreak).toBeGreaterThanOrEqual(2);
+    // The ack for seq 1, overtaken on the way, says the audio is on time.
+    ack(A, 1, EP, 0);
+    expect(ctl._sendLedgers.get(A)).toEqual(held);
+    const before = voiceSends().length;
+    clock.advance(20);
+    encode(6); // still held: no probe due
+    expect(voiceSends().length).toBe(before);
+    expect(ctl._holding.size).toBe(1);
   });
 
   test('a host that never routes voice-ack keeps sending (awaiting-first-ack)', () => {
