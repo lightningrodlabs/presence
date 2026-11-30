@@ -3378,8 +3378,8 @@ export class StreamsStore {
 
     const existing = get(this._myModuleStates)['conversation'];
     const payload: ConversationPayload = existing
-      ? (parseConversationPayload(existing) ?? { ...DEFAULT_CONVERSATION_PAYLOAD })
-      : { ...DEFAULT_CONVERSATION_PAYLOAD };
+      ? (parseConversationPayload(existing) ?? this._initialConversationPayload())
+      : this._initialConversationPayload();
 
     const nextPeerImpl = { ...payload.peerImpl };
     delete nextPeerImpl[peerB64];
