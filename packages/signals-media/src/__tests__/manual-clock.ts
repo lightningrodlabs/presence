@@ -10,14 +10,15 @@ export class ManualClock {
   now(): number {
     return this._now;
   }
-  setTimeout(fn: () => void, ms: number): number {
+  // Arrow properties: `timersOf` calls them detached.
+  setTimeout = (fn: () => void, ms: number): number => {
     const id = this._nextId++;
     this._timers.push({ id, at: this._now + ms, fn });
     return id;
-  }
-  clearTimeout(id: number | undefined): void {
+  };
+  clearTimeout = (id: number | undefined): void => {
     this._timers = this._timers.filter(t => t.id !== id);
-  }
+  };
   get pendingTimers(): number {
     return this._timers.length;
   }

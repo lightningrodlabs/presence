@@ -21,7 +21,13 @@ export const BUFFER_CLIPS = 1;
  */
 export const MAX_BUFFER_CLIPS = 4;
 
-/** An image decoded on arrival; what a host draws from. */
+/**
+ * An image decoded on arrival; what a host draws from. The package never
+ * closes a returned `ImageBitmap`: it drops its references on `clear()`, on
+ * queue trimming, after a frame is drawn and for a decode that finishes after
+ * `clear()`, and leaves them to garbage collection. A host that needs prompt
+ * release returns an `HTMLImageElement` or manages its bitmaps itself.
+ */
 export type DecodedImage = ImageBitmap | HTMLImageElement;
 
 export interface QueuedFrame {

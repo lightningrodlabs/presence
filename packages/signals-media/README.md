@@ -204,6 +204,12 @@ same `SendTimings` object for both carriers, so the filmstrip rate policy sees
 voice sends too. Without it, each carrier keeps its own and the policy never
 sees voice send samples.
 
+Leave `heardFromAgoMs` out and the voice send window reads the age of the oldest
+unacknowledged packet as the silence. Any ack delay over 5 s then cuts voice to
+probes even when the forward path is fine, and the `acks-delayed` arm cannot be
+reached past 1 s. A target that leaves and returns keeps its send ledger, so it
+comes back probe-only until an ack lands.
+
 ### Wiring the channel
 
 The library never touches your transport. You call `receiveFrame` when a payload
@@ -256,7 +262,11 @@ receiver sends back to the sender. Carry all four. Route a received
 `'filmstrip-feedback'` to its `FilmstripCarrier.receiveFeedback`. A host that
 routes only the first two still works, but the sender then has no send window
 and no rate feedback: voice is sent without a window, and video never rises
-above 6 fps at 192 px.
+above 6 fps at 192 px. A target that never sends `'filmstrip-feedback'` also
+freezes video to every target for `FILMSTRIP_ACK_GRACE_MS` (10 s), at each
+capture start and each time such a target joins. Do not end your router with a
+catch-all `else filmstrip.receiveFrame(...)`: it sends the new kinds into
+`receiveFrame`, which drops them as invalid geometry.
 
 If you already use `@holochain-open-dev/utils`, `ZomeClient.onSignal` unwraps
 the envelope for you and hands the zome payload straight to the callback —
@@ -440,7 +450,10 @@ is there for a first paint outside the subscription.
 arrival, and every queued frame then carries that image (`frame.image`) until
 you draw it. Draw from `frame.image` onto a canvas that keeps the previous
 picture. A clip whose decode rejects is skipped. The package never closes an
-`ImageBitmap` that `decode` returns; the host that created it owns it.
+`ImageBitmap` that `decode` returns. It drops its references on `clear()`, on
+queue trimming, after a frame is drawn and for a decode that finishes after
+`clear()`, and leaves them to garbage collection. A host that needs prompt
+release returns an `HTMLImageElement` or manages its bitmaps itself.
 `QueuedFrame.height` is the per-frame height in the strip.
 
 A clip that arrives after a newer clip is not shown; the picture never steps

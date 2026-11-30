@@ -16,7 +16,9 @@ export interface MediaClock {
   now(): number;
   /**
    * Optional timers. A clock that supplies both owns every carrier timer;
-   * without them the carriers use the platform timers (`timersOf`).
+   * without them the carriers use the platform timers (`timersOf`). The
+   * carriers call them detached, so plain functions such as the platform
+   * globals are accepted.
    */
   setTimeout?(fn: () => void, ms: number): number;
   clearTimeout?(id: number | undefined): void;
@@ -43,7 +45,9 @@ export interface MediaHost {
   log(line: string): void;
   /**
    * Milliseconds since anything at all arrived from `peer`, or null if
-   * nothing has. Send pacing only, not presence. Absent = unknown.
+   * nothing has. Send pacing only, not presence. Absent = unknown, and the voice send
+   * window then reads the oldest unacknowledged packet's age as the silence
+   * (no `acks-delayed` arm past 1 s; an ack delay over 5 s cuts voice to probes).
    */
   heardFromAgoMs?(peer: PeerId): number | null;
   /**

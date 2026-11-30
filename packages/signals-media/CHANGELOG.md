@@ -22,6 +22,10 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
 
 - `MediaKind` gains `'voice-ack'` and `'filmstrip-feedback'`. A host that
   switches on `kind` must route both to the sender's carrier (see "Added").
+  The 0.1.0 `examples/minimal-host.ts` routed with `else filmstrip.receiveFrame`
+  as its last branch. A host copied from it sends the new kinds to
+  `receiveFrame`, which drops them as invalid clip geometry with a warning once
+  per peer. Replace the catch-all with one branch per kind.
 - `FilmstripCarrier` loses `setFps`, `getFps`, `setCaptureSide` and
   `getCaptureSide`. Use `setRateMode` and `getRateMode`; `getSendingRate`
   reports the fps and size in use. `FILMSTRIP_RX_LOG_INTERVAL_MS` is removed
@@ -51,11 +55,18 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
   signals that was about 15% of frames in the 2026-11-24 field logs. A 0.2.0
   receiver still reads `red`.
 - A 0.2.0 listener sends `'voice-ack'` and `'filmstrip-feedback'` to the
-  sender. A 0.1.0 sender's host does not route them, and a 0.1.0 listener sends
-  none. Toward such a peer, a 0.2.0 sender has no window and no rate feedback:
-  voice is sent without a send window (the sender waits for a first ack that
-  never comes and keeps sending), and video never rises above its start of
-  6 fps at 192 px.
+  sender. A 0.1.0 listener sends none. A 0.1.0 sender's host either drops them
+  (the 0.1.0 Holochain example) or, with the 0.1.0 `minimal-host` routing,
+  passes them to `filmstrip.receiveFrame`, which warns once per peer. Toward
+  such a peer, a 0.2.0 sender has no window and no rate feedback: voice is sent
+  without a send window (the sender waits for a first ack that never comes and
+  keeps sending), and video never rises above its start of 6 fps at 192 px.
+  The video side also stalls every target: while a target that sends no
+  feedback is inside `FILMSTRIP_ACK_GRACE_MS` (10 s), its unacknowledged bytes
+  fill the initial window and `decideClipAdmission` holds each clip for all
+  targets. This happens at each capture start and each time such a target
+  joins, because a target that left loses its ledger and a returning one gets a
+  new grace period.
 - A 0.2.0 receiver refuses a clip numbered at or below a stop for
   `FILMSTRIP_STOP_REORDER_MS` (2 s) after the stop. A 0.1.0 sender restarts
   its clip numbers at a capture start, so the first 2 s of its video after the
@@ -147,16 +158,27 @@ seam and the capture path. The adoption round carries each back to Presence.
   filmstrip rate policy has no voice send samples, so the voice-slow step-down
   and the 60 ms voice clip budget never apply. Give both carriers one shared
   `SendTimings` through `MediaHost.sendTimings`.
-- The `decode` sink: completion order is not preserved (as in Presence). The
-  package never closes an `ImageBitmap` it gets from `decode`; the host that
-  returns one owns it.
+- The `decode` sink: completion order is not preserved (as in Presence).
 - Presence's `filmstrip-sampling-policy.ts` is not ported. The package sampler
   is timer-driven, and the arrival-scheduling defect that policy fixes cannot
   occur there.
 - Toward a target that sends no `'filmstrip-feedback'` (a 0.1.0 listener, or a
-  sender whose host does not route the reports it gets), the filmstrip rate never rises above its start, and
-  for `FILMSTRIP_ACK_GRACE_MS` after each capture start clips are held to the
-  initial window of `FILMSTRIP_INITIAL_WINDOW_BYTES`.
+  0.2.0 host whose routing still sends the new kinds to `receiveFrame`), the
+  filmstrip rate never rises above its start. Every target is affected, not only
+  that one: for `FILMSTRIP_ACK_GRACE_MS` after each capture start, and after
+  each time such a target joins the target set, clips are held to the initial
+  window of `FILMSTRIP_INITIAL_WINDOW_BYTES` for all targets, so video to the
+  others freezes until the grace ends.
+- Without `MediaHost.heardFromAgoMs`, the voice send window treats the age of
+  the oldest unacknowledged packet as the silence. The `acks-delayed` arm is
+  then unreachable past 1 s, and any ack delay over 5 s cuts voice to probes
+  even when the forward path is fine. A target that leaves and returns keeps
+  its send ledger and comes back probe-only until an ack lands.
+- `decode`: the package never closes an `ImageBitmap` it gets from `decode`. It
+  drops its references on `clear()`, on queue trimming, after a frame is drawn
+  and for a decode that finishes after `clear()`, and leaves them to garbage
+  collection. A host that needs prompt release returns an `HTMLImageElement`
+  or manages its bitmaps itself.
 - No AEC beyond `getUserMedia`'s, no PLC, no FEC (the sender no longer emits
   redundant frames), no per-peer subscription.
 - Senders that omit `ep` (pre-2026-08-26 builds) keep the pre-epoch restart

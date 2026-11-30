@@ -8,8 +8,15 @@
 import type { MediaClock } from './types.js';
 
 export function timersOf(clock: MediaClock): Required<MediaClock> {
-  if (clock.setTimeout && clock.clearTimeout) {
-    return clock as Required<MediaClock>;
+  const { setTimeout: set, clearTimeout: clear } = clock;
+  if (set && clear) {
+    // Called detached: a host may pass the window globals, which throw
+    // "Illegal invocation" when `this` is the clock.
+    return {
+      now: () => clock.now(),
+      setTimeout: (fn, ms) => set(fn, ms),
+      clearTimeout: id => clear(id),
+    };
   }
   return {
     now: () => clock.now(),

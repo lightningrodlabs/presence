@@ -68,4 +68,21 @@ describe('ManualClock.advance with timers', () => {
     clock.advance(50);
     expect(seen).toEqual([125]);
   });
+
+  it('calls the clock timers detached, not as methods of the clock', () => {
+    const clock: any = { now: () => 0 };
+    let fired = 0;
+    clock.setTimeout = function (this: unknown, fn: () => void) {
+      if (this === clock) throw new TypeError('Illegal invocation');
+      fn();
+      return 1;
+    };
+    clock.clearTimeout = function (this: unknown) {
+      if (this === clock) throw new TypeError('Illegal invocation');
+    };
+    const t = timersOf(clock);
+    t.setTimeout(() => fired++, 10);
+    t.clearTimeout(1);
+    expect(fired).toBe(1);
+  });
 });

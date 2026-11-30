@@ -622,7 +622,11 @@ Queued frames (not clips).
 ### `DecodedImage`
 
 `ImageBitmap | HTMLImageElement`: the strip decoded on arrival by the
-`decode` sink.
+`decode` sink. The package never closes a returned `ImageBitmap`. It drops its
+references on `clear()`, on queue trimming, after a frame is drawn and for a
+decode that finishes after `clear()`, and leaves them to garbage collection. A
+host that needs prompt release returns an `HTMLImageElement` or manages its
+bitmaps itself.
 
 ### `QueuedFrame`
 
@@ -792,7 +796,11 @@ interface MediaHost {
   swallowed by the carriers (`.catch(() => {})`); retry policy is the host's.
 - `heardFromAgoMs` (optional) is the time since anything at all arrived from
   the peer, or `null` if nothing has. It paces sending only; it is not
-  presence. Absent means unknown.
+  presence. Absent means unknown, and the voice send window then reads the age
+  of the oldest unacknowledged packet as the silence: the `acks-delayed` arm
+  cannot be reached past 1 s, any ack delay over 5 s cuts voice to probes even
+  when the forward path is fine, and a target that leaves and returns keeps its
+  stale send ledger and comes back probe-only until an ack lands.
 - `sendTimings` (optional) returns one [`SendTimings`](#sendtimings) shared by
   both carriers, so the filmstrip rate policy sees voice sends too. Absent
   means each carrier keeps its own.
@@ -862,7 +870,8 @@ interface MediaClock {
 `setTimeout` and `clearTimeout` are optional. A clock that supplies both owns
 every carrier timer (reorder hold, ack heartbeat, idle report window, send
 stall). A clock with only `now()` (a 0.1.0 host) gets the platform timers; see
-[`timersOf`](#timersof).
+[`timersOf`](#timersof). The timers are called detached, so plain functions
+such as `window.setTimeout` and `window.clearTimeout` are accepted. A method that needs `this` must be bound by the host.
 
 Adopted at `bind`. Every host-visible stamp (`peerLastSentMs`,
 `peerLastRecvMs`, admission's quiet window) rides it. Wire-timestamp
