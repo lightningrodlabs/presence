@@ -675,7 +675,9 @@ and 79 ms** (0.1.0: 54–75 ms). The Auto filmstrip rate starts at 6 fps and
 the ack window holds clips back until each receiver's first report arrives
 (13 clips held back per side in the first 8 s), so the room test's whole-run
 painted rate measured 4.3 fps in both directions and its bar is now 3 fps
-(0.1.0: 5). The testbed routes `voice-ack` and `filmstrip-feedback`, passes
+(0.1.0: 5); a separate test asserts the post-ramp steady state, at least 5 fps
+over the last 6 s of a 14 s run, and measured 5.98 fps in both directions on
+two runs (7 tests passed, restart cost 53 and 66 ms). The testbed routes `voice-ack` and `filmstrip-feedback`, passes
 `heardFromAgoMs` and one shared `SendTimings`, and paints from the decoded
 strip on a canvas.
 

@@ -421,6 +421,7 @@ async function resolveCodec() {
  * @property {number | null} firstPaintMs
  * @property {number | null} lastPaintMs
  * @property {number[]} paintTimes
+ * @property {number[]} allPaintTimes
  * @property {number} depth
  * @property {import('@lightningrodlabs/signals-media').FilmstripPlayback} playback
  * @property {() => void} unsub
@@ -479,6 +480,7 @@ function ensureTile(peer) {
       if (tile.firstPaintMs === null) tile.firstPaintMs = now;
       tile.lastPaintMs = now;
       tile.paintTimes.push(now);
+      tile.allPaintTimes.push(now);
     },
     depth: d => {
       tile.depth = d;
@@ -494,6 +496,7 @@ function ensureTile(peer) {
     firstPaintMs: null,
     lastPaintMs: null,
     paintTimes: [],
+    allPaintTimes: [],
     depth: 0,
     playback,
     // Replaced on the next line; `subscribe` cannot run before `tile` exists.
@@ -524,6 +527,23 @@ function fpsOf(tile) {
   const spanMs = tile.lastPaintMs - tile.firstPaintMs;
   if (spanMs <= 0) return 0;
   return Number((((tile.painted - 1) * 1000) / spanMs).toFixed(2));
+}
+
+/**
+ * Paint rate over the last `windowMs`, computed as `fpsOf` does (first to
+ * last paint inside the window), not as a count over a fixed span. This is
+ * the post-ramp steady-state figure: Auto mode's ack window holds clips back
+ * for the first seconds, so the whole-run `fpsOf` understates it.
+ * @param {Tile} tile
+ * @param {number} windowMs
+ */
+function fpsLast(tile, windowMs) {
+  const now = performance.now();
+  const inWin = tile.allPaintTimes.filter(t => now - t <= windowMs);
+  if (inWin.length < 2) return 0;
+  const span = inWin[inWin.length - 1] - inWin[0];
+  if (span <= 0) return 0;
+  return Number((((inWin.length - 1) * 1000) / span).toFixed(2));
 }
 
 /**
@@ -680,6 +700,7 @@ function stats() {
     audioLevel: mapObj(voice.peerAudioLevels, identity),
     framesPainted: Object.fromEntries([...tiles].map(([p, t]) => [p, t.painted])),
     fpsIn: Object.fromEntries([...tiles].map(([p, t]) => [p, fpsOf(t)])),
+    fpsLate: Object.fromEntries([...tiles].map(([p, t]) => [p, fpsLast(t, 6000)])),
     fpsRecent: Object.fromEntries([...tiles].map(([p, t]) => [p, fpsRecent(t)])),
     bufferDepth: Object.fromEntries([...tiles].map(([p, t]) => [p, t.depth])),
     voiceRx: mapObj(voice.voiceRxStats, s => ({
@@ -768,6 +789,15 @@ function evaluateRoom() {
       (s.fpsIn[p] ?? 0) >= 3,
       `fpsIn=${s.fpsIn[p] ?? 0} painted=${s.framesPainted[p] ?? 0}`
     );
+    // Steady state after the ack-window ramp; only meaningful on a run long
+    // enough to contain it (6 s ramp + 6 s window).
+    if (durationS >= 12) {
+      report(
+        `room.${p}.video.steady`,
+        (s.fpsLate[p] ?? 0) >= 5,
+        `fpsLate(last 6s)=${s.fpsLate[p] ?? 0}`
+      );
+    }
   }
 }
 

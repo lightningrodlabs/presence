@@ -29,7 +29,7 @@ export interface TestbedStats {
   /** What the filmstrip sampler is set to now (Auto steps it). */
   sendingRate: { fps: number; side: number };
   /** The filmstrip sender's totals (clips, drops, held back, paced). */
-  sendStats: unknown;
+  sendStats: ReturnType<import('@lightningrodlabs/signals-media').FilmstripCarrier['getSendLogState']>;
   voiceRecvPeers: string[];
   voiceSentPeers: string[];
   /** peer -> host-clock ms of the last voice frame received from it. */
@@ -40,6 +40,8 @@ export interface TestbedStats {
   /** Whole-run painted rate. The >= 3 fps assertions read this. */
   fpsIn: Record<string, number>;
   /** Trailing-5 s painted rate. Display only. */
+  /** Painted rate over the last 6 s (post-ramp steady state). */
+  fpsLate: Record<string, number>;
   fpsRecent: Record<string, number>;
   bufferDepth: Record<string, number>;
   voiceRx: Record<string, { jitterMs: number | null; lossPercent: number | null }>;
