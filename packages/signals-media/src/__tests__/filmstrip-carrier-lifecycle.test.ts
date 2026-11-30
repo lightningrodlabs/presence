@@ -229,6 +229,15 @@ describe('FilmstripCarrier lifecycle', () => {
     expect(JSON.parse(f.sent[1].payload).seq).toBe(1);
   });
 
+  it('an unbound carrier ignores a received clip: no state, no timer', () => {
+    carrier.receiveFrame(PEER, clip(1, 0));
+    expect(carrier.getLatest(PEER)).toBeNull();
+    expect(carrier.getLateClips(PEER)).toBeNull();
+    expect((carrier as any)._rxWindows.size).toBe(0);
+    expect((carrier as any)._rxIdleTimers.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('an unbound carrier sends nothing', () => {
     const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
     (carrier as any)._handleClipFromWorker(workerClip());

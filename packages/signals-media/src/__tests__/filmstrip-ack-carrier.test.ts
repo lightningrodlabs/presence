@@ -341,3 +341,29 @@ describe('the port\'s own: seq per bind and ack expiry', () => {
     expect(clipsSent()).toHaveLength(3);
   });
 });
+
+/**
+ * Task 5 review, Important 1: a receiver that still holds a previous
+ * session's high-water reports a seq we never sent. That report may not
+ * become the baseline that drops the receiver's true reports as older.
+ */
+describe('a report of a seq we never sent', () => {
+  const report = (seq: number, delayRiseMs = 0) =>
+    fake.deliver('filmstrip-feedback', A, JSON.stringify({ v: 1, rxBps: 50_000, delayRiseMs, windowMs: 1000, seq }));
+  async function send() {
+    ctl._handleClipFromWorker(workerClip(100));
+    await new Promise(r => setTimeout(r, 0));
+  }
+
+  test('sent 0..2, report 500, then a report of 3 (after sending 3) acknowledges it and its feedback applies', async () => {
+    await send(); await send(); await send(); // seqs 0, 1, 2
+    report(500);
+    expect(carrier.getAckState(A)!.unackedBytes).toBe(0);
+    await send(); // seq 3
+    expect(carrier.getAckState(A)!.unackedBytes).toBeGreaterThan(0);
+    report(3, 1200);
+    expect(carrier.getAckState(A)!.unackedBytes).toBe(0);
+    expect(ctl._currentFeedback()).toMatchObject({ status: 'fresh', delayRiseMs: 1200 });
+  });
+});
+

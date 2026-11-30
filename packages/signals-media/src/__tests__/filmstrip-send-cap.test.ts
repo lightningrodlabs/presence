@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FilmstripCarrier, FILMSTRIP_SEND_STALL_MS } from '../filmstrip-carrier.js';
-import { SendTimings } from '../send-timing.js';
+import { SendTimings, SEND_TIMINGS_MAX_SAMPLES } from '../send-timing.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
 import type { FilmstripHost, MediaKind, PeerId } from '../types.js';
@@ -106,6 +106,70 @@ describe('filmstrip send cap', () => {
     expect(filmstrip).toHaveLength(1);
     expect(filmstrip[0].awaitMs).toBe(40);
     expect(filmstrip[0].bytes).toBe(clips()[0].body.length);
+  });
+});
+
+describe('SendTimings', () => {
+  test('records a settled send and empties on drain', async () => {
+    const t = new SendTimings();
+    let now = 0;
+    let resolve!: () => void;
+    const done = t.timeSend('voice', 120, () => now, new Promise<void>(r => (resolve = r)));
+    now = 7;
+    resolve();
+    await done;
+    expect(t.drain().voice).toEqual([{ bytes: 120, awaitMs: 7 }]);
+    expect(t.drain()).toEqual({ voice: [], filmstrip: [] });
+  });
+
+  test('a rejected send is timed too', async () => {
+    const t = new SendTimings();
+    await t.timeSend('filmstrip', 10, () => 0, Promise.reject(new Error('x')));
+    expect(t.drain().filmstrip).toHaveLength(1);
+  });
+});
+
+describe('final review F3: send timings stay bounded and do not leak across captures', () => {
+  test('SendTimings keeps at most SEND_TIMINGS_MAX_SAMPLES per kind', async () => {
+    const t = new SendTimings();
+    for (let i = 0; i < SEND_TIMINGS_MAX_SAMPLES + 50; i++) {
+      await t.timeSend('voice', 1, () => 0, Promise.resolve());
+    }
+    expect(t.drain().voice).toHaveLength(SEND_TIMINGS_MAX_SAMPLES);
+  });
+});
+
+describe('a host send that rejects', () => {
+  test('frees the in-flight slot and is timed', async () => {
+    const rejects: Array<(e: Error) => void> = [];
+    const fake = makeFakeHost({ targets: [PEER], cadence: 'full', clock: new ManualClock(1000) });
+    const timings = new SendTimings();
+    fake.setSendTimings(timings);
+    const sent: string[] = [];
+    const carrier = new FilmstripCarrier();
+    carrier.bind({
+      ...fake.host,
+      send: (_k: MediaKind, body: string) => {
+        sent.push(body);
+        return new Promise<void>((_r, reject) => rejects.push(reject));
+      },
+    });
+    const clip = () =>
+      (carrier as any)._handleClipFromWorker({
+        bytes: new Uint8Array([1, 2, 3]).buffer, w: 64, h: 48, n: 1, p: 167, t0: 0, capturedAt: 0,
+      });
+    clip();
+    clip(); // dropped: one in flight
+    expect(sent).toHaveLength(1);
+    rejects[0](new Error('channel closed'));
+    await flush();
+    expect((carrier as any)._sendsInFlight.size).toBe(0);
+    expect(timings.drain().filmstrip).toHaveLength(1);
+    clip();
+    expect(sent).toHaveLength(2);
+    rejects.forEach(r => r(new Error('done')));
+    await flush();
+    carrier.unbind();
   });
 });
 

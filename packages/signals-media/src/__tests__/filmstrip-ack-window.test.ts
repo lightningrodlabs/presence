@@ -171,3 +171,46 @@ describe('a report older than the newest one', () => {
     expect(isOlderReport(initialAckLedger(), clean(0))).toBe(false);
   });
 });
+
+/**
+ * The port's own (Task 5 review, Important 1): a receiver can report a
+ * seq we never sent (it still holds a previous session's high-water after
+ * our numbering restarted). Such a report acknowledges at most what we
+ * sent, and sets no baseline that would make later true reports "older".
+ */
+describe('a report of a seq we never sent', () => {
+  test('acknowledges no more than the highest seq sent', () => {
+    const l = recordReport(sent([0, 1000], [1, 1000], [2, 1000]), clean(500));
+    expect(l.ackedSeq).toBe(2);
+    expect(l.highestSentSeq).toBe(2);
+  });
+
+  test('sent 0..2, report 500, then a report of 3 (after sending 3) acknowledges it', () => {
+    let l = recordReport(sent([0, 1000], [1, 1000], [2, 1000]), clean(500));
+    l = recordSent(l, 3, 1000, 0);
+    expect(outstandingBytes(l)).toBe(1000);
+    const after = recordReport(l, clean(3));
+    expect(after).not.toBe(l);
+    expect(after.ackedSeq).toBe(3);
+    expect(outstandingBytes(after)).toBe(0);
+  });
+
+  test('a true report below the clamped acknowledgement still applies its feedback', () => {
+    let l = sent(...Array.from({ length: 46 }, (_, i) => [i, 100] as [number, number]));
+    l = recordReport(l, clean(500)); // clamped to 45
+    l = recordSent(l, 46, 100, 0);
+    expect(isOlderReport(l, rising(1000, 40))).toBe(false);
+    const after = recordReport(l, rising(1000, 40));
+    expect(after.ackedSeq).toBe(45); // never lowered
+    expect(after.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES); // the rise applied
+    expect(outstandingBytes(after)).toBe(100);
+  });
+
+  test('a report with nothing sent acknowledges nothing', () => {
+    const l = recordReport(initialAckLedger(), clean(7));
+    expect(l.ackedSeq).toBeNull();
+    expect(l.acking).toBe(true);
+    const next = recordSent(l, 8, 500, 0);
+    expect(recordReport(next, clean(8)).ackedSeq).toBe(8);
+  });
+});

@@ -974,6 +974,9 @@ export class FilmstripCarrier {
   }
 
   receiveFrame(peer: PeerId, chunk: string): void {
+    // Unbound: no host to report to and no host clock to arm the report
+    // timer on (VoiceCarrier likewise opens no peer without its host).
+    if (!this.host) return;
     let payload: FilmstripPayload;
     try {
       payload = JSON.parse(chunk);

@@ -1,5 +1,7 @@
 // Copied from presence ui/src/room/modules/filmstrip-ack-window.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
-// Declared divergence from Presence dfb7458: `isOlderReport` names a report whose seq is below the acknowledged one, and `recordReport` leaves the ledger unchanged for it (a reordered report must not move the window back to an older picture of the link). `FilmstripCarrier.receiveFeedback` drops such a report before it reaches the policy's feedback too. The Presence adoption round carries this to Presence.
+// Declared divergences from Presence dfb7458, which the Presence adoption round carries to Presence:
+// 1. `isOlderReport` names a report whose seq is below the highest in-range seq already reported, and `recordReport` leaves the ledger unchanged for it (a reordered report must not move the window back to an older picture of the link). `FilmstripCarrier.receiveFeedback` drops such a report before it reaches the policy's feedback too. Two reports at the SAME seq delivered out of order cannot be ordered (the report carries nothing else to order by), so the later-delivered one applies.
+// 2. A report never acknowledges more than we sent: `recordSent` tracks `highestSentSeq`, and `recordReport` clamps `report.seq` to it. A report above it (a receiver still holding a previous session's high-water after our numbering restarted) sets no ordering baseline, so the receiver's true reports that follow are not dropped as older. Presence takes `Math.max` of the raw seq.
 /**
  * Sender-side acknowledgement window for filmstrip clips (spec
  * `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`, D7).
@@ -52,6 +54,11 @@ export type AckLedger = {
   /** The target has acknowledged at least once. */
   acking: boolean;
   ackedSeq: number | null;
+  /** Highest seq sent to this target (divergence 2 in the header). */
+  highestSentSeq: number | null;
+  /** Highest report seq that did not exceed `highestSentSeq` when it
+   *  arrived: the baseline `isOlderReport` orders against. */
+  reportedSeq: number | null;
   /** Bytes this target may have unacknowledged. */
   windowBytes: number;
 };
@@ -62,6 +69,8 @@ export function initialAckLedger(): AckLedger {
     firstSentAtMs: null,
     acking: false,
     ackedSeq: null,
+    highestSentSeq: null,
+    reportedSeq: null,
     windowBytes: FILMSTRIP_INITIAL_WINDOW_BYTES,
   };
 }
@@ -71,7 +80,23 @@ export function recordSent(l: AckLedger, seq: number, bytes: number, nowMs: numb
     ...l,
     sent: [...l.sent, { seq, bytes, atMs: nowMs }],
     firstSentAtMs: l.firstSentAtMs ?? nowMs,
+    highestSentSeq: l.highestSentSeq === null ? seq : Math.max(l.highestSentSeq, seq),
   };
+}
+
+/**
+ * A report that acknowledges less than one already applied: it was sent
+ * before that one and overtaken on the way (direct signals do not keep
+ * their order). Its rate and delay describe an older window, so it
+ * changes nothing (port divergence 1 from Presence dfb7458, see the file
+ * header). Ordered only against `reportedSeq`, a seq we had sent when it
+ * was reported, never against a report of a seq we never sent
+ * (divergence 2). A report at the same seq is new (an idle window
+ * closing while the sender holds clips back reports the same seq again),
+ * and one without a seq (a pre-D7 receiver) cannot be ordered.
+ */
+export function isOlderReport(l: AckLedger, report: RxReport): boolean {
+  return report.seq !== undefined && l.reportedSeq !== null && report.seq < l.reportedSeq;
 }
 
 /**
@@ -83,23 +108,17 @@ export function recordSent(l: AckLedger, seq: number, bytes: number, nowMs: numb
  * is growing, so what arrived is the link: the window becomes
  * `FILMSTRIP_MAX_QUEUE_MS` of it.
  */
-/**
- * A report that acknowledges less than one already applied: it was sent
- * before that one and overtaken on the way (direct signals do not keep
- * their order). Its rate and delay describe an older window, so it
- * changes nothing (port divergence from Presence dfb7458, see the file
- * header). A report at the same seq is new (an idle window closing while
- * the sender holds clips back reports the same seq again), and one
- * without a seq (a pre-D7 receiver) cannot be ordered.
- */
-export function isOlderReport(l: AckLedger, report: RxReport): boolean {
-  return report.seq !== undefined && l.ackedSeq !== null && report.seq < l.ackedSeq;
-}
-
 export function recordReport(l: AckLedger, report: RxReport): AckLedger {
   if (isOlderReport(l, report)) return l;
+  // Never acknowledge what was never sent (divergence 2): clamp to the
+  // highest seq sent, and with nothing sent acknowledge nothing.
+  const inRange = report.seq !== undefined && l.highestSentSeq !== null && report.seq <= l.highestSentSeq;
+  const acked =
+    report.seq === undefined || l.highestSentSeq === null ? undefined : Math.min(report.seq, l.highestSentSeq);
   const ackedSeq =
-    report.seq === undefined ? l.ackedSeq : l.ackedSeq === null ? report.seq : Math.max(l.ackedSeq, report.seq);
+    acked === undefined ? l.ackedSeq : l.ackedSeq === null ? acked : Math.max(l.ackedSeq, acked);
+  const reportedSeq =
+    inRange ? (l.reportedSeq === null ? report.seq! : Math.max(l.reportedSeq, report.seq!)) : l.reportedSeq;
   const sent = ackedSeq === null ? l.sent : l.sent.filter(c => c.seq > ackedSeq);
   const left = sent.reduce((sum, c) => sum + c.bytes, 0);
   const windowBytes =
@@ -108,7 +127,7 @@ export function recordReport(l: AckLedger, report: RxReport): AckLedger {
       : left <= l.windowBytes / 2
         ? Math.min(FILMSTRIP_MAX_WINDOW_BYTES, l.windowBytes * 2)
         : l.windowBytes;
-  return { ...l, windowBytes, acking: l.acking || report.seq !== undefined, ackedSeq, sent };
+  return { ...l, windowBytes, acking: l.acking || report.seq !== undefined, ackedSeq, reportedSeq, sent };
 }
 
 /** The ledger without the clips given up as lost (`FILMSTRIP_ACK_STALL_MS`). */
