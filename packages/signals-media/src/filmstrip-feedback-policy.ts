@@ -36,7 +36,13 @@ export const FILMSTRIP_DELAY_BASELINE_MS = 60_000;
  * sender bounds its unacknowledged bytes with it. Absent from a receiver
  * that predates D7.
  */
-export type RxReport = { v: 1; rxBps: number; delayRiseMs: number; windowMs: number; seq?: number };
+export interface RxReport {
+  v: 1;
+  rxBps: number;
+  delayRiseMs: number;
+  windowMs: number;
+  seq?: number;
+}
 
 export type RxWindowState = {
   windowStartMs: number | null;
