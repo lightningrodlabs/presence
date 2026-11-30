@@ -402,11 +402,18 @@ get depth(): number
 
 Queued frames (not clips).
 
+### `DecodedImage`
+
+`ImageBitmap | HTMLImageElement`: the strip decoded on arrival by the
+`decode` sink.
+
 ### `QueuedFrame`
 
 ```ts
 interface QueuedFrame {
   url: string;
+  image?: DecodedImage;
+  height: number;
   index: number;
   count: number;
   periodMs: number;
@@ -427,6 +434,7 @@ skew needs no cross-machine clock sync.
 interface FilmstripPlaybackSinks {
   paint(frame: QueuedFrame): void;
   depth(frames: number): void;
+  decode?(url: string): Promise<DecodedImage>;
   timers?: {
     setTimeout(fn: () => void, ms: number): number;
     clearTimeout(id: number): void;
@@ -435,7 +443,11 @@ interface FilmstripPlaybackSinks {
 ```
 
 `paint` is called once per frame at playback cadence; `depth` on every queue
-change (wire it to `FilmstripCarrier.setBufferDepth`). `timers` defaults to
+change (wire it to `FilmstripCarrier.setBufferDepth`). With `decode`, each
+clip is decoded on arrival and every queued frame holds that image
+(`frame.image`) until drawn, so a host draws it onto a canvas that keeps the
+previous picture; a clip whose decode rejects is skipped, and a `clear()`
+during a decode drops that clip. `timers` defaults to
 `globalThis` and exists so a test can drive the chain deterministically.
 
 ### `BUFFER_CLIPS`

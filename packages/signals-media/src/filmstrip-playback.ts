@@ -1,6 +1,4 @@
-// Extracted from presence ui/src/room/elements/peer-filmstrip.ts at ab90584
-// (signals-media extraction, Task 4). Presence keeps its own copy until the
-// adoption round.
+// Copied from presence ui/src/room/elements/peer-filmstrip.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
 import type { FilmstripFrame } from './filmstrip-carrier.js';
 import { framePaceMs } from './av-sync.js';
 
@@ -23,8 +21,20 @@ export const BUFFER_CLIPS = 1;
  */
 export const MAX_BUFFER_CLIPS = 4;
 
+/** An image decoded on arrival; what a host draws from. */
+export type DecodedImage = ImageBitmap | HTMLImageElement;
+
 export interface QueuedFrame {
   url: string;
+  /**
+   * The image decoded when the clip arrived (present only when the host
+   * gave a `decode` sink). The queue entry holds it until the frame is
+   * drawn, so its pixels cannot be dropped while the frame waits
+   * (Presence e830537, field symptom 2026-11-19: black flashes).
+   */
+  image?: DecodedImage;
+  /** Per-frame edge height (px) in the source strip. */
+  height: number;
   index: number;
   count: number;
   periodMs: number;
@@ -40,8 +50,20 @@ export interface QueuedFrame {
 }
 
 export interface FilmstripPlaybackSinks {
-  /** Invoked once per frame, at playback cadence, to display it. */
+  /**
+   * Invoked once per frame, at playback cadence, to display it. With a
+   * `decode` sink, `frame.image` is the decoded strip: draw its row
+   * `frame.index` of `frame.count` onto a canvas that keeps the previous
+   * picture until the next draw.
+   */
   paint(frame: QueuedFrame): void;
+  /**
+   * Optional. Decodes a clip's strip on arrival. A clip whose decode
+   * rejects is skipped (drawing a broken image throws, which would stop
+   * playback until the next clip — Presence 5715467). Without it the
+   * queue is synchronous and frames carry no `image`.
+   */
+  decode?(url: string): Promise<DecodedImage>;
   /** Invoked whenever queue depth changes, for stats/diagnostics. */
   depth(frames: number): void;
   /** Timer source; defaults to `globalThis` (real `setTimeout`). */
@@ -74,6 +96,8 @@ export class FilmstripPlayback {
   private _queue: QueuedFrame[] = [];
   private _started = false;
   private _animTimer: number | null = null;
+  /** Bumped by `clear()`; a decode that finishes after it drops its clip. */
+  private _clearEpoch = 0;
 
   constructor(private readonly sinks: FilmstripPlaybackSinks) {}
 
@@ -82,6 +106,21 @@ export class FilmstripPlayback {
   }
 
   push(frame: FilmstripFrame): void {
+    if (this.sinks.decode) {
+      const epoch = this._clearEpoch;
+      this.sinks.decode(frame.url).then(
+        image => {
+          if (epoch !== this._clearEpoch) return;
+          this._enqueue(frame, image);
+        },
+        () => { /* undecodable clip: skipped */ },
+      );
+      return;
+    }
+    this._enqueue(frame, undefined);
+  }
+
+  private _enqueue(frame: FilmstripFrame, image: DecodedImage | undefined): void {
     // Push N entries (one per frame) into the queue. The setTimeout
     // chain consumes them at periodMs intervals.
     //
@@ -96,6 +135,8 @@ export class FilmstripPlayback {
     for (let i = 0; i < frame.frameCount; i++) {
       this._queue.push({
         url: frame.url,
+        image,
+        height: frame.height,
         index: i,
         count: frame.frameCount,
         periodMs: frame.periodMs,
@@ -136,6 +177,7 @@ export class FilmstripPlayback {
   }
 
   clear(): void {
+    this._clearEpoch++;
     const timers = this.sinks.timers ?? globalThis;
     if (this._animTimer !== null) {
       timers.clearTimeout(this._animTimer);

@@ -156,7 +156,7 @@ export {
   BUFFER_CLIPS,
   MAX_BUFFER_CLIPS,
 } from './filmstrip-playback.js';
-export type { QueuedFrame, FilmstripPlaybackSinks } from './filmstrip-playback.js';
+export type { QueuedFrame, FilmstripPlaybackSinks, DecodedImage } from './filmstrip-playback.js';
 
 export {
   createInlineFilmstripWorker,
