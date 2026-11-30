@@ -117,6 +117,8 @@ export class ModuleTimerShare extends LitElement {
       color: #e0e0e0;
       overflow: hidden;
       container-type: inline-size;
+      /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+      contain: layout;
       position: relative;
     }
     .time {
