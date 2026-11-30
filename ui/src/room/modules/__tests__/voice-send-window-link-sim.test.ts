@@ -58,6 +58,10 @@ function simulate(opts: {
   packetMs?: number;
   /** From `atMs` on, the forward path takes `addMs` longer. */
   pathShift?: { atMs: number; addMs: number };
+  /** Other traffic on the same ordered stream, at a fixed rate that does
+   *  not adapt (fourth review, 2026-11-30: the path-shift rule took the
+   *  standing queue it leaves as a slower path and sent into it). */
+  competing?: { fromMs: number; bytesPerS: number };
 }) {
   const packetMs = opts.packetMs ?? 60;
   const packetBytes = (PACKET_BYTES * packetMs) / 60;
@@ -89,8 +93,13 @@ function simulate(opts: {
   let produced = 0;
   let played = 0;
   let sent = 0;
+  let maxQueueMs = 0;
 
   for (let t = 0; t < seconds * 1000; t += 10) {
+    if (opts.competing && t >= opts.competing.fromMs) {
+      linkFreeAt = Math.max(t, linkFreeAt) + (opts.competing.bytesPerS * 0.01 / capacity) * 1000;
+    }
+    maxQueueMs = Math.max(maxQueueMs, linkFreeAt - t);
     while (inFlight.length && inFlight[0].arriveAt <= t) {
       const p = inFlight.shift()!;
       const transit = t - p.sentAt;
@@ -160,7 +169,7 @@ function simulate(opts: {
       }
     }
   }
-  return { maxPlayedDelay, playedFraction: played / produced, sentFraction: sent / (seconds * 1000 / packetMs) };
+  return { maxQueueMs, maxPlayedDelay, playedFraction: played / produced, sentFraction: sent / (seconds * 1000 / packetMs) };
 }
 
 describe('a 10 s uplink stall (the 2026-11-20 mobile run)', () => {
@@ -317,5 +326,15 @@ describe('the path itself gets 800 ms slower (a route change, not a queue)', () 
   test('the sender holds for about VOICE_PATH_SHIFT_AFTER_MS, then takes the new level and resumes', () => {
     // 120 s, of which a few seconds are held.
     expect(run.playedFraction).toBeGreaterThan(0.9);
+  });
+});
+
+describe.each([4500, 5200, 5350])('other traffic at a fixed %i B/s shares a 6000 B/s stream (fourth review)', bytesPerS => {
+  // Voice is 5000 B/s, so the stream is over capacity whenever voice
+  // sends in full, and a held sender's queue drains slowly or not at all.
+  const run = simulate({ capacity: 6000, seconds: 300, competing: { fromMs: 60_000, bytesPerS } });
+  test('the sender never takes the standing queue as the path and sends into it', () => {
+    // Before the bound: 36 s and 56 s of queue at 4500 and 5200 B/s.
+    expect(run.maxQueueMs).toBeLessThan(6000);
   });
 });

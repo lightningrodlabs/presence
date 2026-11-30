@@ -113,6 +113,9 @@ type TransitionContext = {
  * liveness threshold.
  */
 export const SYMMETRIC_RECONNECT_YIELD_MS = 1500;
+/** Candidates kept per remote peer session while its description is
+ *  still on the way (a browser gathers a few dozen at most). */
+const EARLY_CANDIDATES_MAX = 64;
 
 // ---------------------------------------------------------------------------
 // FSM Implementation
@@ -136,6 +139,15 @@ export class PeerConnectionFSM {
   /** Per remote FSM, the highest of its peer sessions any peer of ours
    *  exchanged a description with. Outlives our peers. */
   private _remoteSessionSeen = new Map<string, number>();
+  /** Candidates of a remote peer session we hold no description from
+   *  yet, by `<remote connection id>:<session>`; handed to the peer once
+   *  that session's offer or answer has been applied. The signal channel
+   *  does not keep order, and both places a candidate went before lost
+   *  it: the peer about to be replaced (a candidate ahead of a crossing
+   *  offer), and a peer still ignoring a colliding offer, which ignores
+   *  every candidate with it (the answering peer's candidates ahead of
+   *  its answer). Seen against real RTCPeerConnections, 2026-11-30. */
+  private _earlyCandidates = new Map<string, RTCIceCandidateInit[]>();
   private _reconnectPolicy: ReconnectPolicy;
   private _onSignalCallback: (data: RTCSessionDescriptionInit | RTCIceCandidateInit) => void;
   private _onTransition: ((entry: FSMTransitionEntry) => void) | undefined;
@@ -472,7 +484,22 @@ export class PeerConnectionFSM {
     const newRemoteNeedsFreshPeer =
       (this._state === 'reconnecting' || this._state === 'connecting') && isNewRemoteSession &&
       (peerHasNegotiated || this._polite);
-    if ('type' in signal && signal.type === 'offer' && (newRemoteNeedsFreshPeer || remoteFullReconnect)) {
+    // The same crossing, when the latch is no longer empty: a candidate
+    // that overtook the offer (or an old signal, dropped above) set
+    // `_remoteConnectionId` first, so the offer is not from a "new"
+    // remote, and nothing has been negotiated to compare its session
+    // with. Keyed on what makes it a crossing — a peer of ours, built by
+    // our own full reconnect, that has exchanged no description — and
+    // not on the latch (fourth review 2026-11-30: the offer went to the
+    // peer that had just offered and forced the rollback this rule
+    // exists to avoid).
+    const crossingOffer =
+      this._state === 'reconnecting' && this._polite && !peerHasNegotiated &&
+      !!remoteConnectionId && !isNewRemoteSession;
+    if (
+      'type' in signal && signal.type === 'offer' &&
+      (newRemoteNeedsFreshPeer || remoteFullReconnect || crossingOffer)
+    ) {
       // The remote FSM was recreated (a genuinely new id) — tombstone the
       // abandoned one before `_newPeerSession()` nulls the latch, same
       // reasoning as the disconnected+offer branch above. Not when the id
@@ -481,7 +508,7 @@ export class PeerConnectionFSM {
         this._abandonedRemoteConnectionIds.add(this._remoteConnectionId);
       }
       this._transition('signaling', {
-        trigger: remoteFullReconnect
+        trigger: remoteFullReconnect || crossingOffer
           ? `fresh peer for remote full reconnect (session ${offerSession})`
           : `fresh peer for new remote connection ${remoteConnectionId?.slice(0, 8) ?? 'unknown'} (was ${this._remoteConnectionId?.slice(0, 8) ?? 'null'})`,
         remoteInitiated: true,
@@ -519,11 +546,30 @@ export class PeerConnectionFSM {
       this._remoteCandidateCount++;
     }
 
+    const isDescription = 'type' in signal && (signal.type === 'offer' || signal.type === 'answer');
+    if (
+      !isDescription && 'candidate' in signal && remoteConnectionId &&
+      (this._negotiatedRemoteSession === null || remoteConnectionId !== this._negotiatedRemoteId ||
+        signalSession > this._negotiatedRemoteSession)
+    ) {
+      const key = `${remoteConnectionId}:${signalSession}`;
+      const held = this._earlyCandidates.get(key) ?? [];
+      if (held.length < EARLY_CANDIDATES_MAX) held.push(signal as RTCIceCandidateInit);
+      this._earlyCandidates.set(key, held);
+      return;
+    }
+
     // If we're in a state that can handle signals, forward to peer
     if (this._peer && !this._peer.destroyed && !this._destroyed) {
       if ('type' in signal && (signal.type === 'offer' || signal.type === 'answer')) {
-        // Never lowered: see "left behind" above.
-        this._negotiatedRemoteSession = Math.max(this._negotiatedRemoteSession ?? 0, signalSession);
+        // Never lowered for the same remote FSM: see "left behind" above.
+        // Another remote FSM counts its sessions from the start again, so
+        // its number replaces ours (fourth review: carried over, the new
+        // FSM's own signals were dropped as left behind).
+        const sameRemote = (remoteConnectionId ?? null) === this._negotiatedRemoteId;
+        this._negotiatedRemoteSession = sameRemote
+          ? Math.max(this._negotiatedRemoteSession ?? 0, signalSession)
+          : signalSession;
         this._negotiatedRemoteId = remoteConnectionId ?? null;
         if (remoteConnectionId) {
           this._remoteSessionSeen.set(
@@ -532,10 +578,29 @@ export class PeerConnectionFSM {
           );
         }
       }
+      const peer = this._peer;
       try {
-        await this._peer.handleSignal(signal);
+        await peer.handleSignal(signal);
       } catch (err) {
         this._logger.warn(`[FSM ${this.remoteAgent.slice(0, 8)}] handleSignal error:`, err);
+      }
+      if (isDescription && remoteConnectionId) {
+        // The candidates that arrived ahead of this description; those of
+        // earlier sessions of the same remote FSM belong to peers it left.
+        for (const key of [...this._earlyCandidates.keys()]) {
+          const [id, session] = [key.slice(0, key.lastIndexOf(':')), Number(key.slice(key.lastIndexOf(':') + 1))];
+          if (id !== remoteConnectionId || session > signalSession) continue;
+          const held = this._earlyCandidates.get(key)!;
+          this._earlyCandidates.delete(key);
+          if (session < signalSession || peer !== this._peer || peer.destroyed) continue;
+          for (const c of held) {
+            try {
+              await peer.handleSignal(c);
+            } catch (err) {
+              this._logger.warn(`[FSM ${this.remoteAgent.slice(0, 8)}] early candidate error:`, err);
+            }
+          }
+        }
       }
     }
   }

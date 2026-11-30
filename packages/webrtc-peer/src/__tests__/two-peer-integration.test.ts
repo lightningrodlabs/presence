@@ -536,10 +536,194 @@ describe('Two-Peer Integration', () => {
       expect(fsmB.peer).toBe(offering);
     });
 
+    /**
+     * Fourth review 2026-11-30 (F1, F2). Both sides fully reconnect with
+     * no yield (`dtls-failed`), so two fresh-peer offers really cross.
+     * The polite side must answer on ANOTHER fresh peer: applied to the
+     * peer that just offered, the remote offer forces a rollback, which
+     * is what leaves Chromium rejecting the data channel.
+     */
+    describe('offers of two fresh peers cross (no yield)', () => {
+      /** Remote offers that reached a pc while it held its own offer. */
+      function rollbacks(fsm: any) {
+        const pc = mock(fsm);
+        const orig = pc.setRemoteDescription.bind(pc);
+        const hits: string[] = [];
+        pc.setRemoteDescription = vi.fn(async (d: any) => {
+          if (d?.type === 'offer' && pc.signalingState === 'have-local-offer') hits.push(d.sdp);
+          return orig(d);
+        }) as any;
+        return hits;
+      }
+      async function bothDown() {
+        const { peerA, peerB, channel } = connectedPair();
+        peerA.manager.ensureConnection('agent-bbb');
+        await run(channel, 500);
+        const fsmA = peerA.manager.getFSM('agent-bbb') as any; // polite
+        const fsmB = peerB.manager.getFSM('agent-aaa') as any; // impolite
+        bringUp(fsmA); bringUp(fsmB);
+        await tick();
+        return { fsmA, fsmB, channel };
+      }
+
+      it('the offer arrives first: the polite side answers on another fresh peer', async () => {
+        const { fsmA, fsmB } = await bothDown();
+        fsmA._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const offering = fsmA.peer;
+        const hits = rollbacks(fsmA);
+        await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'crossing' }, fsmB.connectionId, fsmB.peerSessionId + 1);
+        expect(fsmA.peer).not.toBe(offering);
+        expect(hits).toEqual([]);
+      });
+
+      it('a candidate arrives before the crossing offer: still another fresh peer, no rollback', async () => {
+        const { fsmA, fsmB } = await bothDown();
+        fsmA._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const offering = fsmA.peer;
+        const hits = rollbacks(fsmA);
+        const session = fsmB.peerSessionId + 1;
+        await fsmA.handleRemoteSignal(
+          { candidate: 'candidate:1 1 udp 1 10.0.0.9 9 typ host', sdpMid: '0' }, fsmB.connectionId, session);
+        expect(fsmA.peer).toBe(offering);
+        await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'crossing' }, fsmB.connectionId, session);
+        expect(fsmA.peer).not.toBe(offering);
+        expect(hits).toEqual([]);
+      });
+
+      it('an old signal that is dropped first does not hide the crossing offer either', async () => {
+        const { fsmA, fsmB } = await bothDown();
+        const oldSession = fsmB.peerSessionId;
+        fsmA._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const offering = fsmA.peer;
+        const hits = rollbacks(fsmA);
+        await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'old-peer' }, fsmB.connectionId, oldSession);
+        expect(fsmA.peer).toBe(offering); // dropped: left behind
+        await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'crossing' }, fsmB.connectionId, oldSession + 1);
+        expect(fsmA.peer).not.toBe(offering);
+        expect(hits).toEqual([]);
+      });
+
+      it('the impolite side keeps the peer it offered from, whichever arrives first', async () => {
+        const { fsmA, fsmB } = await bothDown();
+        fsmB._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const offering = fsmB.peer;
+        const session = fsmA.peerSessionId + 1;
+        await fsmB.handleRemoteSignal(
+          { candidate: 'candidate:1 1 udp 1 10.0.0.9 9 typ host', sdpMid: '0' }, fsmA.connectionId, session);
+        await fsmB.handleRemoteSignal({ type: 'offer', sdp: 'crossing' }, fsmA.connectionId, session);
+        expect(fsmB.peer).toBe(offering);
+      });
+
+      /**
+       * Candidates are not lost to the order they arrive in. Seen against
+       * real RTCPeerConnections (early-offer harness, 2026-11-30): the
+       * answering peer's candidates reached the impolite side before its
+       * answer, while that side was still ignoring the colliding offer,
+       * and were thrown away with it; the candidate that overtook the
+       * crossing offer on the polite side went to the peer it replaced.
+       * Either left one side with nothing to check, and the link waited
+       * out the 7 s connection timeout.
+       */
+      const cand = (n: number) => ({ candidate: `candidate:${n} 1 udp 1 10.0.0.${n} 9 typ host`, sdpMid: '0' });
+      const added = (fsm: any) =>
+        mock(fsm).addIceCandidate.mock.calls.map((c: any[]) => c[0]?.candidate as string);
+
+      it('impolite side: candidates of the answering peer that arrive before its answer are applied after it', async () => {
+        const { fsmA, fsmB } = await bothDown();
+        fsmB._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const offering = fsmB.peer;
+        const s = fsmA.peerSessionId + 1;
+        await fsmB.handleRemoteSignal({ type: 'offer', sdp: 'crossing' }, fsmA.connectionId, s); // ignored
+        await fsmB.handleRemoteSignal(cand(7), fsmA.connectionId, s + 1); // of the peer that will answer
+        expect(added(fsmB)).not.toContain(cand(7).candidate);
+        await fsmB.handleRemoteSignal({ type: 'answer', sdp: 'answer' }, fsmA.connectionId, s + 1);
+        await tick();
+        expect(fsmB.peer).toBe(offering);
+        expect(added(fsmB)).toContain(cand(7).candidate);
+      });
+
+      it('polite side: the candidate that overtook the crossing offer goes to the fresh peer', async () => {
+        const { fsmA, fsmB } = await bothDown();
+        fsmA._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const offering = fsmA.peer;
+        const s = fsmB.peerSessionId + 1;
+        await fsmA.handleRemoteSignal(cand(8), fsmB.connectionId, s);
+        await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'crossing' }, fsmB.connectionId, s);
+        await tick();
+        expect(fsmA.peer).not.toBe(offering);
+        expect(added(fsmA)).toContain(cand(8).candidate);
+      });
+
+      it('end to end over a 100 ms channel: one rebuild on the polite side, none on the impolite, no rollback', async () => {
+        const { fsmA, fsmB, channel } = await bothDown();
+        const a0 = fsmA.peerSessionId, b0 = fsmB.peerSessionId;
+        fsmA._handleTransportFailure('dtls-failed');
+        fsmB._handleTransportFailure('dtls-failed');
+        await vi.advanceTimersByTimeAsync(10);
+        const hits = rollbacks(fsmA);
+        await run(channel, 1000);
+        expect(hits).toEqual([]);
+        expect(fsmB.peerSessionId - b0).toBe(1);
+        expect(fsmA.peerSessionId - a0).toBe(2);
+        expect(mock(fsmA).signalingState).toBe('stable');
+        expect(mock(fsmB).signalingState).toBe('stable');
+        bringUp(fsmA); bringUp(fsmB);
+        await tick();
+        expect([fsmA.state, fsmB.state]).toEqual(['connected', 'connected']);
+      });
+    });
+
+    it('still connecting (ICE not up yet) when the remote fully reconnects: a fresh peer there too', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      expect(fsmA.state).toBe('connecting');
+      const first = fsmA.peer;
+      await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'full-reconnect' }, fsmB.connectionId, fsmB.peerSessionId + 1);
+      expect(fsmA.peer).not.toBe(first);
+    });
+
+    it('a remote FSM that was replaced starts its sessions again: its signals are not left behind (F3)', async () => {
+      const { peerA, peerB, channel } = connectedPair();
+      peerA.manager.ensureConnection('agent-bbb');
+      await run(channel, 500);
+      const fsmA = peerA.manager.getFSM('agent-bbb') as any;
+      const fsmB = peerB.manager.getFSM('agent-aaa') as any;
+      bringUp(fsmA); bringUp(fsmB);
+      await tick();
+      // B full-reconnects twice: A has negotiated with B at session 3.
+      for (let i = 0; i < 2; i++) {
+        fsmB._handleTransportFailure('data-channel-stall');
+        await run(channel, 400);
+        bringUp(fsmA); bringUp(fsmB);
+        await tick();
+      }
+      expect(fsmA._negotiatedRemoteSession).toBeGreaterThanOrEqual(3);
+      // A new remote FSM (another id) offers at its session 1 while A is connected.
+      await fsmA.handleRemoteSignal({ type: 'offer', sdp: 'new-fsm' }, 'new-remote-fsm-id', 1);
+      expect(fsmA._negotiatedRemoteId).toBe('new-remote-fsm-id');
+      expect(fsmA._negotiatedRemoteSession).toBe(1);
+    });
+
     it('with signals delayed and reordered, both sides noticing at once settle with at most one rebuild each beyond their own', async () => {
       let worst = 0;
       let ran = 0;
       for (let seed = 0; seed < 25; seed++) {
+        // The channel draws its delays from Math.random: seeded, so a
+        // failure names a run that can be repeated.
+        let x = (seed + 1) * 2654435761 % 4294967296;
+        vi.spyOn(Math, 'random').mockImplementation(() => {
+          x = (x * 1664525 + 1013904223) % 4294967296;
+          return x / 4294967296;
+        });
         const channel = new FakeSignalingChannel({ latencyMs: 50, jitterMs: 300, reorder: true });
         const peerA = createPeer('agent-aaa', channel);
         const peerB = createPeer('agent-bbb', channel);
@@ -564,6 +748,7 @@ describe('Two-Peer Integration', () => {
         worst = Math.max(worst, fsmA.peerSessionId - a0, fsmB.peerSessionId - b0);
         peerA.manager.destroy?.();
         peerB.manager.destroy?.();
+        vi.mocked(Math.random).mockRestore();
       }
       // One new session for the reconnect; one more at most for a crossing.
       expect(ran).toBeGreaterThanOrEqual(15);

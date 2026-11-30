@@ -60,6 +60,22 @@ export const VOICE_ACK_HEARTBEAT_FOR_MS = 10_000;
  *  path itself got slower (a held sender's queue would have drained):
  *  the sender takes the new level as normal and resumes. */
 export const VOICE_PATH_SHIFT_AFTER_MS = 5000;
+/** The level counts as the path's own only if it stayed put over that
+ *  time: the smallest report of the first half and of the second half
+ *  differ by no more than this. A queue that a held sender left behind
+ *  drains, so its level falls; with other traffic on the stream it can
+ *  fall slowly, and the first build of the rule took it as a slower path
+ *  and sent into it (fourth review, 2026-11-30: 36 to 56 s of queue).
+ *  The smallest report, because spikes sit on top of the level. */
+export const VOICE_PATH_SHIFT_STEADY_MS = 50;
+/** The most lateness ever accepted as the path's own: more than a
+ *  satellite hop adds (about 600 ms), and past it the audio is of little
+ *  use in a conversation. It bounds what a queue costs that drains too
+ *  slowly for the steady test to see: the sender resumes into it until
+ *  the reports, which lag by the queue itself, say so, which is about
+ *  twice this plus the budget (link simulation: 4.9 s at the worst rate
+ *  tried, against 82 s unbounded). */
+export const VOICE_PATH_SHIFT_MAX_MS = 1500;
 /** Consecutive late reports before the sender holds. */
 export const VOICE_LATE_REPORTS_TO_HOLD = 2;
 /** How fast the receiver's lateness floor may rise: 0.5 ms per second is
@@ -97,6 +113,10 @@ export interface VoiceSendLedger {
   /** Since when every report said "late" while packets kept arriving;
    *  null when the newest one did not. Input to the path-shift rule. */
   lateSinceMs: number | null;
+  /** The smallest late report in the first and in the second half of the
+   *  `VOICE_PATH_SHIFT_AFTER_MS` that began at `lateSinceMs`. */
+  lateEarlyMinMs: number | null;
+  lateRecentMinMs: number | null;
   /** Lateness accepted as the path's own (`VOICE_PATH_SHIFT_AFTER_MS`):
    *  subtracted from every later report. */
   lateOffsetMs: number;
@@ -124,7 +144,8 @@ export interface VoiceSendDecision {
 
 export function initialVoiceSendLedger(): VoiceSendLedger {
   return { sent: [], firstSentAtMs: null, lastSentAtMs: null, acking: false, ackedSeq: 0, rttSamples: [],
-    reportedLateMs: null, reportedIdleMs: null, reportedAtMs: null, lateSinceMs: null, lateOffsetMs: 0, lateStreak: 0 };
+    reportedLateMs: null, reportedIdleMs: null, reportedAtMs: null, lateSinceMs: null,
+    lateEarlyMinMs: null, lateRecentMinMs: null, lateOffsetMs: 0, lateStreak: 0 };
 }
 
 function pastGrace(l: VoiceSendLedger, nowMs: number): boolean {
@@ -165,14 +186,31 @@ export function recordVoiceAck(
     // nothing: reports come every `VOICE_ACK_INTERVAL_MS`.
     let streak = late ? l.lateStreak + 1 : 0;
     // The sender holds from the second late report on, sending only
-    // probes, so a queue drains within seconds. Still late after
-    // `VOICE_PATH_SHIFT_AFTER_MS` of that: the path itself got slower.
-    // Take the new level as normal.
-    let lateSinceMs = streak >= VOICE_LATE_REPORTS_TO_HOLD ? l.lateSinceMs ?? nowMs : null;
-    if (lateSinceMs !== null && nowMs - lateSinceMs >= VOICE_PATH_SHIFT_AFTER_MS) {
-      lateOffsetMs = report.lateMs;
-      lateSinceMs = null;
-      streak = 0;
+    // probes, so a queue drains. Still late after
+    // `VOICE_PATH_SHIFT_AFTER_MS` of that, at a level that stayed put:
+    // the path itself got slower. Take the new level as normal. A level
+    // that moved is a queue (ours draining, or someone else's growing):
+    // keep holding and watch for another `VOICE_PATH_SHIFT_AFTER_MS`.
+    const holding = streak >= VOICE_LATE_REPORTS_TO_HOLD;
+    let lateSinceMs = holding ? l.lateSinceMs ?? nowMs : null;
+    let earlyMin = holding ? l.lateEarlyMinMs : null;
+    let recentMin = holding ? l.lateRecentMinMs : null;
+    if (lateSinceMs !== null) {
+      const smaller = (a: number | null) => (a === null ? report.lateMs : Math.min(a, report.lateMs));
+      if (nowMs - lateSinceMs < VOICE_PATH_SHIFT_AFTER_MS / 2) earlyMin = smaller(earlyMin);
+      else recentMin = smaller(recentMin);
+      if (nowMs - lateSinceMs >= VOICE_PATH_SHIFT_AFTER_MS) {
+        const steady = earlyMin !== null && recentMin !== null
+          && Math.abs(recentMin - earlyMin) <= VOICE_PATH_SHIFT_STEADY_MS;
+        if (steady) {
+          lateOffsetMs = Math.min(recentMin!, VOICE_PATH_SHIFT_MAX_MS);
+          // Over the cap the reports stay late: the hold goes on.
+          if (report.lateMs - lateOffsetMs <= VOICE_QUEUE_BUDGET_MS) streak = 0;
+        }
+        lateSinceMs = steady && streak === 0 ? null : nowMs;
+        earlyMin = null;
+        recentMin = null;
+      }
     }
     l = {
       ...l,
@@ -180,6 +218,8 @@ export function recordVoiceAck(
       reportedIdleMs: report.idleMs,
       reportedAtMs: nowMs,
       lateSinceMs,
+      lateEarlyMinMs: earlyMin,
+      lateRecentMinMs: recentMin,
       lateOffsetMs,
       lateStreak: streak,
     };
