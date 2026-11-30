@@ -5,7 +5,7 @@ import { ManualClock } from './manual-clock.js';
 /**
  * The inbound entry points `deliver` calls, as a structural type so the fake
  * compiles before `receiveAck`/`receiveFeedback` exist on the carriers
- * (Tasks 4 and 5 add them); a missing method is skipped.
+ * (Tasks 4 and 5 add them); `deliver` throws on a missing one.
  */
 export interface DeliverTargets {
   voice?: {
@@ -93,20 +93,36 @@ export function makeFakeHost(
     attach: (c: DeliverTargets) => {
       carriers = c;
     },
-    /** Hand an inbound payload to the carrier entry point for `kind`. */
+    /**
+     * Hand an inbound payload to the carrier entry point for `kind`. Throws
+     * when no carrier is attached for that kind, or the attached one lacks
+     * the entry point, so a test that forgets `attach` fails instead of
+     * passing on a dropped message.
+     */
     deliver: (kind: MediaKind, from: PeerId, payload: string) => {
+      const missing = (what: string): never => {
+        throw new Error(`fake-host deliver('${kind}'): ${what} (call attach first)`);
+      };
+      const voice = carriers.voice;
+      const filmstrip = carriers.filmstrip;
       switch (kind) {
         case 'voice':
-          carriers.voice?.receiveFrame(from, payload);
+          if (!voice) return missing('no voice carrier attached');
+          voice.receiveFrame(from, payload);
           break;
         case 'filmstrip':
-          carriers.filmstrip?.receiveFrame(from, payload);
+          if (!filmstrip) return missing('no filmstrip carrier attached');
+          filmstrip.receiveFrame(from, payload);
           break;
         case 'voice-ack':
-          carriers.voice?.receiveAck?.(from, payload);
+          if (!voice?.receiveAck) return missing('no voice carrier with receiveAck attached');
+          voice.receiveAck(from, payload);
           break;
         case 'filmstrip-feedback':
-          carriers.filmstrip?.receiveFeedback?.(from, payload);
+          if (!filmstrip?.receiveFeedback) {
+            return missing('no filmstrip carrier with receiveFeedback attached');
+          }
+          filmstrip.receiveFeedback(from, payload);
           break;
       }
     },

@@ -168,23 +168,22 @@ describe('senders emit the fixture shapes: voice', () => {
   const v1 = cases.voiceFrameV1;
   const withoutRed = v1.fields.filter(k => k !== 'red');
 
-  it('the per-frame path emits exactly the recorded v1 keys, in order', () => {
+  it('the per-frame path emits exactly the recorded v1 keys, in order, without red', () => {
     const h = makeFakeHost({ targets: ['p'], batchEligible: false });
     const voice = new VoiceCarrier();
     voice.bind(h.host);
-    // Three packets: the first has no RED history, the third carries the
-    // full two-frame block the fixture records.
+    // Three packets. Since 0.2.0 the sender attaches no redundant copies
+    // (Presence 2026-11-24); `red` stays in the fixture as a receive-only
+    // member for older senders.
     drivePackets(voice, 3);
     voice.unbind();
 
     expect(h.sent.map(s => s.kind)).toEqual(['voice', 'voice', 'voice']);
-    expect(Object.keys(JSON.parse(h.sent[0].payload))).toEqual(withoutRed);
-    const third = JSON.parse(h.sent[2].payload) as VoiceFramePayload;
-    expect(Object.keys(third)).toEqual(v1.fields);
-    expect(third.red).toHaveLength(2);
-    for (const f of third.red!) {
-      expect(Object.keys(f)).toEqual(v1.nested.red);
+    for (const s of h.sent) {
+      expect(Object.keys(JSON.parse(s.payload))).toEqual(withoutRed);
     }
+    const third = JSON.parse(h.sent[2].payload) as VoiceFramePayload;
+    expect(third.red).toBeUndefined();
   });
 
   it('the batched path emits { v, frames } with the recorded frame keys', () => {
@@ -192,8 +191,8 @@ describe('senders emit the fixture shapes: voice', () => {
     const h = makeFakeHost({ targets: ['p'], batchEligible: true });
     const voice = new VoiceCarrier();
     voice.bind(h.host);
-    // Two full batches: the second one's first frame carries the RED block
-    // covering the frames the previous packet took, as the fixture records.
+    // Two full batches: no frame of either carries a RED block (since
+    // 0.2.0; see the per-frame case).
     drivePackets(voice, VOICE_BATCH_FRAMES * 2);
     voice.unbind();
 
@@ -205,13 +204,9 @@ describe('senders emit the fixture shapes: voice', () => {
     expect(Object.keys(envelope)).toEqual(batch.fields);
     expect(envelope.v).toBe(2);
     expect(envelope.frames).toHaveLength(VOICE_BATCH_FRAMES);
-    const [first, ...rest] = envelope.frames;
-    expect(Object.keys(first)).toEqual(batch.nested.frames);
-    for (const f of rest) {
+    for (const f of envelope.frames) {
       expect(Object.keys(f)).toEqual(batch.nested.frames.filter(k => k !== 'red'));
-    }
-    for (const f of first.red!) {
-      expect(Object.keys(f)).toEqual(batch.nested.red);
+      expect(f.red).toBeUndefined();
     }
   });
 });

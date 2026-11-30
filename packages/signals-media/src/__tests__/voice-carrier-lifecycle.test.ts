@@ -218,6 +218,23 @@ describe('VoiceCarrier bind/unbind symmetry', () => {
     expect(fake.sent).toHaveLength(0);
   });
 
+  it('unbind disarms every timer it armed on the host clock: the reorder wait, the owed ack and the heartbeat', () => {
+    const clock = new ManualClock(1_000_000);
+    const fake = bindHost(clock);
+    fake.attach({ voice });
+    fake.deliver('voice', peer, framePayload(1, 4242)); // acked at once; heartbeat armed
+    clock.advance(60);
+    fake.deliver('voice', peer, framePayload(2, 4242)); // ack owed, timer armed
+    fake.deliver('voice', peer, framePayload(4, 4242)); // waits for 3
+    expect(clock.pendingTimers).toBe(3);
+    const sentBefore = fake.sent.length;
+
+    voice.unbind();
+    expect(clock.pendingTimers).toBe(0);
+    clock.advance(60_000);
+    expect(fake.sent.length).toBe(sentBefore);
+  });
+
   it('presence stamps ride the host clock, not wall clock', () => {
     const clock = new ManualClock(5_000);
     bindHost(clock);

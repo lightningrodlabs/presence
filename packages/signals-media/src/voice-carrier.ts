@@ -1,10 +1,44 @@
-// Copied from presence ui/src/room/modules/voice.ts at ab90584 (signals-media extraction). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/voice.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
 import { decidePlayout } from './voice-playout.js';
 import { decideVoiceAdmission, nextVoiceEpoch } from './voice-admission.js';
+import { drainReorder, holdFrames, type HeldFrame, type OfferedFrame } from './voice-reorder.js';
 import { estimatePlayoutSenderTimeMs, type PlayoutAnchor } from './av-sync.js';
 import { VoiceCapture, VOICE_SAMPLE_RATE } from './voice-capture.js';
 import { webCodecsOpus } from './opus-webcodecs.js';
 import { bytesToBase64, base64ToBytes } from './base64.js';
+import { timersOf } from './timers.js';
+import { SendTimings } from './send-timing.js';
+import {
+  countGaps,
+  initialVoiceRxCounters,
+  isAudibleGap,
+  latenessPercentiles,
+  recordGap,
+  silenceInsertedMs,
+  VOICE_FRAME_MS,
+  type VoiceRxCounters,
+} from './voice-quality.js';
+import {
+  decideVoiceSend,
+  initialVoiceSendLedger,
+  recordVoiceAck,
+  recordVoiceSent,
+  voiceBaseRttMs,
+  initialVoiceTransits,
+  recordVoiceTransit,
+  voiceFrameLateMs,
+  VOICE_STALE_PLAY_MS,
+  type VoiceTransits,
+  VOICE_ACK_INTERVAL_MS,
+  VOICE_ACK_HEARTBEAT_FOR_MS,
+  VOICE_ACK_HEARTBEAT_INTERVAL_MS,
+  VOICE_TRANSIT_SAMPLE_MIN_MS,
+  foldVoiceFloor,
+  voiceLateVsFloor,
+  type VoiceFloor,
+  type VoiceSendDecision,
+  type VoiceSendLedger,
+} from './voice-send-window.js';
 import type {
   MediaClock,
   OpusCodec,
@@ -37,7 +71,10 @@ const PLAYOUT_ANCHOR_MAX_AGE_MS = 3000;
  * Capture: `host.acquireMic()` track → AudioWorklet (`voice-capture.ts`) →
  *          Opus encoder (`OpusCodec`, WebCodecs by default)
  * Wire   : { seq, ts, wts, ep, type, data(base64) } in JSON, sent via
- *          `host.send('voice', …)`; batches are `{ v: 2, frames }`
+ *          `host.send('voice', …)`; batches are `{ v: 2, frames }`.
+ *          Receivers acknowledge what they played on `host.send('voice-ack',
+ *          …)` (`{ v: 1, ep, seq, late, idle }`); the host routes an
+ *          incoming ack to `receiveAck`.
  * Play   : Opus decoder → AudioBufferSourceNode scheduled into a small
  *          jitter buffer
  *
@@ -47,13 +84,15 @@ const PLAYOUT_ANCHOR_MAX_AGE_MS = 3000;
  * the shared `AudioContext` comes from `host.audioContext()`.
  *
  * NOTE: intentionally minimal on the wire — no AEC beyond what
- * `getUserMedia` provides, no PLC, no FEC beyond the 2-frame `red`
- * redundancy, no per-peer subscription: every peer in `host.targets()`
- * receives every frame.
+ * `getUserMedia` provides, no PLC, no FEC (the receiver's reorder window,
+ * `voice-reorder.ts`, repairs the reordering that looked like loss), no
+ * per-peer subscription: every peer in `host.targets()` that the send
+ * window admits (`voice-send-window.ts`) receives every frame.
  */
 
-/** Default clock when unbound; `bind()` adopts the host's. */
-const systemClock: MediaClock = { now: () => Date.now() };
+/** Default clock when unbound; `bind()` adopts the host's. Its timers are
+ *  the platform's (`timersOf`). */
+const systemClock: Required<MediaClock> = timersOf({ now: () => Date.now() });
 
 /** Where the worklet module lives when the host does not override it. */
 const defaultWorkletUrl = (): string =>
@@ -86,19 +125,14 @@ export interface VoiceFrame {
 
 export interface VoiceFramePayload extends VoiceFrame {
   /**
-   * Up to `redundancy` immediately-preceding frames, oldest→newest, carried
-   * redundantly so a frame lost in its own packet can be recovered from the
-   * copy piggybacked on a later packet. The signals carrier (Holochain
-   * remote-signal relay) routinely drops 10–50% of packets. On the
-   * per-frame path, RED-style redundancy makes any single (and most
-   * double) consecutive packet losses fully recoverable for ~2× the
-   * (tiny) audio bytes. On the batched path (`packVoiceFrames`) the block
-   * rides only the batch's first frame and covers the `redundancy` frames
-   * preceding the batch, so a wholly-lost batch loses `VOICE_BATCH_FRAMES`
-   * frames and the next packet recovers `redundancy` of them — bounded
-   * recovery, not near-zero loss. Absent on legacy senders — receivers
-   * fall back to the single primary frame, so the wire format stays
-   * compatible both ways.
+   * Redundant copies of earlier frames. READ ONLY since 2026-11-24: this
+   * build sends none. A sender up to 0.17.1 attached the two frames
+   * before the packet, to cover the 10-50% loss of the old remote-signal
+   * relay. Direct signals lose nothing in transit; what looked like loss
+   * was reordering, which the receiver's reorder window
+   * (`voice-reorder.ts`) repairs, and with it the copies recovered
+   * nothing in the 2026-11-24 field runs (wifi and mobile) at 40% of the
+   * voice bytes. The receive arm stays for older senders.
    */
   red?: VoiceFrame[];
 }
@@ -139,7 +173,47 @@ interface PeerVoiceState {
    * frame. Null until a frame carrying `wts` has been scheduled.
    */
   playoutAnchor: PlayoutAnchor | null;
+  /** Recent transits, to recognise frames that waited in a queue. */
+  transits: VoiceTransits;
+  /** Frames acknowledged but not played because they arrived late. */
+  staleSkipped: number;
+  /** How much slower than the fastest recent arrival the newest packet came. */
+  lastLateMs: number;
+  /** True while consecutive packets are skipped as late (one gap). */
+  inLateRun: boolean;
+  /** Audible gaps (`voice-quality.ts`), host-clock times, last minute. */
+  gapTimes: number[];
+  /** Cumulative for the adopted capture session (`voice-quality.ts`). */
+  counters: VoiceRxCounters;
+  /** Sender stamp of the last frame scheduled, for `silenceInsertedMs`. */
+  lastPlayedWtsMs: number | null;
+  /** How far ahead of the audio clock the last frame was scheduled. */
+  lastBufMs: number;
+  /** Worst lateness and buffer depth since `takeReceivePeaks`. */
+  peakLateMs: number;
+  peakBufMs: number;
+  /** Frames that arrived ahead of a gap, waiting for it to fill
+   *  (`voice-reorder.ts`), sorted by seq. */
+  held: HeldFrame[];
+  /** Fires when the wait ends with the gap unfilled. */
+  holdTimer: number | undefined;
+  /** Longest a played frame waited, since `takeReceivePeaks`. */
+  peakHoldMs: number;
+  /** The lateness floor of this capture session, and the newest packet's
+   *  lateness against it: what the ack reports. */
+  floor: VoiceFloor | null;
+  reportLateMs: number;
+  /** Host-clock time of the last sample put into `transits`. */
+  lastTransitSampleMs: number;
+  /** Lateness of each packet since `takeReceivePeaks` (log only). */
+  lateWindow: number[];
 }
+
+/** Packets whose lateness one log window keeps (a memory bound for a
+ *  window nobody reads; a full minute at the per-frame rate). Log only. */
+const LATE_WINDOW_MAX_SAMPLES = 3000;
+/** The same bound for the sender's gap and await windows. Log only. */
+const SEND_SPREAD_MAX_SAMPLES = 3000;
 
 const JITTER_BUFFER_MS = 80;
 const PLAYBACK_RESET_DRIFT_MS = 400;
@@ -176,8 +250,12 @@ export function unpackVoicePayload(json: string): VoiceFramePayload[] {
 export class VoiceCarrier {
   private host: VoiceHost | null = null;
 
-  /** Host clock while bound (see bind()); wall clock otherwise. */
-  private _clock: MediaClock = systemClock;
+  /** Host clock while bound (see bind()), with its timers or the
+   *  platform's (`timersOf`); wall clock and platform timers otherwise. */
+  private _clock: Required<MediaClock> = systemClock;
+
+  /** Send timings when the host shares none (`MediaHost.sendTimings`). */
+  private _ownTimings = new SendTimings();
 
   // Send-side state (capture pipeline)
   private micHandle: TrackHandle | null = null;
@@ -202,16 +280,6 @@ export class VoiceCarrier {
   private epoch = 0;
 
   /**
-   * Number of preceding frames to carry redundantly on each packet (RED-style
-   * loss recovery for the lossy signals carrier). 2 recovers any single, and
-   * most double, consecutive packet losses for ~2× audio bytes. 0 disables.
-   */
-  private redundancy = 2;
-
-  /** Ring of the last `redundancy` encoded frames, oldest→newest. */
-  private redBuffer: VoiceFrame[] = [];
-
-  /**
    * Frames accumulated toward the next batched send (see
    * `handleEncodedPacket`). Non-empty only while `host.batchEligible()`.
    * Dropped — never sent — on `stopCapture()`: by then the buffered audio
@@ -219,6 +287,32 @@ export class VoiceCarrier {
    * capture.
    */
   private batchBuffer: VoiceFramePayload[] = [];
+
+  /** Send window per target (`voice-send-window.ts`); reset per capture
+   *  session, because seqs restart. */
+  private _sendLedgers = new Map<PeerId, VoiceSendLedger>();
+  /** Targets currently held back, with when the hold began and how many
+   *  packets it dropped; logged on entry and exit. */
+  private _holding = new Map<PeerId, { sinceMs: number; dropped: number }>();
+  /** Per target: when packets were withheld (host clock), last minute,
+   *  for a per-person display. */
+  private _heldTimes = new Map<PeerId, number[]>();
+  /** Log-only windows behind `takeSendSpread`. */
+  private _sendGaps: number[] = [];
+  private _sendAwaits: number[] = [];
+  private _sendsThisLogWindow = 0;
+  private _lastSendAtMs: number | null = null;
+  /** Per target, this capture session: frames sent, frames withheld,
+   *  and the worst queue since the stats log last took it. */
+  private _sendCounters = new Map<PeerId, { framesSent: number; framesHeld: number; peakQueueMs: number }>();
+  /** Frames the cadence pause discarded this capture session. */
+  private _framesPaused = 0;
+  /** One-second send stats behind `getSendStats`. */
+  private _voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  /** The last full window of `_voiceTx`, for display. */
+  private _lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
+  /** Receive side: the ack owed to each sender. */
+  private _acksOut = new Map<PeerId, { lastAtMs: number | null; timer: number | undefined; heartbeat: number | undefined; ep: number; seq: number }>();
 
   // Receive-side state
   private audioContext: AudioContext | null = null;
@@ -272,8 +366,10 @@ export class VoiceCarrier {
     // Presence-relevant stamps (peerLastRecvMs) share the host's clock so
     // the host's freshness comparisons read the same timebase.
     // Wire-timestamp arithmetic (jitter/transit vs the sender's payload.ts)
-    // deliberately stays on wall-clock Date.now().
-    this._clock = host.clock;
+    // deliberately stays on wall-clock Date.now(). Every carrier timer
+    // (reorder wait, ack, heartbeat) runs on this clock's timers, or the
+    // platform's when the host clock has none.
+    this._clock = timersOf(host.clock);
   }
 
   unbind() {
@@ -284,6 +380,7 @@ export class VoiceCarrier {
       } catch {
         // decoder already closed
       }
+      this._clock.clearTimeout(p.holdTimer);
     }
     this.peers.clear();
     this.peerAudioLevels.clear();
@@ -293,6 +390,12 @@ export class VoiceCarrier {
     this._playoutResetCounts.clear();
     this._lastPlayoutLogMs.clear();
     this._noCodecLogged.clear();
+    for (const a of this._acksOut.values()) {
+      this._clock.clearTimeout(a.timer);
+      this._clock.clearTimeout(a.heartbeat);
+    }
+    this._acksOut.clear();
+    this._resetSendWindow();
     // The AudioContext is the host's — drop the reference, don't close it.
     // It stays alive across deactivate/reactivate and is disposed by the
     // host.
@@ -379,6 +482,7 @@ export class VoiceCarrier {
     // encoder and seq continue uninterrupted, so the session identity
     // must too.
     this.epoch = nextVoiceEpoch(Date.now(), this.epoch);
+    this._resetSendWindow();
 
     // Acquire the mic from the host. The device may already be open for
     // another consumer (Presence shares it with WebRTC), in which case both
@@ -466,7 +570,8 @@ export class VoiceCarrier {
       // buffered before a mute are stale by the whole mute duration —
       // left in place they would lead the first post-unmute flush,
       // resetting playout and poisoning av-sync on the receiver.
-      this.batchBuffer = [];
+      // Their sequence numbers are given back (`_discardBatch`).
+      this._discardBatch();
       return;
     }
     try {
@@ -513,9 +618,10 @@ export class VoiceCarrier {
       // I1): a pause lasts seconds-to-minutes, so frames buffered before
       // it are stale audio by resume time — left in place they led the
       // first post-resume batch (a playout reset, and their old `wts`
-      // briefly poisoning av-sync). The dropped seqs read as ordinary
-      // loss at the receiver — truthful accounting.
-      this.batchBuffer = [];
+      // briefly poisoning av-sync). Their sequence numbers are given
+      // back (`_discardBatch`), so the receiver sees no gap.
+      this._framesPaused += 1 + this.batchBuffer.length;
+      this._discardBatch();
       return;
     }
     const frame: VoiceFrame = {
@@ -537,23 +643,13 @@ export class VoiceCarrier {
     // Receivers parse both formats regardless of capability
     // (`unpackVoicePayload`).
     if (this.host.batchEligible()) {
-      // RED stays at `redundancy` (2) and rides the batch's PRIMARY —
-      // its first frame: at this point `redBuffer` holds exactly the
-      // frames preceding the batch, i.e. the ones a lost previous packet
-      // took. Later batch members carry no red block — their
-      // predecessors travel in the same packet, so a copy would be
-      // in-packet duplication with zero loss protection.
-      const payload: VoiceFramePayload =
-        this.batchBuffer.length === 0 && this.redundancy > 0 && this.redBuffer.length > 0
-          ? { ...frame, red: this.redBuffer.slice() }
-          : frame;
-      this.batchBuffer.push(payload);
-      this.retainForRed(frame);
+      this.batchBuffer.push(frame);
       if (this.batchBuffer.length < VOICE_BATCH_FRAMES) return;
       const packed = packVoiceFrames(this.batchBuffer);
+      const highestSeq = this.batchBuffer[this.batchBuffer.length - 1].seq;
+      const frames = this.batchBuffer.length;
       this.batchBuffer = [];
-      this.stampSent(targets);
-      this.host.send('voice', packed, targets).catch(() => {});
+      this._sendVoice(packed, highestSeq, frames, targets);
       return;
     }
 
@@ -565,23 +661,341 @@ export class VoiceCarrier {
       const buffered = this.batchBuffer;
       this.batchBuffer = [];
       for (const b of buffered) {
-        this.host.send('voice', JSON.stringify(b), targets).catch(() => {});
+        this._sendVoice(JSON.stringify(b), b.seq, 1, targets);
       }
     }
-    const payload: VoiceFramePayload =
-      this.redundancy > 0 && this.redBuffer.length > 0
-        ? { ...frame, red: this.redBuffer.slice() }
-        : frame;
-    this.retainForRed(frame);
-    this.stampSent(targets);
-    this.host.send('voice', JSON.stringify(payload), targets).catch(() => {});
+    this._sendVoice(JSON.stringify(frame), frame.seq, 1, targets);
   }
 
-  /** Retain a frame to piggyback redundantly on subsequent packets. */
-  private retainForRed(frame: VoiceFrame): void {
-    if (this.redundancy <= 0) return;
-    this.redBuffer.push(frame);
-    while (this.redBuffer.length > this.redundancy) this.redBuffer.shift();
+  /**
+   * Drops the frames buffered for the next batch and gives their
+   * sequence numbers back. They were never sent to anyone, and a number
+   * left unused is a gap the receiver's reorder window waits
+   * `VOICE_REORDER_HOLD_MS` for before it plays what follows (review
+   * wave 2026-11-26).
+   */
+  private _discardBatch(): void {
+    this.seq -= this.batchBuffer.length;
+    this.batchBuffer = [];
+  }
+
+  /** The host's shared send timings, else this carrier's own. */
+  private _timings(): SendTimings {
+    return this.host?.sendTimings?.() ?? this._ownTimings;
+  }
+
+  /**
+   * Sends one voice payload to the targets whose send window admits it
+   * (`decideVoiceSend`): a target whose oldest unacknowledged packet has
+   * waited past its limit gets nothing, because the audio would arrive
+   * old. Times the await for the filmstrip rate policy, which steps video
+   * down when voice sends slow (spec 2026-11-19, voice first).
+   */
+  private _sendVoice(
+    body: string,
+    highestSeq: number,
+    frames: number,
+    targets: ReadonlySet<PeerId>
+  ): void {
+    const host = this.host;
+    if (!host) return;
+    // Held for the settle callbacks below: a send that settles after
+    // `unbind` is measured on the clock it was sent on.
+    const clock = this._clock;
+    const now = clock.now();
+    this._maybeLogVoiceTx(now);
+    const admitted = new Set<PeerId>();
+    for (const peer of targets) {
+      const ledger = this._sendLedgers.get(peer) ?? initialVoiceSendLedger();
+      const decision = decideVoiceSend(ledger, now, host.heardFromAgoMs?.(peer) ?? null);
+      this._noteHold(peer, decision, now);
+      let counters = this._sendCounters.get(peer);
+      if (!counters) {
+        counters = { framesSent: 0, framesHeld: 0, peakQueueMs: 0 };
+        this._sendCounters.set(peer, counters);
+      }
+      const base = voiceBaseRttMs(ledger);
+      if (base !== null && ledger.sent.length > 0) {
+        counters.peakQueueMs = Math.max(counters.peakQueueMs, now - ledger.sent[0].atMs - base);
+      }
+      if (!decision.send) {
+        counters.framesHeld += frames;
+        this._voiceTx.dropped += 1;
+        this._heldTimes.set(peer, recordGap(this._heldTimes.get(peer) ?? [], now));
+        continue;
+      }
+      if (decision.reason === 'probe') this._voiceTx.probes += 1;
+      admitted.add(peer);
+      counters.framesSent += frames;
+      this._sendLedgers.set(peer, recordVoiceSent(ledger, highestSeq, now));
+    }
+    if (admitted.size === 0) return;
+    this.stampSent(admitted);
+    this._voiceTx.sends += 1;
+    this._voiceTx.bytes += body.length;
+    const send = host.send('voice', body, admitted);
+    void this._timings().timeSend('voice', body.length, () => clock.now(), send);
+    if (this._lastSendAtMs !== null && this._sendGaps.length < SEND_SPREAD_MAX_SAMPLES) {
+      this._sendGaps.push(now - this._lastSendAtMs);
+    }
+    this._lastSendAtMs = now;
+    this._sendsThisLogWindow += 1;
+    const settle = () => {
+      const awaitMs = clock.now() - now;
+      this._voiceTx.maxAwaitMs = Math.max(this._voiceTx.maxAwaitMs, awaitMs);
+      if (this._sendAwaits.length < SEND_SPREAD_MAX_SAMPLES) this._sendAwaits.push(awaitMs);
+    };
+    send.then(settle, settle);
+  }
+
+  /** Logs a target's hold starting and ending (`host.log`, so the
+   *  export shows when voice was dropped and for how long). A probe does
+   *  not end a hold. */
+  private _noteHold(peer: PeerId, decision: VoiceSendDecision, now: number): void {
+    const hold = this._holding.get(peer);
+    if (!decision.send) {
+      if (hold) {
+        hold.dropped += 1;
+        return;
+      }
+      this._holding.set(peer, { sinceMs: now, dropped: 1 });
+      this.host?.log(
+        `VoiceSendWindow [${peer.slice(0, 8)}] holding oldestMs=${decision.oldestAgeMs} limitMs=${decision.limitMs}`
+      );
+      return;
+    }
+    if (hold && decision.reason !== 'probe') {
+      this._holding.delete(peer);
+      this.host?.log(
+        `VoiceSendWindow [${peer.slice(0, 8)}] resumed afterMs=${now - hold.sinceMs} dropped=${hold.dropped} reason=${decision.reason}`
+      );
+    }
+  }
+
+  /** Closes the one-second send window behind `getSendStats`. */
+  private _maybeLogVoiceTx(now: number): void {
+    const tx = this._voiceTx;
+    if (tx.windowStartMs === 0) {
+      tx.windowStartMs = now;
+      return;
+    }
+    const elapsed = now - tx.windowStartMs;
+    if (elapsed < 1000) return;
+    this._lastVoiceTx = {
+      kbps: Math.round((tx.bytes * 8) / elapsed),
+      dropped: tx.dropped,
+      holding: this._holding.size,
+    };
+    this._voiceTx = { windowStartMs: now, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  }
+
+  /** For display: how late `peer`'s newest audio came and how many
+   *  audible gaps their voice had in the last minute; null with no voice
+   *  from them. */
+  getReceiveQuality(peer: PeerId): { lateMs: number; bufMs: number; gaps: number } | null {
+    const st = this.peers.get(peer);
+    if (!st) return null;
+    return {
+      lateMs: Math.round(st.lastLateMs),
+      bufMs: st.lastBufMs,
+      gaps: countGaps(st.gapTimes, this._clock.now()),
+    };
+  }
+
+  /** For a stats log: what arrived from `peer` in its current capture
+   *  session (`ep`), cumulative; null with no voice from them. */
+  getReceiveCounters(peer: PeerId): (VoiceRxCounters & { ep: number | null }) | null {
+    const st = this.peers.get(peer);
+    if (!st) return null;
+    return { ep: st.epoch, ...st.counters };
+  }
+
+  /** For a stats log, its one reader: the worst lateness and buffer
+   *  depth since the last call. */
+  takeReceivePeaks(peer: PeerId): {
+    lateMaxMs: number;
+    bufMaxMs: number;
+    holdMaxMs: number;
+    late: { p50: number; p90: number; p99: number } | null;
+  } | null {
+    const st = this.peers.get(peer);
+    if (!st) return null;
+    const peaks = {
+      lateMaxMs: Math.round(st.peakLateMs),
+      bufMaxMs: st.peakBufMs,
+      holdMaxMs: st.peakHoldMs,
+      late: latenessPercentiles(st.lateWindow),
+    };
+    st.lateWindow = [];
+    st.peakLateMs = 0;
+    st.peakBufMs = 0;
+    st.peakHoldMs = 0;
+    return peaks;
+  }
+
+  /** For a stats log: frames we sent `peer` and frames the send window
+   *  withheld from them, in this capture session (`ep`); null if we sent
+   *  them nothing. A receiver's `framesPrimary` against `framesSent` is
+   *  what was lost in transit. */
+  getSendCounters(peer: PeerId): { ep: number; framesSent: number; framesHeld: number } | null {
+    const c = this._sendCounters.get(peer);
+    return c ? { ep: this.epoch, framesSent: c.framesSent, framesHeld: c.framesHeld } : null;
+  }
+
+  /** For a stats log, its one reader: the worst queue to `peer` since
+   *  the last call (as `getSendQuality().queueMs`). */
+  takeSendPeakQueueMs(peer: PeerId): number | null {
+    const c = this._sendCounters.get(peer);
+    if (!c) return null;
+    const peak = c.peakQueueMs;
+    c.peakQueueMs = 0;
+    return peak;
+  }
+
+  /** Frames the cadence pause discarded this capture session, for every
+   *  target at once. */
+  getFramesPaused(): number {
+    return this._framesPaused;
+  }
+
+  /**
+   * For display, our voice to one person: `queueMs`, how long our oldest
+   * unacknowledged packet to them has waited past the base round trip (0
+   * with nothing outstanding, null before their first ack); `held`,
+   * packets withheld from them in the last minute. Null if we have not
+   * sent them voice this session.
+   */
+  getSendQuality(peer: PeerId): { queueMs: number | null; held: number } | null {
+    const ledger = this._sendLedgers.get(peer);
+    if (!ledger) return null;
+    const now = this._clock.now();
+    const base = voiceBaseRttMs(ledger);
+    const queueMs =
+      base === null ? null : ledger.sent.length === 0 ? 0 : Math.max(0, now - ledger.sent[0].atMs - base);
+    return { queueMs, held: countGaps(this._heldTimes.get(peer) ?? [], now) };
+  }
+
+  /** For display: the last full one-second send window. */
+  getSendStats(): { kbps: number; dropped: number; holding: number } {
+    return this._lastVoiceTx;
+  }
+
+  /**
+   * For a stats log, its one reader (2026-11-24): the spread of the gaps
+   * between our voice sends (nominal: one batch period) and of how long
+   * the host's `send` took to resolve each, since the last call. Sends
+   * that leave in clumps, or a channel slow to accept them, are lateness
+   * the receiver sees and cannot attribute. Null when nothing was sent.
+   */
+  takeSendSpread(): {
+    gap: { p50: number; p90: number; p99: number } | null;
+    await: { p50: number; p90: number; p99: number } | null;
+  } | null {
+    if (this._sendsThisLogWindow === 0) return null;
+    const spread = { gap: latenessPercentiles(this._sendGaps), await: latenessPercentiles(this._sendAwaits) };
+    this._sendGaps = [];
+    this._sendAwaits = [];
+    this._sendsThisLogWindow = 0;
+    return spread;
+  }
+
+  private _resetSendWindow(): void {
+    this._sendGaps = [];
+    this._sendAwaits = [];
+    this._sendsThisLogWindow = 0;
+    this._lastSendAtMs = null;
+    this._sendLedgers.clear();
+    this._holding.clear();
+    this._heldTimes.clear();
+    this._sendCounters.clear();
+    this._framesPaused = 0;
+    this._lastVoiceTx = { kbps: 0, dropped: 0, holding: 0 };
+    this._voiceTx = { windowStartMs: 0, sends: 0, bytes: 0, dropped: 0, probes: 0, maxAwaitMs: 0 };
+  }
+
+  /**
+   * A receiver's ack (the host routes kind `'voice-ack'` here): the
+   * highest seq it played in our capture session `ep`. An ack for another
+   * session is stale and ignored; an ack for a seq at or below one already
+   * acknowledged lowers nothing (`recordVoiceAck`).
+   */
+  receiveAck(peer: PeerId, payload: string): void {
+    let msg: { v?: unknown; ep?: unknown; seq?: unknown; late?: unknown; idle?: unknown };
+    try {
+      msg = JSON.parse(payload);
+    } catch {
+      return;
+    }
+    if (msg?.v !== 1 || typeof msg.ep !== 'number' || typeof msg.seq !== 'number') return;
+    if (!Number.isFinite(msg.seq) || msg.ep !== this.epoch) return;
+    const ledger = this._sendLedgers.get(peer);
+    if (!ledger) return;
+    // The listener's report on our audio; absent from an older build.
+    const ms = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+    const lateMs = ms(msg.late);
+    const idleMs = ms(msg.idle);
+    const report = lateMs !== undefined && idleMs !== undefined ? { lateMs, idleMs } : undefined;
+    this._sendLedgers.set(peer, recordVoiceAck(ledger, msg.seq, this._clock.now(), report));
+  }
+
+  /** Owe `peer` an ack for `seq`; sent at once if none went out within
+   *  `VOICE_ACK_INTERVAL_MS`, otherwise when that interval ends. */
+  private _scheduleAck(peer: PeerId, ep: number, seq: number): void {
+    const now = this._clock.now();
+    let owed = this._acksOut.get(peer);
+    if (!owed) {
+      owed = { lastAtMs: null, timer: undefined, heartbeat: undefined, ep, seq };
+      this._acksOut.set(peer, owed);
+    }
+    owed.ep = ep;
+    owed.seq = seq;
+    if (owed.timer !== undefined) return;
+    const wait = owed.lastAtMs === null ? 0 : owed.lastAtMs + VOICE_ACK_INTERVAL_MS - now;
+    if (wait <= 0) {
+      this._sendAck(peer);
+      return;
+    }
+    const entry = owed;
+    entry.timer = this._clock.setTimeout(() => {
+      entry.timer = undefined;
+      this._sendAck(peer);
+    }, wait);
+  }
+
+  /**
+   * Sends the ack: the playhead, and our report on the sender's audio:
+   * `late`, how late its newest packet arrived against the session
+   * floor, and `idle`, how long since any arrived. The sender's hold
+   * decision reads the report (`decideVoiceSend`), because the ack's own
+   * timing cannot say which direction is slow. After packets stop, the
+   * report repeats every `VOICE_ACK_HEARTBEAT_INTERVAL_MS` for
+   * `VOICE_ACK_HEARTBEAT_FOR_MS`: a sender whose path is blocked is told
+   * so while our path to it still works.
+   */
+  private _sendAck(peer: PeerId): void {
+    const owed = this._acksOut.get(peer);
+    if (!owed || !this.host) return;
+    const now = this._clock.now();
+    owed.lastAtMs = now;
+    const st = this.peers.get(peer);
+    const idleMs = st && st.lastAcceptedMs > 0 ? now - st.lastAcceptedMs : 0;
+    const late = Math.round(st?.reportLateMs ?? 0);
+    this.host
+      .send(
+        'voice-ack',
+        JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq, late, idle: Math.round(idleMs) }),
+        new Set([peer])
+      )
+      .catch(() => {});
+    this._clock.clearTimeout(owed.heartbeat);
+    owed.heartbeat = undefined;
+    if (idleMs + VOICE_ACK_HEARTBEAT_INTERVAL_MS > VOICE_ACK_HEARTBEAT_FOR_MS) return;
+    const entry = owed;
+    entry.heartbeat = this._clock.setTimeout(() => {
+      entry.heartbeat = undefined;
+      // A due or pending ack reports instead.
+      if (entry.timer === undefined && this._acksOut.get(peer) === entry) this._sendAck(peer);
+    }, VOICE_ACK_HEARTBEAT_INTERVAL_MS);
   }
 
   /** Local send stamp (not a wire timestamp — `wts` is that, and stays
@@ -614,7 +1028,7 @@ export class VoiceCarrier {
       this.micHandle = null;
     }
     this.seq = 0;
-    this.redBuffer = [];
+    this._resetSendWindow();
     // Drop, don't send: buffered batch frames are stale audio by the time
     // capture stops, and a trailing send would race the teardown that
     // stopped us (see `batchBuffer`).
@@ -685,6 +1099,16 @@ export class VoiceCarrier {
           // entries would mis-anchor A/V sync until they aged out.
           st.playoutAnchor = null;
           st.wtsByTs.clear();
+          // Counters are per capture session, like the sender's.
+          st.counters = initialVoiceRxCounters();
+          st.lastPlayedWtsMs = null;
+          // Frames still waiting belong to the old session.
+          st.held = [];
+          // The new session has its own clock stamps and its own floor.
+          st.floor = null;
+          st.reportLateMs = 0;
+          this._clock.clearTimeout(st.holdTimer);
+          st.holdTimer = undefined;
           this.host?.log(
             `VoiceSessionAdopt [${peer.slice(0, 8)}] ` +
               `epoch=${p.ep} prev=${prev ?? 'none'} seq=${p.seq} reason=${admission.reason}`
@@ -696,6 +1120,9 @@ export class VoiceCarrier {
           fresh.push(p);
           break;
         case 'drop':
+          // A primary the playhead already passed: it arrived after its
+          // gap was declared, or after a redundant copy played.
+          if (admission.reason === 'stale-seq') st.counters.framesStale += 1;
           break;
         default: {
           const exhaustive: never = admission;
@@ -727,38 +1154,57 @@ export class VoiceCarrier {
     }
     state.lastArrivalMs = now;
 
-    // Iterate batch members in order through the existing per-frame path.
-    // For each payload: assemble redundant (older) frames + the primary,
-    // ascending by seq, and play any we haven't yet. A frame dropped in its
-    // own packet is recovered here from the copy piggybacked on a later
-    // packet. Loss is counted post-recovery and per FRAME (not per packet):
-    // only seqs carried by NO packet count as lost, which is exactly the
-    // UX-relevant figure — a wholly-lost batch of 3 counts 3.
-    for (const payload of fresh) {
-      const frames: VoiceFrame[] = [];
-      if (Array.isArray(payload.red)) {
-        for (const f of payload.red) frames.push(f);
+    // Each payload offers its redundant (older) frames and its primary to
+    // the reorder window (`voice-reorder.ts`), which plays them in seq
+    // order: a frame ahead of a gap waits for the gap to fill, because
+    // the conductor does not keep the order of direct signals. A frame
+    // dropped in its own packet is recovered from the copy on a later
+    // one. Loss is counted per FRAME, when the wait ends: only seqs no
+    // packet brought in time count as missing.
+    const offered: OfferedFrame[] = [];
+    // A packet that waited in a queue (voice send window): acknowledged
+    // through lastSeq, never played, because it is old audio. Judged
+    // once per PACKET, by its newest frame, and recorded as ONE sample:
+    // `VOICE_TRANSIT_SAMPLES` is a count of packets. One sample per
+    // frame made that memory 5 s where the sender's rule and the link
+    // simulation assume 15 s, so a slowly growing queue never read as
+    // late and 5 s of grace audio filled it (second review 2026-11-26).
+    let stale = false;
+    const newest = fresh[fresh.length - 1];
+    if (typeof newest.wts === 'number') {
+      const transitMs = now - newest.wts;
+      const lateMs = voiceFrameLateMs(state.transits, transitMs);
+      stale = lateMs > VOICE_STALE_PLAY_MS;
+      state.lastLateMs = lateMs;
+      if (lateMs > state.peakLateMs) state.peakLateMs = lateMs;
+      if (state.lateWindow.length < LATE_WINDOW_MAX_SAMPLES) state.lateWindow.push(lateMs);
+      if (stale && !state.inLateRun) state.gapTimes = recordGap(state.gapTimes, nowClockMs);
+      state.inLateRun = stale;
+      // At most one sample per `VOICE_TRANSIT_SAMPLE_MIN_MS`, so the
+      // memory spans at least 15 s with or without batching.
+      if (nowClockMs - state.lastTransitSampleMs >= VOICE_TRANSIT_SAMPLE_MIN_MS) {
+        state.transits = recordVoiceTransit(state.transits, transitMs);
+        state.lastTransitSampleMs = nowClockMs;
       }
-      frames.push({
-        seq: payload.seq,
-        ts: payload.ts,
-        type: payload.type,
-        data: payload.data,
-        wts: payload.wts,
-      });
-      frames.sort((a, b) => a.seq - b.seq);
-
-      for (const f of frames) {
-        if (state.lastSeq !== 0 && f.seq <= state.lastSeq) continue; // already played
-        if (state.lastSeq !== 0) {
-          const gap = f.seq - state.lastSeq - 1;
-          if (gap > 0) state.lostCount += gap;
-        }
-        state.receivedCount += 1;
-        this.decodeVoiceFrame(state, f);
-        state.lastSeq = f.seq;
-      }
+      // What we report to the sender is measured against the session
+      // floor, which a queue cannot drag along (`foldVoiceFloor`).
+      state.floor = foldVoiceFloor(state.floor, transitMs, nowClockMs);
+      state.reportLateMs = voiceLateVsFloor(state.floor, transitMs, nowClockMs);
     }
+    for (const payload of fresh) {
+      if (Array.isArray(payload.red)) {
+        for (const f of payload.red) offered.push({ frame: f, primary: false, stale });
+      }
+      // Arrived behind a frame that is already waiting: out of order.
+      if (state.held.some(h => h.frame.seq > payload.seq)) state.counters.framesReordered += 1;
+      offered.push({
+        frame: { seq: payload.seq, ts: payload.ts, type: payload.type, data: payload.data, wts: payload.wts },
+        primary: true,
+        stale,
+      });
+    }
+    state.held = holdFrames(state.held, offered, nowClockMs);
+    this._drainHeld(peer, state);
 
     // Publish stats on a ~1s cadence (when the window closes). Computing
     // per-frame would write 50 times/sec for no visual benefit.
@@ -772,9 +1218,56 @@ export class VoiceCarrier {
       existing.jitterMs = Math.round(state.jitterEwma * 10) / 10;
       existing.lossPercent = Math.round(loss * 10) / 10;
       this.voiceRxStats.set(peer, existing);
+      if (state.staleSkipped > 0) {
+        this.host?.log(
+          `VoiceStaleSkipped [${peer.slice(0, 8)}] frames=${state.staleSkipped} ` +
+            `overMs=${VOICE_STALE_PLAY_MS}`
+        );
+      }
+      state.staleSkipped = 0;
       state.lostCount = 0;
       state.receivedCount = 0;
       state.windowStartMs = now;
+    }
+  }
+
+  /**
+   * Plays every held frame that is next in order (`drainReorder`), counts
+   * what it plays and the gaps it declares, acknowledges the new
+   * playhead, and arms the timer for a wait still open.
+   */
+  private _drainHeld(peer: PeerId, state: PeerVoiceState): void {
+    const nowMs = this._clock.now();
+    const r = drainReorder({ lastSeq: state.lastSeq, held: state.held, nowMs });
+    for (const p of r.play) {
+      if (p.gapBefore > 0) {
+        state.lostCount += p.gapBefore;
+        state.counters.framesMissing += p.gapBefore;
+        state.counters.lostMissingMs += p.gapBefore * VOICE_FRAME_MS;
+      }
+      state.receivedCount += 1;
+      if (p.primary) state.counters.framesPrimary += 1;
+      else state.counters.framesRecovered += 1;
+      if (p.waitedMs > state.peakHoldMs) state.peakHoldMs = p.waitedMs;
+      if (p.stale) {
+        state.staleSkipped += 1;
+        state.counters.lostLateMs += VOICE_FRAME_MS;
+      } else this.decodeVoiceFrame(state, p.frame);
+    }
+    state.lastSeq = r.lastSeq;
+    state.held = r.held;
+    this._clock.clearTimeout(state.holdTimer);
+    state.holdTimer =
+      r.deadlineMs === null
+        ? undefined
+        : this._clock.setTimeout(() => {
+            state.holdTimer = undefined;
+            if (this.peers.get(peer) === state) this._drainHeld(peer, state);
+          }, Math.max(0, r.deadlineMs - nowMs));
+    // Acknowledge what we played (voice send window). A sender with no
+    // epoch is a build that reads no acks.
+    if (state.epoch !== null && r.play.length > 0) {
+      this._scheduleAck(peer, state.epoch, state.lastSeq);
     }
   }
 
@@ -845,6 +1338,23 @@ export class VoiceCarrier {
       windowStartMs: Date.now(),
       wtsByTs: new Map(),
       playoutAnchor: null,
+      transits: initialVoiceTransits(),
+      staleSkipped: 0,
+      lastLateMs: 0,
+      inLateRun: false,
+      gapTimes: [],
+      counters: initialVoiceRxCounters(),
+      lastPlayedWtsMs: null,
+      lastBufMs: 0,
+      peakLateMs: 0,
+      peakBufMs: 0,
+      held: [],
+      holdTimer: undefined,
+      peakHoldMs: 0,
+      floor: null,
+      reportLateMs: 0,
+      lastTransitSampleMs: -Infinity,
+      lateWindow: [],
     };
     try {
       state.decoder = codec.createDecoder(
@@ -907,17 +1417,29 @@ export class VoiceCarrier {
       const prevHead = state.nextPlaybackTime;
       const decision = decidePlayout(prevHead, now, frameDurationSec, jitterSec, driftSec);
       state.nextPlaybackTime = decision.nextPlaybackTime;
-      if (decision.reason === 'behind') {
-        this._logPlayoutReset(peer, 'behind', now - prevHead);
-      } else if (decision.reason === 'overcap-drop') {
-        this._logPlayoutReset(peer, 'overcap-drop', prevHead - now);
-      }
       // Resolve the sender wall-clock stamp for this frame (set in
       // decodeVoiceFrame keyed by the µs timestamp, which the decoder
       // preserves onto its output). Consumed whether we play or drop.
       const wts = state.wtsByTs.get(timestampUs);
       if (wts !== undefined) state.wtsByTs.delete(timestampUs);
+      if (decision.reason === 'behind') {
+        this._logPlayoutReset(peer, 'behind', now - prevHead);
+        state.counters.silenceMs += silenceInsertedMs({
+          prevHeadSec: prevHead,
+          atSec: decision.at,
+          prevWtsMs: state.lastPlayedWtsMs,
+          wtsMs: wts,
+          frameMs: frameDurationSec * 1000,
+        });
+      } else if (decision.reason === 'overcap-drop') {
+        this._logPlayoutReset(peer, 'overcap-drop', prevHead - now);
+        state.counters.lostBurstMs += Math.round(frameDurationSec * 1000);
+      }
       if (decision.action === 'drop') return;
+      // Buffer depth: how far ahead of the audio clock this frame plays.
+      state.lastBufMs = Math.round((decision.at - now) * 1000);
+      if (state.lastBufMs > state.peakBufMs) state.peakBufMs = state.lastBufMs;
+      if (wts !== undefined) state.lastPlayedWtsMs = wts;
       if (wts !== undefined) {
         state.playoutAnchor = {
           senderWtsMs: wts,
@@ -948,6 +1470,10 @@ export class VoiceCarrier {
     if (branch === 'behind') c.behind += 1;
     else c.overcapDrop += 1;
     this._playoutResetCounts.set(peer, c);
+    const st = this.peers.get(peer);
+    if (st && isAudibleGap({ kind: branch, ms: aheadOrBehindSec * 1000 })) {
+      st.gapTimes = recordGap(st.gapTimes, this._clock.now());
+    }
 
     const now = Date.now();
     const last = this._lastPlayoutLogMs.get(peer) ?? 0;
