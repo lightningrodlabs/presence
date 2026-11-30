@@ -2,6 +2,7 @@
 // Declared divergences from Presence dfb7458, which the Presence adoption round carries to Presence:
 // 1. `isOlderReport` names a report whose seq is below the highest in-range seq already reported, and `recordReport` leaves the ledger unchanged for it (a reordered report must not move the window back to an older picture of the link). `FilmstripCarrier.receiveFeedback` drops such a report before it reaches the policy's feedback too. Two reports at the SAME seq delivered out of order cannot be ordered (the report carries nothing else to order by), so the later-delivered one applies.
 // 2. A report never acknowledges more than we sent: `recordSent` tracks `highestSentSeq`, and `recordReport` clamps `report.seq` to it. A report above it (a receiver still holding a previous session's high-water after our numbering restarted) sets no ordering baseline, so the receiver's true reports that follow are not dropped as older. Presence takes `Math.max` of the raw seq.
+//    Cost of the clamp: a receiver that still holds a previous session's high-water sends out-of-range reports until its receive window resets (a stop, or 5 s of inactivity). During that time the window bounds only the bytes sent between two reports, and the reorder guard in 1 is off for that target.
 /**
  * Sender-side acknowledgement window for filmstrip clips (spec
  * `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`, D7).
