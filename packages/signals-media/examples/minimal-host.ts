@@ -3,7 +3,7 @@
  *
  * The smallest thing that works: one host record serving both carriers, a
  * mic and a camera from `getUserMedia`, a shared 48 kHz `AudioContext`
- * unlocked by a click, and an `<img>` per peer painted by `FilmstripPlayback`.
+ * unlocked by a click, and a `<canvas>` per peer painted by `FilmstripPlayback`.
  * No Holochain, no presence model, no RTT loop — `holochain-host.ts` beside
  * this file adds all three.
  *
@@ -19,6 +19,8 @@ import {
   type FilmstripHost,
   type MediaKind,
   type PeerId,
+  type QueuedFrame,
+  SendTimings,
   type TrackHandle,
   type VoiceHost,
 } from '@lightningrodlabs/signals-media';
@@ -94,11 +96,24 @@ const host: VoiceHost & FilmstripHost = {
   },
   clock: { now: () => Date.now() },
   log: line => console.log(line),
+  // Ms since ANY message arrived from the peer, whatever its kind. Stamped in
+  // `channel.onMessage` below. Voice and filmstrip use it to tell a silent
+  // peer from a slow one.
+  heardFromAgoMs: peer => {
+    const at = lastHeardAt.get(peer);
+    return at === undefined ? null : Date.now() - at;
+  },
+  // One instance shared by both carriers, so the filmstrip rate policy sees
+  // the voice sends too.
+  sendTimings: () => sendTimings,
 
   audioContext: () => audioCtx,
   acquireMic: () => acquire({ audio: true }),
   acquireCamera: () => acquire({ video: { width: 320, height: 240 } }),
 };
+
+const sendTimings = new SendTimings();
+const lastHeardAt = new Map<PeerId, number>();
 
 const voice = new VoiceCarrier();
 const filmstrip = new FilmstripCarrier();
@@ -108,18 +123,47 @@ const filmstrip = new FilmstripCarrier();
 // ---------------------------------------------------------------------------
 
 channel.onMessage((peer, kind, payload) => {
+  lastHeardAt.set(peer, Date.now());
+  // Acknowledgements and feedback flow back from the listener to the sender;
+  // without them voice keeps sending but video stays at its start rate.
   if (kind === 'voice') voice.receiveFrame(peer, payload);
-  else filmstrip.receiveFrame(peer, payload);
+  else if (kind === 'voice-ack') voice.receiveAck(peer, payload);
+  else if (kind === 'filmstrip') filmstrip.receiveFrame(peer, payload);
+  else if (kind === 'filmstrip-feedback') filmstrip.receiveFeedback(peer, payload);
 });
 
-/** One `<img>` and one playback queue per peer. */
+/**
+ * Draws one frame of a decoded strip onto a canvas. The canvas keeps the
+ * previous picture until the next draw, so a late frame never shows blank.
+ */
+function drawFrame(canvas: HTMLCanvasElement, frame: QueuedFrame): void {
+  const image = frame.image;
+  if (!image) return;
+  const srcH = image.height / frame.count;
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  canvas
+    .getContext('2d')
+    ?.drawImage(image, 0, frame.index * srcH, image.width, srcH, 0, 0, canvas.width, canvas.height);
+}
+
+/** Decodes a clip's strip on arrival; a rejection skips the clip. */
+async function decodeStrip(url: string): Promise<ImageBitmap> {
+  const blob = await (await fetch(url)).blob();
+  return createImageBitmap(blob);
+}
+
+/** One canvas and one playback queue per peer. */
 const displays = new Map<PeerId, { playback: FilmstripPlayback; stop: () => void }>();
 
-function showPeer(peer: PeerId, img: HTMLImageElement): void {
+function showPeer(peer: PeerId, canvas: HTMLCanvasElement): void {
   const playback = new FilmstripPlayback({
-    paint: frame => {
-      img.src = frame.url;
-    },
+    // `decode` makes `frame.image` the strip decoded on arrival; paint draws
+    // from it rather than from `frame.url`.
+    decode: decodeStrip,
+    paint: frame => drawFrame(canvas, frame),
     depth: n => filmstrip.setBufferDepth(peer, n),
   });
   // A null frame means "clear": the sender stopped, or the inactivity TTL

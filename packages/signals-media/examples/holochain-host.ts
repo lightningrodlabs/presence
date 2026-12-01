@@ -34,6 +34,7 @@ import { decode, encode } from '@msgpack/msgpack';
 import {
   FilmstripCarrier,
   FilmstripPlayback,
+  SendTimings,
   VoiceCarrier,
   decideSignalsMediaCadence,
   webCodecsOpus,
@@ -41,6 +42,7 @@ import {
   type MediaKind,
   type OpusCodec,
   type PeerId,
+  type QueuedFrame,
   type SignalsMediaCadence,
   type TrackHandle,
   type VoiceHost,
@@ -97,6 +99,12 @@ const callMembers = new Set<PeerId>();
 
 /** What each peer advertised in its `media-hello`. */
 const peerCaps = new Map<PeerId, Set<string>>();
+
+/** Peer -> wall-clock ms of the last message of ANY kind (`heardFromAgoMs`). */
+const lastHeardAt = new Map<PeerId, number>();
+
+/** One instance shared by both carriers. */
+const sendTimings = new SendTimings();
 
 /** Per-peer round-trip EWMA over pong echoes, ms. */
 const rttEwmaMs = new Map<PeerId, number>();
@@ -198,13 +206,18 @@ const host: VoiceHost & FilmstripHost = {
     [...callMembers].every(p => peerCaps.get(p)?.has(CAP_VOICE_BATCH) === true),
 
   async send(kind: MediaKind, payload: string, targets: ReadonlySet<PeerId>) {
-    // `kind` is 'voice' | 'filmstrip'; it travels as the zome's msg_type and
+    // `kind` is 'voice' | 'voice-ack' | 'filmstrip' | 'filmstrip-feedback'; it travels as the zome's msg_type and
     // is handed back to the matching carrier on the far side.
     await sendTo(targets, kind, payload);
   },
 
   clock: { now: () => Date.now() },
   log: line => console.log('[signals-media]', line),
+  heardFromAgoMs: peer => {
+    const at = lastHeardAt.get(peer);
+    return at === undefined ? null : Date.now() - at;
+  },
+  sendTimings: () => sendTimings,
 
   audioContext: () => audioCtx,
   codec: () => {
@@ -263,9 +276,17 @@ function handleSignal(signal: DirectSignal): void {
   // sender wrote, so a peer cannot impersonate another.
   const peer = encodeHashToBase64(signal.from_agent);
 
+  lastHeardAt.set(peer, Date.now());
+
   switch (msg.msg_type) {
     case 'voice':
       voice.receiveFrame(peer, msg.payload);
+      return;
+    case 'voice-ack':
+      voice.receiveAck(peer, msg.payload);
+      return;
+    case 'filmstrip-feedback':
+      filmstrip.receiveFeedback(peer, msg.payload);
       return;
     case 'filmstrip':
       filmstrip.receiveFrame(peer, msg.payload);
@@ -378,13 +399,37 @@ export function leaveCall(peer: PeerId): void {
 // Video display: one playback queue per peer.
 // ---------------------------------------------------------------------------
 
+/**
+ * Draws one frame of a decoded strip onto a canvas. The canvas keeps the
+ * previous picture until the next draw, so a late frame never shows blank.
+ */
+function drawFrame(canvas: HTMLCanvasElement, frame: QueuedFrame): void {
+  const image = frame.image;
+  if (!image) return;
+  const srcH = image.height / frame.count;
+  if (canvas.width !== frame.width || canvas.height !== frame.height) {
+    canvas.width = frame.width;
+    canvas.height = frame.height;
+  }
+  canvas
+    .getContext('2d')
+    ?.drawImage(image, 0, frame.index * srcH, image.width, srcH, 0, 0, canvas.width, canvas.height);
+}
+
+/** Decodes a clip's strip on arrival; a rejection skips the clip. */
+async function decodeStrip(url: string): Promise<ImageBitmap> {
+  const blob = await (await fetch(url)).blob();
+  return createImageBitmap(blob);
+}
+
 const displays = new Map<PeerId, { playback: FilmstripPlayback; unsubscribe: () => void }>();
 
-export function showPeer(peer: PeerId, img: HTMLImageElement): void {
+export function showPeer(peer: PeerId, canvas: HTMLCanvasElement): void {
   hidePeer(peer);
   const playback = new FilmstripPlayback({
+    decode: decodeStrip,
     paint: frame => {
-      img.src = frame.url;
+      drawFrame(canvas, frame);
       // Both timestamps are on the SENDER's clock, so the difference needs no
       // clock sync between machines.
       const audibleAt = voice.getPlayoutSenderTimeMs(peer);

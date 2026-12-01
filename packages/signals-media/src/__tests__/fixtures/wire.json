@@ -1,5 +1,5 @@
 {
-  "origin": "Presence 0.15.6 — ui/src/room/modules/voice.ts and ui/src/room/modules/video-filmstrip.ts at ab90584",
+  "origin": "Presence 0.15.6 — ui/src/room/modules/voice.ts and ui/src/room/modules/video-filmstrip.ts at ab90584; voiceAckV1 and filmstripFeedbackV1 from Presence 0.17.2 at dfb7458",
   "note": [
     "Golden wire fixture (design spec decision 8). Each case records the exact",
     "JSON a Presence sender puts on the wire, the exact top-level key ORDER (so",
@@ -41,6 +41,20 @@
       "fields": ["kind", "seq", "ts"],
       "nested": {},
       "json": "{\"kind\":\"stop\",\"seq\":13,\"ts\":1757548801000}"
+    },
+    "voiceAckV1": {
+      "origin": "ui/src/room/modules/voice.ts",
+      "description": "A receiver's voice acknowledgement (module `voice-rx` in Presence, kind `voice-ack` here): the playhead `ep`/`seq` and the receiver's report on the sender's audio, `late` and `idle` in ms. Added at Presence 0.17.2 (dfb7458).",
+      "fields": ["v", "ep", "seq", "late", "idle"],
+      "nested": {},
+      "json": "{\"v\":1,\"ep\":3,\"seq\":7,\"late\":85,\"idle\":0}"
+    },
+    "filmstripFeedbackV1": {
+      "origin": "ui/src/room/modules/filmstrip-feedback-policy.ts",
+      "description": "A filmstrip receiver's report (module `video-filmstrip-rx` in Presence, kind `filmstrip-feedback` here). `seq` is the highest clip received; the sender always emits it when the clip it answers carried one, and every Presence and package clip does. Added at Presence 0.17.2 (dfb7458).",
+      "fields": ["v", "rxBps", "delayRiseMs", "windowMs", "seq"],
+      "nested": {},
+      "json": "{\"v\":1,\"rxBps\":48000,\"delayRiseMs\":0,\"windowMs\":1000,\"seq\":12}"
     }
   }
 }

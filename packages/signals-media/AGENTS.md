@@ -20,8 +20,9 @@ the only carrier.
 Each one names what enforces it. Break one and the named gate is what should go
 red — if it does not, the gate is the bug.
 
-- **Do not change a wire key, its spelling or its order.** The four payload
-  shapes are recorded in `src/__tests__/fixtures/wire.json` and pinned against
+- **Do not change a wire key, its spelling or its order.** The six payload
+  shapes (voice frame, voice batch, filmstrip clip, filmstrip stop, voice ack,
+  filmstrip feedback) are recorded in `src/__tests__/fixtures/wire.json` and pinned against
   what the carriers actually emit by `src/__tests__/wire-fixture.test.ts`. A
   field added to, removed from or reordered in a frame literal fails there.
 - **The copied files stay recognizably Presence's.** `docs/design.md`'s
@@ -129,12 +130,20 @@ The library cannot do any of this for you; the testbed does all of it, and
 src/
   index.ts                 the public barrel — the only entry point besides ./opus-wasm
   types.ts                 the host seam (MediaHost / VoiceHost / FilmstripHost)
-  voice-carrier.ts         voice: send gate, batching, RED, admission, playout
+  voice-carrier.ts         voice: send gate and window, batching, reorder, acks, admission, playout
+  voice-reorder.ts         holdFrames / drainReorder — the one receive-order authority
+  voice-send-window.ts     the send window: ledger, acks, floor, decideVoiceSend
+  voice-quality.ts         gap counting, receive counters, lateness percentiles
   voice-capture.ts         AudioWorklet capture pump (main-thread half)
   voice-capture-worklet.ts the processor; shipped as its own dist/ script
   voice-playout.ts         decidePlayout — where to schedule one decoded frame
   voice-admission.ts       decideVoiceAdmission, nextVoiceEpoch — session epochs
-  filmstrip-carrier.ts     filmstrip: send gate, clip decode, geometry check, stats
+  filmstrip-carrier.ts     filmstrip: send gate, in-flight cap, clip decode, geometry check, reports
+  filmstrip-rate-policy.ts decideFilmstripRate — the one send-rate authority
+  filmstrip-feedback-policy.ts receiver reports and their combination
+  filmstrip-ack-window.ts  sender-side window of unacknowledged clip bytes
+  send-timing.ts           SendTimings — the one home of send timings
+  timers.ts                timersOf — host-clock timers, platform fallback
   filmstrip-sampler.ts     <video> + createImageBitmap capture pump
   filmstrip-worker.ts      JPEG encode; shipped as its own dist/ script
   filmstrip-playback.ts    FilmstripPlayback — receive-side display pacing
@@ -163,6 +172,23 @@ docs/                      design spec, WebKitGTK probe findings, extraction rec
 - **Do not change a wire key without the fixture.** Update
   `fixtures/wire.json` in the same change, or the change is a silent interop
   break dressed as a refactor.
+- **Do not make a sender emit `red` again** without a gate on the receiver. A
+  0.2.0 sender emits none (`src/__tests__/voice-batch.test.ts`, the send-path
+  block); receivers still read it.
+- **Every timer goes through `timersOf(host.clock)`.** A host clock with only
+  `now()` must still get every timer. A timer that no longer exists after
+  `unbind()` must send nothing and call nothing on the host. Enforced by
+  `src/__tests__/timers.test.ts` and the carrier suites that drive a
+  `ManualClock` (`voice-carrier-lifecycle`, `voice-send-window-carrier`,
+  `filmstrip-ack-carrier`, `filmstrip-feedback-carrier`).
+- **The host must route all four kinds.** `'voice-ack'` goes to
+  `VoiceCarrier.receiveAck` and `'filmstrip-feedback'` to
+  `FilmstripCarrier.receiveFeedback`. Without them the sender has no send
+  window and no rate feedback (voice sends in full; video stays at 6 fps and
+  192 px). Pinned by the missing-route cases in `voice-send-window-carrier.test.ts`
+  and `filmstrip-rate-mode.test.ts`.
+- **Give both carriers one `SendTimings`** through `MediaHost.sendTimings`.
+  Without it the filmstrip rate policy sees no voice send samples.
 - **Do not add a path outside the package** — no import, no test read, no
   config that computes a monorepo-relative root.
 - **Do not route a diagnostic through a new channel.** `host.log` is the sink;

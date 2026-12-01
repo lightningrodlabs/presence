@@ -118,6 +118,21 @@ export interface VoiceFrame {
   ep?: number;
 }
 
+/**
+ * The ack a receiver sends on `VOICE_ACK_MODULE_ID` (`_sendAck`): the
+ * playhead (`ep`, `seq`) and the receiver's report on the sender's audio
+ * (`late`, `idle`, ms). Declared as an interface so the wire-drift alarm
+ * (`scripts/check-signals-media-drift.mjs`) can hold it against the
+ * signals-media fixture.
+ */
+export interface VoiceAckPayload {
+  v: 1;
+  ep: number;
+  seq: number;
+  late: number;
+  idle: number;
+}
+
 export interface VoiceFramePayload extends VoiceFrame {
   /**
    * Redundant copies of earlier frames. READ ONLY since 2026-11-24: this
@@ -957,12 +972,15 @@ class VoiceController {
     const st = this.peers.get(peer);
     const idleMs = st && st.lastAcceptedMs > 0 ? now - st.lastAcceptedMs : 0;
     const late = Math.round(st?.reportLateMs ?? 0);
+    const ackPayload: VoiceAckPayload = {
+      v: 1,
+      ep: owed.ep,
+      seq: owed.seq,
+      late,
+      idle: Math.round(idleMs),
+    };
     this.store
-      .sendModuleData(
-        VOICE_ACK_MODULE_ID,
-        JSON.stringify({ v: 1, ep: owed.ep, seq: owed.seq, late, idle: Math.round(idleMs) }),
-        [peer],
-      )
+      .sendModuleData(VOICE_ACK_MODULE_ID, JSON.stringify(ackPayload), [peer])
       .catch(() => {});
     this._clock.clearTimeout(owed.heartbeat);
     owed.heartbeat = undefined;

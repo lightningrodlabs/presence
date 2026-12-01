@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/filmstrip-worker.ts at ab90584 (signals-media extraction). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/filmstrip-worker.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
 
 /**
  * Filmstrip JPEG encoder, in a Web Worker.
@@ -24,12 +24,17 @@
  *
  *   worker → main:
  *     { type: 'clip', bytes, w, h, n, p, t0, capturedAt }   transfer: [bytes]
- *     { type: 'stats', clipsPerSec, kbps, cycleMs }
+ *     { type: 'stats', clipsPerSec, kbps, cycleMs, maxGapMs, windowMs }
  *     { type: 'error', message }
  *
  * The worker hands off raw JPEG bytes; the main thread does the base64 +
  * JSON envelope + `host.send` (the message channel is the host's, on the
  * main thread).
+ *
+ * Presence's `decideSample` (`filmstrip-sampling-policy.ts`) is not ported:
+ * it schedules samples on frame arrivals inside the worker's read loop, and
+ * here the sampler is a main-thread timer (`filmstrip-sampler.ts`), so the
+ * frame-arrival defect it fixes does not arise.
  *
  * No imports: this file is built to a standalone `dist/filmstrip-worker.js`
  * that is also inlined verbatim as a Blob URL (`inline-sources.ts`).
@@ -59,12 +64,16 @@ let side = DEFAULT_CAPTURE_SIDE;
 
 // Rolling-window stats. "frames" here = sent 1-frame clips; the message
 // field names keep the historical clip terminology so the main thread's
-// logger doesn't need to change. The origin's read-gap fields are gone with
-// the reader that produced them.
+// logger doesn't need to change. The origin's read-gap fields went with the
+// reader that produced them; `maxGapMs` is now the longest gap between
+// frames reaching this worker (the sampler's ticks), the same question the
+// origin's read gap answered for the carrier's stats log.
 let framesThisWindow = 0;
 let bytesThisWindow = 0;
 let encodeSumMs = 0;
 let windowStart = performance.now();
+let lastFrameAt: number | null = null;
+let maxGapMs = 0;
 
 self.onmessage = (e: MessageEvent<WorkerInputMessage>) => {
   const msg = e.data;
@@ -95,8 +104,10 @@ self.onmessage = (e: MessageEvent<WorkerInputMessage>) => {
  */
 async function encodeFrame(msg: FrameMessage): Promise<void> {
   const start = performance.now();
+  if (lastFrameAt !== null) maxGapMs = Math.max(maxGapMs, start - lastFrameAt);
+  lastFrameAt = start;
   const wanted = msg.captureSide || DEFAULT_CAPTURE_SIDE;
-  // Re-read the side each frame so a setCaptureSide() on the main thread
+  // Re-read the side each frame so a rate change on the main thread
   // applies to the next frame.
   if (!canvas || side !== wanted) {
     side = wanted;
@@ -131,6 +142,10 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
   if (!blob) return;
 
   const buf = await blob.arrayBuffer();
+  // Read before the postMessage below: transferring `buf` detaches it, and
+  // a detached buffer's byteLength is 0, which is why the sent bytes always
+  // counted 0 (Presence `828bdc0`).
+  const byteLength = buf.byteLength;
   // Transfer the ArrayBuffer to the main thread (zero-copy).
   (self as any).postMessage(
     {
@@ -146,7 +161,7 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
     [buf]
   );
   framesThisWindow += 1;
-  bytesThisWindow += buf.byteLength;
+  bytesThisWindow += byteLength;
   encodeSumMs += encodeEnd - start;
 
   // Stats once per second.
@@ -158,8 +173,11 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
       clipsPerSec: (framesThisWindow * 1000) / elapsed,
       kbps: (bytesThisWindow * 8) / elapsed,
       cycleMs: encodeSumMs / framesThisWindow,
+      maxGapMs,
+      windowMs: elapsed,
     });
     framesThisWindow = 0;
+    maxGapMs = 0;
     bytesThisWindow = 0;
     encodeSumMs = 0;
     windowStart = checkNow;
@@ -173,6 +191,8 @@ function stopCapture(): void {
   bytesThisWindow = 0;
   encodeSumMs = 0;
   windowStart = performance.now();
+  lastFrameAt = null;
+  maxGapMs = 0;
 }
 
 // TypeScript: ensure this file is treated as a module so `self` typings

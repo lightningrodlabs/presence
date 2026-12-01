@@ -218,6 +218,44 @@ describe('VoiceCarrier bind/unbind symmetry', () => {
     expect(fake.sent).toHaveLength(0);
   });
 
+  it('unbind disarms every timer it armed on the host clock: the reorder wait, the owed ack and the heartbeat', () => {
+    const clock = new ManualClock(1_000_000);
+    const fake = bindHost(clock);
+    fake.attach({ voice });
+    fake.deliver('voice', peer, framePayload(1, 4242)); // acked at once; heartbeat armed
+    clock.advance(60);
+    fake.deliver('voice', peer, framePayload(2, 4242)); // ack owed, timer armed
+    fake.deliver('voice', peer, framePayload(4, 4242)); // waits for 3
+    expect(clock.pendingTimers).toBe(3);
+    const sentBefore = fake.sent.length;
+
+    voice.unbind();
+    expect(clock.pendingTimers).toBe(0);
+    clock.advance(60_000);
+    expect(fake.sent.length).toBe(sentBefore);
+  });
+
+  it('a second bind without unbind disarms the first host\'s timers', () => {
+    const clock1 = new ManualClock(1_000_000);
+    const fake1 = bindHost(clock1);
+    fake1.attach({ voice });
+    fake1.deliver('voice', peer, framePayload(1, 4242)); // acked; heartbeat armed
+    fake1.deliver('voice', peer, framePayload(3, 4242)); // waits for 2
+    expect(clock1.pendingTimers).toBeGreaterThan(0);
+    const sent1 = fake1.sent.length;
+    const logs1 = fake1.logs.length;
+
+    const clock2 = new ManualClock(5_000);
+    const fake2 = bindHost(clock2);
+    expect(clock1.pendingTimers).toBe(0);
+    clock1.advance(60_000);
+    clock2.advance(60_000);
+    expect(fake1.sent.length).toBe(sent1);
+    expect(fake1.logs.length).toBe(logs1);
+    expect(fake2.sent).toHaveLength(0);
+    expect(fake2.logs).toHaveLength(0);
+  });
+
   it('presence stamps ride the host clock, not wall clock', () => {
     const clock = new ManualClock(5_000);
     bindHost(clock);

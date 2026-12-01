@@ -2,17 +2,212 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
-## Unreleased
+## 0.2.0 — 2026-11-30
 
-### Changed
+Prepared on branch `signals-media-port`, not yet published. Ports the signals
+fixes Presence made in November 2026 (Presence 0.17.2, `dfb7458`). Pre-1.0, so
+this minor release carries breaking changes; each is listed under "Breaking".
 
-- The Holochain example (`examples/holochain-host.ts`, `examples/holochain-zome.rs`,
-  README "Wiring the channel") now rides Holochain 0.7.1 direct signals:
-  `AppWebsocket.sendDirectSignal` with a msgpack `{ msg_type, payload }` body,
-  received as `SignalType.AppDirect` with the conductor-stamped `from_agent`. The
-  zome half shrinks to one `CapGrant::new_direct_signal_grant` in `init`; the
-  `send_message` / `recv_remote_signal` pair is gone. Library code is unchanged —
-  the transport was always the host's.
+### Provenance
+
+The changed and new files are copied from Presence at `dfb7458`. Each file
+header says which Presence file it came from and what differs. Presence keeps
+its own copy until its adoption round; the two copies are a declared parallel
+path. The capture path is not ported: voice still captures through the
+AudioWorklet and video through the detached `<video>` sampler. Presence's
+`MediaStreamTrackProcessor` changes, its `encodingTrack` mute gate and its
+`filmstrip-sampling-policy.ts` were left out (see "Known issues").
+
+### Breaking
+
+- `MediaKind` gains `'voice-ack'` and `'filmstrip-feedback'`. A host that
+  switches on `kind` must route both to the sender's carrier (see "Added").
+  The 0.1.0 `examples/minimal-host.ts` routed with `else filmstrip.receiveFrame`
+  as its last branch. A host copied from it sends the new kinds to
+  `receiveFrame`, which drops them as invalid clip geometry with a warning once
+  per peer. Replace the catch-all with one branch per kind.
+- `FilmstripCarrier` loses `setFps`, `getFps`, `setCaptureSide` and
+  `getCaptureSide`. Use `setRateMode` and `getRateMode`; `getSendingRate`
+  reports the fps and size in use. `FILMSTRIP_RX_LOG_INTERVAL_MS` is removed
+  with the `FilmstripRx` log line it paced.
+- `FILMSTRIP_FPS_OPTIONS` is now `[1, 2, 3, 4, 5, 6, 8, 10, 12, 15]` (7 is
+  gone, 8 to 15 are new). `FILMSTRIP_CAPTURE_SIZES` is now
+  `[48, 64, 96, 128, 160, 192, 256, 320, 384]`. The `FilmstripFps` and
+  `FilmstripCaptureSize` types follow.
+- `QueuedFrame.height` is a new required field. A frame built by hand without
+  it no longer compiles. `QueuedFrame.image?`, `FilmstripPlaybackSinks.decode?`
+  and the `DecodedImage` type are new and optional.
+- `VoiceCarrier.bind` and `FilmstripCarrier.bind` on a bound carrier now call
+  `unbind()` first. Before, the second host replaced the first and left its
+  timers armed.
+- `FilmstripCarrier.receiveFrame` ignores clips while the carrier is unbound.
+- `SignalsMediaCadence` has a new reason, `'peers-silent'`, with mode
+  `'voice-only'`.
+- The filmstrip receive path no longer writes the per-peer `console.log` line
+  or the `FilmstripRx` line, and the capture path no longer writes the
+  `[filmstrip tx]` stats line. `host.log` now carries `VoiceStaleSkipped`,
+  `VoiceSendWindow` (hold start and end) and `FilmstripRateChange` lines.
+
+### Interop with 0.1.0 and with Presence 0.17.1 and earlier
+
+- A 0.2.0 sender emits no `red` block. A 0.1.0 receiver has no reorder window,
+  so it drops every frame that arrives after a later one. On Holochain direct
+  signals that was about 15% of frames in the 2026-11-24 field logs. A 0.2.0
+  receiver still reads `red`.
+- A 0.2.0 listener sends `'voice-ack'` and `'filmstrip-feedback'` to the
+  sender. A 0.1.0 listener sends none. A 0.1.0 sender's host either drops them
+  (the 0.1.0 Holochain example) or, with the 0.1.0 `minimal-host` routing,
+  passes them to `filmstrip.receiveFrame`, which warns once per peer. Toward
+  such a peer, a 0.2.0 sender has no window and no rate feedback: voice is sent
+  without a send window (the sender waits for a first ack that never comes and
+  keeps sending), and video never rises above its start of 6 fps at 192 px.
+  The video side also stalls every target: while a target that sends no
+  feedback is inside `FILMSTRIP_ACK_GRACE_MS` (10 s), its unacknowledged bytes
+  fill the initial window and `decideClipAdmission` holds each clip for all
+  targets. This happens at each capture start and each time such a target
+  joins, because a target that left loses its ledger and a returning one gets a
+  new grace period.
+- A 0.2.0 receiver refuses a clip numbered at or below a stop for
+  `FILMSTRIP_STOP_REORDER_MS` (2 s) after the stop. A 0.1.0 sender restarts
+  its clip numbers at a capture start, so the first 2 s of its video after the
+  camera comes back on are not shown.
+- A 0.1.0 clock has only `now()`. `timersOf` gives it the platform timers, so
+  every 0.2.0 timer still fires.
+
+### Added
+
+- `voice-reorder.ts`: `VOICE_REORDER_HOLD_MS` (120), `holdFrames`,
+  `drainReorder`. A frame ahead of a gap waits up to the hold for the gap to
+  fill. A gap is declared only when the oldest waiting frame has waited the
+  full hold.
+- `voice-send-window.ts`: the voice send window. The sender tracks unacked
+  packets per target and holds or probes when a target reports its audio late
+  or goes silent (`decideVoiceSend`, `recordVoiceSent`, `recordVoiceAck`,
+  `VoiceSendLedger`, the receiver-side floor and transit helpers, and their
+  constants). `VoiceCarrier.receiveAck(peer, payload)` takes the acks the host
+  routes on kind `'voice-ack'`.
+- `voice-quality.ts`: gap counting, receive counters, `silenceInsertedMs`,
+  `latenessPercentiles`.
+- `filmstrip-rate-policy.ts`: `decideFilmstripRate` and its constants. Auto is
+  the default send rate (start 6 fps at 192 px, maximums 15 fps and 384 px).
+  `FilmstripCarrier.setRateMode` / `getRateMode` choose Auto or Fixed.
+- `filmstrip-feedback-policy.ts`: receivers report once a second to the sender
+  of a clip, on kind `'filmstrip-feedback'`. `FilmstripCarrier.receiveFeedback`
+  takes those reports.
+- `filmstrip-ack-window.ts`: the sender holds a clip back while a target has
+  more unacknowledged bytes than its window.
+- `send-timing.ts`: `SendTimings`, one home for send timings.
+  `MediaHost.sendTimings?()` lets both carriers share one; without it each
+  keeps its own.
+- `timers.ts`: `timersOf`. `MediaClock` gains optional `setTimeout` and
+  `clearTimeout`.
+- `MediaHost.heardFromAgoMs?(peer)`: time since anything arrived from a peer.
+  `decideSignalsMediaCadence` takes `quietestMs` and `prevReason` and sheds
+  video once nothing was heard from any target for `SIGNALS_SILENCE_VIDEO_MS`
+  (2.5 s).
+- Frames discarded at a mute or a cadence pause give their sequence numbers
+  back, so the receiver sees no gap that cannot fill.
+- A filmstrip clip that arrives after a newer one is not shown, but it is
+  counted (`getLateClips`) and acknowledged.
+- `FilmstripPlayback` can decode on arrival (`decode` sink). A clip whose
+  decode rejects is skipped.
+- Read-only counters for a stats log. Voice: `getReceiveQuality`,
+  `getReceiveCounters`, `takeReceivePeaks`, `getSendCounters`,
+  `takeSendPeakQueueMs`, `getFramesPaused`, `getSendQuality`, `getSendStats`,
+  `takeSendSpread`. Filmstrip: `getSendingRate`, `getSendKbps`,
+  `getSendLogState`, `getAckState`, `getLateClips`.
+- The Holochain example (`examples/holochain-host.ts`,
+  `examples/holochain-zome.rs`, README "Wiring the channel") rides Holochain
+  0.7.1 direct signals: `AppWebsocket.sendDirectSignal` with a msgpack
+  `{ msg_type, payload }` body, received as `SignalType.AppDirect` with the
+  conductor-stamped `from_agent`. The zome half is one
+  `CapGrant::new_direct_signal_grant` in `init`. Library code is unchanged.
+  The examples and the testbed route the two new kinds.
+- Wire fixture cases `voiceAckV1` and `filmstripFeedbackV1`.
+
+### Fixed
+
+- The filmstrip worker counted every sent clip as 0 bytes: it read
+  `byteLength` after the buffer was transferred. It now reads it before.
+
+### Changed from Presence
+
+These are the differences from Presence `dfb7458` that go beyond the host
+seam and the capture path. The adoption round carries each back to Presence.
+
+- `recordVoiceAck` (`voice-send-window.ts`): an ack whose seq is below the last
+  acknowledged one carries no report. Presence applies the report, which can
+  end a hold or restart the path-shift watch on a reordered ack.
+- `filmstrip-ack-window.ts`: `isOlderReport` drops a report older than the
+  newest in-range report, and `recordReport` clamps a report's seq to the
+  highest seq sent, so nothing never sent is acknowledged. Cost of the clamp: a
+  receiver that still holds a previous session's high-water mark sends
+  out-of-range reports until its receive window resets (a stop, or 5 s without
+  a clip). During that time the window bounds only the bytes sent between two
+  reports, and the reorder guard is off for that target. Two reports with the
+  same seq that arrive out of order cannot be ordered.
+- Clip geometry is validated on receive (carried over from 0.1.0).
+
+### Known issues
+
+- The voice mute gate reads the track from the `acquireMic` handle. After a
+  host device change (`onTrackChanged`) the check can read a stale track.
+  Presence fixed this with `encodingTrack`; that change touches its capture
+  path and was not ported.
+- Without a host `sendTimings`, a carrier sees only its own sends. Then the
+  filmstrip rate policy has no voice send samples, so the voice-slow step-down
+  and the 60 ms voice clip budget never apply. Give both carriers one shared
+  `SendTimings` through `MediaHost.sendTimings`.
+- The `decode` sink: completion order is not preserved (as in Presence).
+- Presence's `filmstrip-sampling-policy.ts` is not ported. The package sampler
+  is timer-driven, and the arrival-scheduling defect that policy fixes cannot
+  occur there.
+- Toward a target that sends no `'filmstrip-feedback'` (a 0.1.0 listener, or a
+  0.2.0 host whose routing still sends the new kinds to `receiveFrame`), the
+  filmstrip rate never rises above its start. Every target is affected, not only
+  that one: for `FILMSTRIP_ACK_GRACE_MS` after each capture start, and after
+  each time such a target joins the target set, clips are held to the initial
+  window of `FILMSTRIP_INITIAL_WINDOW_BYTES` for all targets, so video to the
+  others freezes until the grace ends.
+- Without `MediaHost.heardFromAgoMs`, the voice send window treats the age of
+  the oldest unacknowledged packet as the silence. The `acks-delayed` arm is
+  then unreachable past 1 s, and any ack delay over 5 s cuts voice to probes
+  even when the forward path is fine. A target that leaves and returns keeps
+  its send ledger and comes back probe-only until an ack lands.
+- `decode`: the package never closes an `ImageBitmap` it gets from `decode`. It
+  drops its references on `clear()`, on queue trimming, after a frame is drawn
+  and for a decode that finishes after `clear()`, and leaves them to garbage
+  collection. A host that needs prompt release returns an `HTMLImageElement`
+  or manages its bitmaps itself.
+- No AEC beyond `getUserMedia`'s, no PLC, no FEC (the sender no longer emits
+  redundant frames), no per-peer subscription.
+- Senders that omit `ep` (pre-2026-08-26 builds) keep the pre-epoch restart
+  deafness on a capture restart.
+- The capture path still writes `console.log('[filmstrip tx] track settings')`
+  and failure paths use `console.error` and `console.warn`.
+- In a source checkout `createInlineFilmstripWorker()` and
+  `voiceWorkletModuleUrl()` produce empty sources. `npm run build` writes the
+  generated strings into `dist/`.
+
+### Wire compatibility
+
+The two new payloads, `voiceAckV1` and `filmstripFeedbackV1`, are recorded in
+`src/__tests__/fixtures/wire.json` from Presence `dfb7458`. The sender emits no
+`red`; the fixture still records it because receivers parse it. As in 0.1.0, no
+suite runs a package peer against a Presence peer, so interop with Presence is
+an inference from the fixture, the sender assertions in `wire-fixture.test.ts`
+and the root drift alarm.
+
+### Platform status
+
+Chromium Playwright gate green 2026-11-30: 7 tests. Voice restart cost
+53–79 ms across five runs (0.1.0: 54–75 ms). Steady-state video in the room
+test measured 5.98 fps in both directions after the ack window's ramp.
+WebKitGTK: the build succeeded, but the selftest stopped at camera acquisition
+on a machine with no `/dev/video*`, and the room was not run, so WebKitGTK is
+not green for 0.2.0 until it runs on a machine with a camera. Android: still
+pending a device. macOS, iOS and Windows: unchanged from 0.1.0. Details in
+`testbed/README.md`.
 
 ## 0.1.0 — 2026-09-10
 
