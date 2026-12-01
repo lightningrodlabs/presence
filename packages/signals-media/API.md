@@ -17,9 +17,9 @@ contract in one line and links it rather than repeating the prose.
 new VoiceCarrier() / new FilmstripCarrier()
   → bind(host)            // the RECEIVE side is live from here: receiveFrame works
   → startCapture()        // the SEND side; resolves false rather than throwing
-  → … setFps / setCaptureSide / playSquelch / receiveFrame / stats reads …
+  → … setRateMode / receiveAck / receiveFeedback / playSquelch / receiveFrame / stats reads …
   → stopCapture()         // idempotent; filmstrip sends a courtesy stop payload
-  → unbind()              // stops capture, tears down playout, clears per-peer state
+  → unbind()              // stops capture, tears down playout, disarms timers, clears per-peer state
 ```
 
 `bind` is required before anything: an unbound carrier's `startCapture()`
@@ -60,6 +60,11 @@ Opus voice over the host's message channel: AudioWorklet capture → Opus encode
 → `host.send('voice', …)` → decode → jitter-buffered playout. Construct with no
 arguments; one instance serves every peer.
 
+A receiver acknowledges what it plays on kind `'voice-ack'`; the host routes
+those to the sender's [`receiveAck`](#voicecarrierreceiveackpeer-payload). The
+sender's send window reads them. A frame that arrives ahead of a gap waits up
+to `VOICE_REORDER_HOLD_MS` for it to fill.
+
 **Send gate, per encoded packet** (`handleEncodedPacket`): no host → drop;
 `host.targets()` empty → drop; `host.cadence() === 'paused'` → drop the frame
 *and* discard any partially-accumulated batch (stale audio is never buffered
@@ -76,9 +81,8 @@ carrier call and tears nothing down.
 bind(host: VoiceHost)
 ```
 
-Adopts the host and its clock. The receive side is live immediately. Idempotent
-in effect but not a re-`bind` guard: binding a second host replaces the first
-without tearing down per-peer state — `unbind()` first.
+Adopts the host and its clock. The receive side is live immediately. Binding a
+bound carrier calls `unbind()` first, so the old host's timers are disarmed.
 
 #### `VoiceCarrier.unbind()`
 
@@ -86,9 +90,11 @@ without tearing down per-peer state — `unbind()` first.
 unbind()
 ```
 
-Calls `stopCapture()` (fire-and-forget), closes every peer decoder, clears the
-stats maps and the codec cache, and drops the `AudioContext` reference **without
-closing it** (disposal is the host's). Safe to call unbound.
+Calls `stopCapture()` (fire-and-forget), closes every peer decoder, cancels
+every reorder, ack and heartbeat timer, clears the stats maps, the send window
+and the codec cache, and drops the `AudioContext` reference **without closing
+it** (disposal is the host's). After it, no timer sends anything and nothing
+reaches the host. Safe to call unbound.
 
 #### `VoiceCarrier.isBound`
 
@@ -120,8 +126,8 @@ async stopCapture(): Promise<void>
 ```
 
 Stops the pump, closes the encoder, releases the mic handle, resets `seq` to 0
-and discards the RED and batch buffers (buffered frames are dropped, not
-flushed — they would be stale). Idempotent. The next `startCapture()` is a new
+and discards the batch buffer (buffered frames are dropped, not flushed — they
+would be stale). Idempotent. The next `startCapture()` is a new
 session with a new epoch, which the receiver admits immediately
 ([README, Carrier switching](README.md#carrier-switching)).
 
@@ -131,8 +137,10 @@ session with a new epoch, which the receiver admits immediately
 receiveFrame(peer: PeerId, chunk: string)
 ```
 
-Call on every arriving `'voice'` payload. Synchronous end to end: it opens the
-peer's decoder on first sight and decodes in the same tick. Accepts both wire
+Call on every arriving `'voice'` payload. It opens the peer's decoder on
+first sight in the same tick, and decodes a frame in that tick unless the frame
+is ahead of a gap. Such a frame is held for up to `VOICE_REORDER_HOLD_MS`, and
+decoded when the gap fills or the hold ends. Accepts both wire
 shapes regardless of what the host advertises (`unpackVoicePayload`). Per
 payload, admission is `decideVoiceAdmission`; an adopted session logs one
 `VoiceSessionAdopt` line through `host.log`.
@@ -181,6 +189,115 @@ peerAudioLevels = new Map<PeerId, number>()
 
 Peak level (0.0–1.0) of each peer's most recently decoded block, for a meter.
 
+#### `VoiceCarrier.receiveAck(peer, payload)`
+
+```ts
+receiveAck(peer: PeerId, payload: string): void
+```
+
+Call on every arriving `'voice-ack'` payload. The ack names the highest seq
+`peer` played in one of our capture sessions and, from 0.2.0 receivers, how late
+our audio arrives (`late`) and how long since any arrived (`idle`). An ack for
+another session, an unparseable one, or one for a peer we have sent nothing to
+is ignored. An ack whose seq is below one already acknowledged moves nothing and
+ends no hold (a declared divergence from Presence `dfb7458`). See
+[`recordVoiceAck`](#recordvoiceack).
+
+#### `VoiceCarrier.getReceiveQuality(peer)`
+
+```ts
+getReceiveQuality(peer: PeerId): { lateMs: number; bufMs: number; gaps: number } | null
+```
+
+For display: how late `peer`'s newest audio arrived, the playout buffer depth in
+ms, and the audible gaps in their voice over the last minute. `null` when no
+voice has arrived from them.
+
+#### `VoiceCarrier.getReceiveCounters(peer)`
+
+```ts
+getReceiveCounters(peer: PeerId): (VoiceRxCounters & { ep: number | null }) | null
+```
+
+For a stats log: what arrived from `peer` in its current capture session `ep`,
+cumulative. See [`VoiceRxCounters`](#voicerxcounters). `null` when nothing
+arrived.
+
+#### `VoiceCarrier.takeReceivePeaks(peer)`
+
+```ts
+takeReceivePeaks(peer: PeerId): {
+  lateMaxMs: number;
+  bufMaxMs: number;
+  holdMaxMs: number;
+  late: { p50: number; p90: number; p99: number } | null;
+} | null
+```
+
+The worst lateness, buffer depth and reorder wait since the last call, and the
+lateness percentiles. Resets them. Meant for one reader.
+
+#### `VoiceCarrier.getSendCounters(peer)`
+
+```ts
+getSendCounters(peer: PeerId): { ep: number; framesSent: number; framesHeld: number } | null
+```
+
+Frames sent to `peer` and frames the send window withheld from them, this
+capture session. A receiver's `framesPrimary` against `framesSent` is what was
+lost in transit. `null` if nothing was sent to them.
+
+#### `VoiceCarrier.takeSendPeakQueueMs(peer)`
+
+```ts
+takeSendPeakQueueMs(peer: PeerId): number | null
+```
+
+The worst queue to `peer` since the last call (as `getSendQuality().queueMs`).
+Resets it. Meant for one reader.
+
+#### `VoiceCarrier.getFramesPaused()`
+
+```ts
+getFramesPaused(): number
+```
+
+Frames the cadence pause discarded this capture session, for every target at
+once.
+
+#### `VoiceCarrier.getSendQuality(peer)`
+
+```ts
+getSendQuality(peer: PeerId): { queueMs: number | null; held: number } | null
+```
+
+`queueMs` is how long the oldest unacknowledged packet to `peer` has waited past
+the base round trip: 0 with nothing outstanding, `null` before their first ack.
+`held` is packets withheld from them in the last minute. `null` if no voice was
+sent to them this session.
+
+#### `VoiceCarrier.getSendStats()`
+
+```ts
+getSendStats(): { kbps: number; dropped: number; holding: number }
+```
+
+The last full one-second send window: kbps sent, packets dropped, and targets
+being held.
+
+#### `VoiceCarrier.takeSendSpread()`
+
+```ts
+takeSendSpread(): {
+  gap: { p50: number; p90: number; p99: number } | null;
+  await: { p50: number; p90: number; p99: number } | null;
+} | null
+```
+
+The spread of the gaps between our voice sends, and of how long `host.send` took
+to resolve each, since the last call. Resets it. `null` when nothing was sent.
+Meant for one reader.
+
 #### `VoiceCarrier.peerLastSentMs`
 
 ```ts
@@ -212,8 +329,14 @@ Low-fps JPEG video: camera track → `<video>` → `createImageBitmap` → worke
 object URL → subscribers. Construct with no arguments.
 
 **Send gate, per clip**: no host → drop; `host.targets()` empty → drop;
-`host.cadence() !== 'full'` → drop. Filmstrip is the heaviest signals payload,
-so `'voice-only'` drops it and keeps voice.
+`host.cadence() !== 'full'` → drop; a send already in flight → drop
+(`FILMSTRIP_MAX_SENDS_IN_FLIGHT`); a target whose acknowledgement window is full
+→ hold back. Filmstrip is the heaviest signals payload, so `'voice-only'` drops
+it and keeps voice. A held-back clip uses no sequence number.
+
+Each receiver reports once per window on kind `'filmstrip-feedback'`; the host
+routes those to [`receiveFeedback`](#filmstripcarrierreceivefeedbackpeer-payload).
+The send rate follows them (Auto, the default).
 
 #### `FilmstripCarrier.bind(host)`
 
@@ -221,7 +344,9 @@ so `'voice-only'` drops it and keeps voice.
 bind(host: FilmstripHost)
 ```
 
-As `VoiceCarrier.bind`. The receive side is live from here.
+As `VoiceCarrier.bind`: binding a bound carrier unbinds it first. The receive
+side is live from here. Clip numbers (`seq`) restart at 0 here, not at each
+`stopCapture`.
 
 #### `FilmstripCarrier.unbind()`
 
@@ -229,9 +354,10 @@ As `VoiceCarrier.bind`. The receive side is live from here.
 unbind()
 ```
 
-Calls `stopCapture()` (fire-and-forget), cancels every per-peer inactivity
-timer, revokes the retained object URLs, and clears the subscriber, stats and
-stamp maps. Subscriptions do not survive it.
+Calls `stopCapture()` (fire-and-forget), cancels every per-peer inactivity and
+report timer, revokes the retained object URLs, and clears the subscriber,
+stats, stamp and acknowledgement maps. Subscriptions do not survive it. After
+it, no timer sends anything and nothing reaches the host.
 
 #### `FilmstripCarrier.isBound`
 
@@ -247,7 +373,9 @@ async startCapture(): Promise<boolean>
 
 Acquires the camera, hints `contentHint = 'motion'`, spawns the worker
 (`host.createWorker?.()` or the default `new URL(…, import.meta.url)` worker)
-and starts the sampler at the current fps.
+and starts the sampler. The rate is reset for the new capture: Auto restarts at
+6 fps and 192 px, Fixed uses its pinned fps and size. Acknowledgement ledgers
+and receiver feedback from an earlier capture are cleared.
 
 Returns `true` if already capturing. Resolves `false` — never rejects — when
 unbound, when `acquireCamera` resolves `null` **or rejects**, when the worker
@@ -264,7 +392,9 @@ async stopCapture(): Promise<void>
 Sends one explicit **stop** payload to the peers it has recently sent to — but
 only while bound and only at `'full'` cadence; below that, receivers fall back
 to their inactivity TTL. Then stops the sampler, terminates the worker,
-releases the camera and resets `seq`. Idempotent.
+releases the camera, clears the in-flight sends and the acknowledgement
+ledgers. Idempotent. `seq` is **not** reset (it resets at `bind`), so a report
+for the previous capture cannot acknowledge a new capture's clips.
 
 #### `FilmstripCarrier.receiveFrame(peer, chunk)`
 
@@ -272,9 +402,17 @@ releases the camera and resets `seq`. Idempotent.
 receiveFrame(peer: PeerId, chunk: string): void
 ```
 
-Call on every arriving `'filmstrip'` payload. Decodes a clip into an object URL
-and hands a `FilmstripFrame` to that peer's subscribers; a `kind: 'stop'`
-payload (and the receive-inactivity TTL) delivers `null` instead. Swapped-out
+Call on every arriving `'filmstrip'` payload. Does nothing while the carrier is
+unbound. Decodes a clip into an object URL and hands a `FilmstripFrame` to that
+peer's subscribers; a `kind: 'stop'` payload (and the receive-inactivity TTL)
+delivers `null` instead. Each clip also feeds the report this receiver sends
+back to the sender.
+
+A clip that arrives after a newer one, or numbered at or below a stop within
+`FILMSTRIP_STOP_REORDER_MS` of it, is not shown. The first kind is counted as
+late (`getLateClips`), not lost, and still reaches the report. A clip that
+waited far longer than the fastest recent clip (`FILMSTRIP_STALE_DISPLAY_MS`)
+is reported but not shown. Swapped-out
 URLs are revoked on a delay, so a subscriber that has not yet painted the new
 one is not left pointing at a dead URL.
 
@@ -283,6 +421,85 @@ from an honest sender — `n` not an integer in `1..MAX_CLIP_FRAMES`, or `p` not
 finite and positive — **before any per-peer state is touched**, warning once per
 peer per bind. This is the one declared divergence from Presence's receive path
 and the check that keeps a remote sender from wedging `FilmstripPlayback`.
+
+#### `FilmstripCarrier.receiveFeedback(peer, payload)`
+
+```ts
+receiveFeedback(peer: PeerId, payload: string): void
+```
+
+Call on every arriving `'filmstrip-feedback'` payload. The report says how fast
+`peer` received our clips, how much their delay rose, and the highest clip seq
+they got. Reports from a peer that is not a current target, unparseable
+reports, and a report older than one already applied are ignored. The newer ones
+feed the rate policy and the acknowledgement window.
+
+#### `FilmstripCarrier.setRateMode(mode)`
+
+```ts
+setRateMode(m: FilmstripRateMode): void
+```
+
+`{ mode: 'auto', maxFps, maxSide }` (the default is 15 fps and 384 px) lets the
+rate policy choose fps and size, starting each capture at 6 fps and 192 px.
+`{ mode: 'fixed', fps, side }` pins both. Both keep the in-flight cap. A lowered
+maximum applies at once. See [`FilmstripRateMode`](#filmstripratemode).
+
+#### `FilmstripCarrier.getRateMode()`
+
+```ts
+getRateMode(): FilmstripRateMode
+```
+
+#### `FilmstripCarrier.getSendingRate()`
+
+```ts
+getSendingRate(): { fps: number; side: number }
+```
+
+The fps and size the sampler and worker are set to now.
+
+#### `FilmstripCarrier.getSendKbps()`
+
+```ts
+getSendKbps(): number | null
+```
+
+What our clips cost per second on the wire, from the last stats window. `null`
+when not capturing.
+
+#### `FilmstripCarrier.getSendLogState()`
+
+```ts
+getSendLogState(): {
+  mode: 'auto' | 'fixed'; fps: number; side: number;
+  capacityBps: number | null; perSendMs: number | null;
+  encodedClipsPerSec: number | null; maxGapMs: number | null;
+  clipsSent: number; dropped: number; heldBack: number; paced: number;
+} | null
+```
+
+For a stats log: the rate policy's state and what it did since the capture
+started. `null` while the camera is not sending.
+
+#### `FilmstripCarrier.getAckState(peer)`
+
+```ts
+getAckState(peer: PeerId): { unackedBytes: number; windowBytes: number; acking: boolean } | null
+```
+
+What we have queued to `peer` against their acknowledgement window. `acking` is
+false until they send a report that carries `seq`. `null` if we sent them no
+clip.
+
+#### `FilmstripCarrier.getLateClips(peer)`
+
+```ts
+getLateClips(peer: PeerId): number | null
+```
+
+Clips from `peer` that arrived after a newer one and were not shown,
+cumulative. `null` if we have none from them.
 
 #### `FilmstripCarrier.subscribe(peer, callback)`
 
@@ -307,42 +524,6 @@ getLatest(peer: PeerId): FilmstripFrame | null
 ```
 
 Most recent frame for a first paint outside the subscription.
-
-#### `FilmstripCarrier.getFps()`
-
-```ts
-getFps(): FilmstripFps
-```
-
-Current sender frame rate, derived from the capture period; falls back to 6
-when the period does not round to a listed option.
-
-#### `FilmstripCarrier.setFps(fps)`
-
-```ts
-setFps(fps: FilmstripFps): void
-```
-
-Ignores anything outside `FILMSTRIP_FPS_OPTIONS`. The sampler re-arms
-immediately and the period rides the next frame message, so the receiver's
-playback period follows on the next clip.
-
-#### `FilmstripCarrier.getCaptureSide()`
-
-```ts
-getCaptureSide(): FilmstripCaptureSize
-```
-
-Current per-frame edge length in px; falls back to 192.
-
-#### `FilmstripCarrier.setCaptureSide(side)`
-
-```ts
-setCaptureSide(side: FilmstripCaptureSize): void
-```
-
-Ignores anything outside `FILMSTRIP_CAPTURE_SIZES`. Takes effect on the next
-frame.
 
 #### `FilmstripCarrier.setBufferDepth(peer, depth)`
 
@@ -438,11 +619,22 @@ get depth(): number
 
 Queued frames (not clips).
 
+### `DecodedImage`
+
+`ImageBitmap | HTMLImageElement`: the strip decoded on arrival by the
+`decode` sink. The package never closes a returned `ImageBitmap`. It drops its
+references on `clear()`, on queue trimming, after a frame is drawn and for a
+decode that finishes after `clear()`, and leaves them to garbage collection. A
+host that needs prompt release returns an `HTMLImageElement` or manages its
+bitmaps itself.
+
 ### `QueuedFrame`
 
 ```ts
 interface QueuedFrame {
   url: string;
+  image?: DecodedImage;
+  height: number;
   index: number;
   count: number;
   periodMs: number;
@@ -463,6 +655,7 @@ skew needs no cross-machine clock sync.
 interface FilmstripPlaybackSinks {
   paint(frame: QueuedFrame): void;
   depth(frames: number): void;
+  decode?(url: string): Promise<DecodedImage>;
   timers?: {
     setTimeout(fn: () => void, ms: number): number;
     clearTimeout(id: number): void;
@@ -471,7 +664,11 @@ interface FilmstripPlaybackSinks {
 ```
 
 `paint` is called once per frame at playback cadence; `depth` on every queue
-change (wire it to `FilmstripCarrier.setBufferDepth`). `timers` defaults to
+change (wire it to `FilmstripCarrier.setBufferDepth`). With `decode`, each
+clip is decoded on arrival and every queued frame holds that image
+(`frame.image`) until drawn, so a host draws it onto a canvas that keeps the
+previous picture; a clip whose decode rejects is skipped, and a `clear()`
+during a decode drops that clip. `timers` defaults to
 `globalThis` and exists so a test can drive the chain deterministically.
 
 ### `BUFFER_CLIPS`
@@ -586,6 +783,8 @@ interface MediaHost {
   send(kind: MediaKind, payload: string, targets: ReadonlySet<PeerId>): Promise<void>;
   clock: MediaClock;
   log(line: string): void;
+  heardFromAgoMs?(peer: PeerId): number | null;
+  sendTimings?(): SendTimings;
 }
 ```
 
@@ -595,6 +794,16 @@ interface MediaHost {
   returns `'full'`.
 - `send` is broadcast: one payload for the whole target set. A rejection is
   swallowed by the carriers (`.catch(() => {})`); retry policy is the host's.
+- `heardFromAgoMs` (optional) is the time since anything at all arrived from
+  the peer, or `null` if nothing has. It paces sending only; it is not
+  presence. Absent means unknown, and the voice send window then reads the age
+  of the oldest unacknowledged packet as the silence: the `acks-delayed` arm
+  cannot be reached past 1 s, any ack delay over 5 s cuts voice to probes even
+  when the forward path is fine, and a target that leaves and returns keeps its
+  stale send ledger and comes back probe-only until an ack lands.
+- `sendTimings` (optional) returns one [`SendTimings`](#sendtimings) shared by
+  both carriers, so the filmstrip rate policy sees voice sends too. Absent
+  means each carrier keeps its own.
 - `log` receives the library's few narrative lines (session adoption, throttled
   rx and playout-reset lines). Failure paths use `console.error` instead — see
   [README, Stats and forensics](README.md#stats-and-forensics).
@@ -653,8 +862,16 @@ host sharing one device between consumers refcounts behind `release`.
 ```ts
 interface MediaClock {
   now(): number;
+  setTimeout?(fn: () => void, ms: number): number;
+  clearTimeout?(id: number | undefined): void;
 }
 ```
+
+`setTimeout` and `clearTimeout` are optional. A clock that supplies both owns
+every carrier timer (reorder hold, ack heartbeat, idle report window, send
+stall). A clock with only `now()` (a 0.1.0 host) gets the platform timers; see
+[`timersOf`](#timersof). The timers are called detached, so plain functions
+such as `window.setTimeout` and `window.clearTimeout` are accepted. A method that needs `this` must be bound by the host.
 
 Adopted at `bind`. Every host-visible stamp (`peerLastSentMs`,
 `peerLastRecvMs`, admission's quiet window) rides it. Wire-timestamp
@@ -673,11 +890,23 @@ opaque and only slices it for log lines; Presence uses a base64 agent pubkey.
 ### `MediaKind`
 
 ```ts
-type MediaKind = 'voice' | 'filmstrip'
+type MediaKind = 'voice' | 'voice-ack' | 'filmstrip' | 'filmstrip-feedback'
 ```
 
 Which carrier a payload belongs to, passed to `MediaHost.send`. Map it onto
 your channel's own type field — Presence sends it as the zome's `msg_type`.
+`voice-ack` and `filmstrip-feedback` travel from a receiver back to the sender
+of the media; the host hands them to the sender's carrier.
+
+### `timersOf`
+
+```ts
+function timersOf(clock: MediaClock): Required<MediaClock>
+```
+
+Returns the clock itself when it has both `setTimeout` and `clearTimeout`;
+otherwise returns `now()` from the clock with the platform `setTimeout` and
+`clearTimeout`. The carriers call it once at `bind`.
 
 ### `VoiceRxStats`
 
@@ -970,6 +1199,8 @@ function decideSignalsMediaCadence(inputs: {
   carrierDown: boolean;
   bestRttEwmaMs: number | undefined;
   prevMode: SignalsMediaCadence['mode'];
+  quietestMs?: number;
+  prevReason?: SignalsMediaCadence['reason'];
 }): SignalsMediaCadence
 ```
 
@@ -978,7 +1209,7 @@ How much media to keep sending as the channel degrades. Hysteretic: escalates
 one level per evaluation and only below half the threshold that would re-trigger
 it. `bestRttEwmaMs` is the **minimum** across current targets; `undefined` (no
 sample) is `'full'`. `carrierDown` is a liveness fact the host supplies — this
-function does not re-derive it. A worked host-side RTT loop is in
+function does not re-derive it. `quietestMs` is how long since anything was heard from the quietest-heard signals target; at or above `SIGNALS_SILENCE_VIDEO_MS` the result is `voice-only` / `peers-silent`. `prevReason` lets a `peers-silent` result count as `full` for the RTT hysteresis. A worked host-side RTT loop is in
 [README, Carrier switching](README.md#carrier-switching).
 
 ### `SignalsMediaCadence`
@@ -986,7 +1217,7 @@ function does not re-derive it. A worked host-side RTT loop is in
 ```ts
 type SignalsMediaCadence =
   | { mode: 'full'; reason: 'healthy' | 'no-sample' }
-  | { mode: 'voice-only'; reason: 'rtt-degraded' }
+  | { mode: 'voice-only'; reason: 'rtt-degraded' | 'peers-silent' }
   | { mode: 'paused'; reason: 'carrier-down' | 'rtt-collapsed' };
 ```
 
@@ -1010,6 +1241,468 @@ const SIGNALS_RTT_COLLAPSED_MS = 5_000
 ```
 
 Escalation threshold to `'paused'`. Same declaration.
+
+### `VOICE_REORDER_HOLD_MS`
+
+```ts
+const VOICE_REORDER_HOLD_MS = 120
+```
+
+How long a frame waits for the frames before it. Serves voice playout
+order only, on the store clock; NOT a liveness predicate. Two batch
+periods (`VOICE_BATCH_FRAMES` x 20 ms = 60 ms): long enough for a batch
+overtaken by its successor, short enough that the wait, which the
+playout buffer absorbs as depth, stays well under
+`PLAYBACK_RESET_DRIFT_MS`. The `arx` log record's `stale` count says
+whether it is long enough: a primary that arrives after its gap was
+declared is counted there.
+
+### `OfferedFrame`
+
+```ts
+export type OfferedFrame
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `HeldFrame`
+
+```ts
+export type HeldFrame
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `PlayedFrame`
+
+```ts
+export type PlayedFrame
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `holdFrames`
+
+```ts
+export function holdFrames
+```
+
+Adds frames to the held set, sorted by seq. One entry per seq: a
+primary replaces a redundant copy (and not the other way round), and
+the entry keeps the earliest arrival time, which is what bounds the
+wait.
+
+### `ReorderDrain`
+
+```ts
+export type ReorderDrain
+```
+
+See the source docblock in `src/voice-reorder.ts`.
+
+### `drainReorder`
+
+```ts
+export function drainReorder(input:
+```
+
+Plays every held frame that is next in order. At a gap: waits, unless
+the oldest held frame has waited the full window, in which case the
+gap is declared (`gapBefore`) and play resumes at the lowest held seq.
+`lastSeq` 0 is a session with nothing played yet: its first frame
+plays whatever its seq.
+
+### `VOICE_ACK_INTERVAL_MS`
+
+```ts
+const VOICE_ACK_INTERVAL_MS = 250
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_STALE_PLAY_MS`
+
+```ts
+const VOICE_STALE_PLAY_MS = 1000
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_QUEUE_BUDGET_MS`
+
+```ts
+const VOICE_QUEUE_BUDGET_MS = VOICE_STALE_PLAY_MS - VOICE_ACK_INTERVAL_MS  // 750
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PROBE_INTERVAL_MS`
+
+```ts
+const VOICE_PROBE_INTERVAL_MS = 500
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_SILENCE_MS`
+
+```ts
+const VOICE_SILENCE_MS = 1000
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_SILENT_GRACE_MS`
+
+```ts
+const VOICE_SILENT_GRACE_MS = 5000
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_ACK_HEARTBEAT_INTERVAL_MS`
+
+```ts
+const VOICE_ACK_HEARTBEAT_INTERVAL_MS = 500
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_ACK_HEARTBEAT_FOR_MS`
+
+```ts
+const VOICE_ACK_HEARTBEAT_FOR_MS = 10_000
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PATH_SHIFT_AFTER_MS`
+
+```ts
+const VOICE_PATH_SHIFT_AFTER_MS = 5000
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PATH_SHIFT_STEADY_MS`
+
+```ts
+const VOICE_PATH_SHIFT_STEADY_MS = 50
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_PATH_SHIFT_MAX_MS`
+
+```ts
+const VOICE_PATH_SHIFT_MAX_MS = 1500
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_LATE_REPORTS_TO_HOLD`
+
+```ts
+const VOICE_LATE_REPORTS_TO_HOLD = 2
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_FLOOR_RISE_MS_PER_S`
+
+```ts
+const VOICE_FLOOR_RISE_MS_PER_S = 0.5
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_ACK_GRACE_MS`
+
+```ts
+const VOICE_ACK_GRACE_MS = 10_000
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_BASE_RTT_SAMPLES`
+
+```ts
+const VOICE_BASE_RTT_SAMPLES = 40
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceSendLedger`
+
+```ts
+export interface VoiceSendLedger
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceSendReason`
+
+```ts
+export type VoiceSendReason
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceSendDecision`
+
+```ts
+export interface VoiceSendDecision
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `initialVoiceSendLedger`
+
+```ts
+export function initialVoiceSendLedger(): VoiceSendLedger
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `recordVoiceSent`
+
+```ts
+export function recordVoiceSent(l: VoiceSendLedger, seq: number, nowMs: number): VoiceSendLedger
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceRxReport`
+
+```ts
+export type VoiceRxReport
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `recordVoiceAck`
+
+```ts
+export function recordVoiceAck
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `voiceBaseRttMs`
+
+```ts
+export function voiceBaseRttMs(l: VoiceSendLedger): number | null
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `decideVoiceSend`
+
+```ts
+export function decideVoiceSend(l: VoiceSendLedger, nowMs: number, heardAgoMs: number | null): VoiceSendDecision
+```
+
+@param heardAgoMs how long since ANYTHING arrived from this listener
+  (any signal, not only acks); null if nothing ever did.
+
+### `VOICE_TRANSIT_SAMPLES`
+
+```ts
+const VOICE_TRANSIT_SAMPLES = 250
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_TRANSIT_SAMPLE_MIN_MS`
+
+```ts
+const VOICE_TRANSIT_SAMPLE_MIN_MS = 60
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceTransits`
+
+```ts
+export type VoiceTransits
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `initialVoiceTransits`
+
+```ts
+export function initialVoiceTransits(): VoiceTransits
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `recordVoiceTransit`
+
+```ts
+export function recordVoiceTransit(t: VoiceTransits, transitMs: number): VoiceTransits
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `voiceFrameLateMs`
+
+```ts
+export function voiceFrameLateMs(t: VoiceTransits, transitMs: number): number
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VoiceFloor`
+
+```ts
+export type VoiceFloor
+```
+
+The receiver's lateness floor for its REPORT to the sender: the
+fastest transit of the capture session, rising by
+`VOICE_FLOOR_RISE_MS_PER_S`. Unlike the play decision's reference (the
+fastest of the last `VOICE_TRANSIT_SAMPLES` arrivals, which adapts to
+a new path within seconds), it does not follow a queue: a queue grows
+the transit of every arrival, so the fastest RECENT one grows with it,
+and a slow enough queue was never reported (third review 2026-11-26).
+
+### `foldVoiceFloor`
+
+```ts
+export function foldVoiceFloor(f: VoiceFloor | null, transitMs: number, nowMs: number): VoiceFloor
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `voiceLateVsFloor`
+
+```ts
+export function voiceLateVsFloor(f: VoiceFloor | null, transitMs: number, nowMs: number): number
+```
+
+See the source docblock in `src/voice-send-window.ts`.
+
+### `VOICE_GAP_MIN_MS`
+
+```ts
+const VOICE_GAP_MIN_MS = 40
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `VOICE_GAP_WINDOW_MS`
+
+```ts
+const VOICE_GAP_WINDOW_MS = 60_000
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `PlayoutEvent`
+
+```ts
+export type PlayoutEvent
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `isAudibleGap`
+
+```ts
+export function isAudibleGap(e: PlayoutEvent): boolean
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `recordGap`
+
+```ts
+export function recordGap(times: readonly number[], nowMs: number): number[]
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `countGaps`
+
+```ts
+export function countGaps(times: readonly number[], nowMs: number): number
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `VOICE_FRAME_MS`
+
+```ts
+const VOICE_FRAME_MS = 20
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `VoiceRxCounters`
+
+```ts
+export type VoiceRxCounters
+```
+
+What arrived from one sender in its current capture session, and the
+audio that did not reach the ear, by cause (2026-11-23). Cumulative, so
+two log records subtract. Each cause has its own knob:
+  - `lostMissingMs`: frames no packet carried. The sender withheld them
+    (send window, cadence pause) or they were lost in transit; the
+    sender's own counters tell the two apart.
+  - `lostLateMs`: frames skipped as old audio (`VOICE_STALE_PLAY_MS`).
+  - `lostBurstMs`: frames dropped because the playout buffer was too
+    deep (`PLAYBACK_RESET_DRIFT_MS`).
+  - `silenceMs`: silence inserted when the buffer ran dry
+    (`JITTER_BUFFER_MS`). Not lost audio: it plays, later.
+
+### `initialVoiceRxCounters`
+
+```ts
+export function initialVoiceRxCounters(): VoiceRxCounters
+```
+
+See the source docblock in `src/voice-quality.ts`.
+
+### `silenceInsertedMs`
+
+```ts
+export function silenceInsertedMs(i:
+```
+
+Silence the playout inserted when its buffer ran dry: the gap between
+where the next frame would have started (`prevHeadSec`) and where it
+was scheduled (`atSec`), less the pause the sender made itself (the gap
+in its own stamps beyond one frame: a mute, or frames it withheld,
+which `lostMissingMs` counts). Without both stamps the cause is unknown
+and nothing is counted (a declared under-count for senders with no
+`wts`).
+
+### `latenessPercentiles`
+
+```ts
+export function latenessPercentiles
+```
+
+The spread of how late voice packets arrived in one log window
+(nearest-rank percentiles, rounded ms); null when none arrived. For the
+stats log only (2026-11-24): the playout buffer must be about as deep
+as the lateness it is to absorb, and the window's maximum alone does
+not say whether that is every packet or one in a hundred.
+
+### `SIGNALS_SILENCE_VIDEO_MS`
+
+```ts
+const SIGNALS_SILENCE_VIDEO_MS = 2_500
+```
+
+Nothing heard from ANY signals target for this long sheds video
+(review wave 2026-11-26). The RTT average above moves only when a pong
+arrives, so a stall freezes it; silence is the input that moves during
+one. Above one ping interval (2 s), so a quiet healthy peer, whose
+only traffic is its pongs, never trips it. Serves signals send
+cadence; NOT a liveness predicate.
 
 ### `estimatePlayoutSenderTimeMs`
 
@@ -1107,9 +1800,10 @@ interface VoiceFramePayload extends VoiceFrame {
 }
 ```
 
-What actually goes on the wire. `red` carries the immediately preceding frames,
-oldest first, so a packet lost in flight is recoverable from the copy riding a
-later one. On the batched path the block rides the batch's first frame only.
+What goes on the wire. A 0.2.0 sender emits no `red`. A receiver still reads
+it from an older sender: `red` carries the immediately preceding frames, oldest
+first, and on the batched path it rides the batch's first frame only. A frame
+recovered from `red` is counted as `framesRecovered`.
 
 ### `VOICE_BATCH_FRAMES`
 
@@ -1134,12 +1828,10 @@ that could wedge the playback loop.
 ### `FILMSTRIP_FPS_OPTIONS`
 
 ```ts
-const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 7] as const
+const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
 ```
 
-Sender frame rates `setFps` accepts. 6 is the tested reliable ceiling and the
-default; 7 is one step above it for experimentation; 8 was tested and proved
-unreliable.
+Sender frame rates: the Fixed rate mode's choices and the Auto policy's steps.
 
 ### `FilmstripFps`
 
@@ -1150,11 +1842,11 @@ type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number]
 ### `FILMSTRIP_CAPTURE_SIZES`
 
 ```ts
-const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256] as const
+const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as const
 ```
 
-Sender capture resolutions in px per (square) frame, accepted by
-`setCaptureSide`. Larger = crisper, more bytes/s.
+Sender capture resolutions in px per (square) frame for the Fixed rate mode.
+Auto uses `FILMSTRIP_AUTO_SIDES`.
 
 ### `FilmstripCaptureSize`
 
@@ -1162,15 +1854,43 @@ Sender capture resolutions in px per (square) frame, accepted by
 type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number]
 ```
 
-### `FILMSTRIP_RX_LOG_INTERVAL_MS`
+### `FilmstripRateMode`
 
 ```ts
-const FILMSTRIP_RX_LOG_INTERVAL_MS = 30_000
+type FilmstripRateMode =
+  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
+  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize }
 ```
 
-How often, at most, the receive side writes one `FilmstripRx` line per peer
-into `host.log`. A reporting cadence that bounds log volume, **not** a liveness
-window.
+The sender's quality setting (`FilmstripCarrier.setRateMode`). Auto, max 15
+fps and 384 px, is the default.
+
+### `FILMSTRIP_MAX_SENDS_IN_FLIGHT`
+
+```ts
+const FILMSTRIP_MAX_SENDS_IN_FLIGHT = 1
+```
+
+Most filmstrip sends unresolved at once; a clip that arrives while one is in
+flight is dropped and consumes no seq. Send pacing, not liveness.
+
+### `FILMSTRIP_SEND_STALL_MS`
+
+```ts
+const FILMSTRIP_SEND_STALL_MS = 5000
+```
+
+A send unresolved this long is abandoned and counted as a drop. Send pacing,
+not liveness.
+
+### `FILMSTRIP_STOP_REORDER_MS`
+
+```ts
+const FILMSTRIP_STOP_REORDER_MS = 2000
+```
+
+For this long after a stop, a clip numbered at or below it is one the stop
+overtook and is not shown. Display order, not liveness.
 
 ---
 
@@ -1221,3 +1941,522 @@ function base64ToBytes(b64: string): Uint8Array
 
 Inverse. Exported for hosts that record or replay payloads; the carriers use
 both internally.
+
+---
+
+## Filmstrip rate, feedback, acknowledgement window and send timings
+
+Copies of Presence's pure filmstrip policies and the send-timing store. Every constant is a send-pacing or display-order value, declared NOT a liveness predicate. See each source docblock for detail.
+
+### `FILMSTRIP_FPS_STEPS`
+
+```ts
+const FILMSTRIP_FPS_STEPS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_AUTO_SIDES`
+
+```ts
+const FILMSTRIP_AUTO_SIDES = [128, 160, 192, 256, 320, 384] as const
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_START`
+
+```ts
+const FILMSTRIP_START = { fps: 6, side: 192 } as const
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_AWAIT_HISTORY`
+
+```ts
+const FILMSTRIP_AWAIT_HISTORY = 20
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CAPACITY_SAMPLE_MIN_MS`
+
+```ts
+const FILMSTRIP_CAPACITY_SAMPLE_MIN_MS = 50
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_DELAY_BUDGET_MS`
+
+```ts
+const FILMSTRIP_CLIP_DELAY_BUDGET_MS = 60
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS`
+
+```ts
+const FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS = 150
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_VOICE_RESERVE_BPS`
+
+```ts
+const FILMSTRIP_VOICE_RESERVE_BPS = 64_000
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PER_SEND_MAX_MS`
+
+```ts
+const FILMSTRIP_PER_SEND_MAX_MS = 15
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_VOICE_SLOW_MS`
+
+```ts
+const FILMSTRIP_VOICE_SLOW_MS = 2 * FILMSTRIP_CLIP_DELAY_BUDGET_MS  // 120
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_BUSY_TARGET`
+
+```ts
+const FILMSTRIP_BUSY_TARGET = 0.8
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_BUSY_CONGESTED`
+
+```ts
+const FILMSTRIP_BUSY_CONGESTED = 0.9
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_BUSY_CLEAN`
+
+```ts
+const FILMSTRIP_BUSY_CLEAN = 0.5
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PREFERRED_MIN_FPS`
+
+```ts
+const FILMSTRIP_PREFERRED_MIN_FPS = 6
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLEAN_WINDOWS_TO_PROBE`
+
+```ts
+const FILMSTRIP_CLEAN_WINDOWS_TO_PROBE = 3
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PROBE_BACKOFF_MAX`
+
+```ts
+const FILMSTRIP_PROBE_BACKOFF_MAX = 4
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_DELAY_RISE_CONGESTED_MS`
+
+```ts
+const FILMSTRIP_DELAY_RISE_CONGESTED_MS = 400
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_DELAY_RISE_CLEAN_MS`
+
+```ts
+const FILMSTRIP_DELAY_RISE_CLEAN_MS = 150
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_RX_RATIO_MIN`
+
+```ts
+const FILMSTRIP_FEEDBACK_RX_RATIO_MIN = 0.85
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS`
+
+```ts
+const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_PROBE_WATCH_WINDOWS`
+
+```ts
+const FILMSTRIP_PROBE_WATCH_WINDOWS = 6
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_SATURATED_RX_RATIO`
+
+```ts
+const FILMSTRIP_SATURATED_RX_RATIO = 0.95
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `SendSample`
+
+```ts
+type SendSample
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `RateWindow`
+
+```ts
+type RateWindow
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `Feedback`
+
+```ts
+type Feedback
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `LinkEstimate`
+
+```ts
+type LinkEstimate
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `RateState`
+
+```ts
+type RateState
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `RateDecision`
+
+```ts
+type RateDecision
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `initialRateState`
+
+```ts
+function initialRateState(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `clipBytesModel`
+
+```ts
+function clipBytesModel(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `chooseByEstimate`
+
+```ts
+function chooseByEstimate(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `windowBusyFraction`
+
+```ts
+function windowBusyFraction(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `decideFilmstripRate`
+
+```ts
+function decideFilmstripRate(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_WINDOW_MS`
+
+```ts
+const FILMSTRIP_FEEDBACK_WINDOW_MS = 1000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_WINDOW_MAX_MS`
+
+```ts
+const FILMSTRIP_FEEDBACK_WINDOW_MAX_MS = 2 * FILMSTRIP_FEEDBACK_WINDOW_MS  // 2000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_DELAY_BASELINE_MS`
+
+```ts
+const FILMSTRIP_DELAY_BASELINE_MS = 60_000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `RxReport`
+
+```ts
+type RxReport
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `RxWindowState`
+
+```ts
+type RxWindowState
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `initialRxWindow`
+
+```ts
+function initialRxWindow(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_STALE_DISPLAY_MS`
+
+```ts
+const FILMSTRIP_STALE_DISPLAY_MS = 2000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `clipStaleMs`
+
+```ts
+function clipStaleMs(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `closeIdleWindow`
+
+```ts
+function closeIdleWindow(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `recordClipArrival`
+
+```ts
+function recordClipArrival(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `parseRxReport`
+
+```ts
+function parseRxReport(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_FEEDBACK_STALE_MS`
+
+```ts
+const FILMSTRIP_FEEDBACK_STALE_MS = 3000
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `feedbackStaleMs`
+
+```ts
+function feedbackStaleMs(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `combineFeedback`
+
+```ts
+function combineFeedback(…)
+```
+
+See the source docblock in `src/filmstrip-feedback-policy.ts`.
+
+### `FILMSTRIP_INITIAL_WINDOW_BYTES`
+
+```ts
+const FILMSTRIP_INITIAL_WINDOW_BYTES = 4000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_MAX_QUEUE_MS`
+
+```ts
+const FILMSTRIP_MAX_QUEUE_MS = 2000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_MAX_WINDOW_BYTES`
+
+```ts
+const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_GRACE_MS`
+
+```ts
+const FILMSTRIP_ACK_GRACE_MS = 10_000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_STALL_MS`
+
+```ts
+const FILMSTRIP_ACK_STALL_MS = 10_000
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `AckLedger`
+
+```ts
+type AckLedger
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `initialAckLedger`
+
+```ts
+function initialAckLedger(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `recordSent`
+
+```ts
+function recordSent(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `isOlderReport`
+
+```ts
+function isOlderReport(l: AckLedger, report: RxReport): boolean
+```
+
+True for a report whose seq is below the one already acknowledged: it was
+overtaken on the way and changes nothing. Not in Presence dfb7458.
+
+### `recordReport`
+
+```ts
+function recordReport(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `expireUnacked`
+
+```ts
+function expireUnacked(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `outstandingBytes`
+
+```ts
+function outstandingBytes(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `ClipAdmission`
+
+```ts
+type ClipAdmission
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `decideClipAdmission`
+
+```ts
+function decideClipAdmission(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `SendKind`
+
+```ts
+type SendKind
+```
+
+See the source docblock in `src/send-timing.ts`.
+
+### `SEND_TIMINGS_MAX_SAMPLES`
+
+```ts
+const SEND_TIMINGS_MAX_SAMPLES = 200
+```
+
+See the source docblock in `src/send-timing.ts`.
+
+### `SendTimings`
+
+```ts
+class SendTimings
+```
+
+See the source docblock in `src/send-timing.ts`.

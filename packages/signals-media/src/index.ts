@@ -24,6 +24,8 @@ export type {
   OpusCodec,
 } from './types.js';
 
+export { timersOf } from './timers.js';
+
 export { decidePlayout, decidePlayoutLegacy } from './voice-playout.js';
 export type { PlayoutDecision, PlayoutReason } from './voice-playout.js';
 
@@ -43,6 +45,74 @@ export {
   SIGNALS_RTT_COLLAPSED_MS,
 } from './signals-cadence-policy.js';
 export type { SignalsMediaCadence } from './signals-cadence-policy.js';
+
+export {
+  VOICE_REORDER_HOLD_MS,
+  holdFrames,
+  drainReorder,
+} from './voice-reorder.js';
+export type {
+  OfferedFrame,
+  HeldFrame,
+  PlayedFrame,
+  ReorderDrain,
+} from './voice-reorder.js';
+
+export {
+  VOICE_ACK_INTERVAL_MS,
+  VOICE_STALE_PLAY_MS,
+  VOICE_QUEUE_BUDGET_MS,
+  VOICE_PROBE_INTERVAL_MS,
+  VOICE_SILENCE_MS,
+  VOICE_SILENT_GRACE_MS,
+  VOICE_ACK_HEARTBEAT_INTERVAL_MS,
+  VOICE_ACK_HEARTBEAT_FOR_MS,
+  VOICE_PATH_SHIFT_AFTER_MS,
+  VOICE_PATH_SHIFT_STEADY_MS,
+  VOICE_PATH_SHIFT_MAX_MS,
+  VOICE_LATE_REPORTS_TO_HOLD,
+  VOICE_FLOOR_RISE_MS_PER_S,
+  VOICE_ACK_GRACE_MS,
+  VOICE_BASE_RTT_SAMPLES,
+  initialVoiceSendLedger,
+  recordVoiceSent,
+  recordVoiceAck,
+  voiceBaseRttMs,
+  decideVoiceSend,
+  VOICE_TRANSIT_SAMPLES,
+  VOICE_TRANSIT_SAMPLE_MIN_MS,
+  initialVoiceTransits,
+  recordVoiceTransit,
+  voiceFrameLateMs,
+  foldVoiceFloor,
+  voiceLateVsFloor,
+} from './voice-send-window.js';
+export type {
+  VoiceSendLedger,
+  VoiceSendReason,
+  VoiceSendDecision,
+  VoiceRxReport,
+  VoiceTransits,
+  VoiceFloor,
+} from './voice-send-window.js';
+
+export {
+  VOICE_GAP_MIN_MS,
+  VOICE_GAP_WINDOW_MS,
+  isAudibleGap,
+  recordGap,
+  countGaps,
+  VOICE_FRAME_MS,
+  initialVoiceRxCounters,
+  silenceInsertedMs,
+  latenessPercentiles,
+} from './voice-quality.js';
+export type {
+  PlayoutEvent,
+  VoiceRxCounters,
+} from './voice-quality.js';
+
+export { SIGNALS_SILENCE_VIDEO_MS } from './signals-cadence-policy.js';
 
 export { bytesToBase64, base64ToBytes } from './base64.js';
 
@@ -66,12 +136,15 @@ export {
   FilmstripCarrier,
   FILMSTRIP_FPS_OPTIONS,
   FILMSTRIP_CAPTURE_SIZES,
-  FILMSTRIP_RX_LOG_INTERVAL_MS,
+  FILMSTRIP_MAX_SENDS_IN_FLIGHT,
+  FILMSTRIP_SEND_STALL_MS,
+  FILMSTRIP_STOP_REORDER_MS,
   MAX_CLIP_FRAMES,
 } from './filmstrip-carrier.js';
 export type {
   FilmstripFps,
   FilmstripCaptureSize,
+  FilmstripRateMode,
   FilmstripFrame,
   VideoSignalsStats,
 } from './filmstrip-carrier.js';
@@ -83,9 +156,93 @@ export {
   BUFFER_CLIPS,
   MAX_BUFFER_CLIPS,
 } from './filmstrip-playback.js';
-export type { QueuedFrame, FilmstripPlaybackSinks } from './filmstrip-playback.js';
+export type { QueuedFrame, FilmstripPlaybackSinks, DecodedImage } from './filmstrip-playback.js';
 
 export {
   createInlineFilmstripWorker,
   voiceWorkletModuleUrl,
 } from './inline-sources.js';
+
+export {
+  FILMSTRIP_FPS_STEPS,
+  FILMSTRIP_AUTO_SIDES,
+  FILMSTRIP_START,
+  FILMSTRIP_AWAIT_HISTORY,
+  FILMSTRIP_CAPACITY_SAMPLE_MIN_MS,
+  FILMSTRIP_CLIP_DELAY_BUDGET_MS,
+  FILMSTRIP_CLIP_DELAY_BUDGET_NO_VOICE_MS,
+  FILMSTRIP_VOICE_RESERVE_BPS,
+  FILMSTRIP_PER_SEND_MAX_MS,
+  FILMSTRIP_VOICE_SLOW_MS,
+  FILMSTRIP_BUSY_TARGET,
+  FILMSTRIP_BUSY_CONGESTED,
+  FILMSTRIP_BUSY_CLEAN,
+  FILMSTRIP_PREFERRED_MIN_FPS,
+  FILMSTRIP_CLEAN_WINDOWS_TO_PROBE,
+  FILMSTRIP_PROBE_BACKOFF_MAX,
+  FILMSTRIP_DELAY_RISE_CONGESTED_MS,
+  FILMSTRIP_DELAY_RISE_CLEAN_MS,
+  FILMSTRIP_FEEDBACK_RX_RATIO_MIN,
+  FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
+  FILMSTRIP_PROBE_WATCH_WINDOWS,
+  FILMSTRIP_SATURATED_RX_RATIO,
+  initialRateState,
+  clipBytesModel,
+  chooseByEstimate,
+  windowBusyFraction,
+  decideFilmstripRate,
+} from './filmstrip-rate-policy.js';
+export type {
+  SendSample,
+  RateWindow,
+  Feedback,
+  LinkEstimate,
+  RateState,
+  RateDecision,
+} from './filmstrip-rate-policy.js';
+
+export {
+  FILMSTRIP_FEEDBACK_WINDOW_MS,
+  FILMSTRIP_FEEDBACK_WINDOW_MAX_MS,
+  FILMSTRIP_DELAY_BASELINE_MS,
+  initialRxWindow,
+  FILMSTRIP_STALE_DISPLAY_MS,
+  clipStaleMs,
+  closeIdleWindow,
+  recordClipArrival,
+  parseRxReport,
+  FILMSTRIP_FEEDBACK_STALE_MS,
+  feedbackStaleMs,
+  combineFeedback,
+} from './filmstrip-feedback-policy.js';
+export type {
+  RxReport,
+  RxWindowState,
+} from './filmstrip-feedback-policy.js';
+
+export {
+  FILMSTRIP_INITIAL_WINDOW_BYTES,
+  FILMSTRIP_MAX_QUEUE_MS,
+  FILMSTRIP_MAX_WINDOW_BYTES,
+  FILMSTRIP_ACK_GRACE_MS,
+  FILMSTRIP_ACK_STALL_MS,
+  initialAckLedger,
+  recordSent,
+  isOlderReport,
+  recordReport,
+  expireUnacked,
+  outstandingBytes,
+  decideClipAdmission,
+} from './filmstrip-ack-window.js';
+export type {
+  AckLedger,
+  ClipAdmission,
+} from './filmstrip-ack-window.js';
+
+export {
+  SEND_TIMINGS_MAX_SAMPLES,
+  SendTimings,
+} from './send-timing.js';
+export type {
+  SendKind,
+} from './send-timing.js';

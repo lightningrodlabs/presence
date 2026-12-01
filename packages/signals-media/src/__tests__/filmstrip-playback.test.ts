@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { FilmstripPlayback, MAX_BUFFER_CLIPS } from '../filmstrip-playback.js';
+import { FilmstripPlayback, MAX_BUFFER_CLIPS, type DecodedImage } from '../filmstrip-playback.js';
 
 const frame = (n: number, periodMs = 100) => ({ url: `u${n}`, width: 96, height: 96, frameCount: n, periodMs, captureT0Ms: 0 });
 
@@ -95,5 +95,65 @@ describe('FilmstripPlayback', () => {
     const p = new FilmstripPlayback({ paint: () => {}, depth: d => depths.push(d) });
     p.push(frame(3)); p.clear();
     expect(p.depth).toBe(0); expect(depths.at(-1)).toBe(0); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe('decoded image on arrival (Presence e830537, 5715467)', () => {
+    const decodeSink = () => {
+      const pending: Array<{ url: string; img: DecodedImage; resolve: () => void; reject: () => void }> = [];
+      const decode = (url: string) =>
+        new Promise<DecodedImage>((resolve, reject) => {
+          const img = { id: url } as unknown as DecodedImage;
+          pending.push({ url, img, resolve: () => resolve(img), reject: () => reject(new Error('bad jpeg')) });
+        });
+      return { pending, decode };
+    };
+
+    it('a queued frame is drawn from the image decoded on its arrival', async () => {
+      const { pending, decode } = decodeSink();
+      const drawn: unknown[] = [];
+      const p = new FilmstripPlayback({ paint: f => drawn.push(f.image), depth: () => {}, decode });
+      p.push(frame(1, 167));
+      pending[0].resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      p.push(frame(1, 167));
+      pending[1].resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drawn).toEqual([pending[0].img]);
+      await vi.advanceTimersByTimeAsync(167);
+      expect(drawn).toEqual([pending[0].img, pending[1].img]);
+    });
+
+    it('a clip whose decode fails is skipped, and the next clip still plays', async () => {
+      const { pending, decode } = decodeSink();
+      const drawn: unknown[] = [];
+      const p = new FilmstripPlayback({ paint: f => drawn.push(f.image), depth: () => {}, decode });
+      p.push(frame(1, 167));
+      pending[0].reject();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drawn).toEqual([]);
+      expect(p.depth).toBe(0);
+      p.push(frame(1, 167));
+      pending[1].resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drawn).toEqual([pending[1].img]);
+    });
+
+    it('a clear while a decode is in flight drops that clip', async () => {
+      const { pending, decode } = decodeSink();
+      const drawn: unknown[] = [];
+      const p = new FilmstripPlayback({ paint: f => drawn.push(f.image), depth: () => {}, decode });
+      p.push(frame(1, 167));
+      p.clear();
+      pending[0].resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(drawn).toEqual([]);
+    });
+
+    it('without a decode sink the queue is synchronous and carries no image', () => {
+      const seen: unknown[] = [];
+      const p = new FilmstripPlayback({ paint: f => seen.push(f.image), depth: () => {} });
+      p.push(frame(1));
+      expect(seen).toEqual([undefined]);
+    });
   });
 });

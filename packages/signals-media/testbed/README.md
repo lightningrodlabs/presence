@@ -668,6 +668,25 @@ README and `docs/design.md` cite it. From `stopCapture()` +
 cost of the carrier switch the design spec claims is cheap; the receiver adopts
 the new session epoch and audio resumes without a decoder reset.
 
+#### 0.2.0 (2026-11-30)
+
+Same gate, 6 passed (about 25 s), three runs. **Measured restart cost: 56, 74
+and 79 ms** (0.1.0: 54–75 ms). The Auto filmstrip rate starts at 6 fps and
+the ack window holds clips back until each receiver's first report arrives
+(13 clips held back per side in the first 8 s), so the room test's whole-run
+painted rate measured 4.3 fps in both directions and its bar is now 3 fps
+(0.1.0: 5); a separate test asserts the post-ramp steady state, at least 5 fps
+over the last 6 s of a 14 s run, and measured 5.98 fps in both directions on
+two runs (7 tests passed, restart cost 53 and 66 ms). The testbed routes `voice-ack` and `filmstrip-feedback`, passes
+`heardFromAgoMs` and one shared `SendTimings`, and paints from the decoded
+strip on a canvas.
+
+The Linux WebKitGTK selftest and room runs were built (`cargo build`, exit 0)
+but not completed for 0.2.0 on 2026-11-30: that machine has no `/dev/video*`,
+and the run stops after `OK   voice.startCapture` while the camera
+acquisition never returns (killed by `timeout 90`, exit 124, in the default
+and the `inline=1` selftest). There is no 0.2.0 WebKitGTK line above.
+
 ### Android — pending a device
 
 **No Android device was attached to the build machine** when this target was

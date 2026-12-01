@@ -7,7 +7,7 @@ README section that states it.
 
 | File | What it is |
 |---|---|
-| [`minimal-host.ts`](minimal-host.ts) | The smallest thing that works: one host record for both carriers, `getUserMedia` devices, a 48 kHz `AudioContext` unlocked by a click, a `FilmstripPlayback` painting into an `<img>` per peer. The transport is an interface you supply — a WebSocket broadcast relay is the easy one. No Holochain. |
+| [`minimal-host.ts`](minimal-host.ts) | The smallest thing that works: one host record for both carriers, `getUserMedia` devices, a 48 kHz `AudioContext` unlocked by a click, a `FilmstripPlayback` painting into a `<canvas>` per peer, decoded on arrival, and routing the acknowledgement and feedback kinds back to the carriers. The transport is an interface you supply — a WebSocket broadcast relay is the easy one. No Holochain. |
 | [`holochain-host.ts`](holochain-host.ts) | The full one, over `@holochain/client` direct signals (Holochain 0.7.1+): a call-membership set that *is* the target set, a ping/pong loop feeding `decideSignalsMediaCadence`, a `media-hello` capability handshake behind `batchEligible()`, the per-peer carrier switch, refcounted devices, and per-peer video with A/V skew reporting. |
 | [`holochain-zome.rs`](holochain-zome.rs) | The coordinator-zome half of the Holochain example — the one direct-signal capability grant in `init`, copied from Presence's room zome. No zome code touches the messages. |
 

@@ -1,7 +1,9 @@
-// Copied from presence ui/src/__tests__/voice-session-epoch.test.ts at ab90584 (signals-media extraction), re-targeted from the fake StreamsStore onto the VoiceHost seam.
+// Copied from presence ui/src/__tests__/voice-session-epoch.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Re-targeted from the fake StreamsStore onto the VoiceHost seam.
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { VoiceCarrier, packVoiceFrames } from '../voice-carrier.js';
 import { makeFakeHost } from './fake-host.js';
+import { ManualClock } from './manual-clock.js';
 import type { OpusPacket, VoiceHost } from '../types.js';
 
 /**
@@ -184,6 +186,28 @@ describe('voice receive: capture-session epoch admission', () => {
 
     voice.receiveFrame(peer, JSON.stringify(framePayload(4)));
     expect(decoderFor(peer).decoded.length).toBe(4);
+  });
+});
+
+describe('voice receive: adoption and the reorder window', () => {
+  it('adopting a new session disarms the old session\'s reorder wait and drops its held frames', () => {
+    const clock = new ManualClock(1_000_000);
+    const fake = makeFakeHost({ clock });
+    voice.bind({ ...fake.host, audioContext: () => ({ currentTime: 0 }) as unknown as AudioContext });
+    fake.attach({ voice });
+    const peer = 'epoch-reorder-peer';
+    fake.deliver('voice', peer, JSON.stringify(framePayload(1, 1000)));
+    fake.deliver('voice', peer, JSON.stringify(framePayload(5, 1000))); // waits for 2..4
+    const state = (voice as any).peers.get(peer);
+    expect(state.held).toHaveLength(1);
+    expect(state.holdTimer).toBeDefined();
+
+    fake.deliver('voice', peer, JSON.stringify(framePayload(1, 2000)));
+    expect(state.held).toHaveLength(0);
+    expect(state.holdTimer).toBeUndefined();
+    clock.advance(1000);
+    // seq 1 of each session; the old session's 5 never plays.
+    expect(decoderFor(peer).decoded.length).toBe(2);
   });
 });
 

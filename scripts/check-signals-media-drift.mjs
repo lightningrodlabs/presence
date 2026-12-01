@@ -73,6 +73,12 @@ const WIRE_DECLARATIONS = {
     omittedBySender: ['kind'],
   },
   filmstripStop: { interface: 'FilmstripStopPayload' },
+  // 0.17.2: the receiver's voice ack (`VoiceAckPayload`, `_sendAck`) and the
+  // filmstrip receiver's report (`RxReport`; its optional `seq` is emitted
+  // whenever the clip answered carried one, which every sender's clip does,
+  // so nothing is omitted).
+  voiceAckV1: { interface: 'VoiceAckPayload' },
+  filmstripFeedbackV1: { interface: 'RxReport' },
 };
 
 // ---------------------------------------------------------------------------
@@ -309,6 +315,24 @@ function selfTest() {
     }
   };
   b('batch unmodified', batchSrc, true);
+
+  // The two 0.17.2 payloads: a renamed `late` and a removed `rxBps`.
+  const ackCase = { fields: ['v', 'ep', 'seq', 'late', 'idle'], nested: {} };
+  const ackSrc = 'interface A { v: 1; ep: number; seq: number; late: number; idle: number }';
+  const fbCase = { fields: ['v', 'rxBps', 'delayRiseMs', 'windowMs', 'seq'], nested: {} };
+  const fbSrc =
+    'interface R { v: 1; rxBps: number; delayRiseMs: number; windowMs: number; seq?: number }';
+  const c = (label, fixtureC, d, src, wantOk) => {
+    const problems = compareCase('self', fixtureC, d, src);
+    if ((problems.length === 0) !== wantOk) {
+      throw new Error(`drift self-test (${label}): got ${JSON.stringify(problems)}`);
+    }
+  };
+  c('ack unmodified', ackCase, { interface: 'A' }, ackSrc, true);
+  c('ack `late` renamed', ackCase, { interface: 'A' }, ackSrc.replace('late:', 'lateMs:'), false);
+  c('feedback unmodified', fbCase, { interface: 'R' }, fbSrc, true);
+  c('feedback `rxBps` removed', fbCase, { interface: 'R' }, fbSrc.replace(' rxBps: number;', ''), false);
+
   b('batch key renamed', batchSrc.replace('{ v: 2, frames })', '{ v: 2, items: frames })'), false);
 }
 

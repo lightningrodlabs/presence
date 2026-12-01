@@ -19,9 +19,10 @@ It exists because WebRTC is not always available or not always usable:
 
 The code is Presence's shipping signals carrier (`lightningrodlabs/presence`),
 lifted out of its store and re-targeted at an injected host record. The wire
-format is meant to be byte-identical to Presence 0.15.6's. What is actually
-tested: `src/__tests__/fixtures/wire.json` records the four payload shapes,
-derived by reading Presence's construction sites at `ab90584`, and
+format is meant to match Presence's. What is actually tested:
+`src/__tests__/fixtures/wire.json` records the six payload shapes, derived by
+reading Presence's construction sites (four at `ab90584`, the two
+acknowledgement shapes at `dfb7458`), and
 `wire-fixture.test.ts` drives this package's carriers through a fake host and
 asserts the payloads they emit carry exactly those keys, in that order. Nothing
 in the suite talks to a real Presence peer, so interop is an inference from
@@ -69,11 +70,15 @@ can do for you (all three are in the testbed's `src-tauri/src/lib.rs`):
    `autovideoflip`, does not find it, and the camera silently produces blank
    frames.
 
-Verified on 2026-09-10: WebKitGTK **2.52.5** with GStreamer **1.26.11** under
-Tauri **2.11.5** / wry **0.55.1** — selftest and a two-instance room both pass
-with a real mic and a real V4L2 camera; the Chromium Playwright gate passes,
-including a cross-backend Opus case (WASM sender → WebCodecs receiver and the
-reverse). Android: the debug APK builds and its permissions are verified; the
+Verified for 0.1.0 on 2026-09-10: WebKitGTK **2.52.5** with GStreamer
+**1.26.11** under Tauri **2.11.5** / wry **0.55.1** — selftest and a
+two-instance room both passed with a real mic and a real V4L2 camera. For 0.2.0
+(2026-11-30) the Chromium Playwright gate passes (7 tests, including a
+cross-backend Opus case, WASM sender → WebCodecs receiver and the reverse).
+The WebKitGTK selftest and room were **not** completed for 0.2.0: the build
+succeeded, but the machine had no camera and the run stopped at camera
+acquisition. WebKitGTK is not green for 0.2.0 until it runs on a machine with a
+camera. Android: the debug APK builds and its permissions are verified; the
 on-device run is pending a device. macOS, iOS and Windows are configured, with
 per-platform run procedures, and their runs are pending hardware. The record,
 with commands and transcripts, is [`testbed/README.md`](testbed/README.md).
@@ -98,7 +103,7 @@ cheap. The contract:
   empties. The device handle is the host's (`acquireMic` hands back a
   `TrackHandle` the carrier releases; the host can keep the underlying device
   open), and the worklet module is loaded once per `AudioContext`, so a restart
-  costs about one encoder configure. **Measured 54–75 ms across recorded runs**
+  costs about one encoder configure. **Measured 53–79 ms across recorded runs**
   (see `testbed/README.md` for the run records), from `stopCapture()` +
   `startCapture()` to the first voice frame handed to `host.send`.
 - **A restart is admitted immediately by the receiver.** Every capture session
@@ -166,11 +171,13 @@ const host: VoiceHost & FilmstripHost = {
   targets: () => currentSignalsPeers,                  // ReadonlySet<PeerId>
   cadence: () => mode,                                 // 'full' | 'voice-only' | 'paused'
   batchEligible: () => everyTargetAdvertisesBatching(),
-  async send(kind, payload, targets) {                 // kind: 'voice' | 'filmstrip'
+  async send(kind, payload, targets) {                 // see "Four kinds" below
     await sendToPeers(kind, payload, [...targets]);
   },
   clock: { now: () => Date.now() },                    // your monotonic-enough clock
   log: line => myLogger.log(line),
+  heardFromAgoMs: peer => msSinceAnythingFrom(peer),   // optional, null = never
+  sendTimings: () => sharedSendTimings,                // optional, one SendTimings
 
   audioContext: () => sharedAudioContext,              // 48 kHz, gesture-unlocked
   async acquireMic(onTrackChanged) { /* -> { track, release() } | null */ },
@@ -184,7 +191,24 @@ filmstrip.bind(host);
 ```
 
 `bind(host)` makes the receive side live; `unbind()` tears down playout, clears
-per-peer state and stops capture. Sending starts at `startCapture()`.
+per-peer state, disarms every timer and stops capture. Binding a carrier that is
+already bound unbinds it first. Sending starts at `startCapture()`.
+
+`clock` may also carry `setTimeout` and `clearTimeout`. If it does, every
+carrier timer (reorder hold, ack heartbeat, idle report window, send stall) runs
+on them. If it has only `now()`, the carriers use the platform timers.
+
+`heardFromAgoMs(peer)` is the time since anything at all arrived from a peer.
+It paces sending only; it is not presence. `sendTimings()` should return the
+same `SendTimings` object for both carriers, so the filmstrip rate policy sees
+voice sends too. Without it, each carrier keeps its own and the policy never
+sees voice send samples.
+
+Leave `heardFromAgoMs` out and the voice send window reads the age of the oldest
+unacknowledged packet as the silence. Any ack delay over 5 s then cuts voice to
+probes even when the forward path is fine, and the `acks-delayed` arm cannot be
+reached past 1 s. A target that leaves and returns keeps its send ledger, so it
+comes back probe-only until an ack lands.
 
 ### Wiring the channel
 
@@ -203,7 +227,7 @@ create_cap_grant(CapGrant::new_direct_signal_grant(
 ```
 
 The bytes are msgpack `{ msg_type, payload }`: `msg_type` carries the
-`MediaKind` (`'voice'` / `'filmstrip'`) and `payload` carries the library's
+`MediaKind` (see "Four kinds" below) and `payload` carries the library's
 string verbatim. On the client — the `@holochain/client` ^0.21.1 shape, where
 `on('signal')` hands you a tagged `Signal` and a direct signal arrives as
 `SignalType.AppDirect` with the sender stamped by the conductor:
@@ -226,8 +250,23 @@ client.on('signal', signal => {
   const peer = encodeHashToBase64(signal.value.from_agent);
   if (msg_type === 'voice') voice.receiveFrame(peer, payload);
   else if (msg_type === 'filmstrip') filmstrip.receiveFrame(peer, payload);
+  else if (msg_type === 'voice-ack') voice.receiveAck(peer, payload);
+  else if (msg_type === 'filmstrip-feedback') filmstrip.receiveFeedback(peer, payload);
 });
 ```
+
+**Four kinds.** `host.send` is called with `'voice'` and `'filmstrip'` for
+media, and with `'voice-ack'` and `'filmstrip-feedback'` for the reports a
+receiver sends back to the sender. Carry all four. Route a received
+`'voice-ack'` to the sender's `VoiceCarrier.receiveAck` and a received
+`'filmstrip-feedback'` to its `FilmstripCarrier.receiveFeedback`. A host that
+routes only the first two still works, but the sender then has no send window
+and no rate feedback: voice is sent without a window, and video never rises
+above 6 fps at 192 px. A target that never sends `'filmstrip-feedback'` also
+freezes video to every target for `FILMSTRIP_ACK_GRACE_MS` (10 s), at each
+capture start and each time such a target joins. Do not end your router with a
+catch-all `else filmstrip.receiveFrame(...)`: it sends the new kinds into
+`receiveFrame`, which drops them as invalid geometry.
 
 If you already use `@holochain-open-dev/utils`, `ZomeClient.onSignal` unwraps
 the envelope for you and hands the zome payload straight to the callback —
@@ -289,9 +328,15 @@ Arithmetic from the encoder's 24 kbps target and base64 (not a measurement):
 
 | Payload | Rate | Bytes on the wire |
 |---|---|---|
-| Voice, per-frame with RED | 50/s | ~370 B (~18 KB/s) |
-| Voice, batched (3 frames + one RED block) | ~17/s | ~560 B (~9 KB/s) |
+| Voice, per-frame (no redundant frames) | 50/s | ~120 B (~6 KB/s) |
+| Voice, batched (3 frames) | ~17/s | ~360 B (~6 KB/s) |
+| Voice ack, per listener | up to 4/s (`VOICE_ACK_INTERVAL_MS`) | ~45 B |
 | Filmstrip clip, 128×96 JPEG q0.6, 1 frame/clip | 6/s | a few KB |
+| Filmstrip report, per sender | 1/s | ~65 B |
+
+The voice sizes are the 0.1.0 table's 370 B per-frame figure divided by the
+three frames it carried (itself arithmetic, not a measurement); 0.2.0 senders
+send no redundant frames.
 
 If your channel has a per-message size limit or a rate limit, voice is the
 constraint on packet *rate* and filmstrip on *size*. Both directions are
@@ -301,14 +346,16 @@ broadcast: one payload per target set, not per peer.
 
 ## Wire format
 
-JSON strings. Four shapes, recorded byte-for-byte in
+JSON strings. Six shapes, recorded byte-for-byte in
 `src/__tests__/fixtures/wire.json`. `wire-fixture.test.ts` pins the fixture's
 own consistency AND what this package's senders emit — key sets and key order,
 compared against the fixture at `host.send`. The fixture's own provenance is a
-reading of Presence's construction sites at `ab90584`, not a captured trace.
+reading of Presence's construction sites (at `ab90584`, and at `dfb7458` for the
+two acknowledgement shapes), not a captured trace.
 
 **Voice, per-frame** (`msg_type: 'voice'`) — the shape every released build
-parses:
+parses. Since 0.2.0 a sender emits **no `red` block**; receivers still read one
+from an older sender:
 
 ```jsonc
 {
@@ -318,12 +365,12 @@ parses:
   "data": "+PgA",       // base64 Opus packet
   "wts": 1757548800143, // sender wall-clock ms at encoder output (A/V sync)
   "ep": 3,              // capture-session epoch
-  "red": [ /* the 2 preceding frames, oldest first, same shape minus `red` */ ]
+  "red": [ /* from older senders only: the 2 preceding frames, oldest first */ ]
 }
 ```
 
-**Voice, batched** — `packVoiceFrames` output; the RED block rides the batch's
-first frame only:
+**Voice, batched** — `packVoiceFrames` output. An older sender's RED block
+rides the batch's first frame only:
 
 ```jsonc
 { "v": 2, "frames": [ /* VOICE_BATCH_FRAMES frames */ ] }
@@ -349,7 +396,24 @@ clears its display without waiting for the inactivity TTL:
 { "kind": "stop", "seq": 13, "ts": 1757548801000 }
 ```
 
-Absent optional fields (`wts`, `ep`, `red`, `t0`, `kind`) mean a legacy sender;
+**Voice ack** (`msg_type: 'voice-ack'`) — a listener tells the sender of the
+audio how far it has played and how late the audio arrives. At most one every
+`VOICE_ACK_INTERVAL_MS`, and a repeat every `VOICE_ACK_HEARTBEAT_INTERVAL_MS`
+for `VOICE_ACK_HEARTBEAT_FOR_MS` after the packets stop:
+
+```jsonc
+{ "v": 1, "ep": 3, "seq": 7, "late": 85, "idle": 0 }   // late, idle: ms
+```
+
+**Filmstrip feedback** (`msg_type: 'filmstrip-feedback'`) — a receiver reports
+once per window (`FILMSTRIP_FEEDBACK_WINDOW_MS`) to the sender of a clip:
+
+```jsonc
+{ "v": 1, "rxBps": 48000, "delayRiseMs": 0, "windowMs": 1000, "seq": 12 }
+```
+
+Absent optional fields (`wts`, `ep`, `red`, `t0`, `kind`, and `seq` in a feedback
+report) mean a legacy sender;
 receivers fall back rather than drop. `wts` and `t0` are the *same sender wall
 clock*, which is what lets a receiver measure A/V skew without any clock sync
 between machines.
@@ -382,10 +446,53 @@ the receive-inactivity TTL fired. `subscribe` replays the peer's latest frame
 immediately if there is one, and returns an unsubscribe function. `getLatest`
 is there for a first paint outside the subscription.
 
+`FilmstripPlaybackSinks.decode`, if you give it, decodes each clip's strip on
+arrival, and every queued frame then carries that image (`frame.image`) until
+you draw it. Draw from `frame.image` onto a canvas that keeps the previous
+picture. A clip whose decode rejects is skipped. The package never closes an
+`ImageBitmap` that `decode` returns. It drops its references on `clear()`, on
+queue trimming, after a frame is drawn and for a decode that finishes after
+`clear()`, and leaves them to garbage collection. A host that needs prompt
+release returns an `HTMLImageElement` or manages its bitmaps itself.
+`QueuedFrame.height` is the per-frame height in the strip.
+
+A clip that arrives after a newer clip is not shown; the picture never steps
+back. It is counted (`getLateClips`) and reported to the sender. For
+`FILMSTRIP_STOP_REORDER_MS` (2 s) after a stop, a clip numbered at or below the
+stop is not shown either.
+
 If you compute audio/video skew (`VoiceCarrier.getPlayoutSenderTimeMs(peer)`
 projects the peer's current playout position onto the *sender's* wall clock,
 against the clips' `t0`), report it back with
 `filmstrip.setAvSkew(peer, skewMs)` so it appears in the video stats.
+
+---
+
+## Send pacing and acknowledgements
+
+Voice and video adapt to the channel from reports the receivers send back.
+
+**Voice.** A frame ahead of a gap waits up to `VOICE_REORDER_HOLD_MS` (120 ms)
+for the gap to fill, because a message channel need not keep order (Holochain
+direct signals do not). The sender counts unacknowledged packets per target.
+When a target reports its audio late, or goes silent, the sender holds that
+target and sends one probe packet every `VOICE_PROBE_INTERVAL_MS`. A target
+that has never acked is sent to in full (`awaiting-first-ack`), so a listener that
+sends no `'voice-ack'` (a 0.1.0 build) still hears voice.
+
+**Video.** `setRateMode({ mode: 'auto', maxFps, maxSide })` is the default
+(start 6 fps at 192 px, maximums 15 fps and 384 px, restored at each capture
+start). Auto lowers or raises fps and size from the send timings and the
+receivers' reports. `setRateMode({ mode: 'fixed', fps, side })` pins both and
+keeps the in-flight cap (one clip in flight; a clip captured while one is unresolved is dropped, and a send unresolved for `FILMSTRIP_SEND_STALL_MS` is given up). A clip is also held
+back while a target has more unacknowledged bytes than its window; held clips
+use no sequence number and are not drops. `getSendingRate()` reports the fps
+and size in use.
+
+**Cadence.** `decideSignalsMediaCadence` also takes `quietestMs` (time since
+anything arrived from the signals target heard most recently, from
+`host.heardFromAgoMs`) and `prevReason`. At `SIGNALS_SILENCE_VIDEO_MS` (2.5 s)
+of silence it returns `voice-only` with reason `peers-silent`.
 
 ---
 
@@ -405,18 +512,24 @@ Per-peer, updated as frames arrive:
   sender's `ts` (wall clock) from the receiver's wall clock.
 - `voice.getPlayoutSenderTimeMs(peer)` — playout position on the sender's
   timebase, or `null` when nothing anchored is flowing.
+- For a periodic stats log, read-only counters. Voice: `getReceiveQuality`,
+  `getReceiveCounters`, `takeReceivePeaks`, `getSendCounters`,
+  `takeSendPeakQueueMs`, `getFramesPaused`, `getSendQuality`, `getSendStats`,
+  `takeSendSpread`. Filmstrip: `getSendingRate`, `getSendKbps`,
+  `getSendLogState`, `getAckState`, `getLateClips`. The `take…` methods are
+  meant for one reader each: they return the worst value since the last call
+  and reset it.
 
-`host.log` is the library's log sink, and in 0.1.0 exactly three things reach
-it: a `VoiceSessionAdopt` line when a peer's capture session is adopted, a
-throttled `FilmstripRx` line (every `FILMSTRIP_RX_LOG_INTERVAL_MS`), and a
-throttled `VoicePlayoutReset` line.
+`host.log` is the library's log sink. Since 0.2.0 these lines reach it, and
+nothing else: `VoiceSessionAdopt` when a peer's capture session is adopted,
+`VoiceStaleSkipped` when frames were skipped as too old, `VoicePlayoutReset`
+(throttled), `VoiceSendWindow` when a target's hold starts and ends, and
+`FilmstripRateChange` when the Auto rate moves.
 
-**One caveat for 0.1.0**: the filmstrip receive side also writes a per-peer
-`console.log` line about once a second, and the filmstrip capture path logs its
-track settings and a periodic `[filmstrip tx]` stats line. Failure paths in both
-carriers use `console.error`. These are console diagnostics carried over
-verbatim from Presence; routing them through `host.log` or behind a debug flag
-is the Presence adoption round's decision, not a silent change here.
+**Console output.** The filmstrip capture path logs the camera's track settings
+with `console.log`. Failure paths in both carriers use `console.error` and
+`console.warn`. Routing these through `host.log` or behind a debug flag is the
+Presence adoption round's decision.
 
 ---
 
@@ -530,7 +643,7 @@ npm run test:browser          # Playwright Chromium gate
   prose and will rot. When they disagree, the code is what ships.
 
 Known limitations, stated up front: no AEC beyond what `getUserMedia` gives
-you, no PLC, no FEC beyond the 2-frame RED redundancy, no per-peer
+you, no PLC, no FEC (a 0.2.0 sender emits no redundant frames), no per-peer
 subscription (a send is a broadcast to the target set), and AudioWorklet
 capture adds up to one 128-frame block (~2.7 ms) of latency over a
 `MediaStreamTrackProcessor` path.

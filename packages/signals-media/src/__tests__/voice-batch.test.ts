@@ -1,4 +1,5 @@
-// Copied from presence ui/src/room/modules/__tests__/voice-batch.test.ts at ab90584 (signals-media extraction), re-targeted from the fake StreamsStore onto the VoiceHost seam.
+// Copied from presence ui/src/room/modules/__tests__/voice-batch.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Re-targeted from the fake StreamsStore onto the VoiceHost seam.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   packVoiceFrames,
@@ -7,6 +8,9 @@ import {
   VoiceCarrier,
 } from '../voice-carrier.js';
 import { makeFakeHost } from './fake-host.js';
+import { ManualClock } from './manual-clock.js';
+import { VOICE_REORDER_HOLD_MS } from '../voice-reorder.js';
+import type { OpusPacket } from '../types.js';
 
 /**
  * The pure batch/parse helpers: testable without WebCodecs. The receive-path
@@ -116,6 +120,7 @@ function decodedTimestamps(): number[] {
 }
 
 describe('receiveFrame over batched payloads (per-frame accounting)', () => {
+  let clock: ManualClock;
   beforeEach(() => {
     StubAudioDecoder.instances = [];
     const g = globalThis as Record<string, unknown>;
@@ -123,8 +128,9 @@ describe('receiveFrame over batched payloads (per-frame accounting)', () => {
     g.EncodedAudioChunk = StubEncodedAudioChunk;
     g.AudioEncoder = StubAudioEncoder;
     g.AudioData = StubAudioData;
+    clock = new ManualClock(1_000_000);
     voice = new VoiceCarrier();
-    voice.bind(makeFakeHost().host);
+    voice.bind(makeFakeHost({ clock }).host);
   });
 
   afterEach(() => {
@@ -149,6 +155,10 @@ describe('receiveFrame over batched payloads (per-frame accounting)', () => {
     voice.receiveFrame(peer, packVoiceFrames([f(1), f(2), f(3)]));
     // One whole packet ([f4,f5,f6]) lost: the gap is 3 frames, not 1 packet.
     voice.receiveFrame(peer, packVoiceFrames([f(7), f(8), f(9)]));
+    // The lost packet may only be late: the gap is declared when the
+    // reorder wait ends (`voice-reorder.ts`).
+    expect(peerState().lostCount).toBe(0);
+    clock.advance(VOICE_REORDER_HOLD_MS);
     const state = peerState();
     expect(state.lostCount).toBe(3);
     expect(state.receivedCount).toBe(6);
@@ -178,6 +188,7 @@ describe('receiveFrame over batched payloads (per-frame accounting)', () => {
       peer,
       packVoiceFrames([{ ...f(7), red: [f(5), f(6)] }, f(8), f(9)])
     );
+    clock.advance(VOICE_REORDER_HOLD_MS);
     expect(decodedTimestamps()).toEqual([1, 2, 3, 5, 6, 7, 8, 9].map(n => n * 20_000));
     // Only f4 was carried by NO packet.
     expect(peerState().lostCount).toBe(1);
@@ -188,5 +199,77 @@ describe('receiveFrame over batched payloads (per-frame accounting)', () => {
     voice.receiveFrame(peer, 'null');
     voice.receiveFrame(peer, JSON.stringify({ v: 2, frames: 'x' }));
     expect(StubAudioDecoder.instances.flatMap(d => d.decodedTimestamps)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Send path: batching, and no redundant copies on the wire
+// ---------------------------------------------------------------------------
+
+/**
+ * Translated from presence ui/src/__tests__/streams-store-wiring.test.ts at
+ * dfb7458 ("voice batches VOICE_BATCH_FRAMES frames per signal when every
+ * target holds the cap"): the store's cap gate is the host's
+ * `batchEligible()`. The redundant copies were removed 2026-11-24: the
+ * receiver's reorder window (`voice-reorder.ts`) made them recover nothing,
+ * on wifi and on a mobile link, at 40% of the voice bytes. A received `red`
+ * is still read (the receive tests above).
+ */
+describe('voice send: batches carry no redundant copies', () => {
+  const pkt = (timestampUs = 0): OpusPacket => ({
+    type: 'key',
+    timestampUs,
+    data: Uint8Array.from([1]),
+  });
+  const encode = (v: VoiceCarrier, ts?: number) =>
+    (v as unknown as { handleEncodedPacket(p: OpusPacket): void }).handleEncodedPacket(pkt(ts));
+
+  it('voice batches VOICE_BATCH_FRAMES frames per signal when every target is batch-eligible; no frame carries red', () => {
+    const fake = makeFakeHost({ targets: ['p'], batchEligible: true });
+    const v = new VoiceCarrier();
+    v.bind(fake.host);
+    try {
+      // Two frames buffer; the third flushes ONE packed signal.
+      encode(v, 0);
+      encode(v, 20_000);
+      expect(fake.sent.filter(s => s.kind === 'voice')).toHaveLength(0);
+      encode(v, 40_000);
+      const sent = fake.sent.filter(s => s.kind === 'voice');
+      expect(sent).toHaveLength(1);
+      const batch1 = JSON.parse(sent[0].payload) as {
+        v: number;
+        frames: Array<{ seq: number; red?: Array<{ seq: number }> }>;
+      };
+      expect(batch1.v).toBe(2);
+      expect(batch1.frames.map(f => f.seq)).toEqual([1, 2, 3]);
+      expect(batch1.frames).toHaveLength(VOICE_BATCH_FRAMES);
+      expect(batch1.frames.every(f => f.red === undefined)).toBe(true);
+
+      // Second batch: no redundant copies either.
+      encode(v);
+      encode(v);
+      encode(v);
+      const sent2 = fake.sent.filter(s => s.kind === 'voice');
+      expect(sent2).toHaveLength(2);
+      const batch2 = JSON.parse(sent2[1].payload) as typeof batch1;
+      expect(batch2.frames.map(f => f.seq)).toEqual([4, 5, 6]);
+      expect(batch2.frames.every(f => f.red === undefined)).toBe(true);
+    } finally {
+      v.unbind();
+    }
+  });
+
+  it('the per-frame path carries no red either', () => {
+    const fake = makeFakeHost({ targets: ['p'], batchEligible: false });
+    const v = new VoiceCarrier();
+    v.bind(fake.host);
+    try {
+      for (let i = 0; i < 4; i++) encode(v, i * 20_000);
+      const sent = fake.sent.filter(s => s.kind === 'voice');
+      expect(sent.map(s => JSON.parse(s.payload).seq)).toEqual([1, 2, 3, 4]);
+      expect(sent.every(s => JSON.parse(s.payload).red === undefined)).toBe(true);
+    } finally {
+      v.unbind();
+    }
   });
 });
