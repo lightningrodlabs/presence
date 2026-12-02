@@ -38,7 +38,7 @@ string, so `src-tauri` injects the query as an initialization script).
 | `mode` | `selftest` | `selftest` (loopback) or `room` (relay) |
 | `peer` | random | our peer id |
 | `relay` | `ws://127.0.0.1:8765` | relay URL for `room` |
-| `duration` | `8` | seconds to run before evaluating and emitting `SUMMARY` |
+| `duration` | `15` | seconds to run before evaluating and emitting `SUMMARY`. The steady-state video bar is only judged on a run of 12 s or more (see [What the selftest asserts](#what-the-selftest-asserts)) |
 | `auto` | off | click Start automatically after 500 ms |
 | `inline` | off | use `createInlineFilmstripWorker` / `voiceWorkletModuleUrl` instead of the `import.meta.url` references |
 | `tone` | off | drive voice from a 440 Hz oscillator instead of the mic — the deterministic path (a real mic in a quiet room is legitimately near-silent, so audio-level assertions only bind under `tone=1`) |
@@ -89,6 +89,27 @@ The binary embeds `ui/dist` **at compile time**: re-run `cargo build` after
 every frontend build or you will test the previous bundle. `TESTBED_URL_QUERY`
 overrides the page query; the process exit code is the run's verdict (0 all-OK,
 1 otherwise) when `TESTBED_EXIT_ON_SUMMARY=1`.
+
+#### What the selftest asserts
+
+- `voice.roundTrip`, `voice.loss` (under 5%) and `voice.level` (asserted only
+  with `tone=1`).
+- `filmstrip.painted`: the whole-run paint rate is at least 3 fps. This bar
+  only says that the acknowledgement window opened.
+- `filmstrip.steady`: at least 5 fps over the last 6 s. It is reported only
+  when `duration` is 12 or more.
+
+Video has two bars because a 0.2.0 sender does not start at its full rate. The
+acknowledgement window starts at 4000 bytes and doubles on each clean report.
+A real camera's clips are several KB each, so the sender holds clips back for
+the first seconds (`heldBack` in the summary's `sendStats`). Up to 0.1.0 the
+bar was one count over the whole run (`painted >= 5 x (duration - 2)`), which a
+real camera on 0.2.0 missed by a few frames while the pipeline was healthy
+(2026-12-02, see [Results](#results)). The room mode uses the same two bars.
+
+If `filmstrip.startCapture` reports FAIL after about 5 s and voice passes, the
+camera opened and delivered no frame. See
+[Cameras WebKitGTK cannot read](#cameras-webkitgtk-cannot-read).
 
 ### 3. Two-instance room
 
@@ -523,6 +544,54 @@ One Tauri configuration trap, learned here: leaving `build.devUrl` in
 `tauri.conf.json` has no `devUrl`; `beforeDevCommand` builds the frontend
 instead.
 
+### Cameras WebKitGTK cannot read
+
+Observed 2026-12-02 with a Logitech HD Pro Webcam C920 (USB), WebKitGTK 2.52.5
+and GStreamer 1.26.11: `getUserMedia` resolves, WebKit holds `/dev/video0`
+open, and no frame ever arrives. A laptop's built-in camera works under the
+same WebKitGTK and GStreamer.
+
+The cause is in WebKitGTK. Since GStreamer 1.24, `v4l2src` lists a camera's
+DMABuf formats first, as `video/x-raw(memory:DMABuf), format=DMA_DRM`.
+`GStreamerVideoCapturer::adjustVideoSrcMIMEType` picks the first entry that is
+large enough and builds a capture filter from its name, size and format,
+without the `memory:DMABuf` feature. With `GST_DEBUG=webkitvideocapturer:4`
+the log shows the filter and the failure:
+
+```
+Setting video capture device caps to video/x-raw, width=(int)960, height=(int)720, format=(string)DMA_DRM
+basesrc gst_base_src_loop: error: streaming stopped, reason not-negotiated (-4)
+```
+
+No camera can produce that format in system memory. The code is the same on
+WebKit's `webkitglib/2.52` branch and on `main` (read 2026-12-02), and no WebKit
+bug report for the camera case was found. Other GStreamer applications fixed the
+same fault in their own code (openFrameworks issue 8425, "gstreamer 1.26 - fails
+to open camera"). The same log shows WebKit skipping every camera mode whose
+height is a list (`Could not find discrete height and width values`), which is
+why it asked for 960x720 when the page asked for 640x480.
+
+Tried without effect: `GST_V4L2_USE_LIBV4L2=1`, and
+`GST_PLUGIN_FEATURE_RANK=v4l2deviceprovider:NONE`. `v4l2src` advertises the
+DMABuf formats whenever its `io-mode` is `auto`, WebKit does not set `io-mode`,
+and no environment variable changes it. A camera exposed through PipeWire was
+not tried (that machine's PipeWire listed no video source).
+
+To check a camera outside WebKit:
+
+```bash
+gst-launch-1.0 -v v4l2src device=/dev/video0 num-buffers=60 ! decodebin ! videoconvert ! fakesink
+```
+
+That pipeline passed for the C920, so a pass there does not predict a pass in
+WebKit.
+
+What the package does about it: `FilmstripSampler.start` waits
+`FILMSTRIP_PLAY_TIMEOUT_MS` (5 s) for the first frame, then
+`FilmstripCarrier.startCapture` resolves `false` and releases the camera. Before
+2026-12-02 it waited for ever, which is how the 2026-11-30 run below ended.
+Voice is not affected.
+
 ## The Apple (WKWebView) plumbing
 
 Zero Rust code, on purpose — the opposite of the Linux section above, and the
@@ -682,10 +751,39 @@ two runs (7 tests passed, restart cost 53 and 66 ms). The testbed routes `voice-
 strip on a canvas.
 
 The Linux WebKitGTK selftest and room runs were built (`cargo build`, exit 0)
-but not completed for 0.2.0 on 2026-11-30: that machine has no `/dev/video*`,
-and the run stops after `OK   voice.startCapture` while the camera
-acquisition never returns (killed by `timeout 90`, exit 124, in the default
-and the `inline=1` selftest). There is no 0.2.0 WebKitGTK line above.
+but not completed for 0.2.0 on 2026-11-30: the run stopped after
+`OK   voice.startCapture` and the camera acquisition never returned (killed by
+`timeout 90`, exit 124, in the default and the `inline=1` selftest). That entry
+first gave the cause as a machine with no `/dev/video*`. That was wrong: the
+check ran inside a sandbox that hides the device nodes. The machine has a
+Logitech C920, which WebKitGTK cannot read (see
+[Cameras WebKitGTK cannot read](#cameras-webkitgtk-cannot-read)).
+
+#### 0.2.0 on WebKitGTK (2026-12-02)
+
+Two machines, the package devshell (WebKitGTK 2.52.5, GStreamer 1.26.11).
+
+| Run | Result |
+|---|---|
+| Laptop, built-in camera, `mode=selftest&auto=1` (8 s), the 0.1.0 bar | Voice **OK**: 188 sends, loss 0%, jitter 1.4 ms. Video ran: 27 clips sent and 27 painted, 20 held back by the acknowledgement window, sender at 6 fps (`encodedClipsPerSec=6`, `videoRx.fpsActual=6`) with the size stepped up to 256 by the end. `filmstrip.painted` **FAIL** on the old whole-run count (27, needed 30). |
+| Laptop, `mode=selftest&auto=1&inline=1` (8 s), the 0.1.0 bar | The same: voice OK (142 sends, loss 0%), 27 painted, `filmstrip.painted` FAIL on the old count. |
+| Desktop, Logitech C920, `mode=selftest&auto=1` (15 s), the new bars and the play timeout | Voice **OK**: 334 sends, loss 0%, jitter 1.8 ms. `filmstrip.startCapture` **FAIL** after the 5 s timeout, then `filmstrip.painted` and `filmstrip.steady` FAIL with 0 frames, exit 1. The camera is one WebKitGTK cannot read. |
+
+The old bar is what failed on the laptop, not the pipeline, and the selftest's
+bars were changed that day (see
+[What the selftest asserts](#what-the-selftest-asserts)). **A laptop run with
+the new bars, and the two-instance room, are not recorded yet, so WebKitGTK is
+not green for 0.2.0.**
+
+The Chromium gate with the new selftest bars, 2026-12-02: 7 passed (42.4 s),
+the selftest now 15 s and asserting `filmstrip.steady`, room steady state 5.98
+fps in both directions, restart cost 71 ms.
+
+Two testbed defects were fixed the same day. The Tauri binary exited 0 for a
+failed run: `app.exit(1)` ended the process with status 0 on Linux, so
+`src-tauri/src/lib.rs` now calls `std::process::exit`. The Playwright dev server
+is started with `--host 127.0.0.1`, because on a machine where `localhost`
+resolved to `::1` first the gate timed out waiting for `http://127.0.0.1`.
 
 ### Android — pending a device
 

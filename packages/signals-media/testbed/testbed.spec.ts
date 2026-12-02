@@ -121,7 +121,7 @@ const decoderErrors = (s: TestbedStats) =>
 // 1. Selftest: encode → wire → admission → decode → paint, in one page
 // ---------------------------------------------------------------------------
 test('selftest: voice round-trips and the filmstrip paints', async ({ page }) => {
-  await open(page, { mode: 'selftest', auto: 1, tone: 1, duration: 6 });
+  await open(page, { mode: 'selftest', auto: 1, tone: 1, duration: 15 });
   await page.waitForFunction(() => window.__testbed.done, null, { timeout: 60_000 });
 
   const results = await page.evaluate(() => window.__testbed.results);
@@ -135,6 +135,7 @@ test('selftest: voice round-trips and the filmstrip paints', async ({ page }) =>
       'voice.roundTrip',
       'voice.loss',
       'filmstrip.painted',
+      'filmstrip.steady',
       'voice.level',
     ])
   );

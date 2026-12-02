@@ -16,7 +16,7 @@
  *   mode=selftest|room   default selftest
  *   peer=<id>            our peer id; default a random one
  *   relay=ws://host:port default ws://127.0.0.1:8765
- *   duration=<seconds>   how long to run before evaluating; default 8
+ *   duration=<seconds>   how long to run before evaluating; default 15
  *   auto=1               click Start automatically after 500 ms
  *   inline=1             use the package's inline worker/worklet sources
  *                        (`createInlineFilmstripWorker` / `voiceWorkletModuleUrl`)
@@ -84,7 +84,7 @@ const inline = params.get('inline') === '1';
 const tone = params.get('tone') === '1';
 const auto = params.get('auto') === '1';
 const codecName = params.get('codec') ?? 'webcodecs';
-const durationS = Number(params.get('duration') ?? 8);
+const durationS = Number(params.get('duration') ?? 15);
 const relayUrl = params.get('relay') ?? 'ws://127.0.0.1:8765';
 const me = params.get('peer') ?? `peer-${Math.random().toString(36).slice(2, 7)}`;
 // A non-numeric value is 0, not NaN: NaN would make every deadline
@@ -755,13 +755,26 @@ function evaluateSelftest() {
     `lossPercent=${loss ?? 'null'} jitterMs=${voice.voiceRxStats.get('self-echo')?.jitterMs ?? 'null'}`
   );
 
+  // Two bars, the same two the room uses. 0.1.0 sent at its full rate from
+  // the first clip, so one count over the whole run was enough. Since 0.2.0
+  // Auto mode's ack window starts at 4000 bytes and doubles per clean
+  // report, and a real camera's clips (several KB each) are held back for
+  // the first seconds — a whole-run count then measures the ramp, not the
+  // pipeline. `filmstrip.painted` only says the window opened;
+  // `filmstrip.steady` is the rate after the ramp.
   const painted = tiles.get('self-echo')?.painted ?? 0;
-  const need = 5 * (durationS - 2);
+  const fpsIn = s.fpsIn['self-echo'] ?? 0;
   report(
     'filmstrip.painted',
-    painted >= need,
-    `painted=${painted} need>=${need} fps=${s.fpsIn['self-echo'] ?? 0} clipsSent=${s.clipsSent}`
+    fpsIn >= 3,
+    `fpsIn=${fpsIn} need>=3 painted=${painted} clipsSent=${s.clipsSent}`
   );
+  // Only meaningful on a run long enough to contain the ramp and the
+  // window after it (6 s ramp + 6 s window).
+  if (durationS >= 12) {
+    const fpsLate = s.fpsLate['self-echo'] ?? 0;
+    report('filmstrip.steady', fpsLate >= 5, `fpsLate(last 6s)=${fpsLate} need>=5`);
+  }
 
   const level = voice.peerAudioLevels.get('self-echo');
   report(

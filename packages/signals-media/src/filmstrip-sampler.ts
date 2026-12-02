@@ -26,7 +26,23 @@
 export interface SamplerTimers {
   setInterval: typeof setInterval;
   clearInterval: typeof clearInterval;
+  setTimeout: typeof setTimeout;
+  clearTimeout: typeof clearTimeout;
 }
+
+/**
+ * How long `start` waits for the detached `<video>` to begin playing before
+ * it gives up and resolves false. It serves capture start only — it is NOT
+ * a liveness predicate, and nothing reads it once sampling runs.
+ *
+ * `play()` on a MediaStream element settles when the first frame arrives.
+ * A camera that opens and then never delivers a frame leaves it pending for
+ * ever: WebKitGTK 2.52 does that to a camera whose first V4L2 format is a
+ * DMABuf one (testbed/README.md, "Cameras WebKitGTK cannot read"). Without
+ * this bound `FilmstripCarrier.startCapture` never returned and the camera
+ * stayed open behind a pump that would never produce a frame.
+ */
+export const FILMSTRIP_PLAY_TIMEOUT_MS = 5000;
 
 export class FilmstripSampler {
   private video: HTMLVideoElement | null = null;
@@ -52,8 +68,9 @@ export class FilmstripSampler {
   /**
    * Open the track in a detached `<video>` and start sampling it every
    * `periodMs`. Resolves false (never rejects) when the environment cannot
-   * sample or the element refuses to play — the caller's failure arm is what
-   * releases the camera handle, and a rejection would skip it.
+   * sample, the element refuses to play, or it has not started playing after
+   * `FILMSTRIP_PLAY_TIMEOUT_MS` — the caller's failure arm is what releases
+   * the camera handle, and a rejection or a hang would skip it.
    */
   async start(
     track: MediaStreamTrack,
@@ -70,10 +87,28 @@ export class FilmstripSampler {
     v.muted = true;
     v.playsInline = true;
     v.srcObject = new MediaStream([track]);
+    let giveUp: ReturnType<typeof globalThis.setTimeout> | null = null;
+    const timedOut = new Promise<'timeout'>(resolve => {
+      giveUp = timers.setTimeout(() => resolve('timeout'), FILMSTRIP_PLAY_TIMEOUT_MS);
+    });
+    let outcome: 'playing' | 'timeout';
     try {
-      await v.play();
+      outcome = await Promise.race([v.play().then(() => 'playing' as const), timedOut]);
     } catch (e) {
+      if (giveUp !== null) timers.clearTimeout(giveUp);
       console.error('filmstrip: video.play failed', e);
+      return false;
+    }
+    if (giveUp !== null) timers.clearTimeout(giveUp);
+    if (outcome === 'timeout') {
+      console.error(
+        `filmstrip: video.play did not start within ${FILMSTRIP_PLAY_TIMEOUT_MS} ms (the camera delivered no frame)`
+      );
+      // Release the element: a late first frame must not leave a playing
+      // <video> nobody samples. The pending play() then rejects, unobserved
+      // by design (its `.then` above is the only chain, already raced).
+      try { v.pause(); } catch {}
+      v.srcObject = null;
       return false;
     }
     this.video = v;

@@ -92,7 +92,16 @@ fn report(app: AppHandle, step: String, ok: bool, detail: String) {
         println!("[testbed] done (ok={})", ok);
         // Exit code carries the verdict so a shell can gate on it. (The spike
         // always exited 0; a testbed that is meant to be scripted should not.)
-        app.exit(if ok { 0 } else { 1 });
+        //
+        // `std::process::exit`, not `app.exit(code)`: on Linux (tauri 2.11,
+        // WebKitGTK) `app.exit(1)` ended the process with status 0 and `run`
+        // never returned, so a failed run read as a pass to a shell
+        // (observed 2026-12-02). The WebKit child processes end when this
+        // one does.
+        let _ = app;
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(if ok { 0 } else { 1 });
     }
 }
 
