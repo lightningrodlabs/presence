@@ -22,11 +22,23 @@
  * intervenes, so the race test's "stays clear" assertions are not
  * vacuously green.
  */
-import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 
 import '../room/elements/peer-filmstrip';
 import type { PeerFilmstrip } from '../room/elements/peer-filmstrip';
 import { filmstripController } from '../room/modules/video-filmstrip';
+import type { FilmstripHost } from '@lightningrodlabs/signals-media';
+
+// The carrier drops frames while unbound; in the app the store binds it for
+// the whole room visit. A receive-only host is enough here.
+const receiveOnlyHost: FilmstripHost = {
+  targets: () => new Set<string>(),
+  cadence: () => 'full',
+  send: async () => {},
+  clock: { now: () => Date.now() },
+  log: () => {},
+  acquireCamera: async () => null,
+};
 
 let decodeResolvers: Array<() => void> = [];
 let blobCounter = 0;
@@ -54,7 +66,12 @@ beforeAll(() => {
   });
 });
 
+beforeEach(() => {
+  filmstripController.bind(receiveOnlyHost);
+});
+
 afterEach(() => {
+  filmstripController.unbind();
   decodeResolvers = [];
   document.body.innerHTML = '';
 });

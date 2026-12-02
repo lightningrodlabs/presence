@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/av-sync.ts at ab90584 (signals-media extraction). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/av-sync.ts at ab90584 (signals-media extraction). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 /**
  * Pure helpers for cross-carrier (audio/video) timing on the signals
  * transport, extracted so they can be unit-tested without an

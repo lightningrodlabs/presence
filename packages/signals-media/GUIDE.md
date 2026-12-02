@@ -539,8 +539,7 @@ nothing else: `VoiceSessionAdopt` when a peer's capture session is adopted,
 
 **Console output.** The filmstrip capture path logs the camera's track settings
 with `console.log`. Failure paths in both carriers use `console.error` and
-`console.warn`. Routing these through `host.log` or behind a debug flag is the
-Presence adoption round's decision.
+`console.warn`. Presence's adoption round (2026-12-02) kept them as they are.
 
 ---
 

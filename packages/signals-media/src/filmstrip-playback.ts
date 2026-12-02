@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/elements/peer-filmstrip.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/elements/peer-filmstrip.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 import type { FilmstripFrame } from './filmstrip-carrier.js';
 import { framePaceMs } from './av-sync.js';
 

@@ -107,6 +107,8 @@ Two things block reuse:
 
    _Landed, with one sentence superseded (ruling R17)._ `git diff --stat main-0.7 -- ui/` is empty across the branch, and CLAUDE.md carries the copy and its trigger. The drift check is NOT the package's wire-fixture test — that test reads only its own fixture, because the package must stay self-contained (decision 13). Drift between the copies is caught by the root `scripts/check-signals-media-drift.mjs`, which reads the fixture and Presence's two modules and runs inside the root `verify`; it is monorepo glue and is dropped on extraction. The adoption trigger still waits on Android (see decision 9).
 
+   _Sunset reached (Presence adoption round, 2026-12-02, branch `feat/signals-media-adoption`)._ Presence's `ui/src/room/modules/voice.ts` and `video-filmstrip.ts` are adapters over the package, the in-tree copies and their tests are deleted, and the root drift script is deleted with them (no second copy is left to compare; the package's `wire-fixture.test.ts` is the one pin of the wire). Android was removed from the trigger by the owner on 2026-11-30. Record: `docs/superpowers/plans/2026-12-02-signals-media-adoption.md`.
+
 3. **Two carrier classes, `VoiceCarrier` and `FilmstripCarrier`, over
    injected `VoiceHost`/`FilmstripHost` bindings**, bodies taken from the
    controllers under a substitution table (`this.store.X` → `this.host.X`)

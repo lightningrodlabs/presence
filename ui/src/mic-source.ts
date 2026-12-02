@@ -27,7 +27,7 @@ import { applyAudioSink } from './audio-sink';
  *      consumer having to know about peers.
  *   2. Per-consumer `onTrackChanged` callbacks provided at `acquire()` time,
  *      for consumers that hold a specific track instance (e.g. the voice
- *      module's `MediaStreamTrackProcessor`) and must rebuild their pipeline.
+ *      carrier's capture graph) and must rebuild their pipeline.
  *      Both of these are about the OUTPUT. A consumer of the raw device
  *      track (transcription) gets `onDeviceTrackChanged` instead, fanned
  *      out from `_setLifecycle`'s `live` transition, because a device swap

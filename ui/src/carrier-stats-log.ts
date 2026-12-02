@@ -22,7 +22,7 @@
 import type { PresenceLogger } from './logging';
 import type { LoopLag } from './loop-lag';
 import { formatTrafficTotals, type TrafficTotals } from './signals-traffic';
-import type { VoiceRxCounters } from './room/modules/voice-quality';
+import type { VoiceRxCounters } from '@lightningrodlabs/signals-media';
 import type { OwnWebrtcSend, SendLimitation } from './transport/webrtc-send-stats';
 
 /**

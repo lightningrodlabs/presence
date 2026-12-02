@@ -1,31 +1,23 @@
 import { LitElement, html, css, PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import {
-  filmstripController,
-  FilmstripFrame,
-} from '../modules/video-filmstrip';
+  FilmstripPlayback,
+  type FilmstripFrame,
+  type QueuedFrame,
+} from '@lightningrodlabs/signals-media';
+import { filmstripController } from '../modules/video-filmstrip';
 import { voiceController } from '../modules/voice';
-import { framePaceMs } from '../modules/av-sync';
 
 /**
- * Self-updating filmstrip overlay for one peer with a playback jitter
- * buffer.
+ * Self-updating filmstrip overlay for one peer.
  *
- * On clip arrival, push that clip's N frames onto a queue. A single
- * setTimeout chain pops one frame every period and displays it,
- * regardless of when clips arrive. This decouples display timing from
- * receive timing — the visible playback is at constant cadence even
- * when clip arrivals jitter.
- *
- * Trade-off: latency. Initial playback waits for `BUFFER_CLIPS` clips
- * to accumulate so a slow clip arrival doesn't underrun immediately.
- * After playback has started, underrun (queue drains before the next
- * clip arrives) freezes on the last frame; the next clip arrival
- * resumes playback immediately (no re-buffering).
- *
- * Buffer cap: if clips arrive faster than they're consumed (e.g. signal
- * burst after a network gap), drop OLDEST frames first so the latency
- * doesn't grow unbounded.
+ * Pacing is the package's `FilmstripPlayback`: it queues each clip's
+ * frames, starts on the first clip, plays at the clip's period, speeds up
+ * to drain a backlog, drops the oldest frames past its cap and freezes on
+ * the last frame during an underrun. This element gives it three sinks:
+ * `decode` (the JPEG is decoded when the clip arrives, and the queue entry
+ * holds that image until it is drawn), `paint` (draw onto the canvas) and
+ * `depth` (the queue depth, for the stats readout).
  *
  * Positioned `position: absolute; inset: 0` so the parent video-container
  * mounts it as an overlay; the .strip is transparent until the first
@@ -36,49 +28,16 @@ import { framePaceMs } from '../modules/av-sync';
  * frame: a frame that waited in the queue was shown after its decoded
  * image had lost its last reference, the browser could drop the pixels,
  * and the swap painted nothing for a frame (black, with the avatar
- * hidden). The canvas keeps the previous picture until the next draw,
- * and the queue entry holds its decoded image until it is drawn. Pinned
- * in `peer-filmstrip-canvas.test.ts`.
+ * hidden). The canvas keeps the previous picture until the next draw.
+ * Pinned in `peer-filmstrip-canvas.test.ts`.
+ *
+ * A clip whose decode was in flight when a clear ran (a stop payload, the
+ * inactivity TTL, or a teardown) is dropped by `FilmstripPlayback.clear`,
+ * not queued: the sender's courtesy stop arrives right behind the final
+ * clip of a signals->webrtc handover, and a late repaint would leave a
+ * frame no future signal clears. Pinned in
+ * `peer-filmstrip-clear-race.test.ts`.
  */
-
-/**
- * Initial buffer depth, in clips. Playback starts once BUFFER_CLIPS
- * clips' worth of frames have arrived; every buffered clip is added
- * latency for the whole session, which directly widens audio/video
- * skew (audio runs at ~80ms of jitter buffer). BUFFER_CLIPS = 1 starts
- * on the first clip — a late next clip freezes on the last frame and
- * resumes on arrival (no re-buffering), which costs less than carrying
- * a permanent extra clip of latency. With per-frame clips (n=1) this
- * means display starts on the first received frame.
- */
-const BUFFER_CLIPS = 1;
-
-/**
- * Hard cap on queue depth, in clips. Drops oldest frames if exceeded.
- * Prevents unbounded growth from sender bursts (e.g. clips queued by a
- * network gap arrive together).
- */
-const MAX_BUFFER_CLIPS = 4;
-
-interface QueuedFrame {
-  url: string;
-  /** The image decoded on arrival; held until the frame is drawn. */
-  image: HTMLImageElement;
-  /** Per-frame edge height (px) in the source strip. */
-  height: number;
-  index: number;
-  count: number;
-  periodMs: number;
-  /** Per-frame edge length (px), used to scale the display max-size. */
-  width: number;
-  /**
-   * Sender wall-clock ms when this frame was captured (clip t0 +
-   * index × period). Same sender clock as voice `wts`, so comparing it
-   * against the voice playout sender-time yields A/V skew with no
-   * cross-machine clock sync.
-   */
-  captureTimeMs: number;
-}
 
 @customElement('peer-filmstrip')
 export class PeerFilmstrip extends LitElement {
@@ -94,9 +53,8 @@ export class PeerFilmstrip extends LitElement {
   @property({ attribute: false })
   onActiveChange?: (active: boolean) => void;
 
-  private _queue: QueuedFrame[] = [];
-  private _started = false;
-  private _animTimer: number | null = null;
+  /** Receive-side pacing for the current peer; rebuilt per subscription. */
+  private _playback: FilmstripPlayback | null = null;
   private _unsubscribe: (() => void) | null = null;
   /**
    * Receiver-side display scale, 0–100.
@@ -111,17 +69,6 @@ export class PeerFilmstrip extends LitElement {
   private _lastFrameWidth = 0;
   /** Track active state to fire onActiveChange only on transitions. */
   private _active = false;
-  /**
-   * Display epoch, bumped by every clear (null frame or teardown). A
-   * clip whose pre-decode await was in flight when a clear ran belongs
-   * to the previous epoch and must be dropped, not queued: the sender's
-   * courtesy stop arrives right behind the final clip of a
-   * signals->webrtc handover (stopCapture in video-filmstrip.ts), and
-   * without this guard the resolved decode re-queues the stale clip and
-   * repaints a frame no future signal will ever clear — the
-   * controller's inactivity TTL is armed only on clip arrival.
-   */
-  private _clearEpoch = 0;
   /** URL of the clip last drawn; null while nothing is painted. */
   private _paintedUrl: string | null = null;
 
@@ -246,24 +193,41 @@ export class PeerFilmstrip extends LitElement {
 
   private _subscribe(): void {
     if (!this.agentPubKeyB64) return;
+    const peer = this.agentPubKeyB64;
+    const playback: FilmstripPlayback = new FilmstripPlayback({
+      // A clip that cannot be decoded rejects here and is skipped: drawing
+      // a broken image throws, which would stop playback until the next clip.
+      decode: async url => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        return image;
+      },
+      paint: frame => {
+        this._applyFrame(frame);
+        this._reportAvSkew(frame);
+      },
+      // A teardown reports nothing: it detaches first (`_teardown`), so an
+      // unmounted tile leaves the peer's stats as they were.
+      depth: frames => {
+        if (this._playback === playback) filmstripController.setBufferDepth(peer, frames);
+      },
+    });
+    this._playback = playback;
     this._unsubscribe = filmstripController.subscribe(
-      this.agentPubKeyB64,
+      peer,
       (frame) => this._onFrame(frame),
     );
   }
 
   private _teardown(): void {
-    this._clearEpoch++;
     if (this._unsubscribe) {
       this._unsubscribe();
       this._unsubscribe = null;
     }
-    if (this._animTimer !== null) {
-      window.clearTimeout(this._animTimer);
-      this._animTimer = null;
-    }
-    this._queue = [];
-    this._started = false;
+    const playback = this._playback;
+    this._playback = null;
+    playback?.clear();
     // Clear the canvas so a stale image from a previous
     // peer doesn't linger if `agentPubKeyB64` is reassigned without an
     // immediate replay-subscribe. Also hide the slider.
@@ -274,110 +238,19 @@ export class PeerFilmstrip extends LitElement {
     this._setActive(false);
   }
 
-  private async _onFrame(frame: FilmstripFrame | null): Promise<void> {
+  private _onFrame(frame: FilmstripFrame | null): void {
     // null = sender stopped (explicit stop signal or inactivity TTL).
     // Drain the queue, stop animation, clear the canvas so the avatar
     // shows through, hide the size slider.
     if (frame === null) {
-      this._clearEpoch++;
-      if (this._animTimer !== null) {
-        window.clearTimeout(this._animTimer);
-        this._animTimer = null;
-      }
-      this._queue = [];
-      this._started = false;
+      this._playback?.clear();
       this._clearCanvas();
       const slider = this.renderRoot.querySelector('.size-slider') as HTMLInputElement | null;
       if (slider) slider.style.display = 'none';
-      filmstripController.setBufferDepth(this.agentPubKeyB64, 0);
       this._setActive(false);
       return;
     }
-
-    // Decode the JPEG on arrival. The queue entries keep this image, so
-    // its pixels stay available until the frame is drawn.
-    const epoch = this._clearEpoch;
-    const image = new Image();
-    try {
-      image.src = frame.url;
-      await image.decode();
-    } catch {
-      // A clip that cannot be decoded is skipped: drawing a broken image
-      // throws, which would stop playback until the next clip.
-      return;
-    }
-    // The element may have been unmounted while we awaited decode.
-    if (!this._unsubscribe) return;
-    // A clear (stop payload, inactivity TTL, or teardown) ran while the
-    // decode was in flight — this clip predates it and must not repaint.
-    if (epoch !== this._clearEpoch) return;
-
-    // Push N entries (one per frame) into the queue. The setTimeout
-    // chain consumes them at periodMs intervals.
-    for (let i = 0; i < frame.frameCount; i++) {
-      this._queue.push({
-        url: frame.url,
-        image,
-        height: frame.height,
-        index: i,
-        count: frame.frameCount,
-        periodMs: frame.periodMs,
-        width: frame.width,
-        captureTimeMs: frame.captureT0Ms + i * frame.periodMs,
-      });
-    }
-
-    // Cap the queue depth — drop oldest if a sender burst pushed us
-    // over MAX_BUFFER_CLIPS. Preferring to lose old frames keeps the
-    // displayed video as close to real-time as the cap allows.
-    const max = MAX_BUFFER_CLIPS * frame.frameCount;
-    while (this._queue.length > max) {
-      this._queue.shift();
-    }
-
-    // Publish buffer depth to the controller's stats so the panel /
-    // console log can show it.
-    filmstripController.setBufferDepth(this.agentPubKeyB64, this._queue.length);
-
-    if (!this._started) {
-      // Initial buffering: wait for BUFFER_CLIPS clips before the first
-      // frame is displayed. Adds startup latency, gains jitter tolerance.
-      const target = BUFFER_CLIPS * frame.frameCount;
-      if (this._queue.length >= target) {
-        this._started = true;
-        this._popAndSchedule();
-      }
-    } else if (this._animTimer === null) {
-      // Resuming after underrun. Don't re-buffer — the user has already
-      // seen the freeze; pushing them through more wait is worse than
-      // resuming with whatever just arrived.
-      this._popAndSchedule();
-    }
-  }
-
-  /**
-   * Pop one frame from the queue, display it, and schedule the next
-   * tick. If the queue is empty, leave the timer null so a new clip's
-   * `_onFrame` can resume playback. The displayed frame stays on
-   * screen during the underrun (frozen on last shown frame).
-   *
-   * The tick period is paced by queue depth (framePaceMs): when a
-   * relay burst leaves more than ~1.5 clips queued, play 25% fast
-   * until the backlog drains, instead of letting the excess sit as
-   * permanent added latency (and A/V skew) until the hard cap drops
-   * frames.
-   */
-  private _popAndSchedule(): void {
-    const next = this._queue.shift();
-    if (!next) return;
-    this._applyFrame(next);
-    this._reportAvSkew(next);
-    filmstripController.setBufferDepth(this.agentPubKeyB64, this._queue.length);
-    const pace = framePaceMs(this._queue.length, next.count, next.periodMs);
-    this._animTimer = window.setTimeout(() => {
-      this._animTimer = null;
-      this._popAndSchedule();
-    }, pace);
+    this._playback?.push(frame);
   }
 
   /**
@@ -385,7 +258,7 @@ export class PeerFilmstrip extends LitElement {
    * sender-time of the audio currently audible minus this frame's
    * sender capture time. Both timestamps are on the sender's clock, so
    * no cross-machine sync is involved. Published into the controller's
-   * stats map (shown by the stats panel and the 1 Hz rx console line).
+   * stats map (shown by the stats panel).
    * Null (no anchored audio — peer muted, voice idle, legacy sender)
    * clears the stat rather than letting a stale value linger.
    */
@@ -410,9 +283,12 @@ export class PeerFilmstrip extends LitElement {
       canvas.width = f.width;
       canvas.height = f.height;
     }
-    const srcW = f.image.naturalWidth || f.width;
-    const srcH = (f.image.naturalHeight || f.height * f.count) / f.count;
-    ctx.drawImage(f.image, 0, f.index * srcH, srcW, srcH, 0, 0, canvas.width, canvas.height);
+    // `decode` above always supplies the image, as an HTMLImageElement.
+    const image = f.image as HTMLImageElement | undefined;
+    if (!image) return;
+    const srcW = image.naturalWidth || f.width;
+    const srcH = (image.naturalHeight || f.height * f.count) / f.count;
+    ctx.drawImage(image, 0, f.index * srcH, srcW, srcH, 0, 0, canvas.width, canvas.height);
     canvas.dataset.src = f.url;
     if (this._paintedUrl === null || f.width !== this._lastFrameWidth) {
       this._lastFrameWidth = f.width;

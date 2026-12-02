@@ -6,9 +6,9 @@
     "the recorded `json` is byte-reproducible from the parsed value), and the",
     "nested key sets. The `data` payloads are short stand-ins — this fixture",
     "pins the envelope, not decodable media.",
-    "The package test reads only this file. The cross-tree check — whether",
-    "Presence's own copies still carry these field names — is the monorepo's",
-    "scripts/check-signals-media-drift.mjs, which is dropped on extraction."
+    "The package test reads only this file. Presence deleted its own copies",
+    "of the senders in its adoption round (2026-12-02) and runs this package,",
+    "so the monorepo script that compared the two is gone."
   ],
   "cases": {
     "voiceFrameV1": {

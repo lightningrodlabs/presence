@@ -69,15 +69,15 @@ import './elements/peer-stats-panel';
 import './elements/own-stats-panel';
 import './elements/peer-filmstrip';
 import './elements/toggle-switch';
+import { filmstripController } from './modules/video-filmstrip';
 import {
-  filmstripController,
   FILMSTRIP_FPS_OPTIONS,
   FILMSTRIP_CAPTURE_SIZES,
-  FilmstripFps,
-  FilmstripCaptureSize,
-} from './modules/video-filmstrip';
+  FILMSTRIP_AUTO_SIDES,
+  type FilmstripFps,
+  type FilmstripCaptureSize,
+} from '@lightningrodlabs/signals-media';
 import { clampPanelPosition, dragPosition, type PanelPos } from './floating-panel';
-import { FILMSTRIP_AUTO_SIDES } from './modules/filmstrip-rate-policy';
 import './elements/transcription-request-dialog';
 import './transcripts/transcript-view';
 import { pubkeyPrefixLabel, transcriptLines } from './transcripts/export';

@@ -244,7 +244,7 @@ export type SimpleEventType =
   // fields are the worst in the window. A receiver's `arx prim` against
   // the sender's `atx sent` for the same `ep` is what was lost in transit.
   // `reord` are frames that arrived out of order and were played in order
-  // by the reorder window (`voice-reorder.ts`); `stale` arrived after the
+  // by the reorder window (`voice-reorder.ts` in `@lightningrodlabs/signals-media`); `stale` arrived after the
   // playhead passed them; `holdMax` is the longest a frame waited there.
   // `rxpk=received/lost` (WebRTC) is cumulative for the connection: the
   // link's `loss=` is the last 2 s poll, so take a window's loss from two

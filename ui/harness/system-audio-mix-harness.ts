@@ -17,8 +17,13 @@
  *     → MicSource.setMixin → OUTPUT track (`MicSource.track`)
  *   OUTPUT → MediaStreamTrackProcessor → AudioData frames, read for
  *     channel count / sample rate / RMS / energy at the oscillator's
- *     frequency (Goertzel), and fed to an AudioEncoder configured exactly
- *     as `ui/src/room/modules/voice.ts` configures its own.
+ *     frequency (Goertzel), and fed to a mono Opus AudioEncoder.
+ *   OUTPUT → the signals voice path as it ships since the adoption round
+ *     (2026-12-02): `VoiceCarrier` from `@lightningrodlabs/signals-media`,
+ *     which takes the output through an `outputOnly` acquire and pulls it
+ *     through an AudioWorklet. Counted: the voice payloads it hands to
+ *     `host.send`, with the microphone alone, with the mix, with the
+ *     microphone muted during the mix, and muted with the mix torn.
  *
  * Stand-ins, declared: the store is not constructed (the swap fanout is
  * the node suite's territory — `streams-store-wiring.test.ts`); the host
@@ -27,6 +32,7 @@
  *
  * Exposes `window.runSystemAudioMix(opts)`.
  */
+import { VoiceCarrier, type VoiceHost } from '@lightningrodlabs/signals-media';
 import { MicSource, type MicSourceBindings } from '../src/mic-source';
 
 const G: any = globalThis as any;
@@ -52,6 +58,16 @@ export type RunResult = {
   mixed: TrackReading;
   mixedEncoder: EncoderReading;
   torn: TrackReading;
+  /** The package voice carrier on the production MicSource: voice payloads
+   *  sent in each phase (about 50 a second while audio is encoded). */
+  carrier: {
+    started: boolean;
+    micOnly: number;
+    mixed: number;
+    mutedDuringShare: number;
+    mutedNoShare: number;
+    unmuted: number;
+  };
   /** Negative control: the same oscillator + device through a destination
    *  left at the stereo default, into the same mono encoder config. */
   stereoControl: { channels: number; encoder: EncoderReading };
@@ -106,7 +122,7 @@ async function readTrack(
   return r;
 }
 
-/** The voice module's encoder, configured as `voice.ts` configures it. */
+/** A mono Opus encoder, configured as the package's `opus-webcodecs.ts` configures its own. */
 function voiceEncoder(): { encoder: any; reading: EncoderReading; finish: () => Promise<void> } {
   const reading: EncoderReading = { chunks: 0, errors: [] };
   const encoder = new G.AudioEncoder({
@@ -132,12 +148,73 @@ function feed(enc: any, reading: EncoderReading) {
   };
 }
 
+/**
+ * The signals voice path as it ships: the package carrier, with the host
+ * members `ui/src/room/modules/voice.ts` gives it for capture (an
+ * `outputOnly` acquire with `onTrackChanged`, and the shared context).
+ * Each phase counts the voice payloads sent in `PHASE_MS`.
+ */
+const PHASE_MS = 600;
+async function runCarrier(
+  mic: MicSource,
+  ctx: AudioContext,
+  mixinTrack: MediaStreamTrack,
+): Promise<RunResult['carrier']> {
+  let sent = 0;
+  const host: VoiceHost = {
+    targets: () => new Set(['harness-peer']),
+    cadence: () => 'full',
+    send: async kind => { if (kind === 'voice') sent += 1; },
+    clock: { now: () => Date.now() },
+    log: () => {},
+    acquireMic: onTrackChanged => mic.acquire({ id: 'voice', outputOnly: true, onTrackChanged }),
+    audioContext: () => ctx,
+    batchEligible: () => false,
+  };
+  const carrier = new VoiceCarrier();
+  carrier.bind(host);
+  const phase = async (): Promise<number> => {
+    // Let frames already in the encoder drain before the count starts.
+    await new Promise(r => setTimeout(r, 150));
+    sent = 0;
+    await new Promise(r => setTimeout(r, PHASE_MS));
+    return sent;
+  };
+  const out: RunResult['carrier'] = {
+    started: false, micOnly: 0, mixed: 0, mutedDuringShare: 0, mutedNoShare: 0, unmuted: 0,
+  };
+  try {
+    out.started = await carrier.startCapture();
+    if (!out.started) return out;
+    out.micOnly = await phase();
+    // The output swaps to the mix: MicSource tells the carrier, which
+    // rebinds its capture graph and keeps the same capture session.
+    mic.setMixin(mixinTrack);
+    out.mixed = await phase();
+    // Mute silences the microphone's branch only; the share plays on.
+    mic.setMuted(true);
+    out.mutedDuringShare = await phase();
+    // The share ends while muted: the output is the muted microphone.
+    mic.setMixin(null);
+    out.mutedNoShare = await phase();
+    mic.setMuted(false);
+    out.unmuted = await phase();
+    return out;
+  } finally {
+    await carrier.stopCapture();
+    carrier.unbind();
+    mic.setMuted(false);
+    mic.setMixin(null);
+  }
+}
+
 async function run(opts: { frames?: number } = {}): Promise<RunResult> {
   const frames = opts.frames ?? 50;
   const result: RunResult = {
     ok: false,
     deviceOnly: emptyReading(), mixed: emptyReading(), torn: emptyReading(),
     mixedEncoder: { chunks: 0, errors: [] },
+    carrier: { started: false, micOnly: 0, mixed: 0, mutedDuringShare: 0, mutedNoShare: 0, unmuted: 0 },
     stereoControl: { channels: 0, encoder: { chunks: 0, errors: [] } },
   };
   if (!G.AudioEncoder || !G.MediaStreamTrackProcessor || !G.AudioContext) {
@@ -191,6 +268,8 @@ async function run(opts: { frames?: number } = {}): Promise<RunResult> {
 
     mic.setMixin(null);
     result.torn = await readTrack(mic.track!, frames);
+
+    result.carrier = await runCarrier(mic, ctx, mixinTrack);
 
     // Negative control — the bug as shipped before the final review: the
     // same graph through a destination at the stereo default, into the

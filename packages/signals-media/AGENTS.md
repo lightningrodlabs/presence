@@ -162,8 +162,10 @@ docs/                      design spec, WebKitGTK probe findings, extraction rec
 ## What not to do
 
 - **Do not edit Presence's `ui/` from here.** This package is extracted on its
-  own; a change that needs both is two changes, and the Presence half belongs
-  to the adoption round.
+  own; a change that needs both is two changes. Presence runs this package
+  since its adoption round (2026-12-02): its side of the seam is
+  `ui/src/room/modules/signals-media-host.ts`, `voice.ts` and
+  `video-filmstrip.ts` in the Presence repository.
 - **Do not add a second capture path.** There is one per medium and it is the
   portable one. `MediaStreamTrackProcessor` is deliberately not used — WebKit
   does not implement it for audio.
@@ -193,7 +195,7 @@ docs/                      design spec, WebKitGTK probe findings, extraction rec
   config that computes a monorepo-relative root.
 - **Do not route a diagnostic through a new channel.** `host.log` is the sink;
   the leftover `console.*` lines are listed in `CHANGELOG.md` under known
-  limitations and are the adoption round's to resolve.
+  limitations. Presence's adoption round kept them as they are.
 
 ## Backlog
 
@@ -203,5 +205,6 @@ two places and nowhere else:
 - [`docs/design.md`](docs/design.md) — every decision carries a landed /
   landed-with-amendment / not-landed marker, plus the declared limitations and
   what is explicitly out of scope.
-- [`CHANGELOG.md`](CHANGELOG.md) — "Changed from Presence" (each divergence the
-  adoption round has to carry back) and "Known limitations".
+- [`CHANGELOG.md`](CHANGELOG.md) — "Changed from Presence" (each divergence
+  from the Presence code this package was copied from; Presence took them all
+  when it adopted the package) and "Known limitations".

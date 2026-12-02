@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/video-filmstrip.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/video-filmstrip.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 import { FilmstripSampler } from './filmstrip-sampler.js';
 import { bytesToBase64, base64ToBytes } from './base64.js';
 import { timersOf } from './timers.js';

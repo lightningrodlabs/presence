@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/send-timing.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/send-timing.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 /**
  * The one home of signals send timings (spec
  * `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`).

@@ -148,7 +148,7 @@ export function isMediaLive(s: MediaLiveSnapshot): boolean {
  * flap) — but this is a distinct predicate: carrier health, not peer
  * presence. `_signalCarrierDownSince` (`streams-store.ts`) is the one
  * store field it feeds, and `decideSignalsMediaCadence`
- * (`transport/signals-cadence-policy.ts`) is the one downstream
+ * (`signals-cadence-policy.ts` in `@lightningrodlabs/signals-media`) is the one downstream
  * consumer of the resulting `down` flag.
  */
 export const SIGNAL_CARRIER_DOWN_MS = 3 * PING_INTERVAL;
@@ -212,7 +212,7 @@ export const PRESENCE_CARRIER_HOLD_MAX_MS = 30_000;
  * DECLARED GAP (final-review wave F3, 2026-08-13): the hold above keys
  * strictly on `carrierDownSince` — the signals CARRIER being unreachable.
  * It does not cover the signals-media cadence's `paused`/`rtt-collapsed`
- * band (`decideSignalsMediaCadence`, `transport/signals-cadence-policy.ts`),
+ * band (`decideSignalsMediaCadence`, `signals-cadence-policy.ts` in `@lightningrodlabs/signals-media`),
  * where the carrier is up but every voice/filmstrip sender has stopped
  * putting media on it. Before the connection-thrash round, voice frames
  * flowing on signals were themselves media-live evidence

@@ -33,7 +33,7 @@ export type IntentDiffInput = {
   cameraAttempts: number;         // captureReconciler.cameraAttemptState
   carrierDownSince: number | undefined; // _signalCarrierDownSince
   /** `StreamsStore.signalsCadence().mode` — the ONE send-cadence authority
-   *  (`transport/signals-cadence-policy.ts`), read, never re-derived. */
+   *  (`signals-cadence-policy.ts` in `@lightningrodlabs/signals-media`), read, never re-derived. */
   signalsCadenceMode: 'full' | 'voice-only' | 'paused';
   /** `get(_signalsTargets).size` — how many peers receive over signals. */
   signalsTargetCount: number;

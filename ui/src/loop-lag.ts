@@ -14,7 +14,7 @@
  * liveness predicate or feeds a decision.
  */
 import type { Clock } from './clock';
-import { latenessPercentiles } from './room/modules/voice-quality';
+import { latenessPercentiles } from '@lightningrodlabs/signals-media';
 
 /** The probe's cadence. A measurement interval, NOT a liveness threshold. */
 export const LOOP_LAG_INTERVAL_MS = 50;

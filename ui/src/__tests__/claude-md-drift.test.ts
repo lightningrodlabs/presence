@@ -75,6 +75,13 @@ describe('CLAUDE.md carries no test-count claims', () => {
 // the prose that marks it deleted.
 const KNOWN_DELETED = new Set([
   'auto-flip-policy.ts', // deleted with SimplePeer in Phase 3; cited as the former template
+  // Deleted by the signals-media adoption round (2026-12-02); cited by the
+  // 2026-11 fact bullets as the homes and pins of that time. The package
+  // carries the successors (`packages/signals-media/src/__tests__/`).
+  'filmstrip-sampling-policy.ts', // no successor: the package sampler is timer-driven
+  'filmstrip-feedback-wiring.test.ts', // filmstrip-feedback-carrier.test.ts
+  'filmstrip-ack-wiring.test.ts', // filmstrip-ack-carrier.test.ts
+  'voice-counters-wiring.test.ts', // voice-counters.test.ts
 ]);
 
 const SKIP_DIRS = new Set([

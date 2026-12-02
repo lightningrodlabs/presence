@@ -17,7 +17,7 @@
  *
  * Exposes `window.runVoicePlayout(opts)`.
  */
-import { decidePlayout, decidePlayoutLegacy } from '../src/room/modules/voice-playout';
+import { decidePlayout, decidePlayoutLegacy } from '@lightningrodlabs/signals-media';
 
 // Mirror the production constants (voice.ts module locals).
 const JITTER_SEC = 80 / 1000;
