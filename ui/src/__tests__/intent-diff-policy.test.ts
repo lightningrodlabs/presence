@@ -60,6 +60,7 @@ function input(partial: Partial<IntentDiffInput>): IntentDiffInput {
     carrierDownSince: undefined,
     signalsCadenceMode: 'full',
     signalsTargetCount: 0,
+    webrtcConnectedCount: 0,
     now: NOW,
     ...partial,
   };
@@ -363,6 +364,56 @@ describe('describeIntentDiffs — carrier arm', () => {
         copy: "Can't reach anyone — still trying…",
       },
     ]);
+  });
+});
+
+// 2026-12-02 field report: on a WebRTC call the banner said "Your
+// connection dropped" each time the signals transport stalled, while audio
+// and video played on. The signals carrier being down is true; what it
+// costs depends on whether anyone's media rides it.
+describe('describeIntentDiffs — carrier down while media is on WebRTC', () => {
+  const down = NOW - INTENT_DIFF_GRACE_MS;
+
+  it('every present peer on WebRTC → the calm copy, with its own reason', () => {
+    expect(
+      describeIntentDiffs(input({ carrierDownSince: down, signalsTargetCount: 0, webrtcConnectedCount: 2 }))
+    ).toEqual([
+      {
+        scope: 'carrier',
+        severity: 'pending',
+        since: down,
+        reason: 'carrier-down-media-on-webrtc',
+        copy: 'Room updates delayed — audio and video not affected',
+      },
+    ]);
+  });
+
+  it('the calm copy holds past the presence hold too: nobody became unreachable', () => {
+    const diffs = describeIntentDiffs(
+      input({ carrierDownSince: NOW - PRESENCE_CARRIER_HOLD_MAX_MS, signalsTargetCount: 0, webrtcConnectedCount: 1 })
+    );
+    expect(diffs[0].copy).toBe('Room updates delayed — audio and video not affected');
+  });
+
+  it('one peer still on signals → the connection copy: that peer hears nothing', () => {
+    const diffs = describeIntentDiffs(
+      input({ carrierDownSince: down, signalsTargetCount: 1, webrtcConnectedCount: 2 })
+    );
+    expect(diffs[0].reason).toBe('carrier-down');
+    expect(diffs[0].copy).toBe('Your connection dropped — reconnecting…');
+  });
+
+  it('no WebRTC link at all → the connection copy (negative control)', () => {
+    const diffs = describeIntentDiffs(
+      input({ carrierDownSince: down, signalsTargetCount: 0, webrtcConnectedCount: 0 })
+    );
+    expect(diffs[0].reason).toBe('carrier-down');
+  });
+
+  it('still inside the grace → nothing, as for any carrier outage', () => {
+    expect(
+      describeIntentDiffs(input({ carrierDownSince: down + 1, signalsTargetCount: 0, webrtcConnectedCount: 2 }))
+    ).toEqual([]);
   });
 });
 
