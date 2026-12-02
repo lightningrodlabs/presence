@@ -1274,6 +1274,14 @@ export class StreamsStore {
     const hasTargets = get(this._signalsTargets).size > 0;
     const shouldRun = wantsOutgoingAudio && hasTargets;
 
+    // The voice carrier captures through an AudioWorklet on the shared
+    // AudioContext, and reads that context only at a capture start and at
+    // a track swap. A context that suspends in between (an output device
+    // lost, an OS interruption) stops capture with nothing to restart it,
+    // because the start already succeeded. This reconcile runs on every
+    // presence tick, so the context is resumed within PING_INTERVAL.
+    if (shouldRun) this.micSource.resumeAudioContextIfSuspended();
+
     if (shouldRun && !this._voiceEncoderRunning) {
       // Only start the encoder (send side). The controller is already
       // bound to the store at construction time so the receive side works
@@ -3721,11 +3729,11 @@ export class StreamsStore {
    *     there and throws per payload until the next tick recomputed this.
    *
    * Invariant: this boolean must never be stale-true across a target-set
-   * grow. Previously voice.ts called `signalsTargetsAllHaveCap` directly
+   * grow. Previously the voice sender called `signalsTargetsAllHaveCap` directly
    * inside the voice carrier's `handleEncodedPacket` — once per encoded packet, 50/s, each call
    * doing a per-target `conversationPayloadCaps` JSON.parse — which
    * contradicted the cached-derived-value convention documented at
-   * voice.ts's `_signalsTargets` read; hoisting to this cache, read via
+   * the `_signalsTargets` read; hoisting to this cache, read via
    * `voiceBatchEligible()`, moves that off the per-chunk send path while
    * the two sites above keep it correct on both directions of change.
    */

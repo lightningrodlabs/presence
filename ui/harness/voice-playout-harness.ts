@@ -19,7 +19,7 @@
  */
 import { decidePlayout, decidePlayoutLegacy } from '@lightningrodlabs/signals-media';
 
-// Mirror the production constants (voice.ts module locals).
+// Mirror the production constants (module locals of `voice-carrier.ts` in the package).
 const JITTER_SEC = 80 / 1000;
 const DRIFT_SEC = 400 / 1000;
 const SAMPLE_RATE = 48000;

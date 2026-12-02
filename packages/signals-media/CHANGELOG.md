@@ -19,6 +19,19 @@ its own copies of this code and became a host of the package.
   graph is applied once the graph exists. Before, the swap found no node to
   rebind and the graph stayed on the acquire-time track.
 
+- A track that has ended is not encoded. The capture graph keeps delivering
+  blocks of silence after its track ends (29 blocks in 600 ms after
+  `track.stop()` in Chromium), so the carrier sent silent voice from a dead
+  microphone until capture was stopped.
+- `startCapture` resolves `false` and releases the microphone when the rebind
+  to a swapped track throws. Before, it rejected with the handle held.
+
+### Added
+
+- `src/__tests__/no-ambient-clock.test.ts` pins that the pure policy files
+  read no clock and arm no timer. Presence held this pin until it deleted its
+  copies.
+
 ## 0.2.1 — 2026-12-02
 
 Fixes found by running the 0.2.0 testbed on Linux WebKitGTK, and a split of

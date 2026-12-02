@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/filmstrip-ack-link-sim.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/filmstrip-ack-link-sim.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 /**
  * Closed-loop replay of the 2026-11-19 mobile run (spec D7): the
  * laptop's upload carried a few tens of kbps, the sender started at

@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/filmstrip-rate-policy.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/filmstrip-rate-policy.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 import { describe, expect, test } from 'vitest';
 import {
   chooseByEstimate,

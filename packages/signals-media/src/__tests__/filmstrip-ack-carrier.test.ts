@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/filmstrip-ack-wiring.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/filmstrip-ack-wiring.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 // Re-targeted: the fake StreamsStore and its hand-rolled timers become makeFakeHost over a ManualClock, the module singleton becomes a FilmstripCarrier, the `video-filmstrip`/`video-filmstrip-rx` module ids become the `filmstrip`/`filmstrip-feedback` kinds, and inbound reports go through host.deliver. The last describe block is the port's own.
 /**
  * Acknowledgement wiring (spec D7): receivers acknowledge clip seqs,

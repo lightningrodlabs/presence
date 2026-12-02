@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/filmstrip-send-cap.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/filmstrip-send-cap.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 // Re-targeted: the fake StreamsStore becomes makeFakeHost with a send that stays pending until the test settles it, the module singleton becomes a FilmstripCarrier, `signalsSendTimings` becomes the host's shared SendTimings, and the cap's test seam is the carrier's own `_maxSendsInFlight`. Presence's voice-timing and SendTimings blocks live with the voice carrier and send-timing tests. The last two describe blocks are the port's own.
 /**
  * The filmstrip sender keeps at most one clip in flight (spec

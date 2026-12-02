@@ -5,7 +5,7 @@
  * Design: `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`
  * (D2, D3). Replaces nothing: before this policy the sender used the
  * user's fps and size as a fixed rate. The signals cadence gate
- * (`ui/src/transport/signals-cadence-policy.ts`) stays in front of it as
+ * (`signals-cadence-policy.ts`) stays in front of it as
  * the last resort when the carrier is down.
  *
  * Inputs are the send awaits of one stats window. With one clip in

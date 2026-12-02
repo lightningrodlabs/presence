@@ -446,6 +446,18 @@ export class MicSource {
   }
 
   /**
+   * Resume the shared AudioContext if one exists and is suspended. Never
+   * creates one. For a caller that depends on the context running without
+   * reading it through `ensureAudioContext` at that moment: the signals
+   * voice carrier captures through an AudioWorklet on it, and a suspended
+   * context delivers no audio (`StreamsStore._reconcileSignalsAudio`).
+   */
+  resumeAudioContextIfSuspended(): void {
+    const ctx = this._audioContext;
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+  }
+
+  /**
    * Dispose the MicSource. Force-closes the device even if consumers still
    * hold references (they'll see no further callbacks). Closes the shared
    * AudioContext. Called by `StreamsStore.disconnect()`.
@@ -699,9 +711,9 @@ export class MicSource {
       const destination = ctx.createMediaStreamDestination();
       // Mono, deliberately: the device track is opened mono by constraint
       // (`_audioConstraints`, channelCount: 1), the host's capture is mono
-      // by request, and the voice module's
-      // AudioEncoder is configured `numberOfChannels: 1`
-      // (`ui/src/room/modules/voice.ts`). A MediaStreamAudioDestinationNode
+      // by request, and the voice carrier's
+      // Opus encoder is configured `numberOfChannels: 1`
+      // (`opus-webcodecs.ts` in `@lightningrodlabs/signals-media`). A MediaStreamAudioDestinationNode
       // defaults to 2 channels, and feeding 2-channel AudioData into a
       // 1-channel encoder closes it — voice over signals would go silent
       // for the rest of the session. The node's channelCountMode is

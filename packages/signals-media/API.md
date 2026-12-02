@@ -876,7 +876,9 @@ interface TrackHandle {
 ```
 
 A lease, not ownership: the carrier calls `release()` on `stopCapture` and
-reads `track.enabled` as the mute gate, but never stops the track itself. A
+reads `enabled` and `readyState` of the track the capture graph pulls from
+(this one, or the one last passed to `onTrackChanged`) as the mute gate, but
+never stops the track itself. A
 host sharing one device between consumers refcounts behind `release`.
 
 ### `MediaClock`

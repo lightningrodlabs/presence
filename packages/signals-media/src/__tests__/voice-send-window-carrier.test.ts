@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/voice-send-window-wiring.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/voice-send-window-wiring.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 // Re-targeted: the fake StreamsStore becomes makeFakeHost, the `voice-rx` module id becomes the `voice-ack` kind, inbound messages go through host.deliver, and the WebCodecs stubs become a host codec. The last two describe blocks are the port's own.
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { VoiceCarrier } from '../voice-carrier.js';

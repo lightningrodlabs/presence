@@ -51,7 +51,8 @@ export function carrierStatsLogIntervalMs(peers: number): number {
  *   - `audioTx`, our voice to them: frames sent and withheld, and the
  *     worst queue in the window. Their `prim` against our `sent` is what
  *     was lost in transit, which decides whether the redundant frames
- *     (`redundancy`, voice.ts) earn their bytes.
+ *     earned their bytes (they did not, and senders attach none since
+ *     2026-11-24).
  *   - `videoRx` / `videoTx`: the filmstrip they send us, and what we have
  *     queued to them against their ack window.
  * WebRTC section (carrier `webrtc` only): `rtc`, what we send them.
@@ -115,7 +116,10 @@ export type SeatStatsRecord = {
     /** What the worker encoded in its last window; sent is less when
      *  clips were dropped, held or paced. */
     encodedClipsPerSec: number | null;
-    /** The worker's longest gap between camera frames, last window. */
+    /** The longest gap between sampled frames reaching the encoder
+     *  worker, last window: at least one sample period. Until the
+     *  adoption round (2026-12-02) this was the gap between camera
+     *  frames read in the worker. */
     maxGapMs: number | null;
     clipsSent: number;
     dropped: number;

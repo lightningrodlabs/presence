@@ -553,7 +553,15 @@ export class VoiceCarrier {
     // rebind (`VoiceCapture.replaceTrack` is a no-op until then): the graph
     // was built on the acquire-time track, so rebind it now.
     if (this.encodingTrack && this.encodingTrack !== handle.track) {
-      this.capture.replaceTrack(ctx, this.encodingTrack);
+      try {
+        this.capture.replaceTrack(ctx, this.encodingTrack);
+      } catch (e) {
+        // The same unwind as a graph that failed to build: an escaping
+        // throw would leave the handle held over a graph on the old track.
+        console.error('voice: failed to rebind the capture graph', e);
+        this.stopCapture().catch(() => {});
+        return false;
+      }
     }
     return true;
   }
@@ -571,8 +579,10 @@ export class VoiceCarrier {
       console.error('voice: no AudioContext to rebind capture after device change');
       return;
     }
-    this.capture.replaceTrack(ctx, newTrack);
+    // Recorded first: if the rebind throws, the gate must still follow the
+    // host's current track, not the one it replaced.
     this.encodingTrack = newTrack;
+    this.capture.replaceTrack(ctx, newTrack);
   }
 
   /**
@@ -583,7 +593,10 @@ export class VoiceCarrier {
    */
   private encodePcm(pcm: Float32Array, timestampUs: number): void {
     const track = this.encodingTrack;
-    if (track && track.enabled === false) {
+    // An ended track is treated as a muted one. The graph keeps delivering
+    // blocks of silence after its track ends, and encoding them would send
+    // silent voice from a dead device for as long as capture stays up.
+    if (track && (track.enabled === false || track.readyState === 'ended')) {
       // Same rationale as the paused-cadence clear in
       // handleEncodedPacket (review I1, final-review wave F4): frames
       // buffered before a mute are stale by the whole mute duration —

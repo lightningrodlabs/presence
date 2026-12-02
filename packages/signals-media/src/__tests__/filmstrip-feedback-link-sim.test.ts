@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/filmstrip-feedback-link-sim.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/filmstrip-feedback-link-sim.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 /**
  * Closed-loop check of the filmstrip rate control over a simulated slow
  * link (second review, 2026-11-19). The reviewer found the delay path

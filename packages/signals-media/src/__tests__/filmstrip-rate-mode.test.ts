@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/filmstrip-rate-mode.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/filmstrip-rate-mode.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 // Re-targeted: the fake StreamsStore becomes makeFakeHost (sends pending until settled), the module singleton becomes a FilmstripCarrier, `signalsSendTimings` becomes the host's shared SendTimings. The package samples on a timer (`FilmstripSampler`) and sends the capture side with every frame, so Presence's `start`/`setFps`/`setCaptureSide` worker messages become the sampler's start period, its `setPeriod` calls, and the side on the next frame message. The last two describe blocks are the port's own.
 /**
  * Auto and Fixed rate modes (spec 2026-11-19, D2 and D4). Auto is the

@@ -89,7 +89,7 @@ export const CAP_SDP_FSM = 'sdp-fsm';
 export const CAP_SDP_FSM_SCREEN = 'sdp-fsm-screen';
 
 /** The peer's build can parse v2 batched voice payloads inside `ModuleData`
- *  (`{ v: 2, frames }` — `packVoiceFrames`, `room/modules/voice.ts`). NOT a
+ *  (`{ v: 2, frames }` — `packVoiceFrames` in `@lightningrodlabs/signals-media`). NOT a
  *  signal-type gate: `ModuleData` itself stays baseline; this gates a
  *  payload *format* upgrade. The production gate is
  *  `StreamsStore.signalsTargetsAllHaveCap(CAP_VOICE_BATCH)`, evaluated

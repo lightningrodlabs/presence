@@ -11,8 +11,11 @@
  * microphone's lifetime. `MicSource` reports an output swap through
  * `onTrackChanged`, and the carrier's mute gate reads the track it was last
  * given. The carrier pulls audio through an `AudioWorklet` on the shared
- * 48 kHz `AudioContext`, so capture runs only while that context does:
- * `audioContext()` below resumes a suspended one at every read.
+ * 48 kHz `AudioContext`, so capture runs only while that context does.
+ * The carrier reads the context at a capture start, at a track swap and
+ * once per bind for playout, and `audioContext()` below resumes a
+ * suspended one at each of those reads. Between them the store resumes
+ * it on the presence tick (`StreamsStore._reconcileSignalsAudio`).
  */
 import { mdiBroadcast } from '@mdi/js';
 import { VoiceCarrier, type VoiceHost } from '@lightningrodlabs/signals-media';

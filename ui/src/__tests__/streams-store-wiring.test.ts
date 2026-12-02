@@ -44,7 +44,7 @@ import {
 import { VOICE_BATCH_FRAMES } from '@lightningrodlabs/signals-media';
 import { voiceController, voiceHostFor } from '../room/modules/voice';
 import { filmstripController, filmstripHostFor } from '../room/modules/video-filmstrip';
-import { MODULE_ID_BY_KIND } from '../room/modules/signals-media-host';
+import { MODULE_ID_BY_KIND, signalsSendTimings } from '../room/modules/signals-media-host';
 import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
@@ -1237,6 +1237,31 @@ describe('encoder-start retry (the §9 item 2 flag wedge)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('a suspended AudioContext is resumed on every tick while signals voice should be capturing', async () => {
+    // The voice carrier pulls audio through an AudioWorklet, which
+    // delivers nothing while the context is suspended; the carrier itself
+    // reads the context only at a capture start and at a track swap.
+    const started = makeStarted();
+    vi.spyOn(voiceController, 'startCapture').mockResolvedValue(true);
+    const ctx = { state: 'suspended', resume: vi.fn(async () => {}) };
+    (started.store.micSource as unknown as { _audioContext: unknown })._audioContext = ctx;
+    // Negative control: with no signals voice wanted, nothing resumes it.
+    await tick(started);
+    expect(ctx.resume).not.toHaveBeenCalled();
+    armVoice(started);
+    await tick(started);
+    const afterFirst = ctx.resume.mock.calls.length;
+    expect(afterFirst).toBeGreaterThan(0);
+    await tick(started);
+    expect(ctx.resume.mock.calls.length).toBeGreaterThan(afterFirst);
+    // A running context is left alone.
+    ctx.state = 'running';
+    const settled = ctx.resume.mock.calls.length;
+    await tick(started);
+    expect(ctx.resume.mock.calls.length).toBe(settled);
+    (started.store.micSource as unknown as { _audioContext: unknown })._audioContext = null;
   });
 
   it('a startCapture that resolves false is retried on the next presence tick', async () => {
@@ -4738,6 +4763,26 @@ describe('the signals-media host seam', () => {
     // One send-timing record for both carriers, so the filmstrip rate
     // policy sees voice sends.
     expect(host.sendTimings!()).toBe(filmstripHostFor(store).sendTimings!());
+  });
+
+  it('a voice send through the bound carrier lands in the shared send timings', async () => {
+    // The filmstrip rate policy steps video down when voice sends slow
+    // (`FILMSTRIP_VOICE_SLOW_MS`) and sizes clips by whether voice is
+    // being sent; both read these samples.
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    signalsSendTimings.drain();
+    (voiceController as unknown as { handleEncodedPacket(p: unknown): void }).handleEncodedPacket({
+      type: 'key',
+      timestampUs: 0,
+      data: new Uint8Array(2),
+    });
+    // The sample is recorded when the send settles.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    const drained = signalsSendTimings.drain();
+    expect(drained.voice).toHaveLength(1);
+    expect(drained.voice[0].bytes).toBeGreaterThan(0);
+    expect(drained.filmstrip).toEqual([]);
   });
 
   it('voice takes the microphone OUTPUT and opens no device; the camera is acquired as the filmstrip consumer', async () => {
