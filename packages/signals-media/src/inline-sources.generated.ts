@@ -6,7 +6,7 @@
  * sources. The emitted `.d.ts` is generated from THIS file and is left
  * alone — the declared type is `string` either way.
  *
- * Consequence, documented for the README: in a source checkout (running out
+ * Consequence, documented in GUIDE.md: in a source checkout (running out
  * of `src/`, not `dist/`) `createInlineFilmstripWorker()` and
  * `voiceWorkletModuleUrl()` build empty-source Blob URLs. Use the
  * `dist/`-relative default (`new URL('./filmstrip-worker.js', …)`) or a

@@ -1,7 +1,7 @@
 # Examples
 
 Two hosts, from smallest to real. Both are the code the
-[integration guide](../README.md#integration) describes in prose, made
+[integration guide](../GUIDE.md#integration) describes in prose, made
 concrete; where an example leans on a documented rule its comment names the
 README section that states it.
 

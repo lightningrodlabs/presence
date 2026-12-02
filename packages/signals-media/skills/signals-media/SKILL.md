@@ -1,0 +1,74 @@
+---
+name: signals-media
+description: Use when embedding @lightningrodlabs/signals-media in an app, or debugging an app that embeds it - voice or filmstrip video sent over a message channel (Holochain direct signals, a WebSocket) without WebRTC. Covers the host record, routing the four message kinds, the 48 kHz AudioContext, carrier switching, Tauri/WebKitGTK plumbing, and the failures that return false or drop frames without an error.
+---
+
+# Embedding signals-media
+
+`@lightningrodlabs/signals-media` sends Opus voice and low-fps JPEG video over a
+message channel that the app supplies. The app (the host) owns the channel, the
+devices, the clock, the target set and the cadence verdict. The package owns
+capture, encode, pacing, admission, decode and playout.
+
+This skill is the short path. The documents in the package are the authority.
+Read them from `node_modules/@lightningrodlabs/signals-media/`:
+
+| File | Use it for |
+|---|---|
+| `GUIDE.md` | How to embed: every section this skill names. |
+| `API.md` | The signature and failure behavior of each export. |
+| `examples/minimal-host.ts` | A complete host over a transport you supply. |
+| `examples/holochain-host.ts` | A complete Holochain host. |
+| `dist/index.d.ts` | The types. If a document and the types disagree, the types are right. |
+
+## Steps
+
+1. Read `GUIDE.md`, "Quick start", and copy the shape of `examples/minimal-host.ts`.
+2. Create one `AudioContext` with `sampleRate: 48000` and resume it inside a
+   user gesture. Use it for capture and playout.
+3. Build the host record (`GUIDE.md`, "The host record"). `targets()` must
+   return the live set on every call. Do not cache it.
+4. Call `bind(host)` on both carriers before anything else.
+5. Route all four kinds from the channel (`GUIDE.md`, "Wiring the channel"):
+   - `'voice'` to `voice.receiveFrame`
+   - `'filmstrip'` to `filmstrip.receiveFrame`
+   - `'voice-ack'` to `voice.receiveAck`
+   - `'filmstrip-feedback'` to `filmstrip.receiveFeedback`
+6. Call `startCapture()` to send and `stopCapture()` to stop. Check the boolean
+   that `startCapture()` resolves.
+7. Paint received video with `FilmstripPlayback` (`GUIDE.md`, "Receiving video").
+
+## Failures that make no noise
+
+Most failures resolve `false` or drop a frame. They do not throw. Check these
+first when "nothing happens".
+
+| Symptom | Cause |
+|---|---|
+| `voice.startCapture()` resolves `false` | The carrier is not bound, `audioContext()` is null, or its `sampleRate` is not 48000. |
+| `filmstrip.startCapture()` resolves `false` after 5 s | The camera opened and delivered no frame (`FILMSTRIP_PLAY_TIMEOUT_MS`). On WebKitGTK some cameras do this. Voice still works. |
+| Video stays at 6 fps and 192 px | The receiver's `'filmstrip-feedback'` does not reach `receiveFeedback`. |
+| Video freezes for 10 s at start or when a peer joins | A target sends no `'filmstrip-feedback'` (`FILMSTRIP_ACK_GRACE_MS`). |
+| Video is slow for the first seconds | Normal. The acknowledgement window starts small and doubles on each clean report. |
+| A warning about invalid clip geometry, once per peer | The router ends with a catch-all `else filmstrip.receiveFrame(...)`, so acks reach `receiveFrame`. Use one branch per kind. |
+| The worker never encodes, with no error | The app imports the package from `src/`. Import the built package (`dist/`). |
+| Carrier timers never fire in tests | The host `clock` has `setTimeout` as an unbound class method. Bind it. |
+| No audio on Safari before 26 | No WebCodecs audio. Pass `wasmOpus()` as `host.codec` (`GUIDE.md`, "Opus backends"). |
+
+## Tauri on Linux (WebKitGTK)
+
+WebRTC does not exist there, so this package is the only carrier. The app must
+do three things itself (`GUIDE.md`, "Platform requirements"):
+
+1. Enable `media_stream` and `media_capabilities` on the webview, then reload.
+2. Install a `permission-request` handler that allows. The default handler denies.
+3. Ship the GStreamer plugin sets `base`, `good`, `bad`, `libav`, and `pipewire`
+   or `pulseaudio`.
+
+## Rules
+
+- Do not change a payload key, its spelling or its order. Other builds parse them.
+- Do not use the RTT thresholds or `heardFromAgoMs` to decide that a peer is
+  present. They pace sending only.
+- A carrier switch is a change to the set that `targets()` returns. It needs no
+  library call and must not restart capture.

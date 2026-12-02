@@ -259,7 +259,7 @@ describe('voice send: capture-session epoch stamping', () => {
 
   it('a restarted capture (stop then start) takes a fresh epoch', async () => {
     // Capture itself is stubbed out — this pins epoch assignment across a
-    // stop/start, the carrier-switch sequence the README promises never
+    // stop/start, the carrier-switch sequence GUIDE.md promises never
     // deafens a receiver.
     (globalThis as any).AudioWorkletNode = class {
       constructor(..._args: unknown[]) {}

@@ -356,7 +356,7 @@ describe('FilmstripCarrier lifecycle', () => {
  * loop untouched (`n` bounds the loop, `p` paces it), so the receive path
  * validates it before any state mutation — ruling R20, the ONE declared
  * divergence from Presence's video-filmstrip.ts receive path, and what
- * makes the README's "a malformed payload is dropped" true.
+ * makes GUIDE.md's "a malformed payload is dropped" true.
  * Constrains: src/filmstrip-carrier.ts (`receiveFrame`, MAX_CLIP_FRAMES).
  */
 const silenceWarnings = () =>

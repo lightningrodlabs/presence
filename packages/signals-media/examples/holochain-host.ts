@@ -93,7 +93,7 @@ let dnaHash: DnaHash | null = null;
 /**
  * Who we are in a call with. This set IS `host.targets()` — the library reads
  * it at every encode, so adding or removing a peer takes effect on the next
- * frame with no library call (README, "Carrier switching").
+ * frame with no library call (GUIDE.md, "Carrier switching").
  */
 const callMembers = new Set<PeerId>();
 
@@ -198,7 +198,7 @@ const host: VoiceHost & FilmstripHost = {
   /**
    * True only when EVERY current target advertised the capability: one
    * payload goes to all of them, so a single peer that cannot parse a batch
-   * would lose all audio (README, "Batching and the capability gate"). A peer
+   * would lose all audio (GUIDE.md, "Batching and the capability gate"). A peer
    * whose hello has not arrived yet counts as not capable.
    */
   batchEligible: () =>
@@ -360,7 +360,7 @@ function pingTick(): void {
 /**
  * Add or remove one peer from the signals carrier.
  *
- * The contract this leans on (README, "Carrier switching"): a target-set
+ * The contract this leans on (GUIDE.md, "Carrier switching"): a target-set
  * change does NOT restart capture, so the receiver keeps the same
  * capture-session epoch and hears no gap; only `stopCapture()` +
  * `startCapture()` produce a new epoch, and a restart is admitted
@@ -467,7 +467,7 @@ async function resolveCodec(): Promise<OpusCodec> {
 
 /** Call from a click or tap: the AudioContext must be unlocked by a gesture. */
 export async function connect(): Promise<void> {
-  // FIRST, before any await. README, "The AudioContext": the context must be
+  // FIRST, before any await. GUIDE.md, "The AudioContext": the context must be
   // created and resumed INSIDE the user gesture. On WebKit (WKWebView and
   // WebKitGTK) user activation does not survive an awaited call, so creating
   // it after `AppWebsocket.connect()` leaves it `suspended` — and a suspended

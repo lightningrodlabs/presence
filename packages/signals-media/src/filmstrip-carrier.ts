@@ -990,7 +990,7 @@ export class FilmstripCarrier {
     // reach `FilmstripPlayback`'s frame loop and the CSS step animator
     // untouched, where a non-integer, zero, negative or absurd `n` or a
     // non-positive `p` is an unbounded loop or a division by zero rather
-    // than a dropped frame. The README promises a malformed payload is
+    // than a dropped frame. GUIDE.md promises a malformed payload is
     // dropped; this is where that promise is kept. Geometry is checked
     // before ANY state mutation, so a malformed clip leaves no per-peer
     // record and does not stamp `peerLastRecvMs`.
