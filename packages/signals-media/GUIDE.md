@@ -86,8 +86,9 @@ can do for you (all three are in the testbed's `src-tauri/src/lib.rs`):
 with some V4L2 cameras (a Logitech C920, observed 2026-12-02). The camera
 opens and never delivers a frame. `FilmstripCarrier.startCapture` then resolves
 `false` after `FILMSTRIP_PLAY_TIMEOUT_MS` and releases the camera; voice is not
-affected. The cause and the evidence are in
-[`testbed/README.md`](testbed/README.md#cameras-webkitgtk-cannot-read).
+affected. It is WebKit bug 319781
+(https://bugs.webkit.org/show_bug.cgi?id=319781). The cause and the evidence
+are in [`testbed/README.md`](testbed/README.md#cameras-webkitgtk-cannot-read).
 
 The other platforms' plumbing (Android permissions, Apple usage descriptions and
 entitlements, WebView2 permissions) is in

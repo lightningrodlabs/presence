@@ -2,9 +2,74 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## 0.2.1 — 2026-12-02
+
+Fixes found by running the 0.2.0 testbed on Linux WebKitGTK, and a split of
+the README. 0.2.0 was published on 2026-12-02 from the commit before these
+changes, so they are a new version.
+
+### Breaking
+
+- `SamplerTimers`, the type of the optional `timers` argument of the exported
+  `FilmstripSampler.start`, `setPeriod` and `stop`, gains `setTimeout` and
+  `clearTimeout`. A caller that passes `{ setInterval, clearInterval }` no
+  longer compiles.
+
+The package is pre-1.0 and no known caller passes its own `timers`, so this
+ships in a patch release.
+
+### Fixed
+
+- `FilmstripCarrier.startCapture` no longer hangs when the camera opens and
+  never delivers a frame. `FilmstripSampler.start` waits
+  `FILMSTRIP_PLAY_TIMEOUT_MS` (5 s, new export) for its `<video>` to start
+  playing, then releases the element and resolves `false`, and `startCapture`
+  releases the camera and resolves `false`. WebKitGTK 2.52 leaves `play()`
+  pending for ever with some V4L2 cameras (`testbed/README.md`, "Cameras
+  WebKitGTK cannot read"). The same code was in 0.1.0.
+- A `stopCapture()` or a second `startCapture()` during that wait is handled.
+  A stopped start resolves `false` and releases nothing a later start
+  acquired, and a second `startCapture()` resolves with the first one's
+  result. Before, the stopped start's failure arm released the later capture's
+  camera and worker, and a `play()` that resolved after a stop armed the
+  sampler on a capture already torn down.
+
+### Documentation
+
+- `README.md` is now a summary. Its integration sections (Carrier switching
+  to Opus backends, and Testbed) moved unchanged to the new `GUIDE.md`, which
+  ships in the package. The capture-path paragraph and the WebKitGTK embedder
+  requirements moved to the guide's new "Platform requirements" section. Links of the form
+  `README.md#carrier-switching` become `GUIDE.md#carrier-switching`.
+- `skills/signals-media/SKILL.md` ships in the package: an agent skill for
+  embedding it.
+
+### Known issues
+
+- WebKitGTK 2.52 cannot read some V4L2 cameras (a Logitech C920, and
+  v4l2loopback devices such as the OBS virtual camera). The camera opens and
+  no frame arrives. This is WebKit bug 319781
+  (https://bugs.webkit.org/show_bug.cgi?id=319781), open as of 2026-12-02.
+  With the fix above such a camera makes `startCapture` resolve `false` after
+  5 s. Voice is not affected. Details in `testbed/README.md`, "Cameras
+  WebKitGTK cannot read".
+
+### Platform status
+
+Chromium Playwright gate green 2026-12-02: 7 tests, steady-state room video 6
+fps in both directions. It runs in CI on every push and pull request since
+that day. Linux WebKitGTK 2.52.5 (GStreamer 1.26.11) green 2026-12-02 on a
+laptop with a built-in camera: the default selftest, the inline selftest and
+the two-instance room (98 frames painted in 20 s each way, 5.83 fps over the
+last 6 s, voice loss 0%). The selftest's video bars changed that day: the
+0.1.0 whole-run count failed on a real camera (27 frames in 8 s, 30 needed)
+during the acknowledgement window's ramp. Android: still pending a device.
+macOS, iOS and Windows: unchanged from 0.1.0. Details in `testbed/README.md`.
+
 ## 0.2.0 — 2026-11-30
 
-Prepared on branch `signals-media-port`, not yet published. Ports the signals
+Published 2026-12-02 from `0fa61f7` (registry shasum
+`19d7141deb7e54b7afad1829b5664d693285b47b`). Ports the signals
 fixes Presence made in November 2026 (Presence 0.17.2, `dfb7458`). Pre-1.0, so
 this minor release carries breaking changes; each is listed under "Breaking".
 
@@ -37,10 +102,6 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
 - `QueuedFrame.height` is a new required field. A frame built by hand without
   it no longer compiles. `QueuedFrame.image?`, `FilmstripPlaybackSinks.decode?`
   and the `DecodedImage` type are new and optional.
-- `SamplerTimers`, the type of the optional `timers` argument of the exported
-  `FilmstripSampler.start`, `setPeriod` and `stop`, gains `setTimeout` and
-  `clearTimeout`. A caller that passes `{ setInterval, clearInterval }` no
-  longer compiles.
 - `VoiceCarrier.bind` and `FilmstripCarrier.bind` on a bound carrier now call
   `unbind()` first. Before, the second host replaced the first and left its
   timers armed.
@@ -133,30 +194,6 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
 
 - The filmstrip worker counted every sent clip as 0 bytes: it read
   `byteLength` after the buffer was transferred. It now reads it before.
-- `FilmstripCarrier.startCapture` no longer hangs when the camera opens and
-  never delivers a frame. `FilmstripSampler.start` waits
-  `FILMSTRIP_PLAY_TIMEOUT_MS` (5 s, new export) for its `<video>` to start
-  playing, then releases the element and resolves `false`, and `startCapture`
-  releases the camera and resolves `false`. WebKitGTK 2.52 leaves `play()`
-  pending for ever with some V4L2 cameras (`testbed/README.md`, "Cameras
-  WebKitGTK cannot read"). The same code was in 0.1.0.
-- A `stopCapture()` or a second `startCapture()` during that wait is handled.
-  A stopped start resolves `false` and releases nothing a later start
-  acquired, and a second `startCapture()` resolves with the first one's
-  result. Before, the stopped start's failure arm released the later capture's
-  camera and worker, and a `play()` that resolved after a stop armed the
-  sampler on a capture already torn down.
-
-### Documentation
-
-- `README.md` is now a summary. Its integration sections (Carrier switching
-  to Opus backends, and Testbed) moved unchanged to the new `GUIDE.md`, which
-  ships in the package. The capture-path paragraph and the WebKitGTK embedder
-  requirements moved to the guide's new "Platform requirements" section. Links of the form
-  `README.md#carrier-switching` become `GUIDE.md#carrier-switching`.
-- `skills/signals-media/SKILL.md` ships in the package: an agent skill for
-  embedding it.
-
 ### Changed from Presence
 
 These are the differences from Presence `dfb7458` that go beyond the host
@@ -230,15 +267,11 @@ and the root drift alarm.
 Chromium Playwright gate green 2026-11-30: 7 tests. Voice restart cost
 53–79 ms across five runs (0.1.0: 54–75 ms). Steady-state video in the room
 test measured 5.98 fps in both directions after the ack window's ramp.
-WebKitGTK: on 2026-11-30 the selftest hung at camera acquisition. The machine
-has a Logitech C920, which WebKitGTK 2.52 cannot read (an earlier text here
-said the machine had no camera, which was wrong). On 2026-12-02 a laptop's
-built-in camera ran voice and video under WebKitGTK, but the selftest's old
-whole-run bar failed (27 frames painted in 8 s, 30 needed) because of the
-acknowledgement window's ramp. The bar was changed that day, and with the new
-bars the laptop passed the default selftest, the inline selftest and the
-two-instance room (98 frames painted in 20 s each way, 5.83 fps over the last
-6 s, voice loss 0%). WebKitGTK is green for 0.2.0 on that machine. Android: still
+WebKitGTK: the build succeeded, but on 2026-11-30 the selftest hung at camera
+acquisition and the room was not run. That machine's camera is a Logitech C920,
+which WebKitGTK 2.52 cannot read (an earlier text here said the machine had no
+camera, which was wrong). WebKitGTK was not green for 0.2.0 as published; see
+0.2.1. Android: still
 pending a device. macOS, iOS and Windows: unchanged from 0.1.0. Details in
 `testbed/README.md`.
 

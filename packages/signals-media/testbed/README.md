@@ -570,8 +570,10 @@ basesrc gst_base_src_loop: error: streaming stopped, reason not-negotiated (-4)
 ```
 
 No camera can produce that format in system memory. The code is the same on
-WebKit's `webkitglib/2.52` branch and on `main` (read 2026-12-02), and no WebKit
-bug report for the camera case was found. Other GStreamer applications fixed the
+WebKit's `webkitglib/2.52` branch and on `main` (read 2026-12-02). It is WebKit
+bug 319781 (https://bugs.webkit.org/show_bug.cgi?id=319781), reported
+2026-07-19 for v4l2loopback cameras and open as of 2026-12-02; the C920 case
+and its log were added to that bug on 2026-12-02. Other GStreamer applications fixed the
 same fault in their own code (openFrameworks issue 8425, "gstreamer 1.26 - fails
 to open camera"). The same log shows WebKit skipping every camera mode whose
 height is a list (`Could not find discrete height and width values`), which is
