@@ -41,8 +41,8 @@ import {
   type OwnWebrtcSend,
   type WebrtcSendStats,
 } from './transport/webrtc-send-stats';
-import { decideSignalsMediaCadence } from './transport/signals-cadence-policy';
-import type { SignalsMediaCadence } from './transport/signals-cadence-policy';
+import { decideSignalsMediaCadence } from '@lightningrodlabs/signals-media';
+import type { SignalsMediaCadence } from '@lightningrodlabs/signals-media';
 import type { PeerStats } from './transport/carrier-stats-policy';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
 import { closeCleanupPlan } from './transport/close-cleanup-policy';
@@ -107,8 +107,8 @@ import { TrackHealthMonitor } from './track-health';
 import { ScreenShareLinks } from './screen-share-links';
 import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
-import { voiceController } from './room/modules/voice';
-import { filmstripController } from './room/modules/video-filmstrip';
+import { voiceController, voiceHostFor } from './room/modules/voice';
+import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
 import type { TranscriptEntry } from './room/modules/transcription';
 import { getTranscriptStore } from './room/transcripts/store';
@@ -1096,8 +1096,8 @@ export class StreamsStore {
     // playback) works regardless of whether the local mic / camera is
     // on. Send sides are gated by the reconcilers. Unbind happens in
     // disconnect().
-    voiceController.bind(this);
-    filmstripController.bind(this);
+    voiceController.bind(voiceHostFor(this));
+    filmstripController.bind(filmstripHostFor(this));
     transcriptionController.bind(this);
   }
 
@@ -1273,6 +1273,14 @@ export class StreamsStore {
     const wantsOutgoingAudio = intent.mic.wanted || intent.mic.includeSystemAudio;
     const hasTargets = get(this._signalsTargets).size > 0;
     const shouldRun = wantsOutgoingAudio && hasTargets;
+
+    // The voice carrier captures through an AudioWorklet on the shared
+    // AudioContext, and reads that context only at a capture start and at
+    // a track swap. A context that suspends in between (an output device
+    // lost, an OS interruption) stops capture with nothing to restart it,
+    // because the start already succeeded. This reconcile runs on every
+    // presence tick, so the context is resumed within PING_INTERVAL.
+    if (shouldRun) this.micSource.resumeAudioContextIfSuspended();
 
     if (shouldRun && !this._voiceEncoderRunning) {
       // Only start the encoder (send side). The controller is already
@@ -3515,7 +3523,7 @@ export class StreamsStore {
     return statsForPeer({
       slot: get(this._openConnections)[pubKeyB64],
       webrtcStats: this.webrtcStats.get(pubKeyB64),
-      signalsStats: this.signalsStats.get(pubKeyB64),
+      signalsStats: this._signalsStatsFor(pubKeyB64),
     });
   }
 
@@ -3609,11 +3617,28 @@ export class StreamsStore {
   }
 
   /**
-   * Per-peer latency/quality stats for the signals carrier. Updated on
-   * each pong receive (RTT) and by VoiceController (jitter, loss).
+   * Per-peer RTT for the signals carrier, updated on each pong receive.
+   * Its `jitterMs`/`lossPercent` stay null here: the voice carrier keeps
+   * those (`_signalsStatsFor` below joins the two).
    * Plain Map — read by the peer-stats-panel element at its own poll rate.
    */
   signalsStats = new Map<string, import('./types').CarrierStats>();
+
+  /**
+   * The signals carrier's stats for one peer: RTT from `signalsStats`,
+   * jitter and loss from the voice carrier's own record
+   * (`voiceController.voiceRxStats`). Undefined when neither has an entry.
+   */
+  private _signalsStatsFor(peer: AgentPubKeyB64): import('./types').CarrierStats | undefined {
+    const rtt = this.signalsStats.get(peer);
+    const rx = voiceController.voiceRxStats.get(peer);
+    if (!rtt && !rx) return undefined;
+    return {
+      rttMs: rtt?.rttMs ?? null,
+      jitterMs: rx?.jitterMs ?? null,
+      lossPercent: rx?.lossPercent ?? null,
+    };
+  }
 
   /**
    * Per-peer latency/quality stats for the WebRTC carrier. Updated by
@@ -3653,7 +3678,7 @@ export class StreamsStore {
    * SignalCarrierDown/Up log lines on the transition. No longer
    * forensic-only: this is the one field Tasks 7-8 (signals media
    * cadence) read to decide `carrierDown` for
-   * `decideSignalsMediaCadence` (`transport/signals-cadence-policy.ts`).
+   * `decideSignalsMediaCadence` (`signals-cadence-policy.ts` in `@lightningrodlabs/signals-media`).
    * Lives on `presenceLoop` (store-decomposition round four, Task 1);
    * this get/set accessor pair (not a bare getter — reassigned in place,
    * not a `Writable`) is read by `_recomputeIntentDiffs` and
@@ -3671,7 +3696,7 @@ export class StreamsStore {
   /**
    * The signals-carried media cadence — how much media the voice/filmstrip
    * senders may put on the signals carrier right now. ONE authority:
-   * `decideSignalsMediaCadence` (`transport/signals-cadence-policy.ts`),
+   * `decideSignalsMediaCadence` (`signals-cadence-policy.ts` in `@lightningrodlabs/signals-media`),
    * re-evaluated once per presence tick in `pingAgents()` AFTER
    * `_emitPresenceForensics` (so it reads this tick's carrier verdict),
    * and forced to `paused` in the same breath as a carrier-down flip.
@@ -3704,11 +3729,11 @@ export class StreamsStore {
    *     there and throws per payload until the next tick recomputed this.
    *
    * Invariant: this boolean must never be stale-true across a target-set
-   * grow. Previously voice.ts called `signalsTargetsAllHaveCap` directly
-   * inside `handleEncodedChunk` — once per encoded chunk, 50/s, each call
+   * grow. Previously the voice sender called `signalsTargetsAllHaveCap` directly
+   * inside the voice carrier's `handleEncodedPacket` — once per encoded packet, 50/s, each call
    * doing a per-target `conversationPayloadCaps` JSON.parse — which
    * contradicted the cached-derived-value convention documented at
-   * voice.ts's `_signalsTargets` read; hoisting to this cache, read via
+   * the `_signalsTargets` read; hoisting to this cache, read via
    * `voiceBatchEligible()`, moves that off the per-chunk send path while
    * the two sites above keep it correct on both directions of change.
    */

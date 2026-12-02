@@ -1,4 +1,4 @@
-// Copied from presence ui/src/transport/__tests__/signals-cadence-policy.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/transport/__tests__/signals-cadence-policy.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 import { describe, expect, it } from 'vitest';
 import { decideSignalsMediaCadence, SIGNALS_RTT_DEGRADED_MS, SIGNALS_RTT_COLLAPSED_MS, SIGNALS_SILENCE_VIDEO_MS } from '../signals-cadence-policy.js';
 

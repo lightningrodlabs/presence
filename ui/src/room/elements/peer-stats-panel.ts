@@ -45,7 +45,7 @@ export class PeerStatsPanel extends LitElement {
   private _lastFlow: 'both' | 'tx' | 'rx' | 'idle' | 'muted' = 'idle';
   /** Signals voice only: the extra delay of the newest audio (ms): how
    *  late it arrived plus the playout buffer; and the audible gaps in
-   *  the last minute (`voice-quality.ts`). */
+   *  the last minute (`voice-quality.ts` in `@lightningrodlabs/signals-media`). */
   private _lastLateMs: number | null = null;
   private _lastGaps: number | null = null;
   /** Signals voice only, our voice to this person (`getSendQuality`):

@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/voice-playout.ts at ab90584 (signals-media extraction). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/voice-playout.ts at ab90584 (signals-media extraction). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 /**
  * Pure playout-scheduling decision for the signals voice carrier, extracted
  * from `voice.ts` so it can be exercised in isolation (no AudioContext, no

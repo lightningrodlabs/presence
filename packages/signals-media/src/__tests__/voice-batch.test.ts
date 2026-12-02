@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/voice-batch.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/voice-batch.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 // Re-targeted from the fake StreamsStore onto the VoiceHost seam.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {

@@ -137,22 +137,13 @@ const PINNED_FILES: Array<{
   // pinned per the owner pattern.
   { relPath: '../room/annotation-geometry.ts', patterns: FULL_PATTERNS },
   { relPath: '../room/annotation-policy.ts', patterns: FULL_PATTERNS },
-  {
-    relPath: '../room/modules/filmstrip-sampling-policy.ts',
-    patterns: FULL_PATTERNS,
-  },
-  // Filmstrip rate policy (spec 2026-11-19): durations arrive in the
-  // window; the policy reads no time at all.
-  { relPath: '../room/modules/filmstrip-rate-policy.ts', patterns: FULL_PATTERNS },
-  // Send timings: each caller passes its bound clock's `now`.
-  { relPath: '../room/modules/send-timing.ts', patterns: FULL_PATTERNS },
-  // Receiver feedback: each arrival carries its own nowMs.
-  { relPath: '../room/modules/filmstrip-feedback-policy.ts', patterns: FULL_PATTERNS },
-  { relPath: '../room/modules/filmstrip-ack-window.ts', patterns: FULL_PATTERNS },
-  { relPath: '../room/modules/voice-reorder.ts', patterns: FULL_PATTERNS },
   { relPath: '../transport/webrtc-send-stats.ts', patterns: FULL_PATTERNS },
-  // Voice send window: every function takes nowMs.
-  { relPath: '../room/modules/voice-send-window.ts', patterns: FULL_PATTERNS },
+  // The signals-media host record (adoption round, 2026-12-02): every time
+  // read the package's carriers make goes through the store's injected
+  // clock. The policies this list used to pin under `room/modules/`
+  // (filmstrip rate, feedback, ack window, voice reorder, voice send
+  // window, send timings) live in `packages/signals-media` now.
+  { relPath: '../room/modules/signals-media-host.ts', patterns: FULL_PATTERNS },
   { relPath: '../room/elements/own-stats-panel.ts', patterns: FULL_PATTERNS },
   // The overlay element: the stroke id reads the store's injected clock.
   { relPath: '../room/modules/annotations.ts', patterns: FULL_PATTERNS },

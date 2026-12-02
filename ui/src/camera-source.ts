@@ -22,8 +22,8 @@
  *      updates `StreamsStore.mainStream` and addTrack/removeTrack on
  *      every open WebRTC peer. Mirrors the mic-side handler.
  *   2. Per-consumer `onTrackChanged` callbacks for consumers that bind
- *      to a specific track instance (e.g. a future
- *      `MediaStreamTrackProcessor` in the filmstrip encoder) and must
+ *      to a specific track instance (the filmstrip carrier's
+ *      sampler, which plays the track in a detached `<video>`) and must
  *      rebuild on the new track.
  */
 
@@ -359,10 +359,10 @@ export class CameraSource {
 
   private _videoConstraints(deviceId: string | undefined): MediaTrackConstraints {
     // Explicit frameRate constraint matters when the camera is consumed
-    // ONLY via MediaStreamTrackProcessor (e.g. the video-filmstrip
-    // module in signals carrier mode). WebRTC's RTCRtpSender negotiates
-    // its own frame-rate hints and the camera adapts; a track-processor
-    // consumer doesn't, so without an explicit `ideal` here the camera
+    // ONLY by the filmstrip carrier's sampler (signals carrier mode).
+    // WebRTC's RTCRtpSender negotiates its own frame-rate hints and the
+    // camera adapts; a consumer that only reads frames off the track
+    // doesn't, so without an explicit `ideal` here the camera
     // stays at whatever low default the device picks (some cameras
     // settle at 5 fps when no consumer is asking for more). 30 fps is
     // both sufficient for the filmstrip's max 8 fps sample rate and

@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/video-filmstrip.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/video-filmstrip.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 import { FilmstripSampler } from './filmstrip-sampler.js';
 import { bytesToBase64, base64ToBytes } from './base64.js';
 import { timersOf } from './timers.js';
@@ -1020,9 +1020,9 @@ export class FilmstripCarrier {
       return;
     }
 
-    // A declared divergence from Presence's
-    // ui/src/room/modules/video-filmstrip.ts receive path (design spec
-    // decision 8, ruling R20). `payload` is remote input: `n` and `p`
+    // Geometry check (design spec decision 8, ruling R20). The Presence
+    // receive path this file was copied from had none; Presence runs this
+    // file since its adoption round. `payload` is remote input: `n` and `p`
     // reach `FilmstripPlayback`'s frame loop and the CSS step animator
     // untouched, where a non-integer, zero, negative or absurd `n` or a
     // non-positive `p` is an unbounded loop or a division by zero rather

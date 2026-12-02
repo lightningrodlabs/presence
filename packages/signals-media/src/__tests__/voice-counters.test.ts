@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/voice-counters-wiring.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/voice-counters-wiring.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 // Re-targeted: the fake StreamsStore becomes makeFakeHost, inbound messages go through host.deliver, and the WebCodecs stubs become a host codec.
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { VoiceCarrier } from '../voice-carrier.js';

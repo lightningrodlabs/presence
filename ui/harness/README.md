@@ -36,13 +36,18 @@ reproduce. The rigs living here:
   (`--use-fake-device-for-media-stream`, see `playwright.config.ts`), mixes
   in an oscillator standing in for the host seam's capture track, and reads
   the OUTPUT track back through a real `MediaStreamTrackProcessor` and an
-  `AudioEncoder` configured as `voice.ts` configures its own. Asserts mono
+  mono Opus `AudioEncoder`. Asserts mono
   48 kHz, the mixin audible in the output and gone after the tear, Opus out
-  of the voice config with no encoder error — and, as the negative control,
+  of that encoder with no encoder error — and, as the negative control,
   that a destination left at Web Audio's stereo default is rejected by that
   same encoder (the whole-branch review's Critical, reproduced in the
   engine: "Input audio buffer is incompatible with codec parameters", then
-  a closed codec). The node fakes cannot see any of this. Also in the
+  a closed codec). A third case runs the signals voice path as it ships
+  since the adoption round (2026-12-02), the package's `VoiceCarrier` with
+  AudioWorklet capture, on that `MicSource`: voice payloads are sent with
+  the microphone alone, with the mix, and with the microphone muted during
+  the mix, and none are sent when muted without a mix. The node fakes
+  cannot see any of this. Also in the
   nightly gate. Not covered here: the store's swap fanout (node,
   `streams-store-wiring.test.ts`) and a real peer hearing it (the owner-run
   two-machine checklist in the plan).

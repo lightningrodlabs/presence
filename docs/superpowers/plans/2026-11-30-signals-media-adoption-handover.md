@@ -2,6 +2,14 @@
 
 Written 2026-11-30 by the session that did the November signals work and released Presence 0.17.2. It is for the agent that takes the next round. It records decisions, state and traps. It is not the implementation plan: write that with `superpowers:writing-plans` after you read this file and the code.
 
+## Status on 2026-12-02
+
+- Part 1 landed: `@lightningrodlabs/signals-media` 0.2.0 and 0.2.1 are on npm.
+- Part 2 is on branch `feat/signals-media-adoption`. Its record is `docs/superpowers/plans/2026-12-02-signals-media-adoption.md`.
+- Part 3 (field test, release) is not started.
+
+The sections below describe the state on 2026-11-30. They are not updated.
+
 ## Goal
 
 The next Presence release runs its signals voice and video from the npm package `@lightningrodlabs/signals-media`. The in-tree copies are deleted.

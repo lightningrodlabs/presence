@@ -32,7 +32,7 @@ import {
 import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_COLLAPSED_MS,
   SIGNALS_RTT_DEGRADED_MS,
-} from '../transport/signals-cadence-policy';
+} from '@lightningrodlabs/signals-media';
 import { CAP_VOICE_BATCH } from '../transport/wire-contract';
 import { encodeRtcAction } from '../rtc-message-policy';
 import { DEAD_TRACK_REFRESH_BUDGET, deadTrackRefreshBudget } from '../transport/track-health-policy';
@@ -41,9 +41,10 @@ import {
   CAPTURE_REOPEN_MIN_INTERVAL_MS,
   CAPTURE_REOPEN_MAX_ATTEMPTS,
 } from '../capture-reconcile-policy';
-import { VOICE_BATCH_FRAMES } from '../room/modules/voice';
-import { voiceController } from '../room/modules/voice';
-import { filmstripController } from '../room/modules/video-filmstrip';
+import { VOICE_BATCH_FRAMES } from '@lightningrodlabs/signals-media';
+import { voiceController, voiceHostFor } from '../room/modules/voice';
+import { filmstripController, filmstripHostFor } from '../room/modules/video-filmstrip';
+import { MODULE_ID_BY_KIND, signalsSendTimings } from '../room/modules/signals-media-host';
 import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
@@ -1196,7 +1197,8 @@ describe('start()/disconnect() symmetry', () => {
     expect(get(store._openConnections)).toEqual({});
     // The module singletons are unbound (a bound controller would leak
     // this store into the next session).
-    expect((voiceController as unknown as { store: unknown }).store).toBeNull();
+    expect(voiceController.isBound).toBe(false);
+    expect(filmstripController.isBound).toBe(false);
 
     // A signal delivered after disconnect reaches nothing: no pong.
     await bus.deliver(message(peerAKey, 'PingUi', ''));
@@ -1235,6 +1237,31 @@ describe('encoder-start retry (the §9 item 2 flag wedge)', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('a suspended AudioContext is resumed on every tick while signals voice should be capturing', async () => {
+    // The voice carrier pulls audio through an AudioWorklet, which
+    // delivers nothing while the context is suspended; the carrier itself
+    // reads the context only at a capture start and at a track swap.
+    const started = makeStarted();
+    vi.spyOn(voiceController, 'startCapture').mockResolvedValue(true);
+    const ctx = { state: 'suspended', resume: vi.fn(async () => {}) };
+    (started.store.micSource as unknown as { _audioContext: unknown })._audioContext = ctx;
+    // Negative control: with no signals voice wanted, nothing resumes it.
+    await tick(started);
+    expect(ctx.resume).not.toHaveBeenCalled();
+    armVoice(started);
+    await tick(started);
+    const afterFirst = ctx.resume.mock.calls.length;
+    expect(afterFirst).toBeGreaterThan(0);
+    await tick(started);
+    expect(ctx.resume.mock.calls.length).toBeGreaterThan(afterFirst);
+    // A running context is left alone.
+    ctx.state = 'running';
+    const settled = ctx.resume.mock.calls.length;
+    await tick(started);
+    expect(ctx.resume.mock.calls.length).toBe(settled);
+    (started.store.micSource as unknown as { _audioContext: unknown })._audioContext = null;
   });
 
   it('a startCapture that resolves false is retried on the next presence tick', async () => {
@@ -2204,18 +2231,17 @@ describe('signals media cadence gates the senders (Task 7)', () => {
       .filter(p => p.moduleId === moduleId);
   }
 
-  /** Drive one encoded voice frame through the bound controller — the
-   *  real handleEncodedChunk send path, minus WebCodecs. */
+  /** Drive one encoded voice packet through the bound carrier — the
+   *  package's real `handleEncodedPacket` send path, minus the codec. */
   function encodeVoiceFrame(ts = 0) {
     (
       voiceController as unknown as {
-        handleEncodedChunk(c: unknown): void;
+        handleEncodedPacket(p: unknown): void;
       }
-    ).handleEncodedChunk({
-      byteLength: 2,
-      timestamp: ts,
+    ).handleEncodedPacket({
       type: 'key',
-      copyTo: (_buf: Uint8Array) => {},
+      timestampUs: ts,
+      data: new Uint8Array(2),
     });
   }
 
@@ -2664,7 +2690,7 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     expect(parsed.map(p => p.v)).toEqual([undefined, undefined, undefined]);
   });
 
-  it("pumpEncoder's mute branch clears the batch buffer — a mute discards stale pre-mute frames (final-review wave F4)", async () => {
+  it('the mute gate clears the batch buffer — a mute discards stale pre-mute frames (final-review wave F4)', async () => {
     const started = makeStarted();
     const { store, clock, bus } = started;
     store._knownAgents.set(knownFresh(clock, peerA));
@@ -2677,38 +2703,28 @@ describe('signals media cadence gates the senders (Task 7)', () => {
     await flush();
     expect(moduleData(bus, 'voice')).toHaveLength(0);
 
-    // Drive pumpEncoder's mute branch directly against a disabled track,
-    // without standing up a full WebCodecs/MediaStreamTrackProcessor
-    // harness: one queued read, then done. If the mute check regressed
-    // and `encode()` ran anyway, the stub throws and fails the test loudly.
+    // Drive the carrier's mute gate (`encodePcm`, one 20 ms block out of
+    // the capture worklet) directly against a disabled track, without
+    // standing up an AudioWorklet. The encoder must not be reached.
     const controller = voiceController as unknown as {
       encodingTrack: { enabled: boolean } | null;
-      pipelineGeneration: number;
-      encoder: { state: string; encode: (d: unknown) => void } | null;
-      encoderReader: {
-        read: () => Promise<{ done: boolean; value?: unknown }>;
-      } | null;
-      pumpEncoder(gen: number): Promise<void>;
+      encoder: { encode: (pcm: Float32Array, ts: number) => void } | null;
+      encodePcm(pcm: Float32Array, timestampUs: number): void;
     };
-    // The track the reader is pulling from, NOT the acquire-time handle:
-    // during a system-audio share those differ, and the handle's copy is
-    // the microphone, which mute disables while the share plays on.
+    // The track the capture graph is pulling from, NOT the acquire-time
+    // handle: during a system-audio share those differ, and the handle's
+    // copy is the microphone, which mute disables while the share plays on.
+    const encode = vi.fn();
     controller.encodingTrack = { enabled: false };
-    controller.encoder = {
-      state: 'configured',
-      encode: () => {
-        throw new Error('must not encode while the track is disabled');
-      },
-    };
-    let reads = 0;
-    controller.encoderReader = {
-      read: async () => {
-        reads += 1;
-        return reads === 1 ? { done: false, value: {} } : { done: true };
-      },
-    };
-    controller.pipelineGeneration += 1;
-    await controller.pumpEncoder(controller.pipelineGeneration);
+    controller.encoder = { encode };
+    controller.encodePcm(new Float32Array(960), 0);
+    expect(encode).not.toHaveBeenCalled();
+    // Negative control: the same block on an enabled track is encoded.
+    controller.encodingTrack = { enabled: true };
+    controller.encodePcm(new Float32Array(960), 0);
+    expect(encode).toHaveBeenCalledTimes(1);
+    controller.encodingTrack = null;
+    controller.encoder = null;
 
     // Re-enable and encode fresh frames: the first post-unmute flush must
     // carry only the fresh trio, not the stale pre-mute pair.
@@ -4655,5 +4671,157 @@ describe('a join with WebRTC already off announces it (field run 2026-11-30)', (
     const { store } = makeStarted();
     await store.activateModule('conversation');
     expect(myConversation(store)?.webrtcDisabled).toBe(false);
+  });
+});
+
+/**
+ * The signals-media host seam (adoption round, 2026-12-02). The carriers
+ * live in `@lightningrodlabs/signals-media`; what is Presence's is the
+ * host record built from the store (`room/modules/signals-media-host.ts`,
+ * `voice.ts`, `video-filmstrip.ts`) and the four module registrations.
+ * The package's own suites cover the carriers against a fake host; these
+ * tests cover the mapping onto the real store.
+ */
+describe('the signals-media host seam', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const sentModules = (bus: Started['bus']) =>
+    bus
+      .sentOfType('ModuleData')
+      .map(m => ({ to: m.to, ...(JSON.parse(m.payload!) as { moduleId: string; chunk: string }) }));
+
+  it('each message kind goes out as its own module id, to the targets given', async () => {
+    const { store, bus } = makeStarted();
+    const host = voiceHostFor(store);
+    const before = sentModules(bus).length;
+    await host.send('voice', 'a', new Set([peerA]));
+    await host.send('voice-ack', 'b', new Set([peerB]));
+    await host.send('filmstrip', 'c', new Set([peerA, peerB]));
+    await host.send('filmstrip-feedback', 'd', new Set([peerA]));
+    expect(sentModules(bus).slice(before)).toEqual([
+      { to: [peerA], moduleId: 'voice', chunk: 'a' },
+      { to: [peerB], moduleId: 'voice-rx', chunk: 'b' },
+      { to: [peerA, peerB], moduleId: 'video-filmstrip', chunk: 'c' },
+      { to: [peerA], moduleId: 'video-filmstrip-rx', chunk: 'd' },
+    ]);
+    // The ids are wire surface: 0.17.2 sends and routes exactly these.
+    expect(MODULE_ID_BY_KIND).toEqual({
+      voice: 'voice',
+      'voice-ack': 'voice-rx',
+      filmstrip: 'video-filmstrip',
+      'filmstrip-feedback': 'video-filmstrip-rx',
+    });
+  });
+
+  it('received module data reaches the matching carrier entry point', async () => {
+    const { bus } = makeStarted();
+    const calls: string[] = [];
+    vi.spyOn(voiceController, 'receiveFrame').mockImplementation(((p: string, c: string) => { calls.push(`voice.receiveFrame ${p === peerA} ${c}`); }) as never);
+    vi.spyOn(voiceController, 'receiveAck').mockImplementation(((p: string, c: string) => { calls.push(`voice.receiveAck ${p === peerA} ${c}`); }) as never);
+    vi.spyOn(filmstripController, 'receiveFrame').mockImplementation(((p: string, c: string) => { calls.push(`filmstrip.receiveFrame ${p === peerA} ${c}`); }) as never);
+    vi.spyOn(filmstripController, 'receiveFeedback').mockImplementation(((p: string, c: string) => { calls.push(`filmstrip.receiveFeedback ${p === peerA} ${c}`); }) as never);
+    const data = (moduleId: string, chunk: string) =>
+      message(peerAKey, 'ModuleData', JSON.stringify({ moduleId, chunk }));
+    await bus.deliver(data('voice', '1'));
+    await bus.deliver(data('voice-rx', '2'));
+    await bus.deliver(data('video-filmstrip', '3'));
+    await bus.deliver(data('video-filmstrip-rx', '4'));
+    expect(calls).toEqual([
+      'voice.receiveFrame true 1',
+      'voice.receiveAck true 2',
+      'filmstrip.receiveFrame true 3',
+      'filmstrip.receiveFeedback true 4',
+    ]);
+  });
+
+  it('the host reads the store authorities: targets, cadence, batching, the clock, the log, and how long ago a peer was heard', async () => {
+    const started = makeStarted();
+    const { store, clock, bus, logger } = started;
+    const host = voiceHostFor(store);
+    expect(host.targets()).toBe(get(store._signalsTargets));
+    store._knownAgents.set(knownFresh(clock, peerA));
+    expect([...host.targets()]).toEqual([peerA]);
+    expect(host.cadence()).toBe(store.signalsCadence().mode);
+    expect(host.batchEligible()).toBe(store.voiceBatchEligible());
+    expect(host.clock.now()).toBe(clock.now());
+    // Timers run on the injected clock: a carrier timer is disarmed with
+    // the store's, and counted by the disconnect-symmetry test.
+    const pending = clock.pendingTimerCount;
+    const id = host.clock.setTimeout!(() => {}, 1000);
+    expect(clock.pendingTimerCount).toBe(pending + 1);
+    host.clock.clearTimeout!(id);
+    expect(clock.pendingTimerCount).toBe(pending);
+    expect(host.heardFromAgoMs!(peerA)).toBeNull();
+    await bus.deliver(message(peerAKey, 'PingUi', ''));
+    clock.advance(250);
+    expect(host.heardFromAgoMs!(peerA)).toBe(250);
+    const log = vi.spyOn(logger.asPresenceLogger(), 'logCustomMessage');
+    host.log('VoiceSendWindow test line');
+    expect(log).toHaveBeenCalledWith('VoiceSendWindow test line');
+    // One send-timing record for both carriers, so the filmstrip rate
+    // policy sees voice sends.
+    expect(host.sendTimings!()).toBe(filmstripHostFor(store).sendTimings!());
+  });
+
+  it('a voice send through the bound carrier lands in the shared send timings', async () => {
+    // The filmstrip rate policy steps video down when voice sends slow
+    // (`FILMSTRIP_VOICE_SLOW_MS`) and sizes clips by whether voice is
+    // being sent; both read these samples.
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    signalsSendTimings.drain();
+    (voiceController as unknown as { handleEncodedPacket(p: unknown): void }).handleEncodedPacket({
+      type: 'key',
+      timestampUs: 0,
+      data: new Uint8Array(2),
+    });
+    // The sample is recorded when the send settles.
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    const drained = signalsSendTimings.drain();
+    expect(drained.voice).toHaveLength(1);
+    expect(drained.voice[0].bytes).toBeGreaterThan(0);
+    expect(drained.filmstrip).toEqual([]);
+  });
+
+  it('voice takes the microphone OUTPUT and opens no device; the camera is acquired as the filmstrip consumer', async () => {
+    const { store } = makeStarted();
+    const micAcquire = vi.spyOn(store.micSource, 'acquire').mockResolvedValue(null);
+    const onTrackChanged = () => {};
+    expect(await voiceHostFor(store).acquireMic(onTrackChanged)).toBeNull();
+    expect(micAcquire).toHaveBeenCalledWith({ id: 'voice', outputOnly: true, onTrackChanged });
+    const camAcquire = vi.spyOn(store.cameraSource, 'acquire').mockResolvedValue(null);
+    expect(await filmstripHostFor(store).acquireCamera(onTrackChanged)).toBeNull();
+    expect(camAcquire).toHaveBeenCalledWith({ id: 'video-filmstrip', onTrackChanged });
+  });
+
+  it('a suspended AudioContext is resumed when the carrier asks for it: capture runs on it', () => {
+    const { store } = makeStarted();
+    const resume = vi.fn(async () => {});
+    const ctx = { state: 'suspended', resume } as unknown as AudioContext;
+    const ensure = vi.spyOn(store.micSource, 'ensureAudioContext').mockReturnValue(ctx);
+    expect(voiceHostFor(store).audioContext()).toBe(ctx);
+    expect(resume).toHaveBeenCalledTimes(1);
+    // Negative control: a running context is left alone.
+    ensure.mockReturnValue({ state: 'running', resume } as unknown as AudioContext);
+    voiceHostFor(store).audioContext();
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it("statsFor joins the pong RTT with the voice carrier's jitter and loss", async () => {
+    const { store } = makeStarted();
+    const triple = () => {
+      const { rttMs, jitterMs, lossPercent } = store.statsFor(peerA);
+      return { rttMs, jitterMs, lossPercent };
+    };
+    expect(store.statsFor(peerA).carrier).toBe('signals');
+    expect(triple()).toEqual({ rttMs: null, jitterMs: null, lossPercent: null });
+    voiceController.voiceRxStats.set(peerA, { jitterMs: 12.5, lossPercent: 3 });
+    expect(triple()).toEqual({ rttMs: null, jitterMs: 12.5, lossPercent: 3 });
+    store.signalsStats.set(peerA, { rttMs: 140, jitterMs: null, lossPercent: null });
+    expect(triple()).toEqual({ rttMs: 140, jitterMs: 12.5, lossPercent: 3 });
+    voiceController.voiceRxStats.delete(peerA);
+    expect(triple()).toEqual({ rttMs: 140, jitterMs: null, lossPercent: null });
   });
 });

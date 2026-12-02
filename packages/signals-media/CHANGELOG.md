@@ -2,6 +2,36 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## Unreleased
+
+Found by the Presence adoption round (2026-12-02), in which Presence deleted
+its own copies of this code and became a host of the package.
+
+### Fixed
+
+- The voice mute gate reads the track the capture graph pulls from, not the
+  track `acquireMic` returned. A host that swaps its output and reports it
+  through `onTrackChanged` (a device change, or a mix that is built or torn
+  down) kept being judged by the old track's `enabled` flag: muting the
+  microphone during a mix silenced the mix too. This was the "voice mute
+  gate reads the acquire-time track" limitation listed under 0.2.0.
+- A track swap reported while `startCapture` was still building the capture
+  graph is applied once the graph exists. Before, the swap found no node to
+  rebind and the graph stayed on the acquire-time track.
+
+- A track that has ended is not encoded. The capture graph keeps delivering
+  blocks of silence after its track ends (29 blocks in 600 ms after
+  `track.stop()` in Chromium), so the carrier sent silent voice from a dead
+  microphone until capture was stopped.
+- `startCapture` resolves `false` and releases the microphone when the rebind
+  to a swapped track throws. Before, it rejected with the handle held.
+
+### Added
+
+- `src/__tests__/no-ambient-clock.test.ts` pins that the pure policy files
+  read no clock and arm no timer. Presence held this pin until it deleted its
+  copies.
+
 ## 0.2.1 — 2026-12-02
 
 Fixes found by running the 0.2.0 testbed on Linux WebKitGTK, and a split of

@@ -1,5 +1,5 @@
-// Copied from presence ui/src/room/modules/voice-send-window.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
-// Declared divergence from Presence dfb7458: `recordVoiceAck` ignores the report of an ack whose seq is below the acknowledged one (a reordered ack must not end a hold or restart the path-shift watch). The Presence adoption round carries this to Presence.
+// Copied from presence ui/src/room/modules/voice-send-window.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
+// Declared divergence from Presence dfb7458: `recordVoiceAck` ignores the report of an ack whose seq is below the acknowledged one (a reordered ack must not end a hold or restart the path-shift watch). Presence took this rule when it adopted this file (2026-12-02).
 /**
  * Voice send window (2026-11-20, from the 2026-11-20 mobile run): do not
  * send audio that would arrive old.

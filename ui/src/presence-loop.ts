@@ -94,8 +94,8 @@ import {
   PRESENCE_LEAVE_DWELL_MS,
 } from './presence-policy';
 import type { PresenceSoundState } from './presence-policy';
-import { SIGNALS_RTT_DEGRADED_MS } from './transport/signals-cadence-policy';
-import type { SignalsMediaCadence } from './transport/signals-cadence-policy';
+import { SIGNALS_RTT_DEGRADED_MS } from '@lightningrodlabs/signals-media';
+import type { SignalsMediaCadence } from '@lightningrodlabs/signals-media';
 import type { SignalMsgType } from './transport/wire-contract';
 import type { PeerRecord } from './peer-record';
 import type {
@@ -229,7 +229,7 @@ export class PresenceLoop {
    * SignalCarrierDown/Up log lines on the transition. No longer
    * forensic-only: this is the one field Tasks 7-8 (signals media
    * cadence) read to decide `carrierDown` for
-   * `decideSignalsMediaCadence` (`transport/signals-cadence-policy.ts`).
+   * `decideSignalsMediaCadence` (`signals-cadence-policy.ts` in `@lightningrodlabs/signals-media`).
    * Public (not `private`): the store keeps a delegating get/set accessor
    * pair onto this field — see this file's header for the touch points.
    */

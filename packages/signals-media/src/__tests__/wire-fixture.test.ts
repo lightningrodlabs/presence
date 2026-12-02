@@ -20,9 +20,10 @@ import type { OpusPacket } from '../types.js';
  * `video-filmstrip.ts`.
  *
  * This suite reads ONLY `fixtures/wire.json` — no path outside this package
- * (spec decision 13, self-contained directory). The cross-tree question —
- * does Presence's own copy still emit these names — is the monorepo's
- * `scripts/check-signals-media-drift.mjs`, which is dropped on extraction.
+ * (spec decision 13, self-contained directory). Presence had its own copy of
+ * the senders until its adoption round (2026-12-02), and a monorepo script
+ * compared the two; Presence now runs this package, so this suite is the
+ * one pin of the wire.
  * Nothing here (and no other suite) exercises a package peer against a real
  * Presence peer: interop is an inference from the two field-name checks plus
  * the shapes below, not a tested property.

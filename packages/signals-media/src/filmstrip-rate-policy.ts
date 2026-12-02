@@ -1,11 +1,11 @@
-// Copied from presence ui/src/room/modules/filmstrip-rate-policy.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/filmstrip-rate-policy.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 /**
  * Which fps and capture size the filmstrip sender uses in Auto mode.
  *
  * Design: `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`
  * (D2, D3). Replaces nothing: before this policy the sender used the
  * user's fps and size as a fixed rate. The signals cadence gate
- * (`ui/src/transport/signals-cadence-policy.ts`) stays in front of it as
+ * (`signals-cadence-policy.ts`) stays in front of it as
  * the last resort when the carrier is down.
  *
  * Inputs are the send awaits of one stats window. With one clip in

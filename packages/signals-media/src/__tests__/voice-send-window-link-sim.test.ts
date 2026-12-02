@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/__tests__/voice-send-window-link-sim.test.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/__tests__/voice-send-window-link-sim.test.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02).
 /**
  * Closed-loop check of the voice send window against the 2026-11-20
  * mobile run, where the laptop's uplink stalled for seconds and the

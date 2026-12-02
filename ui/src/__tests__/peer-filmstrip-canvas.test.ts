@@ -20,6 +20,18 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import '../room/elements/peer-filmstrip';
 import type { PeerFilmstrip } from '../room/elements/peer-filmstrip';
 import { filmstripController } from '../room/modules/video-filmstrip';
+import type { FilmstripHost } from '@lightningrodlabs/signals-media';
+
+// The carrier drops frames while unbound; in the app the store binds it for
+// the whole room visit. A receive-only host is enough here.
+const receiveOnlyHost: FilmstripHost = {
+  targets: () => new Set<string>(),
+  cadence: () => 'full',
+  send: async () => {},
+  clock: { now: () => Date.now() },
+  log: () => {},
+  acquireCamera: async () => null,
+};
 
 let decoding: Array<{ img: HTMLImageElement; resolve: () => void; reject: () => void }> = [];
 let drawn: unknown[] = [];
@@ -49,12 +61,14 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  filmstripController.bind(receiveOnlyHost);
   decoding = [];
   drawn = [];
   clears = 0;
 });
 
 afterEach(() => {
+  filmstripController.unbind();
   vi.useRealTimers();
   document.body.innerHTML = '';
 });
