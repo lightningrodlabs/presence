@@ -50,6 +50,45 @@ jobs:
       # The root `verify` script in package.json is the authority for this list.
       - run: npm run verify
 
+  # The signals-media Chromium gate: the package's testbed page under
+  # Playwright, with a real WebCodecs encoder, AudioWorklet and Worker. The
+  # vitest suites in `verify` drive fakes; this is the only automated check of
+  # the real capture -> encode -> wire -> decode -> paint path, and before
+  # 2026-12-02 nothing ran it on this line (the nightly checked out main-0.6,
+  # which has no packages/signals-media). About a minute of tests plus the
+  # browser download. A separate job so it cannot slow or block `verify`.
+  signals-media-browser:
+    # Pinned for the same reason as nightly-harness.yaml: Playwright refuses
+    # to install its browser dependencies on an image it does not know.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+          cache: npm
+
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+
+      # The testbed consumes the package's built dist/, and keeps its own
+      # dependency tree with its own Playwright (see
+      # packages/signals-media/testbed/README.md).
+      - run: npm run build -w packages/signals-media
+      - run: npm install --no-audit --no-fund --prefix packages/signals-media/testbed
+      - run: npm --prefix packages/signals-media/testbed exec -- playwright install --with-deps chromium
+      - run: npm run test:browser -w packages/signals-media
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: signals-media-testbed-results
+          path: packages/signals-media/testbed/test-results/
+          retention-days: 14
+
   # Conductor-level DNA tests (tests/src/room over tryorama). Unlike `verify`,
   # this needs the holochain toolchain: build:zomes (Rust/wasm), `hc app pack`,
   # and a real conductor binary — all supplied by the nix devshell. The
