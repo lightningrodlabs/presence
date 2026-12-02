@@ -1,6 +1,6 @@
 {
   "name": "@lightningrodlabs/signals-media",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Opus voice and low-fps JPEG video between peers over any message channel (Holochain remote signals) — no WebRTC, works on WebKitGTK. Bring your own transport.",
   "license": "MIT",
   "type": "module",
