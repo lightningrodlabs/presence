@@ -1,4 +1,4 @@
-// Copied from presence ui/src/room/modules/voice.ts at dfb7458 (signals-media port). Presence keeps its own copy until the adoption round.
+// Copied from presence ui/src/room/modules/voice.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
 import { decidePlayout } from './voice-playout.js';
 import { decideVoiceAdmission, nextVoiceEpoch } from './voice-admission.js';
 import { drainReorder, holdFrames, type HeldFrame, type OfferedFrame } from './voice-reorder.js';
@@ -260,6 +260,15 @@ export class VoiceCarrier {
   // Send-side state (capture pipeline)
   private micHandle: TrackHandle | null = null;
 
+  /**
+   * The track the capture graph is pulling from. NOT `micHandle.track`,
+   * which is frozen at acquire time: a host swaps its output (a device
+   * change, or a mix being built or torn) and says so through
+   * `onTrackChanged`, but the handle keeps its original value. The mute
+   * gate in `encodePcm` reads this one (Presence `c80e76c`).
+   */
+  private encodingTrack: MediaStreamTrack | null = null;
+
   /** The resolved Opus backend — `host.codec?.()`, else WebCodecs. */
   private codec: OpusCodec | null = null;
 
@@ -511,6 +520,7 @@ export class VoiceCarrier {
       return false;
     }
     this.micHandle = handle;
+    this.encodingTrack = handle.track;
 
     try {
       this.encoder = codec.createEncoder(
@@ -539,6 +549,12 @@ export class VoiceCarrier {
       this.stopCapture().catch(() => {});
       return false;
     }
+    // A swap that arrived while the graph was being built found no node to
+    // rebind (`VoiceCapture.replaceTrack` is a no-op until then): the graph
+    // was built on the acquire-time track, so rebind it now.
+    if (this.encodingTrack && this.encodingTrack !== handle.track) {
+      this.capture.replaceTrack(ctx, this.encodingTrack);
+    }
     return true;
   }
 
@@ -556,16 +572,17 @@ export class VoiceCarrier {
       return;
     }
     this.capture.replaceTrack(ctx, newTrack);
+    this.encodingTrack = newTrack;
   }
 
   /**
-   * One 20 ms block out of the capture worklet. The mute gate is the shared
-   * track's `enabled` flag: a host muting the device flips it across every
-   * consumer at once, so muting silences voice without voice subscribing to
-   * any separate mute event.
+   * One 20 ms block out of the capture worklet. The mute gate is the
+   * `enabled` flag of the track the graph pulls from (`encodingTrack`): a
+   * host muting that track flips it across every consumer at once, so muting
+   * silences voice without voice subscribing to any separate mute event.
    */
   private encodePcm(pcm: Float32Array, timestampUs: number): void {
-    const track = this.micHandle?.track;
+    const track = this.encodingTrack;
     if (track && track.enabled === false) {
       // Same rationale as the paused-cadence clear in
       // handleEncodedPacket (review I1, final-review wave F4): frames
@@ -1013,6 +1030,7 @@ export class VoiceCarrier {
 
   async stopCapture(): Promise<void> {
     this.capture.stop();
+    this.encodingTrack = null;
     if (this.encoder) {
       try {
         this.encoder.close();

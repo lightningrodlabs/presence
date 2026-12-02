@@ -409,6 +409,93 @@ describe('VoiceCarrier.startCapture failure arm', () => {
     expect(acquireCount()).toBe(1);
     expect(errors).not.toHaveBeenCalled();
   });
+
+  /**
+   * The mute gate reads the track the capture graph is pulling from, not the
+   * acquire-time `micHandle.track`: a host that swaps its output (a device
+   * change, or a mix built or torn) reports the new track through
+   * `onTrackChanged` and the handle keeps its original value (Presence
+   * `c80e76c`). Constrains: src/voice-carrier.ts (`encodingTrack`).
+   */
+  it('the mute gate follows the track the host swapped in, not the acquire-time one', async () => {
+    const fake = makeFakeHost({ clock: new ManualClock(1_000) });
+    const first = { enabled: true } as MediaStreamTrack;
+    const second = { enabled: true } as MediaStreamTrack;
+    let swap: (t: MediaStreamTrack) => void = () => {};
+    const host: VoiceHost = {
+      ...fake.host,
+      audioContext: () => fakeAudioContext(),
+      acquireMic: async onTrackChanged => {
+        swap = onTrackChanged;
+        return { track: first, release: () => {} };
+      },
+    };
+    voice.bind(host);
+    let onFrame: (pcm: Float32Array, ts: number) => void = () => {};
+    (voice as any).capture = {
+      start: async (_c: unknown, _t: unknown, cb: typeof onFrame) => {
+        onFrame = cb;
+        return true;
+      },
+      stop() {},
+      replaceTrack() {},
+    };
+    expect(await voice.startCapture()).toBe(true);
+    const encoder = StubAudioEncoder.instances[0];
+    const encode = vi.spyOn(encoder, 'encode');
+    const block = () => onFrame(new Float32Array(960), 0);
+
+    swap(second);
+    await Promise.resolve();
+    // The acquire-time track is disabled (the microphone, muted) while the
+    // swapped-in output stays enabled: audio is still encoded.
+    (first as { enabled: boolean }).enabled = false;
+    block();
+    expect(encode).toHaveBeenCalledTimes(1);
+    // The swapped-in track disabled: nothing is encoded.
+    (second as { enabled: boolean }).enabled = false;
+    block();
+    expect(encode).toHaveBeenCalledTimes(1);
+
+    // A stop forgets the track; a new session reads its own.
+    await voice.stopCapture();
+    expect((voice as any).encodingTrack).toBeNull();
+  });
+
+  it('a swap that arrives while the capture graph is being built is applied once it exists', async () => {
+    const fake = makeFakeHost({ clock: new ManualClock(1_000) });
+    const first = { enabled: true } as MediaStreamTrack;
+    const second = { enabled: true } as MediaStreamTrack;
+    let swap: (t: MediaStreamTrack) => void = () => {};
+    const host: VoiceHost = {
+      ...fake.host,
+      audioContext: () => fakeAudioContext(),
+      acquireMic: async onTrackChanged => {
+        swap = onTrackChanged;
+        return { track: first, release: () => {} };
+      },
+    };
+    voice.bind(host);
+    let built = false;
+    const rebound: MediaStreamTrack[] = [];
+    (voice as any).capture = {
+      start: async () => {
+        // The host swaps its output while the worklet module loads.
+        swap(second);
+        await Promise.resolve();
+        built = true;
+        return true;
+      },
+      stop() {},
+      // As `VoiceCapture.replaceTrack`: nothing to rebind before the graph exists.
+      replaceTrack(_c: unknown, t: MediaStreamTrack) {
+        if (built) rebound.push(t);
+      },
+    };
+    expect(await voice.startCapture()).toBe(true);
+    expect(rebound).toEqual([second]);
+    expect((voice as any).encodingTrack).toBe(second);
+  });
 });
 
 /**
