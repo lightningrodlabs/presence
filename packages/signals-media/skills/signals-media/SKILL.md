@@ -45,14 +45,14 @@ first when "nothing happens".
 
 | Symptom | Cause |
 |---|---|
-| `voice.startCapture()` resolves `false` | The carrier is not bound, `audioContext()` is null, or its `sampleRate` is not 48000. |
+| `voice.startCapture()` resolves `false` | The carrier is not bound, `audioContext()` is null or not at 48000 Hz, `acquireMic` returned null or rejected, the engine has no `AudioWorkletNode`, or no Opus codec is available. The console names which. |
 | `filmstrip.startCapture()` resolves `false` after 5 s | The camera opened and delivered no frame (`FILMSTRIP_PLAY_TIMEOUT_MS`). On WebKitGTK some cameras do this. Voice still works. |
 | Video stays at 6 fps and 192 px | The receiver's `'filmstrip-feedback'` does not reach `receiveFeedback`. |
 | Video freezes for 10 s at start or when a peer joins | A target sends no `'filmstrip-feedback'` (`FILMSTRIP_ACK_GRACE_MS`). |
 | Video is slow for the first seconds | Normal. The acknowledgement window starts small and doubles on each clean report. |
 | A warning about invalid clip geometry, once per peer | The router ends with a catch-all `else filmstrip.receiveFrame(...)`, so acks reach `receiveFrame`. Use one branch per kind. |
-| The worker never encodes, with no error | The app imports the package from `src/`. Import the built package (`dist/`). |
-| Carrier timers never fire in tests | The host `clock` has `setTimeout` as an unbound class method. Bind it. |
+| With `createInlineFilmstripWorker` or `voiceWorkletModuleUrl`, nothing is encoded and nothing fails | The app imports the package from `src/`, where those two helpers carry empty sources. Import the built package (`dist/`). |
+| A carrier throws when it arms a timer | The host `clock` passes `setTimeout` or `clearTimeout` as an unbound class method. The package calls them detached. Bind them. |
 | No audio on Safari before 26 | No WebCodecs audio. Pass `wasmOpus()` as `host.codec` (`GUIDE.md`, "Opus backends"). |
 
 ## Tauri on Linux (WebKitGTK)
@@ -71,4 +71,5 @@ do three things itself (`GUIDE.md`, "Platform requirements"):
 - Do not use the RTT thresholds or `heardFromAgoMs` to decide that a peer is
   present. They pace sending only.
 - A carrier switch is a change to the set that `targets()` returns. It needs no
-  library call and must not restart capture.
+  library call. Restart capture only when the set empties and later refills
+  (`GUIDE.md`, "Carrier switching").

@@ -66,11 +66,19 @@ export class FilmstripSampler {
   private onSample: ((bitmap: ImageBitmap, t0: number) => void) | null = null;
 
   /**
+   * Ends the wait of a `start` that has not settled yet. Set while `start`
+   * awaits the first frame, called by `stop()`.
+   */
+  private pendingCancel: (() => void) | null = null;
+
+  /**
    * Open the track in a detached `<video>` and start sampling it every
    * `periodMs`. Resolves false (never rejects) when the environment cannot
-   * sample, the element refuses to play, or it has not started playing after
-   * `FILMSTRIP_PLAY_TIMEOUT_MS` — the caller's failure arm is what releases
-   * the camera handle, and a rejection or a hang would skip it.
+   * sample, the element refuses to play, it has not started playing after
+   * `FILMSTRIP_PLAY_TIMEOUT_MS`, or `stop()` (or another `start`) was called
+   * during the wait — the caller's failure arm is what releases the camera
+   * handle, and a rejection or a hang would skip it. The wait always runs on
+   * `timers` (the platform's by default), never on a host clock.
    */
   async start(
     track: MediaStreamTrack,
@@ -87,26 +95,49 @@ export class FilmstripSampler {
     v.muted = true;
     v.playsInline = true;
     v.srcObject = new MediaStream([track]);
-    let giveUp: ReturnType<typeof globalThis.setTimeout> | null = null;
-    const timedOut = new Promise<'timeout'>(resolve => {
-      giveUp = timers.setTimeout(() => resolve('timeout'), FILMSTRIP_PLAY_TIMEOUT_MS);
-    });
-    let outcome: 'playing' | 'timeout';
+    // One settle for the four ways the wait can end. `stop()` (and so a
+    // second `start`, which stops first) cancels through `pendingCancel`:
+    // without that a `stop()` during the wait was a no-op, and when
+    // `play()` then resolved the sampler armed an interval on a capture
+    // its owner had already torn down.
+    let p: Promise<void>;
     try {
-      outcome = await Promise.race([v.play().then(() => 'playing' as const), timedOut]);
+      // `Promise.resolve`: an engine whose `play()` returns nothing still
+      // counts as playing, as it did under a bare `await`.
+      p = Promise.resolve(v.play());
     } catch (e) {
-      if (giveUp !== null) timers.clearTimeout(giveUp);
-      console.error('filmstrip: video.play failed', e);
-      return false;
+      p = Promise.reject(e);
     }
-    if (giveUp !== null) timers.clearTimeout(giveUp);
-    if (outcome === 'timeout') {
-      console.error(
-        `filmstrip: video.play did not start within ${FILMSTRIP_PLAY_TIMEOUT_MS} ms (the camera delivered no frame)`
+    const outcome = await new Promise<'playing' | 'refused' | 'timeout' | 'cancelled'>(resolve => {
+      let done = false;
+      const finish = (o: 'playing' | 'refused' | 'timeout' | 'cancelled'): void => {
+        if (done) return;
+        done = true;
+        timers.clearTimeout(giveUp);
+        if (this.pendingCancel === cancel) this.pendingCancel = null;
+        resolve(o);
+      };
+      const cancel = (): void => finish('cancelled');
+      const giveUp = timers.setTimeout(() => finish('timeout'), FILMSTRIP_PLAY_TIMEOUT_MS);
+      this.pendingCancel = cancel;
+      p.then(
+        () => finish('playing'),
+        e => {
+          // A rejection after the wait already ended (the element was
+          // released on timeout or cancel) is expected, not a diagnosis.
+          if (!done) console.error('filmstrip: video.play failed', e);
+          finish('refused');
+        }
       );
-      // Release the element: a late first frame must not leave a playing
-      // <video> nobody samples. The pending play() then rejects, unobserved
-      // by design (its `.then` above is the only chain, already raced).
+    });
+    if (outcome !== 'playing') {
+      if (outcome === 'timeout') {
+        console.error(
+          `filmstrip: video.play did not start within ${FILMSTRIP_PLAY_TIMEOUT_MS} ms (the camera delivered no frame)`
+        );
+      }
+      // Release the element on every failure: a late first frame must not
+      // leave a playing <video> nobody samples.
       try { v.pause(); } catch {}
       v.srcObject = null;
       return false;
@@ -137,6 +168,7 @@ export class FilmstripSampler {
   }
 
   stop(timers: SamplerTimers = globalThis): void {
+    this.pendingCancel?.();
     if (this.timer !== null) {
       timers.clearInterval(this.timer);
       this.timer = null;

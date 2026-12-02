@@ -28,6 +28,7 @@ guide and the code disagree, the code is what ships.
 - [Stats and forensics](#stats-and-forensics)
 - [Worker and worklet delivery](#worker-and-worklet-delivery)
 - [Opus backends](#opus-backends)
+- [Testbed](#testbed)
 
 ---
 
@@ -53,6 +54,18 @@ is the full Holochain host.
 ## Platform requirements
 
 The engine table is in [`README.md`](README.md#browser-support).
+
+There is **one capture path per medium** and it is the portable one:
+`getUserMedia` track → `MediaStreamAudioSourceNode` → an `AudioWorkletProcessor`
+that posts 20 ms (960-sample, 48 kHz) blocks, and camera track → a detached
+`<video>` → `createImageBitmap` → worker → `OffscreenCanvas.convertToBlob`.
+`MediaStreamTrackProcessor` is deliberately not used — WebKit does not implement
+it for audio.
+
+WebRTC is compiled out of stock WebKitGTK 2.52 builds (nixpkgs and Ubuntu
+24.04 both): `RTCPeerConnection` does not exist, and the `enable-webrtc`
+setting reads back `true` while it still does not exist. Evidence:
+[`docs/webkitgtk-probe/FINDINGS.md`](docs/webkitgtk-probe/FINDINGS.md).
 
 **WebKitGTK needs three things from the embedder**, none of which this library
 can do for you (all three are in the testbed's `src-tauri/src/lib.rs`):
@@ -590,3 +603,27 @@ then drain in order. A rejection reports once through `onError` and the facade
 goes inert; closing before the handle is ready closes it on resolve. Wire bytes
 are raw Opus packets either way, and the two backends interoperate — pinned by
 a cross-backend case in the Chromium gate.
+
+---
+
+## Testbed
+
+`testbed/` is a standalone Tauri 2 app with a 40-line WebSocket broadcast relay
+for a transport and no Holochain at all. Two modes on one page: `selftest` (one
+instance loops its own sends back through `receiveFrame` under a second peer id,
+asserts the whole capture → encode → wire → decode → playout path, prints a
+pass/fail transcript and exits) and `room` (N instances on one relay, with a
+live stats readout). The same page runs under Playwright Chromium as this
+package's browser gate.
+
+It also carries the platform plumbing a real consumer needs — Linux WebKit
+settings and permission handler, Android manifest/runtime permissions, Apple
+usage descriptions and entitlements, WebView2 permissions — with a per-platform
+run procedure and the measured results.
+
+Read [`testbed/README.md`](testbed/README.md); it is the operational document.
+
+```sh
+npm run build                 # the testbed consumes dist/, never src/
+npm run test:browser          # Playwright Chromium gate
+```

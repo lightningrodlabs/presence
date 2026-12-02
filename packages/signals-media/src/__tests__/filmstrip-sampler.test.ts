@@ -262,9 +262,75 @@ describe('FilmstripSampler', () => {
   it('a play() that settles in time disarms the give-up timer', async () => {
     const sampler = new FilmstripSampler();
     expect(await sampler.start(fakeTrack(), 100, vi.fn())).toBe(true);
+    // Only the sampling interval is left: a give-up timer still armed here
+    // would be a second pending timer.
+    expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersByTimeAsync(FILMSTRIP_PLAY_TIMEOUT_MS + 100);
     expect(videos[0].paused).toBe(0);
     expect(videos[0].srcObject).not.toBeNull();
+    sampler.stop();
+  });
+
+  /** A document whose videos' `play()` settles only when the test says so. */
+  function deferredPlays(): Array<{ resolve: () => void }> {
+    const plays: Array<{ resolve: () => void }> = [];
+    g.document = {
+      createElement: () => {
+        const v = makeFakeVideo();
+        v.play = function () {
+          this.played += 1;
+          return new Promise<void>(resolve => plays.push({ resolve }));
+        };
+        videos.push(v);
+        return v;
+      },
+    };
+    return plays;
+  }
+
+  it('stop() during the wait ends the start — false, element released, nothing armed even when play() resolves later', async () => {
+    const plays = deferredPlays();
+    const sampler = new FilmstripSampler();
+    const onSample = vi.fn();
+    let settled: boolean | null = null;
+    void sampler.start(fakeTrack(), 100, onSample).then(ok => {
+      settled = ok;
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(settled).toBeNull();
+
+    sampler.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(videos[0].srcObject).toBeNull();
+
+    // The first frame arrives after all: the owner already tore down.
+    plays[0].resolve();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(bitmapCalls.length).toBe(0);
+    expect(onSample).not.toHaveBeenCalled();
+  });
+
+  it('a second start during the first one\'s wait supersedes it — one interval, not two', async () => {
+    const plays = deferredPlays();
+    const sampler = new FilmstripSampler();
+    const first = vi.fn();
+    const second = vi.fn();
+    const r1 = sampler.start(fakeTrack(), 100, first);
+    await vi.advanceTimersByTimeAsync(10);
+    const r2 = sampler.start(fakeTrack(), 100, second);
+    expect(await r1).toBe(false);
+
+    plays[0].resolve();
+    plays[1].resolve();
+    expect(await r2).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
     sampler.stop();
   });
 });

@@ -380,8 +380,15 @@ and receiver feedback from an earlier capture are cleared.
 Returns `true` if already capturing. Resolves `false` — never rejects — when
 unbound, when `acquireCamera` resolves `null` **or rejects**, when the worker
 cannot be spawned, or when the sampler cannot start (no `document`, no
-`createImageBitmap`, `video.play()` refused); the camera handle is released on
-every one of those paths.
+`createImageBitmap`, `video.play()` refused, or no first frame within
+`FILMSTRIP_PLAY_TIMEOUT_MS`); the camera handle is released on every one of
+those paths.
+
+The wait for the first frame can last seconds. A second `startCapture()` during
+it resolves with the first call's result. A `stopCapture()` during it makes the
+waiting call resolve `false`, and that call then releases nothing a later
+`startCapture()` acquired (pinned in
+`src/__tests__/filmstrip-carrier-lifecycle.test.ts`).
 
 #### `FilmstripCarrier.stopCapture()`
 
@@ -744,8 +751,10 @@ slow camera cannot build a backlog. `t0` is deliberately wall clock — it is th
 cross-carrier sender timebase.
 
 `start` resolves `false` — never rejects — without a `document` or
-`createImageBitmap`, when `video.play()` is refused, or when the element has
-not started playing after `FILMSTRIP_PLAY_TIMEOUT_MS`. `replaceTrack` re-points
+`createImageBitmap`, when `video.play()` is refused, when the element has
+not started playing after `FILMSTRIP_PLAY_TIMEOUT_MS`, or when `stop()` or
+another `start` is called during that wait. The wait runs on `timers` (the
+platform timers by default), not on a host clock. `replaceTrack` re-points
 the same element, so the interval and period continue uninterrupted. The
 `timers` parameter is injectable for tests; its type `SamplerTimers` lives in
 `src/filmstrip-sampler.ts` and is not re-exported from the barrel.

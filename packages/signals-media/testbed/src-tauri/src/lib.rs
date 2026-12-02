@@ -96,8 +96,8 @@ fn report(app: AppHandle, step: String, ok: bool, detail: String) {
         // `std::process::exit`, not `app.exit(code)`: on Linux (tauri 2.11,
         // WebKitGTK) `app.exit(1)` ended the process with status 0 and `run`
         // never returned, so a failed run read as a pass to a shell
-        // (observed 2026-12-02). The WebKit child processes end when this
-        // one does.
+        // (observed 2026-12-02). In that day's runs no WebKit child process
+        // was left behind after this exit, and the status was 1.
         let _ = app;
         use std::io::Write;
         let _ = std::io::stdout().flush();

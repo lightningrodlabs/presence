@@ -94,10 +94,15 @@ overrides the page query; the process exit code is the run's verdict (0 all-OK,
 
 - `voice.roundTrip`, `voice.loss` (under 5%) and `voice.level` (asserted only
   with `tone=1`).
-- `filmstrip.painted`: the whole-run paint rate is at least 3 fps. This bar
-  only says that the acknowledgement window opened.
-- `filmstrip.steady`: at least 5 fps over the last 6 s. It is reported only
-  when `duration` is 12 or more.
+- `filmstrip.painted`: at least `3 x (duration - 2)` frames painted in the
+  whole run. This bar says that the acknowledgement window opened and the
+  picture kept coming.
+- `filmstrip.steady`: at least 30 frames painted in the last 6 s (5 fps). It is
+  reported only when `duration` is 12 or more.
+
+Both bars are counts over a fixed span (`fpsLast` in `ui/testbed.js`). A rate
+taken from the first paint to the last one reads healthy for a picture that
+stopped, so neither bar uses it.
 
 Video has two bars because a 0.2.0 sender does not start at its full rate. The
 acknowledgement window starts at 4000 bytes and doubles on each clean report.
@@ -105,7 +110,8 @@ A real camera's clips are several KB each, so the sender holds clips back for
 the first seconds (`heldBack` in the summary's `sendStats`). Up to 0.1.0 the
 bar was one count over the whole run (`painted >= 5 x (duration - 2)`), which a
 real camera on 0.2.0 missed by a few frames while the pipeline was healthy
-(2026-12-02, see [Results](#results)). The room mode uses the same two bars.
+(2026-12-02, see [Results](#results)). The room mode uses the same two bars per remote peer (`room.<peer>.video`,
+`room.<peer>.video.steady`).
 
 If `filmstrip.startCapture` reports FAIL after about 5 s and voice passes, the
 camera opened and delivered no frame. See
@@ -732,7 +738,7 @@ transcript above, 74 ms and 75 ms on two repeats of the same gate, and 54 ms
 running the gate from inside the package's own devshell
 (`nix develop -c npm run test:browser` with `packages/signals-media` as the
 working directory). This file is the source for that figure; the package
-README and `docs/design.md` cite it. From `stopCapture()` +
+guide (`GUIDE.md`) and `docs/design.md` cite it. From `stopCapture()` +
 `startCapture()` to the first voice frame handed to `host.send`. That is the
 cost of the carrier switch the design spec claims is cheap; the receiver adopts
 the new session epoch and audio resumes without a decoder reset.

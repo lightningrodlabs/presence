@@ -80,7 +80,8 @@ recorded in [`testbed/README.md`](testbed/README.md#results).
 ## Known limitations
 
 - No echo cancellation beyond what `getUserMedia` gives you.
-- No packet-loss concealment and no forward error correction.
+- No packet-loss concealment and no forward error correction. A 0.2.0 sender
+  emits no redundant frames.
 - A send is a broadcast to the target set. There is no per-peer subscription.
 - AudioWorklet capture adds up to one 128-frame block (about 2.7 ms) of latency.
 

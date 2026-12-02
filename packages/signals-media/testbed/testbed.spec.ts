@@ -177,14 +177,12 @@ test.describe.serial('room', () => {
     // Whole-run rate: Auto mode starts at 6 fps and the ack window (spec
     // D7) holds clips back until each receiver's reports open it, so over
     // the first 8 s it measures about 4.3 fps (0.2.0; 0.1.0 gave >= 5).
-    // The bar of 3 only says the window opens; the steady-state bar is the
-    // post-ramp test below.
+    // The count of 30 paints in 8 s only says the window
+    // opens; the steady-state bar is the post-ramp test below.
     expect(sb.framesPainted.a ?? 0).toBeGreaterThanOrEqual(30);
     expect(sa.framesPainted.b ?? 0).toBeGreaterThanOrEqual(30);
     expect(sb.audioLevel.a).toBeGreaterThan(0.01);
-    expect(sb.fpsIn.a).toBeGreaterThanOrEqual(3);
     expect(sa.audioLevel.b).toBeGreaterThan(0.01);
-    expect(sa.fpsIn.b).toBeGreaterThanOrEqual(3);
     expect(decoderErrors(sb)).toEqual([]);
     expect(decoderErrors(sa)).toEqual([]);
   });
@@ -192,8 +190,9 @@ test.describe.serial('room', () => {
   test('video holds at least 5 fps after the ack-window ramp, both directions', async () => {
     // The whole-run bar above passes a sender that plateaus near 3.5 to 4
     // fps (a window stuck small, a rate policy that never reaches 6). This
-    // one measures the last 6 s of a run that has had 8 s to ramp, computed
-    // like `fpsOf` (first to last paint in the window).
+    // one measures the last 6 s of a run that has had 8 s to ramp, as a
+    // count of paints in the window over the window (`fpsLast`), so a
+    // picture that stopped reads low.
     const ran = (s: TestbedStats) => s.uptimeMs >= 14000;
     await until(b, ran, 30_000, 'b to run for 14 s');
     await until(a, ran, 30_000, 'a to run for 14 s');

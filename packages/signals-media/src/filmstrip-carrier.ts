@@ -471,7 +471,33 @@ export class FilmstripCarrier {
 
   async startCapture(): Promise<boolean> {
     if (!this.host) return false;
+    // A start already in flight (it can wait seconds for the camera's first
+    // frame) answers for this call too, instead of this call returning
+    // `true` on the half-open handle before the first one has failed.
+    if (this._starting) return this._starting;
     if (this.cameraHandle) return true;
+    const p: Promise<boolean> = this._startCapture().finally(() => {
+      if (this._starting === p) this._starting = null;
+    });
+    this._starting = p;
+    return p;
+  }
+
+  /** The in-flight `startCapture`, if any. Cleared by `stopCapture`. */
+  private _starting: Promise<boolean> | null = null;
+
+  /**
+   * Bumped by every `_startCapture` and every `stopCapture`. A start whose
+   * number has moved was stopped (or superseded) while it awaited the camera
+   * or the first frame: it must release only what it still holds itself and
+   * must not unwind through `stopCapture`, which would tear down a capture
+   * started after it.
+   */
+  private _captureGen = 0;
+
+  private async _startCapture(): Promise<boolean> {
+    if (!this.host) return false;
+    const gen = ++this._captureGen;
 
     this._resetRateForNewCapture();
     let handle: TrackHandle | null;
@@ -491,6 +517,11 @@ export class FilmstripCarrier {
     }
     if (!handle) {
       console.error('filmstrip: acquireCamera failed');
+      return false;
+    }
+    if (gen !== this._captureGen) {
+      // Stopped while the camera was opening: nothing else holds this handle.
+      try { handle.release(); } catch {}
       return false;
     }
     this.cameraHandle = handle;
@@ -518,6 +549,9 @@ export class FilmstripCarrier {
       (bitmap, t0) => this._postFrameToWorker(bitmap, t0)
     );
     if (!ok) {
+      // Stopped during the wait: `stopCapture` already released this
+      // capture's camera and worker, and whatever is open now is not ours.
+      if (gen !== this._captureGen) return false;
       // The sampler logged why. Unwind rather than leaving the camera
       // open behind a pump that will never produce a frame.
       console.error('filmstrip: sampler failed to start');
@@ -910,6 +944,8 @@ export class FilmstripCarrier {
   }
 
   async stopCapture(): Promise<void> {
+    this._captureGen += 1;
+    this._starting = null;
     // Send an explicit stop payload to peers we've been transmitting
     // to, so they clear their display immediately rather than waiting
     // for the inactivity TTL to fire. Cadence-gated like the clip send:
