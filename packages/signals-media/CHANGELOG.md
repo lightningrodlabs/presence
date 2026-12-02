@@ -2,10 +2,11 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
-## Unreleased
+## 0.2.2 — 2026-12-02
 
 Found by the Presence adoption round (2026-12-02), in which Presence deleted
-its own copies of this code and became a host of the package.
+its own copies of this code and became a host of the package. No API change
+and no wire change.
 
 ### Fixed
 

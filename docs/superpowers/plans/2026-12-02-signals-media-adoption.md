@@ -15,7 +15,7 @@ Presence's signals voice and video run from `@lightningrodlabs/signals-media`. T
 | The twelve in-tree media modules, `transport/signals-cadence-policy.ts` and their tests are deleted | Landed |
 | `scripts/check-signals-media-drift.mjs` is deleted and removed from `verify` | Landed |
 | Resolution guard `ui/src/__tests__/signals-media-resolution.test.ts` | Landed |
-| Package fixes: the voice mute gate reads the track the capture graph pulls from, and an ended track is not encoded | Landed, in the package changelog under "Unreleased" |
+| Package fixes: the voice mute gate reads the track the capture graph pulls from, and an ended track is not encoded | Landed, in the package changelog under 0.2.2 |
 | Adversarial review by a session that did not write the branch | Done 2026-12-02. No Critical, five Important, eight Minor. See "Review" below. |
 | Publish of the package with that fix | Not done. The owner publishes. |
 | Field test and release | Not done. Part 3. |
@@ -104,6 +104,6 @@ Recorded, not fixed:
 
 ## For part 3
 
-1. Publish the package with the "Unreleased" fix. Then raise the range in `ui/package.json`. The resolution guard fails if the range excludes the workspace version.
+1. Publish the package as 0.2.2 from the merge of `release/signals-media-0.2.2`. That branch bumps the version and raises the range in `ui/package.json` to `^0.2.2`. The resolution guard fails if the range excludes the workspace version.
 2. Field-test two seats on signals: voice, video, a system-audio share, mute during the share, a camera change and a microphone change.
 3. Get the adversarial review of this branch (working agreement 9) before the merge.
