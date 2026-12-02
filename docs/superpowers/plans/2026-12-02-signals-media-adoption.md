@@ -17,7 +17,7 @@ Presence's signals voice and video run from `@lightningrodlabs/signals-media`. T
 | Resolution guard `ui/src/__tests__/signals-media-resolution.test.ts` | Landed |
 | Package fixes: the voice mute gate reads the track the capture graph pulls from, and an ended track is not encoded | Landed, in the package changelog under 0.2.2 |
 | Adversarial review by a session that did not write the branch | Done 2026-12-02. No Critical, five Important, eight Minor. See "Review" below. |
-| Publish of the package with that fix | Not done. The owner publishes. |
+| Publish of the package with those fixes | Done 2026-12-02: 0.2.2 from `88162b8`, tag `signals-media-v0.2.2`. |
 | Field test and release | Not done. Part 3. |
 
 ## The host seam in Presence
