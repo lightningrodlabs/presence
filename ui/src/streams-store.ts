@@ -399,6 +399,9 @@ export class StreamsStore {
         carrierDownSince: this._signalCarrierDownSince,
         signalsCadenceMode: this._signalsCadence.mode,
         signalsTargetCount: get(this._signalsTargets).size,
+        webrtcConnectedCount: Object.values(get(this._openConnections)).filter(
+          slot => slot.connected,
+        ).length,
         now: this.clock.now(),
       }),
     );

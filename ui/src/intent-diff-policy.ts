@@ -37,6 +37,10 @@ export type IntentDiffInput = {
   signalsCadenceMode: 'full' | 'voice-only' | 'paused';
   /** `get(_signalsTargets).size` — how many peers receive over signals. */
   signalsTargetCount: number;
+  /** How many peers have a WebRTC media link that is `connected`
+   *  (`_openConnections`). With `signalsTargetCount` 0 it says every
+   *  present peer's audio and video ride WebRTC. */
+  webrtcConnectedCount: number;
   now: number;
 };
 
@@ -159,7 +163,19 @@ export function describeIntentDiffs(input: IntentDiffInput): IntentDiff[] {
     input.carrierDownSince !== undefined &&
     input.now - input.carrierDownSince >= INTENT_DIFF_GRACE_MS
   ) {
-    diffs.push({
+    // The signals carrier is down, but nobody's media rides it: every
+    // present peer has a connected WebRTC link. Audio and video play on,
+    // and what stalls is what signals still carries (presence, module
+    // state, transcripts). "Your connection dropped" is then the wrong
+    // thing to say (field report 2026-12-02).
+    const mediaOnWebrtc = input.signalsTargetCount === 0 && input.webrtcConnectedCount > 0;
+    diffs.push(mediaOnWebrtc ? {
+      scope: 'carrier',
+      severity: 'pending',
+      since: input.carrierDownSince,
+      reason: 'carrier-down-media-on-webrtc',
+      copy: 'Room updates delayed — audio and video not affected',
+    } : {
       scope: 'carrier',
       severity: 'pending',
       since: input.carrierDownSince,

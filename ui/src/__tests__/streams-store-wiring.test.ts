@@ -1104,6 +1104,34 @@ describe('the manual clock drives the ambient cadences through start()', () => {
     expect(store._peerRecord(peerA)?.pendingInits).toBeUndefined();
   });
 
+  it('a signal-carrier outage on a WebRTC call reads as delayed room updates, not a dropped connection', async () => {
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.pingAgents();
+    const carrierDiff = () => get(store.intentDiffs).find(d => d.scope === 'carrier');
+    const silentTicks = async () => {
+      for (let i = 0; i < 5; i++) {
+        clock.advance(PING_INTERVAL);
+        await store.pingAgents();
+      }
+    };
+    // Negative control first: the same outage with the peer on signals.
+    await silentTicks();
+    expect(carrierDiff()?.reason).toBe('carrier-down');
+    // The peer's media link is WebRTC and connected: nothing rides signals.
+    store._openConnections.update(c => {
+      c[peerA] = { connectionId: 'c1', connected: true, video: false, audio: true } as never;
+      return c;
+    });
+    clock.advance(PING_INTERVAL);
+    await store.pingAgents();
+    expect(get(store._signalsTargets).size).toBe(0);
+    expect(carrierDiff()).toMatchObject({
+      reason: 'carrier-down-media-on-webrtc',
+      copy: 'Room updates delayed — audio and video not affected',
+    });
+  });
+
   it('holds a peer through a signal-carrier outage, then drops it past PRESENCE_CARRIER_HOLD_MAX_MS, with no peer-left-presence during the hold (Task 8)', async () => {
     const { store, clock, events } = makeStarted();
     store._knownAgents.set(knownFresh(clock, peerA));
