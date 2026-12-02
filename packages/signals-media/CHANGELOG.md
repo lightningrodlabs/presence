@@ -235,9 +235,10 @@ has a Logitech C920, which WebKitGTK 2.52 cannot read (an earlier text here
 said the machine had no camera, which was wrong). On 2026-12-02 a laptop's
 built-in camera ran voice and video under WebKitGTK, but the selftest's old
 whole-run bar failed (27 frames painted in 8 s, 30 needed) because of the
-acknowledgement window's ramp. The bar was changed that day. A laptop run with
-the new bars and the room run are not recorded, so WebKitGTK is not green for
-0.2.0. Android: still
+acknowledgement window's ramp. The bar was changed that day, and with the new
+bars the laptop passed the default selftest, the inline selftest and the
+two-instance room (98 frames painted in 20 s each way, 5.83 fps over the last
+6 s, voice loss 0%). WebKitGTK is green for 0.2.0 on that machine. Android: still
 pending a device. macOS, iOS and Windows: unchanged from 0.1.0. Details in
 `testbed/README.md`.
 

@@ -777,9 +777,20 @@ Two machines, the package devshell (WebKitGTK 2.52.5, GStreamer 1.26.11).
 
 The old bar is what failed on the laptop, not the pipeline, and the selftest's
 bars were changed that day (see
-[What the selftest asserts](#what-the-selftest-asserts)). **A laptop run with
-the new bars, and the two-instance room, are not recorded yet, so WebKitGTK is
-not green for 0.2.0.**
+[What the selftest asserts](#what-the-selftest-asserts)). The laptop was then
+run again on branch `fix/signals-media-linux-followup` with the new bars:
+
+| Run | Result |
+|---|---|
+| Laptop, `mode=selftest&auto=1` (15 s) | **all OK** (`done (ok=true)`), reported by the owner. The transcript was not kept. |
+| Laptop, `mode=selftest&auto=1&inline=1` (15 s) | **all OK** (`done (ok=true)`), reported by the owner. The transcript was not kept. |
+| Laptop, room, two instances, `peer=a`/`peer=b`, 20 s, real mic and built-in camera | **all OK** both sides (`done (ok=true)` twice). a←b: recv, level 0.0012, loss 0%, 98 frames painted (54 needed), steady 5.83 fps over the last 6 s. b←a: recv, level 0.0018, loss 0%, 98 frames painted, steady 5.83 fps. An earlier run the same day gave the same frame counts and rates. |
+
+**WebKitGTK is green for 0.2.0 on that laptop** (2026-12-02): the default
+selftest, the inline selftest and the two-instance room, the same three runs
+as the 0.1.0 record. Not run: the room with `tone=1`. Both room instances
+opened the same microphone and camera. The whole-run rate in the room was 4.94
+fps (the ramp) against 5.56 fps in 0.1.0; the steady rate is 5.83 fps.
 
 The Chromium gate with the new selftest bars, 2026-12-02: 7 passed (42.4 s),
 the selftest now 15 s and asserting `filmstrip.steady`, room steady state 5.98
