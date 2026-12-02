@@ -50,7 +50,7 @@ export default defineConfig({
   webServer: {
     // `npm run dev` fires `predev`, which builds the package — the testbed
     // consumes `dist/`, never `src/` (controller ruling R11).
-    command: `npm run dev -- --port ${PORT} --strictPort`,
+    command: `npm run dev -- --port ${PORT} --strictPort --host 127.0.0.1`,
     url: `http://127.0.0.1:${PORT}/`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

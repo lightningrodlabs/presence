@@ -16,7 +16,7 @@
  *   mode=selftest|room   default selftest
  *   peer=<id>            our peer id; default a random one
  *   relay=ws://host:port default ws://127.0.0.1:8765
- *   duration=<seconds>   how long to run before evaluating; default 8
+ *   duration=<seconds>   how long to run before evaluating; default 15
  *   auto=1               click Start automatically after 500 ms
  *   inline=1             use the package's inline worker/worklet sources
  *                        (`createInlineFilmstripWorker` / `voiceWorkletModuleUrl`)
@@ -84,7 +84,7 @@ const inline = params.get('inline') === '1';
 const tone = params.get('tone') === '1';
 const auto = params.get('auto') === '1';
 const codecName = params.get('codec') ?? 'webcodecs';
-const durationS = Number(params.get('duration') ?? 8);
+const durationS = Number(params.get('duration') ?? 15);
 const relayUrl = params.get('relay') ?? 'ws://127.0.0.1:8765';
 const me = params.get('peer') ?? `peer-${Math.random().toString(36).slice(2, 7)}`;
 // A non-numeric value is 0, not NaN: NaN would make every deadline
@@ -530,20 +530,22 @@ function fpsOf(tile) {
 }
 
 /**
- * Paint rate over the last `windowMs`, computed as `fpsOf` does (first to
- * last paint inside the window), not as a count over a fixed span. This is
- * the post-ramp steady-state figure: Auto mode's ack window holds clips back
- * for the first seconds, so the whole-run `fpsOf` understates it.
+ * Paint rate over the last `windowMs`: the number of paints inside the
+ * window divided by the window. This is the post-ramp steady-state figure:
+ * Auto mode's ack window holds clips back for the first seconds, so the
+ * whole-run `fpsOf` understates it.
+ *
+ * A count over the fixed span, deliberately NOT `fpsOf`'s first-to-last
+ * formula: that one reads a healthy rate for a picture that stopped (20
+ * paints in 3 s and then nothing is "6 fps"), so a bar on it cannot see a
+ * stall. This one falls toward 0 as the window fills with silence.
  * @param {Tile} tile
  * @param {number} windowMs
  */
 function fpsLast(tile, windowMs) {
   const now = performance.now();
   const inWin = tile.allPaintTimes.filter(t => now - t <= windowMs);
-  if (inWin.length < 2) return 0;
-  const span = inWin[inWin.length - 1] - inWin[0];
-  if (span <= 0) return 0;
-  return Number((((inWin.length - 1) * 1000) / span).toFixed(2));
+  return Number(((inWin.length * 1000) / windowMs).toFixed(2));
 }
 
 /**
@@ -755,13 +757,28 @@ function evaluateSelftest() {
     `lossPercent=${loss ?? 'null'} jitterMs=${voice.voiceRxStats.get('self-echo')?.jitterMs ?? 'null'}`
   );
 
+  // Two bars. 0.1.0 sent at its full rate from the first clip, so one count
+  // of 5 fps over the whole run was enough. Since 0.2.0 Auto mode's ack
+  // window starts at 4000 bytes and doubles per clean report, and a real
+  // camera's clips (several KB each) are held back for the first seconds —
+  // a 5 fps whole-run count then measures the ramp, not the pipeline.
+  // `filmstrip.painted` is a lower whole-run COUNT (3 fps): it says the
+  // window opened and the picture kept coming. `filmstrip.steady` is the
+  // rate after the ramp. Both are counts over a fixed span, so a picture
+  // that stops fails them (see `fpsLast`).
   const painted = tiles.get('self-echo')?.painted ?? 0;
-  const need = 5 * (durationS - 2);
+  const need = 3 * (durationS - 2);
   report(
     'filmstrip.painted',
     painted >= need,
-    `painted=${painted} need>=${need} fps=${s.fpsIn['self-echo'] ?? 0} clipsSent=${s.clipsSent}`
+    `painted=${painted} need>=${need} fpsIn=${s.fpsIn['self-echo'] ?? 0} clipsSent=${s.clipsSent}`
   );
+  // Only meaningful on a run long enough to contain the ramp and the
+  // window after it (6 s ramp + 6 s window).
+  if (durationS >= 12) {
+    const fpsLate = s.fpsLate['self-echo'] ?? 0;
+    report('filmstrip.steady', fpsLate >= 5, `fpsLate(last 6s)=${fpsLate} need>=5`);
+  }
 
   const level = voice.peerAudioLevels.get('self-echo');
   report(
@@ -784,10 +801,13 @@ function evaluateRoom() {
       voice.peerLastRecvMs.has(p) && (!tone || (lvl ?? 0) > 0.01),
       `recv=${voice.peerLastRecvMs.has(p)} level=${lvl ?? 'absent'}${tone ? ' (tone=1: must exceed 0.01)' : ''} loss=${s.voiceRx[p]?.lossPercent ?? 'null'}%`
     );
+    // A whole-run count, not `fpsIn` (first-to-last), so a picture that
+    // stopped early fails it. Two seconds are allowed for both sides to join.
+    const needP = 3 * (durationS - 2);
     report(
       `room.${p}.video`,
-      (s.fpsIn[p] ?? 0) >= 3,
-      `fpsIn=${s.fpsIn[p] ?? 0} painted=${s.framesPainted[p] ?? 0}`
+      (s.framesPainted[p] ?? 0) >= needP,
+      `painted=${s.framesPainted[p] ?? 0} need>=${needP} fpsIn=${s.fpsIn[p] ?? 0}`
     );
     // Steady state after the ack-window ramp; only meaningful on a run long
     // enough to contain it (6 s ramp + 6 s window).

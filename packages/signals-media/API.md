@@ -7,7 +7,7 @@ checked against the barrel by `src/__tests__/api-doc.test.ts` (every export has
 a section, every section names an export).
 
 This is a reference. The narrative — how to build the host record, wire a
-channel, switch carriers, choose a codec backend — is [`README.md`](README.md),
+channel, switch carriers, choose a codec backend — is [`GUIDE.md`](GUIDE.md),
 and where a behavior is already documented there, the section below states the
 contract in one line and links it rather than repeating the prose.
 
@@ -33,13 +33,13 @@ resolves `false` after logging:
 1. **`host.audioContext()` returns a resumed 48 kHz `AudioContext`** — the
    worklet's 960-sample block and the Opus encoder are both configured for
    48 kHz, and `VoiceCapture.start` refuses any other `sampleRate`. See
-   [README, The AudioContext](README.md#the-audiocontext).
+   [Guide, The AudioContext](GUIDE.md#the-audiocontext).
 2. **A codec is available** — `host.codec?.()` if provided, otherwise
    `webCodecsOpus()`. Neither means no capture and no decode. See
-   [README, Opus backends](README.md#opus-backends).
+   [Guide, Opus backends](GUIDE.md#opus-backends).
 3. **`host.targets()` is non-empty for anything to leave the machine.** An
    empty set is not a failure — capture runs and every frame is dropped at the
-   send gate. See [README, Carrier switching](README.md#carrier-switching).
+   send gate. See [Guide, Carrier switching](GUIDE.md#carrier-switching).
 
 Neither carrier owns its device or its `AudioContext`: `acquireMic` /
 `acquireCamera` hand back a `TrackHandle` the carrier releases on
@@ -129,7 +129,7 @@ Stops the pump, closes the encoder, releases the mic handle, resets `seq` to 0
 and discards the batch buffer (buffered frames are dropped, not flushed — they
 would be stale). Idempotent. The next `startCapture()` is a new
 session with a new epoch, which the receiver admits immediately
-([README, Carrier switching](README.md#carrier-switching)).
+([Guide, Carrier switching](GUIDE.md#carrier-switching)).
 
 #### `VoiceCarrier.receiveFrame(peer, chunk)`
 
@@ -380,8 +380,15 @@ and receiver feedback from an earlier capture are cleared.
 Returns `true` if already capturing. Resolves `false` — never rejects — when
 unbound, when `acquireCamera` resolves `null` **or rejects**, when the worker
 cannot be spawned, or when the sampler cannot start (no `document`, no
-`createImageBitmap`, `video.play()` refused); the camera handle is released on
-every one of those paths.
+`createImageBitmap`, `video.play()` refused, or no first frame within
+`FILMSTRIP_PLAY_TIMEOUT_MS`); the camera handle is released on every one of
+those paths.
+
+The wait for the first frame can last seconds. A second `startCapture()` during
+it resolves with the first call's result. A `stopCapture()` during it makes the
+waiting call resolve `false`, and that call then releases nothing a later
+`startCapture()` acquired (pinned in
+`src/__tests__/filmstrip-carrier-lifecycle.test.ts`).
 
 #### `FilmstripCarrier.stopCapture()`
 
@@ -584,7 +591,7 @@ class FilmstripPlayback {
 Receiver-side display pacing for **one** peer's stream, framework-free: a queue
 plus a single `setTimeout` chain that pops one frame per period and paints it,
 so display cadence is constant even when clip arrivals jitter. Painting is
-yours. Usage: [README, Receiving video](README.md#receiving-video).
+yours. Usage: [Guide, Receiving video](GUIDE.md#receiving-video).
 
 Playback starts once `BUFFER_CLIPS` clips' worth of frames are queued; an
 underrun freezes on the last painted frame and resumes on the next push without
@@ -744,10 +751,25 @@ slow camera cannot build a backlog. `t0` is deliberately wall clock — it is th
 cross-carrier sender timebase.
 
 `start` resolves `false` — never rejects — without a `document` or
-`createImageBitmap`, or when `video.play()` is refused. `replaceTrack` re-points
+`createImageBitmap`, when `video.play()` is refused, when the element has
+not started playing after `FILMSTRIP_PLAY_TIMEOUT_MS`, or when `stop()` or
+another `start` is called during that wait. The wait runs on `timers` (the
+platform timers by default), not on a host clock. `replaceTrack` re-points
 the same element, so the interval and period continue uninterrupted. The
 `timers` parameter is injectable for tests; its type `SamplerTimers` lives in
 `src/filmstrip-sampler.ts` and is not re-exported from the barrel.
+
+### `FILMSTRIP_PLAY_TIMEOUT_MS`
+
+```ts
+const FILMSTRIP_PLAY_TIMEOUT_MS = 5000
+```
+
+How long `FilmstripSampler.start` waits for its `<video>` to start playing. A
+camera that opens and never delivers a frame leaves `play()` pending for ever,
+so past this bound `start` releases the element and resolves `false`, and
+`FilmstripCarrier.startCapture` releases the camera and resolves `false`. It
+serves capture start only and is not a liveness predicate.
 
 ### `VOICE_SAMPLE_RATE`
 
@@ -772,7 +794,7 @@ Samples per Opus frame — 20 ms at `VOICE_SAMPLE_RATE`.
 
 The seam. The library owns encode/decode, pacing and admission; the host owns
 the channel, the devices, the clock and the log sink. `src/types.ts` is the
-authority; see [README, The host record](README.md#the-host-record).
+authority; see [Guide, The host record](GUIDE.md#the-host-record).
 
 ### `MediaHost`
 
@@ -806,7 +828,7 @@ interface MediaHost {
   means each carrier keeps its own.
 - `log` receives the library's few narrative lines (session adoption, throttled
   rx and playout-reset lines). Failure paths use `console.error` instead — see
-  [README, Stats and forensics](README.md#stats-and-forensics).
+  [Guide, Stats and forensics](GUIDE.md#stats-and-forensics).
 
 ### `VoiceHost`
 
@@ -825,7 +847,7 @@ interface VoiceHost extends MediaHost {
 is replaced; the carrier rebinds without restarting the session.
 `audioContext()` must be a resumed 48 kHz context, shared with playout.
 `batchEligible()` must be true only when **every current target** parses a
-batch ([README, Batching and the capability gate](README.md#batching-and-the-capability-gate)).
+batch ([Guide, Batching and the capability gate](GUIDE.md#batching-and-the-capability-gate)).
 `codec()` is asked on first use and the answer cached until `unbind()` —
 `bind()` does not clear it, so a second `bind()` without an intervening
 `unbind()` keeps the first host's codec. One that throws reads as "no codec".
@@ -961,7 +983,7 @@ legacy clips without `t0`). Delivered by `subscribe` / `getLatest`, consumed by
 ## Codec seam
 
 Wire bytes are raw Opus packets either way, and the two backends interoperate.
-See [README, Opus backends](README.md#opus-backends).
+See [Guide, Opus backends](GUIDE.md#opus-backends).
 
 ### `OpusCodec`
 
@@ -1210,7 +1232,7 @@ one level per evaluation and only below half the threshold that would re-trigger
 it. `bestRttEwmaMs` is the **minimum** across current targets; `undefined` (no
 sample) is `'full'`. `carrierDown` is a liveness fact the host supplies — this
 function does not re-derive it. `quietestMs` is how long since anything was heard from the quietest-heard signals target; at or above `SIGNALS_SILENCE_VIDEO_MS` the result is `voice-only` / `peers-silent`. `prevReason` lets a `peers-silent` result count as `full` for the RTT hysteresis. A worked host-side RTT loop is in
-[README, Carrier switching](README.md#carrier-switching).
+[Guide, Carrier switching](GUIDE.md#carrier-switching).
 
 ### `SignalsMediaCadence`
 
@@ -1751,7 +1773,7 @@ standing backlog is permanent added latency and A/V skew.
 ## Wire helpers
 
 The four payload shapes are recorded in `src/__tests__/fixtures/wire.json` and
-described in [README, Wire format](README.md#wire-format).
+described in [Guide, Wire format](GUIDE.md#wire-format).
 
 ### `packVoiceFrames`
 
@@ -1899,7 +1921,7 @@ overtook and is not shown. Display order, not liveness.
 Fallbacks for bundlers that neither emit nor inline the two separate script
 entry points. In a source checkout both are backed by empty sources — the real
 strings are generated into `dist/` by `npm run build`. See
-[README, Worker and worklet delivery](README.md#worker-and-worklet-delivery).
+[Guide, Worker and worklet delivery](GUIDE.md#worker-and-worklet-delivery).
 
 ### `createInlineFilmstripWorker`
 

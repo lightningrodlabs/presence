@@ -193,9 +193,9 @@ Two things block reuse:
    parse and encode. Presence and package peers interoperate; Chromium and
    WebKitGTK peers interoperate.
 
-   _Landed, with the claim narrowed to what is actually tested, and with one declared receive-side divergence._ `src/__tests__/fixtures/wire.json` records the four shapes, derived by reading Presence's construction sites at `ab90584`; `src/__tests__/wire-fixture.test.ts` pins the fixture's own key sets, order and nesting AND drives `VoiceCarrier`/`FilmstripCarrier` through a fake host, asserting the payloads they hand to `host.send` carry exactly those keys in that order (mutation-checked: a field added to the voice frame literal or dropped from the clip literal reddens it), plus `packVoiceFrames` byte-equality and `unpackVoicePayload` round-trips including the legacy single-frame arm. NOT tested by any suite: a package peer against a real Presence peer. "Byte-identical to Presence 0.15.6" is therefore an inference from the fixture's provenance plus these sender assertions plus the root drift script's field-name check — the wording in the package README and CHANGELOG says so (corrected in the Task 7 fix round). The test reads only the fixture; the cross-tree check is the root drift script.
+   _Landed, with the claim narrowed to what is actually tested, and with one declared receive-side divergence._ `src/__tests__/fixtures/wire.json` records the four shapes, derived by reading Presence's construction sites at `ab90584`; `src/__tests__/wire-fixture.test.ts` pins the fixture's own key sets, order and nesting AND drives `VoiceCarrier`/`FilmstripCarrier` through a fake host, asserting the payloads they hand to `host.send` carry exactly those keys in that order (mutation-checked: a field added to the voice frame literal or dropped from the clip literal reddens it), plus `packVoiceFrames` byte-equality and `unpackVoicePayload` round-trips including the legacy single-frame arm. NOT tested by any suite: a package peer against a real Presence peer. "Byte-identical to Presence 0.15.6" is therefore an inference from the fixture's provenance plus these sender assertions plus the root drift script's field-name check — the wording in the package guide (`GUIDE.md`, the README until 2026-12-02) and CHANGELOG says so (corrected in the Task 7 fix round). The test reads only the fixture; the cross-tree check is the root drift script.
 
-   _Declared divergence (ruling R20), receive side only, wire format unchanged._ `FilmstripCarrier.receiveFrame` validates clip GEOMETRY before touching any per-peer state: `n` must be an integer in `1..MAX_CLIP_FRAMES` (exported; 64) and `p` finite and positive, otherwise the clip is dropped and one `console.warn` is emitted per peer. Presence's `ui/src/room/modules/video-filmstrip.ts` passes both straight through to its playback loop, where `n` bounds the loop and `p` paces the timer chain — tolerable inside an app that only ever receives from its own build, not in a library whose hosts take remote input, and incompatible with the package README's promise that a malformed payload is dropped. Nothing an honest sender emits is affected (this package sends `n: 1`; the legacy batching senders the receive path still accepts stayed far below 64), so the wire format and the fixture are unchanged. The adoption round carries this validation into Presence.
+   _Declared divergence (ruling R20), receive side only, wire format unchanged._ `FilmstripCarrier.receiveFrame` validates clip GEOMETRY before touching any per-peer state: `n` must be an integer in `1..MAX_CLIP_FRAMES` (exported; 64) and `p` finite and positive, otherwise the clip is dropped and one `console.warn` is emitted per peer. Presence's `ui/src/room/modules/video-filmstrip.ts` passes both straight through to its playback loop, where `n` bounds the loop and `p` paces the timer chain — tolerable inside an app that only ever receives from its own build, not in a library whose hosts take remote input, and incompatible with the package guide (`GUIDE.md`, the README until 2026-12-02)'s promise that a malformed payload is dropped. Nothing an honest sender emits is affected (this package sends `n: 1`; the legacy batching senders the receive path still accepts stayed far below 64), so the wire format and the fixture are unchanged. The adoption round carries this validation into Presence.
 
    _Amended 2026-11-30 (0.2.0), wire format extended, sender changed._ `fixtures/wire.json` gained `voiceAckV1` and `filmstripFeedbackV1` (from Presence `dfb7458`), pinned by `wire-fixture.test.ts` and by the root drift script. A 0.2.0 sender emits no `red` (`voice-batch.test.ts`, the send-path block); a receiver still reads it, so the voice fixture cases keep their `red` fields. Interop with 0.1.0 and with Presence 0.17.1 and earlier is declared in `CHANGELOG.md`, 0.2.0 "Interop with 0.1.0 and with Presence 0.17.1 and earlier": a receiver without a reorder window loses the frames that arrive out of order, about 15% on Holochain direct signals in the 2026-11-24 field logs. The claim is still an inference: no suite runs a package peer against a Presence peer.
 
@@ -238,7 +238,7 @@ Two things block reuse:
     — the probe loaded a Blob worklet on WebKitGTK). Hosts override via
     `FilmstripHost.createWorker?()` / `VoiceHost.workletModuleUrl?()`.
 
-    _Landed, with ruling R4 recorded._ `dist/filmstrip-worker.js`/`dist/voice-capture-worklet.js` plus `createInlineFilmstripWorker()`/`voiceWorkletModuleUrl()`; both paths exercised on WebKitGTK and Chromium. R4: `src/inline-sources.generated.ts` is checked in EMPTY and overwritten in `dist/` by the build, so in a source checkout the two inline helpers produce empty sources — stated in the package README.
+    _Landed, with ruling R4 recorded._ `dist/filmstrip-worker.js`/`dist/voice-capture-worklet.js` plus `createInlineFilmstripWorker()`/`voiceWorkletModuleUrl()`; both paths exercised on WebKitGTK and Chromium. R4: `src/inline-sources.generated.ts` is checked in EMPTY and overwritten in `dist/` by the build, so in a source checkout the two inline helpers produce empty sources — stated in the package guide (`GUIDE.md`, the README until 2026-12-02).
 
 11. **Package name `@lightningrodlabs/signals-media`, version 0.1.0,
     directory `packages/signals-media`**, on the `webrtc-peer` scaffold
@@ -386,7 +386,7 @@ implementer.
 ## Carrier switching (the relayed-WebRTC case)
 
 The host owns the carrier decision per peer; the library owns making the
-switch cheap. Contract, documented in the README and exercised by the
+switch cheap. Contract, documented in `GUIDE.md` and exercised by the
 Chromium gate:
 
 - `targets()` is read at every encode, so moving a peer between carriers
@@ -415,7 +415,7 @@ Chromium gate:
   (the 2026-08-26 deafness fix), so a WebRTC→signals→WebRTC→signals
   sequence that does tear capture down never deafens.
 - `cadence()` needs an RTT measure to be useful; a host without one
-  returns `'full'`. The README shows the minimal ping/pong a host can run
+  returns `'full'`. `GUIDE.md` shows the minimal ping/pong a host can run
   over its own channel to feed `decideSignalsMediaCadence`.
 
 ## Declared limitations

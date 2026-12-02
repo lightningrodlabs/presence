@@ -52,7 +52,7 @@ let audioCtx: AudioContext | null = null;
 
 /**
  * 48 kHz is a hard requirement, not a preference: the worklet block and the
- * Opus encoder are both configured for it (README, "The AudioContext").
+ * Opus encoder are both configured for it (GUIDE.md, "The AudioContext").
  * Browsers hand out 44.1 kHz by default on some devices, so ask explicitly,
  * and resume inside the gesture.
  */
@@ -64,7 +64,7 @@ async function unlockAudio(): Promise<AudioContext> {
 
 /**
  * `release()` is a lease return, not a stop, when a device is shared between
- * consumers (README, "Carrier switching"). Nothing else holds these tracks
+ * consumers (GUIDE.md, "Carrier switching"). Nothing else holds these tracks
  * here, so stopping on release is correct for this example — see
  * `holochain-host.ts` for the refcounted version.
  */
@@ -85,11 +85,11 @@ async function acquire(constraints: MediaStreamConstraints): Promise<TrackHandle
 
 const host: VoiceHost & FilmstripHost = {
   targets: () => peers,
-  // No RTT measure here, so always 'full' (README, "Carrier switching").
+  // No RTT measure here, so always 'full' (GUIDE.md, "Carrier switching").
   cadence: () => 'full',
   // No capability handshake here, so never batch: one payload goes to every
   // target, and a single peer that cannot parse a batch would lose all audio
-  // (README, "Batching and the capability gate").
+  // (GUIDE.md, "Batching and the capability gate").
   batchEligible: () => false,
   async send(kind, payload, targets) {
     await Promise.all([...targets].map(peer => channel.send(peer, kind, payload)));
@@ -167,7 +167,7 @@ function showPeer(peer: PeerId, canvas: HTMLCanvasElement): void {
     depth: n => filmstrip.setBufferDepth(peer, n),
   });
   // A null frame means "clear": the sender stopped, or the inactivity TTL
-  // fired (README, "Receiving video").
+  // fired (GUIDE.md, "Receiving video").
   const unsubscribe = filmstrip.subscribe(peer, frame => {
     if (frame === null) playback.clear();
     else playback.push(frame);

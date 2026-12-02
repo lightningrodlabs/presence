@@ -1,7 +1,7 @@
 # AGENTS.md — working on `@lightningrodlabs/signals-media`
 
 For an agent (or a person in a hurry) about to modify this package or embed it
-in an app. [`README.md`](README.md) is the integration guide,
+in an app. [`README.md`](README.md) is the summary, [`GUIDE.md`](GUIDE.md) the integration guide,
 [`API.md`](API.md) the reference, [`docs/design.md`](docs/design.md) the
 reasoning. This file is the short list of things that will bite you.
 
@@ -45,7 +45,7 @@ red — if it does not, the gate is the bug.
   the host's.
 - **`targets()` is read at every encode, not cached.** That is what makes a
   carrier switch a host-side set change with no library call
-  (README, "Carrier switching"). Caching it would break the switch and the
+  (`GUIDE.md`, "Carrier switching"). Caching it would break the switch and the
   cadence gate together.
 - **Codec factories are synchronous and may throw.** `src/types.ts`'s
   `OpusCodec` says so; the receive path decodes in the same tick it opens a

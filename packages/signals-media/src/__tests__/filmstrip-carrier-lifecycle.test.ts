@@ -302,6 +302,106 @@ describe('FilmstripCarrier lifecycle', () => {
     expect(release).toHaveBeenCalledTimes(2);
   });
 
+  it('a start stopped during its wait for the first frame does not tear down the capture started after it', async () => {
+    // The window is up to FILMSTRIP_PLAY_TIMEOUT_MS on a camera that never
+    // delivers a frame. Before the generation check, the stopped start's
+    // failure arm called `stopCapture()` and released the SECOND capture's
+    // camera and worker.
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.MediaStream = class {
+      constructor(public tracks: unknown[] = []) {}
+    };
+    g.createImageBitmap = () => Promise.resolve({ close: () => {} });
+    const plays: Array<() => void> = [];
+    g.document = {
+      createElement: () => ({
+        muted: false,
+        playsInline: false,
+        srcObject: null,
+        videoWidth: 640,
+        play: () => new Promise<void>(resolve => plays.push(resolve)),
+        pause: () => {},
+      }),
+    };
+
+    const releases = [vi.fn(), vi.fn()];
+    const track = { kind: 'video', readyState: 'live' } as unknown as MediaStreamTrack;
+    let acquired = 0;
+    const acquireCamera = vi.fn(async () => ({ track, release: releases[acquired++] }));
+    const workers: Array<{ terminate: ReturnType<typeof vi.fn> }> = [];
+    const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
+    carrier.bind({
+      ...f.host,
+      acquireCamera,
+      createWorker: () => {
+        const w = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: null, onerror: null };
+        workers.push(w);
+        return w as unknown as Worker;
+      },
+    });
+
+    const first = carrier.startCapture();
+    await vi.advanceTimersByTimeAsync(10);      // first is waiting on play()
+    await carrier.stopCapture();                // camera off
+    const second = carrier.startCapture();      // camera on again
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(await first).toBe(false);
+    expect(releases[0]).toHaveBeenCalledTimes(1);
+    expect(workers[0].terminate).toHaveBeenCalledTimes(1);
+    // The second capture is untouched by the first one's failure.
+    expect(releases[1]).not.toHaveBeenCalled();
+    expect(workers[1].terminate).not.toHaveBeenCalled();
+
+    plays[1]();
+    expect(await second).toBe(true);
+    expect(releases[1]).not.toHaveBeenCalled();
+    expect(
+      err.mock.calls.filter(c => c[0] === 'filmstrip: sampler failed to start')
+    ).toHaveLength(0);
+  });
+
+  it('a second startCapture during the first one\'s wait gets the first one\'s answer', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.MediaStream = class {
+      constructor(public tracks: unknown[] = []) {}
+    };
+    g.createImageBitmap = () => Promise.resolve({ close: () => {} });
+    g.document = {
+      createElement: () => ({
+        muted: false,
+        playsInline: false,
+        srcObject: null,
+        videoWidth: 640,
+        play: () => new Promise<void>(() => {}),   // never a frame
+        pause: () => {},
+      }),
+    };
+    const release = vi.fn();
+    const track = { kind: 'video', readyState: 'live' } as unknown as MediaStreamTrack;
+    const acquireCamera = vi.fn(async () => ({ track, release }));
+    const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
+    carrier.bind({
+      ...f.host,
+      acquireCamera,
+      createWorker: () =>
+        ({ postMessage: vi.fn(), terminate: vi.fn(), onmessage: null, onerror: null }) as unknown as Worker,
+    });
+
+    const first = carrier.startCapture();
+    await vi.advanceTimersByTimeAsync(10);
+    const second = carrier.startCapture();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(await first).toBe(false);
+    expect(await second).toBe(false);
+    expect(acquireCamera).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
   it('contains an acquireCamera REJECTION — resolves false, holds nothing, retries next time', async () => {
     // A denied permission prompt reaches the carrier as a rejection, not
     // as a resolved null. `startCapture`'s contract is a boolean; an
@@ -356,7 +456,7 @@ describe('FilmstripCarrier lifecycle', () => {
  * loop untouched (`n` bounds the loop, `p` paces it), so the receive path
  * validates it before any state mutation — ruling R20, the ONE declared
  * divergence from Presence's video-filmstrip.ts receive path, and what
- * makes the README's "a malformed payload is dropped" true.
+ * makes GUIDE.md's "a malformed payload is dropped" true.
  * Constrains: src/filmstrip-carrier.ts (`receiveFrame`, MAX_CLIP_FRAMES).
  */
 const silenceWarnings = () =>

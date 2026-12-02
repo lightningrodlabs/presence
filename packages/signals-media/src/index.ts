@@ -149,7 +149,7 @@ export type {
   VideoSignalsStats,
 } from './filmstrip-carrier.js';
 
-export { FilmstripSampler } from './filmstrip-sampler.js';
+export { FilmstripSampler, FILMSTRIP_PLAY_TIMEOUT_MS } from './filmstrip-sampler.js';
 
 export {
   FilmstripPlayback,

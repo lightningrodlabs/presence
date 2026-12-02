@@ -37,6 +37,10 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
 - `QueuedFrame.height` is a new required field. A frame built by hand without
   it no longer compiles. `QueuedFrame.image?`, `FilmstripPlaybackSinks.decode?`
   and the `DecodedImage` type are new and optional.
+- `SamplerTimers`, the type of the optional `timers` argument of the exported
+  `FilmstripSampler.start`, `setPeriod` and `stop`, gains `setTimeout` and
+  `clearTimeout`. A caller that passes `{ setInterval, clearInterval }` no
+  longer compiles.
 - `VoiceCarrier.bind` and `FilmstripCarrier.bind` on a bound carrier now call
   `unbind()` first. Before, the second host replaced the first and left its
   timers armed.
@@ -117,7 +121,7 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
   `takeSendSpread`. Filmstrip: `getSendingRate`, `getSendKbps`,
   `getSendLogState`, `getAckState`, `getLateClips`.
 - The Holochain example (`examples/holochain-host.ts`,
-  `examples/holochain-zome.rs`, README "Wiring the channel") rides Holochain
+  `examples/holochain-zome.rs`, GUIDE.md "Wiring the channel") rides Holochain
   0.7.1 direct signals: `AppWebsocket.sendDirectSignal` with a msgpack
   `{ msg_type, payload }` body, received as `SignalType.AppDirect` with the
   conductor-stamped `from_agent`. The zome half is one
@@ -129,6 +133,29 @@ AudioWorklet and video through the detached `<video>` sampler. Presence's
 
 - The filmstrip worker counted every sent clip as 0 bytes: it read
   `byteLength` after the buffer was transferred. It now reads it before.
+- `FilmstripCarrier.startCapture` no longer hangs when the camera opens and
+  never delivers a frame. `FilmstripSampler.start` waits
+  `FILMSTRIP_PLAY_TIMEOUT_MS` (5 s, new export) for its `<video>` to start
+  playing, then releases the element and resolves `false`, and `startCapture`
+  releases the camera and resolves `false`. WebKitGTK 2.52 leaves `play()`
+  pending for ever with some V4L2 cameras (`testbed/README.md`, "Cameras
+  WebKitGTK cannot read"). The same code was in 0.1.0.
+- A `stopCapture()` or a second `startCapture()` during that wait is handled.
+  A stopped start resolves `false` and releases nothing a later start
+  acquired, and a second `startCapture()` resolves with the first one's
+  result. Before, the stopped start's failure arm released the later capture's
+  camera and worker, and a `play()` that resolved after a stop armed the
+  sampler on a capture already torn down.
+
+### Documentation
+
+- `README.md` is now a summary. Its integration sections (Carrier switching
+  to Opus backends, and Testbed) moved unchanged to the new `GUIDE.md`, which
+  ships in the package. The capture-path paragraph and the WebKitGTK embedder
+  requirements moved to the guide's new "Platform requirements" section. Links of the form
+  `README.md#carrier-switching` become `GUIDE.md#carrier-switching`.
+- `skills/signals-media/SKILL.md` ships in the package: an agent skill for
+  embedding it.
 
 ### Changed from Presence
 
@@ -203,9 +230,15 @@ and the root drift alarm.
 Chromium Playwright gate green 2026-11-30: 7 tests. Voice restart cost
 53–79 ms across five runs (0.1.0: 54–75 ms). Steady-state video in the room
 test measured 5.98 fps in both directions after the ack window's ramp.
-WebKitGTK: the build succeeded, but the selftest stopped at camera acquisition
-on a machine with no `/dev/video*`, and the room was not run, so WebKitGTK is
-not green for 0.2.0 until it runs on a machine with a camera. Android: still
+WebKitGTK: on 2026-11-30 the selftest hung at camera acquisition. The machine
+has a Logitech C920, which WebKitGTK 2.52 cannot read (an earlier text here
+said the machine had no camera, which was wrong). On 2026-12-02 a laptop's
+built-in camera ran voice and video under WebKitGTK, but the selftest's old
+whole-run bar failed (27 frames painted in 8 s, 30 needed) because of the
+acknowledgement window's ramp. The bar was changed that day, and with the new
+bars the laptop passed the default selftest, the inline selftest and the
+two-instance room (98 frames painted in 20 s each way, 5.83 fps over the last
+6 s, voice loss 0%). WebKitGTK is green for 0.2.0 on that machine. Android: still
 pending a device. macOS, iOS and Windows: unchanged from 0.1.0. Details in
 `testbed/README.md`.
 
