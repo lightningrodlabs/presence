@@ -26,7 +26,6 @@ import {
   mdiPaperclip,
   mdiPhoneHangup,
   mdiPencilCircleOutline,
-  mdiTransitConnectionVariant,
   mdiCloudDownloadOutline,
   mdiSubtitlesOutline,
   mdiVideo,
@@ -117,7 +116,8 @@ import {
   GRID_TOOLBAR_RESERVE,
 } from './layout';
 import { orderTiles, OrderedTile } from './tile-order-policy';
-import { countAudiblePeers } from '../peer-link-policy';
+import { countAudiblePeers, decidePairRelay } from '../peer-link-policy';
+import type { PairRelay } from '../peer-link-policy';
 import type { PeerTileState } from '../peer-tile-policy';
 import type { IntentDiff } from '../intent-diff-policy';
 import {
@@ -2267,26 +2267,7 @@ export class RoomView extends LitElement {
   renderTrackStatuses(pubkeyB64: AgentPubKeyB64) {
     const perceivedStreamInfo =
       this._othersConnectionStatuses.value[pubkeyB64]?.perceivedStreamInfo;
-    const conn = this._openConnections.value[pubkeyB64];
     return html`
-      <!-- Relay indicator (only shown when connection goes through TURN) -->
-      ${conn?.relayed
-        ? html`
-            <sl-tooltip
-              hoist
-              class="tooltip-filled"
-              placement="top"
-              content="Relayed via TURN server"
-              style="--sl-tooltip-background-color: #e7a008;"
-            >
-              <sl-icon
-                style="font-size: 20px; color: #e7a008;"
-                .src=${wrapPathInSvg(mdiTransitConnectionVariant)}
-              ></sl-icon>
-            </sl-tooltip>
-          `
-        : html``}
-
       <!-- Audio track icon -->
       <sl-tooltip
         hoist
@@ -3988,6 +3969,10 @@ export class RoomView extends LitElement {
             let lastSeenBucket:
               | import('../types').LastSeenBucket
               | undefined;
+            // TURN relay on the pair (observer, observed), joined from
+            // both sides' reports (decidePairRelay, peer-link-policy.ts),
+            // so both sides' overlays agree.
+            let relay: PairRelay | undefined;
 
             if (type === 'my-screen-share') {
               // Our own view of this peer: bucket it here, where the store
@@ -4004,8 +3989,20 @@ export class RoomView extends LitElement {
               audioCarrier = snap.carrier;
               audioLink = snap.audioLink;
               lastSeenBucket = this.streamsStore.lastSeenBucket(innerPubkey);
+              relay = decidePairRelay({
+                observer: snap,
+                observed:
+                  this._othersConnectionStatuses.value[innerPubkey]?.peerLinks?.[myPubKeyB64],
+              });
             } else if (type === 'video') {
               const snap = observerLinks?.[innerPubkey];
+              relay = decidePairRelay({
+                observer: snap,
+                observed:
+                  innerPubkey === myPubKeyB64
+                    ? this.streamsStore.peerLinkFor(pubkeyb64!)
+                    : this._othersConnectionStatuses.value[innerPubkey]?.peerLinks?.[pubkeyb64!],
+              });
               if (snap) {
                 audioStatus = snap.audio;
                 videoStatus = snap.video;
@@ -4055,6 +4052,11 @@ export class RoomView extends LitElement {
               .audioStatus=${audioStatus}
               .videoStatus=${videoStatus}
               .audioCarrier=${audioCarrier}
+              .relay=${relay}
+              .relayObserver=${observerPubKey === myPubKeyB64
+                ? undefined
+                : decodeHashFromBase64(observerPubKey!)}
+              .relayObservedIsYou=${innerPubkey === myPubKeyB64}
             ></agent-connection-status-icon>`;
           }
         )}

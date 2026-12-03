@@ -4,6 +4,7 @@ import {
   windowLossPercent,
   decideTrackRefresh,
   deadTrackRefreshBudget,
+  decideRelayed,
   DEAD_TRACK_ESCALATION_BACKOFF_CAP,
   DEAD_TRACK_REFRESH_BUDGET,
   STALE_CYCLES_REFRESH_THRESHOLD,
@@ -427,5 +428,98 @@ describe('loss between two polls (2026-11-23)', () => {
 
   it('a lost count that went down (late duplicates) is no loss, not negative loss', () => {
     expect(windowLossPercent({ received: 1000, lost: 10 }, { received: 1100, lost: 8 })).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// decideRelayed
+// ---------------------------------------------------------------------------
+
+describe('decideRelayed', () => {
+  const cand = (id: string, candidateType: string) => ({
+    id,
+    type: 'local-candidate',
+    candidateType,
+  });
+  const remoteCand = (id: string, candidateType: string) => ({
+    id,
+    type: 'remote-candidate',
+    candidateType,
+  });
+  const pair = (id: string, local: string, remote: string, over = {}) => ({
+    id,
+    type: 'candidate-pair',
+    localCandidateId: local,
+    remoteCandidateId: remote,
+    state: 'succeeded',
+    ...over,
+  });
+
+  it('reads the transport selected pair even when its state is in-progress (Chromium consent check)', () => {
+    const reports = [
+      cand('L1', 'relay'),
+      remoteCand('R1', 'srflx'),
+      pair('P1', 'L1', 'R1', { state: 'in-progress' }),
+      { id: 'T', type: 'transport', selectedCandidatePairId: 'P1' },
+    ];
+    expect(decideRelayed(reports)).toEqual({
+      relayed: true,
+      local: 'relay',
+      remote: 'srflx',
+      basis: 'transport-selected',
+    });
+  });
+
+  it('a relay candidate on the remote side counts as relayed', () => {
+    const reports = [
+      cand('L1', 'srflx'),
+      remoteCand('R1', 'relay'),
+      pair('P1', 'L1', 'R1'),
+      { id: 'T', type: 'transport', selectedCandidatePairId: 'P1' },
+    ];
+    expect(decideRelayed(reports).relayed).toBe(true);
+  });
+
+  it('direct pair is not relayed, even when other pairs use a relay candidate', () => {
+    const reports = [
+      cand('L1', 'srflx'),
+      cand('L2', 'relay'),
+      remoteCand('R1', 'srflx'),
+      pair('P1', 'L1', 'R1'),
+      pair('P2', 'L2', 'R1', { state: 'failed' }),
+      { id: 'T', type: 'transport', selectedCandidatePairId: 'P1' },
+    ];
+    expect(decideRelayed(reports)).toEqual({
+      relayed: false,
+      local: 'srflx',
+      remote: 'srflx',
+      basis: 'transport-selected',
+    });
+  });
+
+  it('falls back to the nominated succeeded pair without a transport report', () => {
+    const reports = [
+      cand('L1', 'relay'),
+      remoteCand('R1', 'host'),
+      pair('P1', 'L1', 'R1', { nominated: true }),
+    ];
+    expect(decideRelayed(reports)).toEqual({
+      relayed: true,
+      local: 'relay',
+      remote: 'host',
+      basis: 'nominated',
+    });
+  });
+
+  it('unknown when no pair is selected (keep the previous answer)', () => {
+    const reports = [
+      cand('L1', 'relay'),
+      remoteCand('R1', 'host'),
+      pair('P1', 'L1', 'R1', { state: 'in-progress' }),
+    ];
+    expect(decideRelayed(reports)).toEqual({
+      relayed: null,
+      basis: 'no-selected-pair',
+    });
   });
 });

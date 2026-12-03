@@ -73,6 +73,7 @@ import type {
 } from './transport/close-cleanup-policy';
 import { decideWebrtcEligibility } from './transport/carrier-coverage';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
+import { selectedCandidatePair } from './transport/track-health-policy';
 import { decideInitRetry } from './transport/init-retry-policy';
 import type { SignalMsgType } from './transport/wire-contract';
 import { resetPeerRecord } from './peer-record';
@@ -757,46 +758,29 @@ export class MediaLinks {
       connectionId,
     });
 
-    // After ICE settles, sample the selected candidate pair to detect
-    // relay (TURN) usage so the UI can flag it.
+    // Forensics: 2 s after connect, log the selected candidate pair (or,
+    // when there is none yet, the pair-state histogram). Log only: the
+    // relay flag is written by every track-health poll
+    // (`TrackHealthMonitor.checkTrackHealth` over `decideRelayed`), which
+    // replaced this sampler's one-shot write (2026-12-03 field log).
     this.bindings.setTimeout(async () => {
       try {
         const stats = await transport.getStats(pubKeyB64);
         if (!stats) return;
-        let isRelayed = false;
-        let sawSucceededPair = false;
-        const reportsById: Record<string, any> = {};
-        stats.raw.forEach((report: any) => {
-          reportsById[report.id] = report;
-        });
-        Object.values(reportsById).forEach((report: any) => {
-          if (report.type === 'candidate-pair' && report.state === 'succeeded') {
-            sawSucceededPair = true;
-            const localCandidate = reportsById[report.localCandidateId];
-            const remoteCandidate = reportsById[report.remoteCandidateId];
-            // A connection is relayed if EITHER endpoint's selected candidate is
-            // a TURN relay. Media traverses the relay bidirectionally, but each
-            // peer only sees its own side as 'relay' — the peer forcing TURN
-            // sees a local relay candidate, while its counterpart sees that
-            // relay only as the remote candidate. Check both so the relay
-            // indicator is symmetric across the pair.
-            if (
-              localCandidate?.candidateType === 'relay' ||
-              remoteCandidate?.candidateType === 'relay'
-            ) {
-              isRelayed = true;
-            }
-            this.bindings.logger.logCustomMessage(
-              `ICE pair [${pubKeyB64.slice(0, 8)}]: local=${localCandidate?.candidateType} ${localCandidate?.address}:${localCandidate?.port} remote=${remoteCandidate?.candidateType} ${remoteCandidate?.address}:${remoteCandidate?.port} proto=${localCandidate?.protocol}`
-            );
-          }
-        });
-        if (!sawSucceededPair) {
+        const reports: any[] = [];
+        stats.raw.forEach((report: any) => reports.push(report));
+        const sel = selectedCandidatePair(reports);
+        if (sel) {
+          const local = sel.byId.get(sel.pair.localCandidateId);
+          const remote = sel.byId.get(sel.pair.remoteCandidateId);
+          this.bindings.logger.logCustomMessage(
+            `ICE pair [${pubKeyB64.slice(0, 8)}]: local=${local?.candidateType} ${local?.address}:${local?.port} remote=${remote?.candidateType} ${remote?.address}:${remote?.port} proto=${local?.protocol} state=${sel.pair.state} basis=${sel.basis}`
+          );
+        } else {
           // Forensics (2026-09-24 incident, spec Part 2): the FSM said
-          // `connected` but no candidate pair had succeeded 2s later on
-          // either side of the dead link, and this sampler said nothing.
-          // Counted over the raw report set, not `reportsById`, so the
-          // histogram does not depend on every report carrying an `id`.
+          // `connected` but no candidate pair was selected 2s later.
+          // Counted over the raw report set, so the histogram does not
+          // depend on every report carrying an `id`.
           const states: Record<string, number> = {};
           stats.raw.forEach((report: any) => {
             if (report.type !== 'candidate-pair') return;
@@ -806,19 +790,7 @@ export class MediaLinks {
           const histogram =
             Object.entries(states).map(([k, v]) => `${k}=${v}`).join(',') || 'none';
           this.bindings.logger.logCustomMessage(
-            `ICE pair [${pubKeyB64.slice(0, 8)}]: no succeeded pair 2s after connected; states=${histogram} ice=${transport.getIceConnectionState(pubKeyB64) ?? 'unknown'}`
-          );
-        }
-        this._openConnections.update(current => {
-          const conn = current[pubKeyB64];
-          if (conn) {
-            conn.relayed = isRelayed;
-          }
-          return current;
-        });
-        if (isRelayed) {
-          this.bindings.logger.logCustomMessage(
-            `Connection [${pubKeyB64.slice(0, 8)}]: relayed via TURN`
+            `ICE pair [${pubKeyB64.slice(0, 8)}]: no selected pair 2s after connected; states=${histogram} ice=${transport.getIceConnectionState(pubKeyB64) ?? 'unknown'}`
           );
         }
       } catch (_e) {

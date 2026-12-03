@@ -1,7 +1,6 @@
 import {
   mdiMicrophone,
   mdiMicrophoneOff,
-  mdiTransitConnectionVariant,
   mdiPhoneRefresh,
   mdiVideo,
 } from '@mdi/js';
@@ -233,7 +232,6 @@ export function parseConversationPayload(
 // =========================================================================
 
 enum MicIcon { On = 0, Muted = 1 }
-enum RelayIcon { Relayed = 0 }
 enum Reconnect { Available = 0 }
 
 // =========================================================================
@@ -276,13 +274,9 @@ const conversationModule: ModuleDefinition = {
     // WebRTC transport indicators (from video module)
     const conn = context.extra?.conn as OpenConnectionInfo | undefined;
     if (conn) {
-      // Relay indicator — visible when connection uses TURN
-      icons.push({
-        states: [
-          { icon: mdiTransitConnectionVariant, tooltip: 'Relayed via TURN server', color: '#e7a008' },
-        ],
-        currentState: conn.relayed ? RelayIcon.Relayed : undefined,
-      });
+      // The TURN relay state is not a tile icon: it is per pair and shows
+      // in the connection-details overlay (agent-connection-status-icon,
+      // from decidePairRelayed in peer-link-policy.ts).
 
       // Full WebRTC reconnect — always available when connected
       icons.push({

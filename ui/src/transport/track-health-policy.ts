@@ -330,3 +330,87 @@ export function decideTrackRefresh(input: TrackRefreshInputs): TrackRefreshDecis
     resetRefreshBudget: nextStale.audio === 0 && nextStale.video === 0,
   };
 }
+
+/** Report fields `decideRelayed` reads: candidate-pair, candidate and transport reports. */
+export type RelayStatsReportLike = {
+  id?: string;
+  type?: string;
+  state?: string;
+  nominated?: boolean;
+  localCandidateId?: string;
+  remoteCandidateId?: string;
+  candidateType?: string;
+  selectedCandidatePairId?: string;
+};
+
+export type RelayDecision =
+  | {
+      relayed: boolean;
+      local: string | undefined;
+      remote: string | undefined;
+      basis: 'transport-selected' | 'nominated';
+    }
+  | { relayed: null; basis: 'no-selected-pair' };
+
+/**
+ * Whether the link's SELECTED ICE pair goes through a TURN relay. The one
+ * relay authority: `TrackHealthMonitor.checkTrackHealth` runs it on every
+ * poll and writes `OpenConnectionInfo.relayed` from it.
+ *
+ * The selected pair is the one the `transport` report names. Its state is
+ * deliberately not read: Chromium shows the selected pair as `in-progress`
+ * while a consent check runs, which is why the earlier one-shot sample
+ * (filtering on `state === 'succeeded'`, 2 s after connect) found no pair on
+ * every link of the 2026-12-03 field log and left `relayed` false. Without
+ * a transport report the nominated succeeded pair stands in.
+ *
+ * A relay candidate on either side counts. The remote side's type is only
+ * as good as what was trickled: a relay address learned from a
+ * connectivity check first shows as `prflx`. That is why each side also
+ * broadcasts its own answer (`PeerLinkSnapshot.relayed`) and the overlay
+ * takes either side's (`decidePairRelayed`, `peer-link-policy.ts`).
+ *
+ * `relayed: null` means unknown; the caller keeps its previous answer.
+ */
+/**
+ * The link's selected ICE pair: the one the `transport` report names,
+ * whatever its state, or else the nominated succeeded pair. Null when
+ * neither exists. Read by `decideRelayed` and the connect-time forensic
+ * log in `media-links.ts`.
+ */
+export function selectedCandidatePair<R extends RelayStatsReportLike>(
+  reports: ReadonlyArray<R>,
+): { pair: R; basis: 'transport-selected' | 'nominated'; byId: Map<string, R> } | null {
+  const byId = new Map<string, R>();
+  for (const r of reports) if (r.id) byId.set(r.id, r);
+  for (const r of reports) {
+    if (r.type === 'transport' && r.selectedCandidatePairId) {
+      const pair = byId.get(r.selectedCandidatePairId);
+      if (pair) return { pair, basis: 'transport-selected', byId };
+    }
+  }
+  const pair = reports.find(
+    r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded',
+  );
+  return pair ? { pair, basis: 'nominated', byId } : null;
+}
+
+export function decideRelayed(
+  reports: ReadonlyArray<RelayStatsReportLike>,
+): RelayDecision {
+  const sel = selectedCandidatePair(reports);
+  if (!sel) return { relayed: null, basis: 'no-selected-pair' };
+  const { pair, basis, byId } = sel;
+  const local = pair.localCandidateId
+    ? byId.get(pair.localCandidateId)?.candidateType
+    : undefined;
+  const remote = pair.remoteCandidateId
+    ? byId.get(pair.remoteCandidateId)?.candidateType
+    : undefined;
+  return {
+    relayed: local === 'relay' || remote === 'relay',
+    local,
+    remote,
+    basis,
+  };
+}

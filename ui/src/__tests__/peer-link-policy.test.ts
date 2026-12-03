@@ -3,6 +3,8 @@ import {
   decideAudioLink,
   buildPeerLinkSnapshot,
   countAudiblePeers,
+  decidePairRelay,
+  describePairRelay,
 } from '../peer-link-policy';
 import type { AudioLinkInputs } from '../peer-link-policy';
 
@@ -258,5 +260,75 @@ describe('countAudiblePeers — one rule for the icon-strip audible counter', ()
         observerStatusTypes: ['Connected', 'InitSent', 'SdpExchange', 'Disconnected', 'Connected'],
       }),
     ).toEqual({ count: 2, basis: 'connected-fallback' });
+  });
+});
+
+describe('relay: each side reports its own end, the pair joins both reports', () => {
+  const slot = (over = {}) => ({ connected: true, audio: true, video: false, ...over });
+  const snapOf = (over: Partial<Parameters<typeof buildPeerLinkSnapshot>[0]> = {}) =>
+    buildPeerLinkSnapshot({
+      audioLink: 'webrtc',
+      slot: slot(),
+      filmstripLive: false,
+      lastSeen: 'fresh',
+      ...over,
+    });
+
+  it('a connected relayed slot broadcasts its own end and its force-TURN switch', () => {
+    const snap = snapOf({ slot: slot({ relayed: true, relayLocal: true }), forcedTurn: true });
+    expect(snap).toMatchObject({ relayed: true, relayOwnEnd: true, forcedTurn: true });
+  });
+
+  it('a relayed link seen only through the remote candidate reports its own end as direct', () => {
+    const snap = snapOf({ slot: slot({ relayed: true, relayLocal: false }), forcedTurn: false });
+    expect(snap).toMatchObject({ relayed: true, relayOwnEnd: false, forcedTurn: false });
+  });
+
+  it('nothing is broadcast for a link that is not relayed or not connected', () => {
+    for (const s of [slot({ relayed: false }), slot({ connected: false, relayed: true, relayLocal: true })]) {
+      const snap = snapOf({ slot: s, forcedTurn: true });
+      expect(snap.relayed).toBeUndefined();
+      expect(snap.relayOwnEnd).toBeUndefined();
+      expect(snap.forcedTurn).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ['neither side relayed', undefined, undefined, { relayed: false }],
+    ['observer forced its own relay; observed silent',
+      { relayed: true, relayOwnEnd: true, forcedTurn: true }, undefined,
+      { relayed: true, observerEnd: 'relay-forced', observedEnd: 'unknown' }],
+    ['observer saw a relay only at the far end: the far end is the relay',
+      { relayed: true, relayOwnEnd: false, forcedTurn: false }, undefined,
+      { relayed: true, observerEnd: 'direct', observedEnd: 'relay' }],
+    ['far end reports its relay was needed',
+      { relayed: true, relayOwnEnd: false, forcedTurn: false },
+      { relayed: true, relayOwnEnd: true, forcedTurn: false },
+      { relayed: true, observerEnd: 'direct', observedEnd: 'relay-needed' }],
+    ['both ends relay',
+      { relayed: true, relayOwnEnd: true, forcedTurn: true },
+      { relayed: true, relayOwnEnd: true, forcedTurn: false },
+      { relayed: true, observerEnd: 'relay-forced', observedEnd: 'relay-needed' }],
+    ['an earlier build reports relayed with no end',
+      { relayed: true }, undefined,
+      { relayed: true, observerEnd: 'unknown', observedEnd: 'unknown' }],
+  ] as const)('%s', (_name, observer, observed, want) => {
+    expect(decidePairRelay({ observer, observed })).toEqual(want);
+  });
+
+  it.each([
+    [{ relayed: false }, null],
+    [{ relayed: true, observerEnd: 'relay-forced', observedEnd: 'direct' },
+      "WebRTC relayed via your TURN server (force TURN on)"],
+    [{ relayed: true, observerEnd: 'direct', observedEnd: 'relay-needed' },
+      "WebRTC relayed via Ana's TURN server (no direct path)"],
+    [{ relayed: true, observerEnd: 'relay', observedEnd: 'unknown' },
+      "WebRTC relayed via your TURN server"],
+    [{ relayed: true, observerEnd: 'relay-forced', observedEnd: 'relay-needed' },
+      "WebRTC relayed via your TURN server (force TURN on) and Ana's TURN server (no direct path)"],
+    [{ relayed: true, observerEnd: 'unknown', observedEnd: 'unknown' },
+      'WebRTC relayed via TURN'],
+  ] as const)('describePairRelay %#', (pair, want) => {
+    expect(describePairRelay(pair, { observer: 'your', observed: "Ana's" })).toBe(want);
   });
 });

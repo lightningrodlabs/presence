@@ -30,6 +30,7 @@ import {
   windowLossPercent,
   decideTrackRefresh,
   deadTrackRefreshBudget,
+  decideRelayed,
   STALE_CYCLES_REFRESH_THRESHOLD,
 } from './transport/track-health-policy';
 import type { RtcStatsReportLike } from './transport/track-health-policy';
@@ -69,6 +70,12 @@ export type TrackHealthBindings = {
   webrtcStats: Map<AgentPubKeyB64, CarrierStats>;
   /** StreamsStore.webrtcSendStats, direct reference like webrtcStats. */
   webrtcSendStats: Map<AgentPubKeyB64, WebrtcSendStats>;
+  /** Writes `OpenConnectionInfo.relayed`/`relayLocal` on the peer's slot
+   *  when either changes; returns true when one changed. */
+  setRelayed: (
+    pubKeyB64: AgentPubKeyB64,
+    relay: { relayed: boolean; relayLocal: boolean },
+  ) => boolean;
   logger: PresenceLogger;
   now: () => number;
 };
@@ -99,6 +106,21 @@ export class TrackHealthMonitor {
         const reports: RtcStatsReportLike[] = [];
         stats.raw.forEach((report: RtcStatsReportLike) => reports.push(report));
         const summary = summarizeRtcStats(reports);
+
+        // Relay: re-read every poll (decideRelayed is the one authority;
+        // unknown keeps the previous answer).
+        const relay = decideRelayed(reports);
+        if (
+          relay.relayed !== null &&
+          this.bindings.setRelayed(pubKeyB64, {
+            relayed: relay.relayed,
+            relayLocal: relay.local === 'relay',
+          })
+        ) {
+          this.bindings.logger.logCustomMessage(
+            `Connection [${pubKeyB64.slice(0, 8)}]: ${relay.relayed ? 'relayed via TURN' : 'direct'} (local=${relay.local} remote=${relay.remote} ${relay.basis})`
+          );
+        }
 
         // The tile's loss is what happened since the previous poll, not
         // since the call began (`windowLossPercent`). The quality bucket
