@@ -21,13 +21,18 @@ describe('relay indicator placement', () => {
     const src = read('room/room-view.ts');
     expect(src).not.toMatch(/conn\??\.relayed/);
     expect(src).toContain('.relay=${relay}');
-    expect(src.match(/decidePairRelay\(/g)?.length).toBe(2);
+    expect(src.match(/decidePairRelay\(relayReports\(/g)?.length).toBe(2);
+    // Orientation is relayReportsFor's (table-pinned in peer-link-policy.test.ts),
+    // not hand-built at a render site.
+    expect(src).not.toMatch(/peerLinks\?\.\[myPubKeyB64\]/);
   });
 
   it('the overlay element renders the relay marker', () => {
     const src = read('room/elements/agent-connection-status-icon.ts');
     expect(src).toContain('mdiTransitConnectionVariant');
     expect(src).toMatch(/this\.relay\?\.relayed\s*\?/);
+    // Not gated on the track icons: the marker shows whenever the pair is relayed.
+    expect(src).toContain('showTrackIcons || this.relay?.relayed');
   });
 });
 

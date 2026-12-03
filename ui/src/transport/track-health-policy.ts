@@ -348,30 +348,17 @@ export type RelayDecision =
       relayed: boolean;
       local: string | undefined;
       remote: string | undefined;
+      /**
+       * Every local candidate the stats report is a relay: this connection
+       * was built with ICE transport policy `relay` (force TURN), which
+       * gathers relay candidates only. Read from the link itself, so it
+       * describes how THIS connection was built, not the current setting.
+       */
+      forced: boolean;
       basis: 'transport-selected' | 'nominated';
     }
   | { relayed: null; basis: 'no-selected-pair' };
 
-/**
- * Whether the link's SELECTED ICE pair goes through a TURN relay. The one
- * relay authority: `TrackHealthMonitor.checkTrackHealth` runs it on every
- * poll and writes `OpenConnectionInfo.relayed` from it.
- *
- * The selected pair is the one the `transport` report names. Its state is
- * deliberately not read: Chromium shows the selected pair as `in-progress`
- * while a consent check runs, which is why the earlier one-shot sample
- * (filtering on `state === 'succeeded'`, 2 s after connect) found no pair on
- * every link of the 2026-12-03 field log and left `relayed` false. Without
- * a transport report the nominated succeeded pair stands in.
- *
- * A relay candidate on either side counts. The remote side's type is only
- * as good as what was trickled: a relay address learned from a
- * connectivity check first shows as `prflx`. That is why each side also
- * broadcasts its own answer (`PeerLinkSnapshot.relayed`) and the overlay
- * takes either side's (`decidePairRelayed`, `peer-link-policy.ts`).
- *
- * `relayed: null` means unknown; the caller keeps its previous answer.
- */
 /**
  * The link's selected ICE pair: the one the `transport` report names,
  * whatever its state, or else the nominated succeeded pair. Null when
@@ -395,6 +382,26 @@ export function selectedCandidatePair<R extends RelayStatsReportLike>(
   return pair ? { pair, basis: 'nominated', byId } : null;
 }
 
+/**
+ * Whether the link's SELECTED ICE pair goes through a TURN relay. The one
+ * relay authority: `TrackHealthMonitor.checkTrackHealth` runs it on every
+ * poll and writes `OpenConnectionInfo.relayed`/`relayLocal`/`relayForced`
+ * from it.
+ *
+ * The selected pair comes from `selectedCandidatePair`. Its state is
+ * deliberately not read: Chromium shows the selected pair as `in-progress`
+ * while a consent check runs, which is why the earlier one-shot sample
+ * (filtering on `state === 'succeeded'`, 2 s after connect) found no pair on
+ * every link of the 2026-12-03 field log and left `relayed` false.
+ *
+ * A relay candidate on either side counts. The remote side's type is only
+ * as good as what was trickled: a relay address learned from a
+ * connectivity check first shows as `prflx`. That is why each side also
+ * broadcasts its own end (`PeerLinkSnapshot.relayOwnEnd`) and the overlay
+ * joins both sides' reports (`decidePairRelay`, `peer-link-policy.ts`).
+ *
+ * `relayed: null` means unknown; the caller keeps its previous answer.
+ */
 export function decideRelayed(
   reports: ReadonlyArray<RelayStatsReportLike>,
 ): RelayDecision {
@@ -407,10 +414,14 @@ export function decideRelayed(
   const remote = pair.remoteCandidateId
     ? byId.get(pair.remoteCandidateId)?.candidateType
     : undefined;
+  const localTypes = reports
+    .filter(r => r.type === 'local-candidate')
+    .map(r => r.candidateType);
   return {
     relayed: local === 'relay' || remote === 'relay',
     local,
     remote,
+    forced: localTypes.length > 0 && localTypes.every(t => t === 'relay'),
     basis,
   };
 }

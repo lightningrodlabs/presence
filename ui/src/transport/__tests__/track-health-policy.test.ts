@@ -466,6 +466,7 @@ describe('decideRelayed', () => {
       relayed: true,
       local: 'relay',
       remote: 'srflx',
+      forced: true,
       basis: 'transport-selected',
     });
   });
@@ -493,6 +494,7 @@ describe('decideRelayed', () => {
       relayed: false,
       local: 'srflx',
       remote: 'srflx',
+      forced: false,
       basis: 'transport-selected',
     });
   });
@@ -507,8 +509,20 @@ describe('decideRelayed', () => {
       relayed: true,
       local: 'relay',
       remote: 'host',
+      forced: true,
       basis: 'nominated',
     });
+  });
+
+  it('forced: a relayed pair is not forced when we also gathered host or srflx candidates', () => {
+    const reports = [
+      cand('L0', 'host'),
+      cand('L1', 'relay'),
+      remoteCand('R1', 'srflx'),
+      pair('P1', 'L1', 'R1'),
+      { id: 'T', type: 'transport', selectedCandidatePairId: 'P1' },
+    ];
+    expect(decideRelayed(reports)).toMatchObject({ relayed: true, local: 'relay', forced: false });
   });
 
   it('unknown when no pair is selected (keep the previous answer)', () => {

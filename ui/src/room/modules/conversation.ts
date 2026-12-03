@@ -276,7 +276,7 @@ const conversationModule: ModuleDefinition = {
     if (conn) {
       // The TURN relay state is not a tile icon: it is per pair and shows
       // in the connection-details overlay (agent-connection-status-icon,
-      // from decidePairRelayed in peer-link-policy.ts).
+      // from decidePairRelay in peer-link-policy.ts).
 
       // Full WebRTC reconnect — always available when connected
       icons.push({

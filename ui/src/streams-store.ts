@@ -861,15 +861,23 @@ export class StreamsStore {
       mainStream: () => this.mainStream,
       webrtcStats: this.webrtcStats,
       webrtcSendStats: this.webrtcSendStats,
-      setRelayed: (pubKeyB64, relay) => {
+      setRelayed: (pubKeyB64, connectionId, relay) => {
         const conn = get(this._openConnections)[pubKeyB64];
-        if (!conn) return false;
-        if (conn.relayed === relay.relayed && conn.relayLocal === relay.relayLocal) return false;
+        // The slot may have been replaced or closed during the getStats await.
+        if (!conn || !conn.connected || conn.connectionId !== connectionId) return false;
+        if (
+          conn.relayed === relay.relayed &&
+          conn.relayLocal === relay.relayLocal &&
+          conn.relayForced === relay.relayForced
+        ) {
+          return false;
+        }
         this._openConnections.update(current => {
           const c = current[pubKeyB64];
           if (c) {
             c.relayed = relay.relayed;
             c.relayLocal = relay.relayLocal;
+            c.relayForced = relay.relayForced;
           }
           return current;
         });
@@ -3127,18 +3135,7 @@ export class StreamsStore {
         lastFilmstripMs !== undefined &&
         this.clock.now() - lastFilmstripMs < MEDIA_LIVE_WINDOW_MS,
       lastSeen: this.lastSeenBucket(peerB64),
-      forcedTurn: this.forcedTurn(),
     });
-  }
-
-  /**
-   * Our force-TURN switch is in effect: the stored policy is `relay` AND a
-   * TURN server exists (`_readIceTransportPolicy` disarms it otherwise).
-   * Broadcast with a relayed link's snapshot so peers can tell a forced
-   * relay from a needed one.
-   */
-  forcedTurn(): boolean {
-    return this._readIceTransportPolicy() === 'relay';
   }
 
   /**

@@ -116,7 +116,7 @@ import {
   GRID_TOOLBAR_RESERVE,
 } from './layout';
 import { orderTiles, OrderedTile } from './tile-order-policy';
-import { countAudiblePeers, decidePairRelay } from '../peer-link-policy';
+import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
 import type { PairRelay } from '../peer-link-policy';
 import type { PeerTileState } from '../peer-tile-policy';
 import type { IntentDiff } from '../intent-diff-policy';
@@ -3915,6 +3915,16 @@ export class RoomView extends LitElement {
         ? myPubKeyB64
         : pubkeyb64;
     const presenceSet = this.streamsStore.globalPresenceSet();
+    // Both reports about the pair (observer, observed), oriented by the
+    // one authority (relayReportsFor, peer-link-policy.ts).
+    const relayReports = (observer: AgentPubKeyB64, observed: AgentPubKeyB64) =>
+      relayReportsFor({
+        observer,
+        observed,
+        me: myPubKeyB64,
+        ownLink: about => this.streamsStore.peerLinkFor(about),
+        broadcastLinks: of => this._othersConnectionStatuses.value[of]?.peerLinks,
+      });
     const sortedStatuses = Array.from(presenceSet)
       .filter(pk => pk !== observerPubKey)
       .map(pk => [
@@ -3989,20 +3999,10 @@ export class RoomView extends LitElement {
               audioCarrier = snap.carrier;
               audioLink = snap.audioLink;
               lastSeenBucket = this.streamsStore.lastSeenBucket(innerPubkey);
-              relay = decidePairRelay({
-                observer: snap,
-                observed:
-                  this._othersConnectionStatuses.value[innerPubkey]?.peerLinks?.[myPubKeyB64],
-              });
+              relay = decidePairRelay(relayReports(myPubKeyB64, innerPubkey));
             } else if (type === 'video') {
               const snap = observerLinks?.[innerPubkey];
-              relay = decidePairRelay({
-                observer: snap,
-                observed:
-                  innerPubkey === myPubKeyB64
-                    ? this.streamsStore.peerLinkFor(pubkeyb64!)
-                    : this._othersConnectionStatuses.value[innerPubkey]?.peerLinks?.[pubkeyb64!],
-              });
+              relay = decidePairRelay(relayReports(pubkeyb64!, innerPubkey));
               if (snap) {
                 audioStatus = snap.audio;
                 videoStatus = snap.video;

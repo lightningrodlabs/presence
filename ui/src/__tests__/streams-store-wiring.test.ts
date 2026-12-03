@@ -4883,11 +4883,11 @@ describe('relay detection (2026-12-03 field log: one side never saw its own TURN
     await store.trackHealth.checkTrackHealth();
     expect(get(store._openConnections)[peerA].relayed).toBe(true);
     expect(get(store._openConnections)[peerA].relayLocal).toBe(true);
-    // Our end is the relay; no force-TURN switch set in this store.
+    // Our end is the relay, and the only local candidate is a relay: forced.
     expect(store.peerLinkFor(peerA)).toMatchObject({
       relayed: true,
       relayOwnEnd: true,
-      forcedTurn: false,
+      forcedTurn: true,
     });
     expect(logger.customMessages.filter(m => m.includes("relayed via TURN"))).toHaveLength(1);
 
@@ -4903,20 +4903,49 @@ describe('relay detection (2026-12-03 field log: one side never saw its own TURN
     expect(store.peerLinkFor(peerA).relayed).toBeUndefined();
   });
 
-  it('force TURN is reported only while it is in effect (a TURN server set)', async () => {
-    const { store, transports, local } = makeStarted(f => {
-      f.local.setItem('iceTransportPolicy', 'relay');
-    });
+  it('forced comes from the link (relay-only local candidates), not from the current setting', async () => {
+    const { store, transports, local } = makeStarted();
+    const media = transports.media!;
+    let reports = relayedPair('succeeded');
+    media.getStats = async () => statsWith(reports);
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    expect(store.peerLinkFor(peerA).forcedTurn).toBe(true);
+    // Turning the switch off mid-call does not relabel the built link.
+    local.setItem('iceTransportPolicy', 'all');
+    expect(store.peerLinkFor(peerA).forcedTurn).toBe(true);
+    // A link that also gathered a host candidate relayed because it had to.
+    reports = [...relayedPair('succeeded'), { id: 'H', type: 'local-candidate', candidateType: 'host' }];
+    await store.trackHealth.checkTrackHealth();
+    expect(store.peerLinkFor(peerA).forcedTurn).toBe(false);
+  });
+
+  it('an unchanged answer is not logged again', async () => {
+    const { store, transports, logger } = makeStarted();
     const media = transports.media!;
     media.getStats = async () => statsWith(relayedPair('succeeded'));
     media.emitPhase(peerA, 'conn-1', 'signaling');
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    for (let i = 0; i < 3; i += 1) await store.trackHealth.checkTrackHealth();
+    expect(logger.customMessages.filter(m => m.includes('relayed via TURN'))).toHaveLength(1);
+  });
+
+  it('stats read before the slot was replaced do not land on the new connection', async () => {
+    const { store, transports } = makeStarted();
+    const media = transports.media!;
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    media.getStats = async () => {
+      // The FSM replaces the connection while getStats is in flight.
+      media.emitPhase(peerA, 'conn-2', 'signaling');
+      media.emitPhase(peerA, 'conn-2', 'connected', 'connecting');
+      return statsWith(relayedPair('succeeded'));
+    };
     await store.trackHealth.checkTrackHealth();
-    // Negative control: the switch is stored but no TURN server exists,
-    // so it is disarmed and not reported.
-    expect(store.peerLinkFor(peerA).forcedTurn).toBe(false);
-    local.setItem('turnUrl', 'turn:example.test');
-    expect(store.peerLinkFor(peerA).forcedTurn).toBe(true);
+    const slot = get(store._openConnections)[peerA];
+    expect(slot.connectionId).toBe('conn-2');
+    expect(slot.relayed).toBeUndefined();
   });
 
   it('a relay seen only at the far end reports our own end as direct', async () => {

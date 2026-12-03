@@ -47,6 +47,8 @@ export type LinkSlot = {
   relayed?: boolean;
   /** Our own end of the selected pair is a TURN relay candidate. */
   relayLocal?: boolean;
+  /** This connection was built with force TURN (`decideRelayed.forced`). */
+  relayForced?: boolean;
   videoMuted?: boolean;
 };
 
@@ -127,8 +129,6 @@ export type PeerLinkInputs = {
   filmstripLive: boolean;
   /** The signals-reachable bucket, passed through onto the wire. */
   lastSeen: LastSeenBucket;
-  /** Our force-TURN switch is in effect (`StreamsStore.forcedTurn`). */
-  forcedTurn?: boolean;
 };
 
 /**
@@ -182,7 +182,7 @@ export function buildPeerLinkSnapshot(s: PeerLinkInputs): PeerLinkSnapshot {
   if (s.slot?.connected && s.slot.relayed) {
     snap.relayed = true;
     snap.relayOwnEnd = s.slot.relayLocal === true;
-    snap.forcedTurn = s.forcedTurn === true;
+    snap.forcedTurn = s.slot.relayForced === true;
   }
   return snap;
 }
@@ -199,7 +199,7 @@ export type PairRelay =
   | { relayed: false }
   | { relayed: true; observerEnd: RelayEnd; observedEnd: RelayEnd };
 
-type RelayReport = Pick<PeerLinkSnapshot, 'relayed' | 'relayOwnEnd' | 'forcedTurn'>;
+type RelayReport = Pick<PeerLinkSnapshot, 'carrier' | 'relayed' | 'relayOwnEnd' | 'forcedTurn'>;
 
 function ownEnd(r: RelayReport | undefined): RelayEnd {
   if (!r?.relayed || r.relayOwnEnd === undefined) return 'unknown';
@@ -212,10 +212,34 @@ function ownEnd(r: RelayReport | undefined): RelayEnd {
 }
 
 /**
+ * The two reports about one pair, oriented: `observer` is the observer's
+ * report about the observed peer, `observed` the observed peer's report
+ * about the observer. A report by us comes from our own slot (`ownLink`,
+ * `StreamsStore.peerLinkFor`); a report by anyone else is their broadcast
+ * `peerLinks` (`broadcastLinks`). The one place the overlay's orientation
+ * is decided; room-view calls it at both tile kinds.
+ */
+export function relayReportsFor<R>(s: {
+  observer: string;
+  observed: string;
+  me: string;
+  ownLink: (about: string) => R;
+  broadcastLinks: (of: string) => Record<string, R> | undefined;
+}): { observer: R | undefined; observed: R | undefined } {
+  const report = (from: string, about: string) =>
+    from === s.me ? s.ownLink(about) : s.broadcastLinks(from)?.[about];
+  return {
+    observer: report(s.observer, s.observed),
+    observed: report(s.observed, s.observer),
+  };
+}
+
+/**
  * The relay state of the pair (observer, observed), from both sides'
- * reports: `observer` is the observer's own report for the observed peer
- * (ours from the slot, or their broadcast snapshot), `observed` the
- * observed peer's report for the observer. Each side reports only its OWN
+ * reports (oriented by `relayReportsFor`). The pair counts only while it
+ * is on WebRTC: the observer's report decides that when it exists (a far
+ * end's broadcast can lag a closed link by a pong interval or more),
+ * else the observed side's. Each side reports only its OWN
  * end, which it reads reliably (its local candidate type); a side that
  * reports its end as direct while relayed saw the relay at the far end
  * (`decideRelayed` counts a relay on either side), so the far end is a
@@ -226,6 +250,8 @@ export function decidePairRelay(s: {
   observer: RelayReport | undefined;
   observed: RelayReport | undefined;
 }): PairRelay {
+  const linkReport = s.observer ?? s.observed;
+  if (linkReport?.carrier !== 'webrtc') return { relayed: false };
   if (!s.observer?.relayed && !s.observed?.relayed) return { relayed: false };
   let observerEnd = ownEnd(s.observer);
   let observedEnd = ownEnd(s.observed);

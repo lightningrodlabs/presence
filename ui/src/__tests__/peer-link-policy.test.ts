@@ -5,8 +5,10 @@ import {
   countAudiblePeers,
   decidePairRelay,
   describePairRelay,
+  relayReportsFor,
 } from '../peer-link-policy';
 import type { AudioLinkInputs } from '../peer-link-policy';
+import type { PeerLinkSnapshot } from '../types';
 
 const NOW = 100_000;
 const WINDOW = 3_000;
@@ -275,18 +277,21 @@ describe('relay: each side reports its own end, the pair joins both reports', ()
     });
 
   it('a connected relayed slot broadcasts its own end and its force-TURN switch', () => {
-    const snap = snapOf({ slot: slot({ relayed: true, relayLocal: true }), forcedTurn: true });
+    const snap = snapOf({ slot: slot({ relayed: true, relayLocal: true, relayForced: true }) });
     expect(snap).toMatchObject({ relayed: true, relayOwnEnd: true, forcedTurn: true });
   });
 
   it('a relayed link seen only through the remote candidate reports its own end as direct', () => {
-    const snap = snapOf({ slot: slot({ relayed: true, relayLocal: false }), forcedTurn: false });
+    const snap = snapOf({ slot: slot({ relayed: true, relayLocal: false, relayForced: false }) });
     expect(snap).toMatchObject({ relayed: true, relayOwnEnd: false, forcedTurn: false });
   });
 
   it('nothing is broadcast for a link that is not relayed or not connected', () => {
-    for (const s of [slot({ relayed: false }), slot({ connected: false, relayed: true, relayLocal: true })]) {
-      const snap = snapOf({ slot: s, forcedTurn: true });
+    for (const s of [
+      slot({ relayed: false, relayForced: true }),
+      slot({ connected: false, relayed: true, relayLocal: true, relayForced: true }),
+    ]) {
+      const snap = snapOf({ slot: s });
       expect(snap.relayed).toBeUndefined();
       expect(snap.relayOwnEnd).toBeUndefined();
       expect(snap.forcedTurn).toBeUndefined();
@@ -296,22 +301,32 @@ describe('relay: each side reports its own end, the pair joins both reports', ()
   it.each([
     ['neither side relayed', undefined, undefined, { relayed: false }],
     ['observer forced its own relay; observed silent',
-      { relayed: true, relayOwnEnd: true, forcedTurn: true }, undefined,
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: true, forcedTurn: true }, undefined,
       { relayed: true, observerEnd: 'relay-forced', observedEnd: 'unknown' }],
     ['observer saw a relay only at the far end: the far end is the relay',
-      { relayed: true, relayOwnEnd: false, forcedTurn: false }, undefined,
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: false, forcedTurn: false }, undefined,
       { relayed: true, observerEnd: 'direct', observedEnd: 'relay' }],
     ['far end reports its relay was needed',
-      { relayed: true, relayOwnEnd: false, forcedTurn: false },
-      { relayed: true, relayOwnEnd: true, forcedTurn: false },
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: false, forcedTurn: false },
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: true, forcedTurn: false },
       { relayed: true, observerEnd: 'direct', observedEnd: 'relay-needed' }],
     ['both ends relay',
-      { relayed: true, relayOwnEnd: true, forcedTurn: true },
-      { relayed: true, relayOwnEnd: true, forcedTurn: false },
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: true, forcedTurn: true },
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: true, forcedTurn: false },
       { relayed: true, observerEnd: 'relay-forced', observedEnd: 'relay-needed' }],
     ['an earlier build reports relayed with no end',
-      { relayed: true }, undefined,
+      { carrier: 'webrtc', relayed: true }, undefined,
       { relayed: true, observerEnd: 'unknown', observedEnd: 'unknown' }],
+    ['the observer no longer has a WebRTC link: not relayed, whatever the far end last said',
+      { carrier: 'signals' },
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: true, forcedTurn: true },
+      { relayed: false }],
+    ['an observer on an earlier build (no report): the far end\'s carrier decides',
+      undefined,
+      { carrier: 'webrtc', relayed: true, relayOwnEnd: true, forcedTurn: false },
+      { relayed: true, observerEnd: 'unknown', observedEnd: 'relay-needed' }],
+    ['neither side reported: not relayed',
+      undefined, undefined, { relayed: false }],
   ] as const)('%s', (_name, observer, observed, want) => {
     expect(decidePairRelay({ observer, observed })).toEqual(want);
   });
@@ -330,5 +345,28 @@ describe('relay: each side reports its own end, the pair joins both reports', ()
       'WebRTC relayed via TURN'],
   ] as const)('describePairRelay %#', (pair, want) => {
     expect(describePairRelay(pair, { observer: 'your', observed: "Ana's" })).toBe(want);
+  });
+});
+
+describe('relayReportsFor: which report is which side of the pair', () => {
+  // Each report records (reporter -> about) so a swap shows in the result.
+  const report = (from: string, about: string) =>
+    ({ carrier: 'webrtc', relayed: true, from, about }) as unknown as PeerLinkSnapshot;
+  const ownLink = (about: string) => report('me', about);
+  const broadcastLinks = (of: string) => ({
+    me: report(of, 'me'),
+    ana: report(of, 'ana'),
+    bo: report(of, 'bo'),
+  });
+  const tag = (r: unknown) => r && `${(r as any).from}->${(r as any).about}`;
+
+  it.each([
+    ['own tile, avatar ana', 'me', 'ana', 'me->ana', 'ana->me'],
+    ["ana's tile, avatar me", 'ana', 'me', 'ana->me', 'me->ana'],
+    ["ana's tile, avatar bo", 'ana', 'bo', 'ana->bo', 'bo->ana'],
+  ])('%s', (_name, observer, observed, wantObserver, wantObserved) => {
+    const r = relayReportsFor({ observer, observed, me: 'me', ownLink, broadcastLinks });
+    expect(tag(r.observer)).toBe(wantObserver);
+    expect(tag(r.observed)).toBe(wantObserved);
   });
 });

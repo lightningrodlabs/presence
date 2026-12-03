@@ -245,6 +245,11 @@ export class AgentConnectionStatusIcon extends LitElement {
     // icons would be meaningless ("not in room" already implies no flow).
     const hideTrackIcons =
       this.audioLink === 'absent' || this.audioLink === 'unknown';
+    const showTrackIcons =
+      !hideTrackIcons &&
+      (this.audioStatus !== undefined || this.videoStatus !== undefined);
+    // The relay marker is not a track icon: it shows whenever the pair is
+    // relayed, so it never disagrees with the tooltip text.
     const linkText = this.audioLink
       ? audioLinkToText(this.audioLink)
       : this.statusToText(this.connectionStatus);
@@ -289,18 +294,17 @@ export class AgentConnectionStatusIcon extends LitElement {
                 >
                 </holo-identicon>
               `}
-          ${!hideTrackIcons &&
-          (this.audioStatus !== undefined || this.videoStatus !== undefined)
+          ${showTrackIcons || this.relay?.relayed
             ? html`
                 <div class="track-indicators">
-                  ${this.audioStatus !== undefined
+                  ${showTrackIcons && this.audioStatus !== undefined
                     ? html`<sl-icon
                         class="track-icon"
                         style="color: ${audioTrackColor(this.audioStatus)};"
                         .src=${wrapPathInSvg(mdiMicrophone)}
                       ></sl-icon>`
                     : html``}
-                  ${this.videoStatus !== undefined
+                  ${showTrackIcons && this.videoStatus !== undefined
                     ? html`<sl-icon
                         class="track-icon"
                         style="color: ${videoTrackColor(this.videoStatus)};"

@@ -29,6 +29,7 @@ export type OpenConnectionInfo = {
   connected: boolean;
   relayed?: boolean; // true if the ICE candidate pair uses a TURN relay
   relayLocal?: boolean; // true if OUR end of that pair is the relay
+  relayForced?: boolean; // true if this connection was built with force TURN (relay-only candidates)
   videoMuted?: boolean; // true when a video track arrived but is still muted (waiting for unmute)
   direction: 'outgoing' | 'incoming' | 'duplex'; // In which direction streams are expected
 };
@@ -136,7 +137,7 @@ export type PeerLinkSnapshot = {
   relayed?: boolean;
   /** The observer's own end of the selected pair is a TURN relay. */
   relayOwnEnd?: boolean;
-  /** The observer's force-TURN switch is in effect. */
+  /** The observer's connection to this peer was built with force TURN. */
   forcedTurn?: boolean;
 };
 

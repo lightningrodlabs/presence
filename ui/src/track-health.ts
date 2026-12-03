@@ -70,11 +70,14 @@ export type TrackHealthBindings = {
   webrtcStats: Map<AgentPubKeyB64, CarrierStats>;
   /** StreamsStore.webrtcSendStats, direct reference like webrtcStats. */
   webrtcSendStats: Map<AgentPubKeyB64, WebrtcSendStats>;
-  /** Writes `OpenConnectionInfo.relayed`/`relayLocal` on the peer's slot
-   *  when either changes; returns true when one changed. */
+  /** Writes `OpenConnectionInfo.relayed`/`relayLocal`/`relayForced` on
+   *  the peer's slot when one changes, and only while the slot is still the
+   *  connected `connectionId` the stats were read from; returns true when
+   *  it wrote. */
   setRelayed: (
     pubKeyB64: AgentPubKeyB64,
-    relay: { relayed: boolean; relayLocal: boolean },
+    connectionId: string,
+    relay: { relayed: boolean; relayLocal: boolean; relayForced: boolean },
   ) => boolean;
   logger: PresenceLogger;
   now: () => number;
@@ -112,13 +115,14 @@ export class TrackHealthMonitor {
         const relay = decideRelayed(reports);
         if (
           relay.relayed !== null &&
-          this.bindings.setRelayed(pubKeyB64, {
+          this.bindings.setRelayed(pubKeyB64, connInfo.connectionId, {
             relayed: relay.relayed,
             relayLocal: relay.local === 'relay',
+            relayForced: relay.forced,
           })
         ) {
           this.bindings.logger.logCustomMessage(
-            `Connection [${pubKeyB64.slice(0, 8)}]: ${relay.relayed ? 'relayed via TURN' : 'direct'} (local=${relay.local} remote=${relay.remote} ${relay.basis})`
+            `Connection [${pubKeyB64.slice(0, 8)}]: ${relay.relayed ? 'relayed via TURN' : 'direct'} (local=${relay.local} remote=${relay.remote} forced=${relay.forced} ${relay.basis})`
           );
         }
 
