@@ -784,7 +784,7 @@ export class FilmstripCarrier {
     const ledger = this._ackLedgers.get(peer) ?? initialAckLedger();
     if (isOlderReport(ledger, report)) return;
     this._feedbackByPeer.set(peer, { report, atMs: this._clock.now() });
-    this._ackLedgers.set(peer, recordReport(ledger, report));
+    this._ackLedgers.set(peer, recordReport(ledger, report, this._clock.now()));
   }
 
   /** Records one received clip and, once per window, reports back to its sender. */

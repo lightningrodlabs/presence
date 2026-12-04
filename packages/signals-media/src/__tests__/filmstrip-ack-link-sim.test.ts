@@ -59,7 +59,7 @@ function simulate(capacityBytesPerSec: number, seconds: number, ackWindow: boole
     // Sender: reports.
     for (const r of reportsInTransit.filter(x => x.at <= t)) {
       latest.set('peer', { report: r.report, atMs: t });
-      ledger = recordReport(ledger, r.report);
+      ledger = recordReport(ledger, r.report, 0);
     }
     reportsInTransit.splice(0, reportsInTransit.length, ...reportsInTransit.filter(x => x.at > t));
     // Sender: capture.

@@ -2637,6 +2637,110 @@ function decideTargetLink(…)
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
+### `FILMSTRIP_QUEUE_BUDGET_MS`
+
+```ts
+const FILMSTRIP_QUEUE_BUDGET_MS
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_LAG_SAMPLES`
+
+```ts
+const FILMSTRIP_ACK_LAG_SAMPLES
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_LAG_MAX_MS`
+
+```ts
+const FILMSTRIP_ACK_LAG_MAX_MS
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_MIN_CLIP_INTERVAL_MS`
+
+```ts
+const FILMSTRIP_MIN_CLIP_INTERVAL_MS
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `ackLagMs`
+
+```ts
+function ackLagMs(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `queueExists`
+
+```ts
+function queueExists(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `targetWindowBytes`
+
+```ts
+function targetWindowBytes(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `TargetPacer`
+
+```ts
+type TargetPacer
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `initialPacer`
+
+```ts
+function initialPacer(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `refillPacer`
+
+```ts
+function refillPacer(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `chargePacer`
+
+```ts
+function chargePacer(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `TargetAdmission`
+
+```ts
+type TargetAdmission
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `decideTargetAdmission`
+
+```ts
+function decideTargetAdmission(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
 ### `SEND_TIMINGS_MAX_SAMPLES`
 
 ```ts

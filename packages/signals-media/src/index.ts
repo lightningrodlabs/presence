@@ -233,10 +233,23 @@ export {
   expireUnacked,
   outstandingBytes,
   decideClipAdmission,
+  FILMSTRIP_QUEUE_BUDGET_MS,
+  FILMSTRIP_ACK_LAG_SAMPLES,
+  FILMSTRIP_ACK_LAG_MAX_MS,
+  FILMSTRIP_MIN_CLIP_INTERVAL_MS,
+  ackLagMs,
+  queueExists,
+  targetWindowBytes,
+  initialPacer,
+  refillPacer,
+  chargePacer,
+  decideTargetAdmission,
 } from './filmstrip-ack-window.js';
 export type {
   AckLedger,
   ClipAdmission,
+  TargetPacer,
+  TargetAdmission,
 } from './filmstrip-ack-window.js';
 
 export {

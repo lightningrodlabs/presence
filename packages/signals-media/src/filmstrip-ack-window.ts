@@ -21,7 +21,7 @@
  */
 
 import { FILMSTRIP_DELAY_RISE_CLEAN_MS } from './filmstrip-rate-policy.js';
-import type { RxReport } from './filmstrip-feedback-policy.js';
+import { FILMSTRIP_FEEDBACK_WINDOW_MS, type RxReport } from './filmstrip-feedback-policy.js';
 
 /** The window before the first report, and its floor. About 1.3 s of
  *  queue at 25 kbps. */
@@ -48,6 +48,22 @@ export const FILMSTRIP_ACK_GRACE_MS = 10_000;
  */
 export const FILMSTRIP_ACK_STALL_MS = 10_000;
 
+/**
+ * Video a target may have queued ahead of its voice in the steady state
+ * (spec `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`,
+ * D4). Serves filmstrip send pacing (the voice delay budget); NOT liveness.
+ */
+export const FILMSTRIP_QUEUE_BUDGET_MS = 300;
+/** Ack lag samples kept per target; `ackLagMs` is their minimum. Serves filmstrip send pacing; NOT liveness. */
+export const FILMSTRIP_ACK_LAG_SAMPLES = 10;
+/** Upper clamp of `ackLagMs`. Serves filmstrip send pacing; NOT liveness. */
+export const FILMSTRIP_ACK_LAG_MAX_MS = 1000;
+/**
+ * A target whose allowance does not cover a clip still gets one clip per
+ * this interval (D5). Serves filmstrip send pacing; NOT liveness.
+ */
+export const FILMSTRIP_MIN_CLIP_INTERVAL_MS = 1000;
+
 export type AckLedger = {
   /** Clips sent and not yet acknowledged, in seq order. */
   sent: Array<{ seq: number; bytes: number; atMs: number }>;
@@ -62,6 +78,10 @@ export type AckLedger = {
   reportedSeq: number | null;
   /** Bytes this target may have unacknowledged. */
   windowBytes: number;
+  /** Recent times from a clip's send to the report that acknowledged it. */
+  ackLags: number[];
+  /** When the newest clip was sent to this target. */
+  lastSentAtMs: number | null;
 };
 
 export function initialAckLedger(): AckLedger {
@@ -73,6 +93,8 @@ export function initialAckLedger(): AckLedger {
     highestSentSeq: null,
     reportedSeq: null,
     windowBytes: FILMSTRIP_INITIAL_WINDOW_BYTES,
+    ackLags: [],
+    lastSentAtMs: null,
   };
 }
 
@@ -82,6 +104,7 @@ export function recordSent(l: AckLedger, seq: number, bytes: number, nowMs: numb
     sent: [...l.sent, { seq, bytes, atMs: nowMs }],
     firstSentAtMs: l.firstSentAtMs ?? nowMs,
     highestSentSeq: l.highestSentSeq === null ? seq : Math.max(l.highestSentSeq, seq),
+    lastSentAtMs: nowMs,
   };
 }
 
@@ -109,7 +132,7 @@ export function isOlderReport(l: AckLedger, report: RxReport): boolean {
  * is growing, so what arrived is the link: the window becomes
  * `FILMSTRIP_MAX_QUEUE_MS` of it.
  */
-export function recordReport(l: AckLedger, report: RxReport): AckLedger {
+export function recordReport(l: AckLedger, report: RxReport, nowMs: number): AckLedger {
   if (isOlderReport(l, report)) return l;
   // Never acknowledge what was never sent (divergence 2): clamp to the
   // highest seq sent, and with nothing sent acknowledge nothing.
@@ -128,7 +151,125 @@ export function recordReport(l: AckLedger, report: RxReport): AckLedger {
       : left <= l.windowBytes / 2
         ? Math.min(FILMSTRIP_MAX_WINDOW_BYTES, l.windowBytes * 2)
         : l.windowBytes;
-  return { ...l, windowBytes, acking: l.acking || report.seq !== undefined, ackedSeq, reportedSeq, sent };
+  // The ack lag (D4): from the send of the newest clip this report
+  // acknowledged to the report's arrival. Only an in-range report gives a
+  // sample: one above the highest seq sent says nothing about any clip.
+  let ackLags = l.ackLags;
+  if (inRange && ackedSeq !== null) {
+    let newest: { seq: number; atMs: number } | null = null;
+    for (const c of l.sent) {
+      if (c.seq <= ackedSeq && (newest === null || c.seq > newest.seq)) newest = c;
+    }
+    if (newest !== null) {
+      ackLags = [...l.ackLags, Math.max(0, nowMs - newest.atMs)].slice(-FILMSTRIP_ACK_LAG_SAMPLES);
+    }
+  }
+  return {
+    ...l,
+    windowBytes,
+    acking: l.acking || report.seq !== undefined,
+    ackedSeq,
+    reportedSeq,
+    sent,
+    ackLags,
+  };
+}
+
+/**
+ * The round trip to this target, as far as the ledger shows it: the
+ * smallest recent ack lag, 0 to `FILMSTRIP_ACK_LAG_MAX_MS`. 0 with no
+ * sample.
+ */
+export function ackLagMs(l: AckLedger): number {
+  if (l.ackLags.length === 0) return 0;
+  return Math.min(FILMSTRIP_ACK_LAG_MAX_MS, Math.max(0, Math.min(...l.ackLags)));
+}
+
+/**
+ * The queue test (D3): the oldest unacknowledged clip is older than the
+ * ack lag plus the queue budget. Unlike the receiver's delay baseline,
+ * this test does not drift when a queue stands for a long time.
+ */
+export function queueExists(l: AckLedger, nowMs: number): boolean {
+  if (l.sent.length === 0) return false;
+  return nowMs - l.sent[0].atMs > ackLagMs(l) + FILMSTRIP_QUEUE_BUDGET_MS;
+}
+
+/**
+ * Bytes a target may have unacknowledged at an allowed rate (D4). With
+ * no queue, about one report interval plus the round trip of sent data
+ * is unacknowledged. The queue budget is added to that.
+ */
+export function targetWindowBytes(allowedBps: number, lagMs: number): number {
+  const bytes =
+    ((allowedBps / 8) * (FILMSTRIP_FEEDBACK_WINDOW_MS + lagMs + FILMSTRIP_QUEUE_BUDGET_MS)) / 1000;
+  return Math.min(FILMSTRIP_MAX_WINDOW_BYTES, Math.max(FILMSTRIP_INITIAL_WINDOW_BYTES, bytes));
+}
+
+/**
+ * One target's byte allowance (D5). It fills at the target's allowed
+ * rate and holds at most `FILMSTRIP_QUEUE_BUDGET_MS` of that rate plus
+ * one clip. `tokens` null means full.
+ */
+export type TargetPacer = { tokens: number | null; atMs: number | null };
+
+export function initialPacer(): TargetPacer {
+  return { tokens: null, atMs: null };
+}
+
+export function refillPacer(
+  p: TargetPacer,
+  allowedBps: number,
+  clipBytes: number,
+  nowMs: number,
+): TargetPacer {
+  const bytesPerSec = allowedBps / 8;
+  const capacity = (bytesPerSec * FILMSTRIP_QUEUE_BUDGET_MS) / 1000 + clipBytes;
+  if (p.tokens === null || p.atMs === null) return { tokens: capacity, atMs: nowMs };
+  const dtMs = Math.max(0, nowMs - p.atMs);
+  return { tokens: Math.min(capacity, p.tokens + (bytesPerSec * dtMs) / 1000), atMs: nowMs };
+}
+
+export function chargePacer(p: TargetPacer, clipBytes: number): TargetPacer {
+  if (p.tokens === null) return p;
+  return { ...p, tokens: Math.max(0, p.tokens - clipBytes) };
+}
+
+export type TargetAdmission = {
+  admit: boolean;
+  reason: 'admitted' | 'min-rate' | 'window-full' | 'allowance';
+};
+
+/**
+ * Does this clip go to this target now (D5)? The window comes first: a
+ * target with more unacknowledged than its window gets nothing, whatever
+ * its allowance says. A target that sends no reports has no window and
+ * is bound by its allowance alone. The caller refills the pacer first.
+ */
+export function decideTargetAdmission(input: {
+  ledger: AckLedger;
+  pacer: TargetPacer;
+  allowedBps: number;
+  clipBytes: number;
+  nowMs: number;
+}): TargetAdmission {
+  const ledger = expireUnacked(input.ledger, input.nowMs);
+  if (ledger.acking) {
+    const out = outstandingBytes(ledger);
+    if (out > 0 && out + input.clipBytes > targetWindowBytes(input.allowedBps, ackLagMs(ledger))) {
+      return { admit: false, reason: 'window-full' };
+    }
+  }
+  if (input.pacer.tokens === null || input.pacer.tokens >= input.clipBytes) {
+    return { admit: true, reason: 'admitted' };
+  }
+  if (
+    ledger.lastSentAtMs === null ||
+    input.nowMs - ledger.lastSentAtMs >= FILMSTRIP_MIN_CLIP_INTERVAL_MS
+  ) {
+    return { admit: true, reason: 'min-rate' };
+  }
+  return { admit: false, reason: 'allowance' };
 }
 
 /** The ledger without the clips given up as lost (`FILMSTRIP_ACK_STALL_MS`). */
