@@ -5,9 +5,10 @@
  * Design: `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`
  * (D1 fast start, D2 ceiling memory, D3 congestion episode).
  *
- * Replaces the receiver-feedback half of `decideFilmstripRate`
- * (`filmstrip-rate-policy.ts`): the probe ladder, `combineFeedback` and
- * the one rate that the weakest target set for every target. The
+ * Replaced the receiver-feedback half of `decideFilmstripRate`
+ * (`filmstrip-rate-policy.ts`): a probe ladder over the combined reports
+ * of all targets, with one rate that the weakest target set for every
+ * target (deleted 2026-12-03). The
  * 2026-12-03 field call showed that policy climb, congest and drop every
  * 60 to 100 s, because it kept no record of where a receiver congested.
  *

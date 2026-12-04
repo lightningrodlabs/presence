@@ -9,9 +9,10 @@ import {
   type RateState,
   type RateWindow,
   type SendSample,
-  type Feedback,
+  type TargetDemand,
+  followDemand,
   FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
-  FILMSTRIP_PROBE_WATCH_WINDOWS,
+  FILMSTRIP_PROBE_BACKOFF_MAX,
 } from '../filmstrip-rate-policy.js';
 
 function est(capKbps: number | null, perSendMs = 6): LinkEstimate {
@@ -27,15 +28,8 @@ function samples(n: number, bytes: number, awaitMs: number): SendSample[] {
   return Array.from({ length: n }, () => ({ bytes, awaitMs }));
 }
 
-/** Feedback saying the receiver got everything sent, with no delay rise. */
-function fullRate(clips: SendSample[], windowMs = 1000): Feedback {
-  const sentBps = (clips.reduce((a, c) => a + c.bytes, 0) * 8 * 1000) / windowMs;
-  return { status: 'fresh', rxBps: sentBps, delayRiseMs: 0, unreported: false };
-}
-
 function win(over: Partial<RateWindow> = {}): RateWindow {
-  const base = { clips: samples(6, 6400, 5), voice: [], dropped: 0, windowMs: 1000, ...over };
-  return { feedback: fullRate(base.clips, base.windowMs), ...base, ...over } as RateWindow;
+  return { clips: samples(6, 6400, 5), voice: [], dropped: 0, windowMs: 1000, ...over };
 }
 
 function at(fps: number, side: number, over: Partial<RateState> = {}): RateState {
@@ -91,429 +85,205 @@ describe('clipBytesModel', () => {
   });
 });
 
-describe('decideFilmstripRate', () => {
-  const run = (state: RateState, window: RateWindow, maxFps = 15, maxSide = 384) =>
-    decideFilmstripRate({ window, state, maxFps, maxSide });
 
-  test('the start is 6 fps at 192 px', () => {
-    const s = initialRateState(15, 384);
-    expect([s.fps, s.side]).toEqual([6, 192]);
+const NOW = 100_000;
+const demandOf = (bps: number, more: Partial<TargetDemand> = {}): TargetDemand => ({
+  bps,
+  searching: false,
+  ceilingsBps: [],
+  ...more,
+});
+const decide = (
+  state: RateState,
+  window: RateWindow,
+  demand: TargetDemand | null = null,
+  maxFps = 15,
+  maxSide = 384,
+) => decideFilmstripRate({ window, state, demand, nowMs: NOW, maxFps, maxSide });
+
+/**
+ * The sender-upload half (spec 2026-12-03, 7.7). The receiver-feedback
+ * half moved to `filmstrip-target-link.ts`. Its rows are in that file's
+ * table test.
+ */
+describe('decideFilmstripRate: the sender-upload half', () => {
+  test('the start is 6 fps at 192 px with no upload cap', () => {
+    expect(initialRateState(15, 384)).toMatchObject({ fps: 6, side: 192, uploadCap: null, uploadBackoff: 0 });
   });
 
-  test('a dropped clip is congestion', () => {
-    const d = run(initialRateState(15, 384), win({ dropped: 1 }));
-    expect(d.action).toBe('down');
-    expect(d.reason).toBe('congested-drops');
+  test('a dropped clip is congestion: one step down each, and the cap is set there', () => {
+    const d = decide(at(6, 192), win({ dropped: 1 }));
+    expect(d).toMatchObject({ action: 'down', reason: 'congested-drops' });
+    expect(d.state).toMatchObject({ fps: 5, side: 160, uploadCap: { fps: 5, side: 160 }, uploadBackoff: 1, cleanWindows: 0 });
   });
 
   test('a busy window is congestion', () => {
-    const d = run(initialRateState(15, 384), win({ clips: samples(10, 6400, 95) }));
-    expect(d.reason).toBe('congested-busy');
+    const d = decide(at(6, 192), win({ clips: samples(6, 6400, 160) }));
+    expect(d).toMatchObject({ action: 'down', reason: 'congested-busy' });
+    expect(d.state.uploadCap).toEqual({ fps: d.state.fps, side: d.state.side });
   });
 
   test('a voice send slower than two voice batches is congestion', () => {
-    const d = run(
-      initialRateState(15, 384),
-      win({ voice: [{ bytes: 300, awaitMs: 121 }] }),
+    const d = decide(at(6, 192), win({ voice: [{ bytes: 300, awaitMs: 130 }] }));
+    expect(d).toMatchObject({ action: 'down', reason: 'congested-voice' });
+  });
+
+  test('a voice send behind one in-budget clip is not congestion', () => {
+    const d = decide(at(6, 192), win({ voice: [{ bytes: 300, awaitMs: 100 }] }));
+    expect(d.reason).not.toBe('congested-voice');
+  });
+
+  test('congestion takes the level of the estimate where that is lower', () => {
+    const d = decide(
+      at(15, 384, { estimate: est(400) }),
+      win({ clips: samples(15, 16_000, 6), dropped: 1, voice: [{ bytes: 300, awaitMs: 5 }] }),
     );
-    expect(d.reason).toBe('congested-voice');
+    expect(d.state).toMatchObject({ fps: 8, side: 128, uploadCap: { fps: 8, side: 128 } });
   });
 
-  test('congestion with no capacity sample steps each dimension down once', () => {
-    const d = run(initialRateState(15, 384), win({ dropped: 1 }));
-    expect([d.state.fps, d.state.side]).toEqual([5, 160]);
+  test('the backoff stops at its maximum', () => {
+    const d = decide(at(6, 192, { uploadBackoff: FILMSTRIP_PROBE_BACKOFF_MAX }), win({ dropped: 1 }));
+    expect(d.state.uploadBackoff).toBe(FILMSTRIP_PROBE_BACKOFF_MAX);
   });
 
-  test('a window with no sends holds and keeps the clean count', () => {
-    const s = at(6, 192, { cleanWindows: 2 });
-    const d = run(s, win({ clips: [], voice: [] }));
-    expect(d.action).toBe('hold');
-    expect(d.reason).toBe('no-sends');
-    expect(d.state.cleanWindows).toBe(2);
-  });
-
-  test('three clean windows of fast sends probe size first', () => {
-    let s = initialRateState(15, 384);
-    const reasons: string[] = [];
-    for (let i = 0; i < 3; i++) {
-      const d = run(s, win());
-      reasons.push(d.reason);
-      s = d.state;
-    }
-    expect(reasons).toEqual(['clean-wait', 'clean-wait', 'probe-size']);
-    expect(s.side).toBe(256);
-  });
-
-  test('at the maximum size, the probe raises fps', () => {
-    let s = at(6, 384);
-    let d = run(s, win());
-    for (let i = 0; i < 2; i++) {
-      s = d.state;
-      d = run(s, win());
-    }
-    expect(d.reason).toBe('probe-fps');
-    expect(d.state.fps).toBe(8);
-  });
-
-  test('fast sends leave the capacity estimate unchanged', () => {
-    const s = at(6, 192, { estimate: est(400) });
-    const d = run(s, win());
-    expect(d.state.estimate.capacityBytesPerSec).toBe(50000);
-  });
-
-  test('a slow send sets the capacity from its transmit time', () => {
-    const s = at(6, 192, { estimate: est(null, 6) });
-    const d = run(s, win({ clips: [{ bytes: 12500, awaitMs: 106 }] }));
-    expect(d.state.estimate.capacityBytesPerSec).toBeCloseTo(125000, 0);
-  });
-
-  test('a failed probe doubles the wait, up to 16 times the base', () => {
-    let s = at(6, 192, { windowsSinceProbe: 0 });
-    let d = run(s, win({ dropped: 1 }));
-    expect(d.state.probeBackoff).toBe(1);
-    // The next probe now needs 6 clean windows.
-    s = d.state;
-    const reasons: string[] = [];
-    for (let i = 0; i < 6; i++) {
-      d = run(s, win());
-      reasons.push(d.reason);
-      s = d.state;
-    }
-    expect(reasons.slice(0, 5).every(r => r === 'clean-wait')).toBe(true);
-    expect(reasons[5]).toMatch(/^probe-/);
-    // The backoff stops at 4.
-    let t = at(6, 192, { windowsSinceProbe: 0, probeBackoff: 4 });
-    t = run(t, win({ dropped: 1 })).state;
-    expect(t.probeBackoff).toBe(4);
-  });
-
-  test('at both maximums a clean window holds', () => {
-    const d = run(at(15, 384, { cleanWindows: 10 }), win());
-    expect(d.action).toBe('hold');
-    expect(d.reason).toBe('at-max');
+  test('a window with no sends holds and changes nothing', () => {
+    const state = at(6, 192, { cleanWindows: 2, uploadCap: { fps: 6, side: 192 } });
+    const d = decide(state, win({ clips: [] }), demandOf(2_000_000));
+    expect(d).toMatchObject({ action: 'hold', reason: 'no-sends' });
+    expect(d.state).toBe(state);
   });
 
   test('a lowered maximum applies at once', () => {
-    const d = run(at(12, 256), win(), 8, 192);
-    expect(d.state.fps).toBeLessThanOrEqual(8);
-    expect(d.state.side).toBeLessThanOrEqual(192);
-  });
-});
-
-describe('replays of the 2026-11-19 field runs', () => {
-  test('cellular: size drops below 384 within two windows of the first overload', () => {
-    const windows: RateWindow[] = [
-      ...Array.from({ length: 10 }, (_, i) =>
-        win({ clips: samples(15, 16500, 6 + (i % 7)) }),
-      ),
-      win({ clips: samples(10, 16500, 787), dropped: 5 }),
-      win({ clips: samples(9, 16500, 2084), dropped: 15 }),
-      win({ clips: samples(9, 16500, 4030), dropped: 20 }),
-    ];
-    let s = initialRateState(15, 384);
-    const sides: number[] = [];
-    for (const w of windows) {
-      s = decideFilmstripRate({ window: w, state: s, maxFps: 15, maxSide: 384 }).state;
-      sides.push(s.side);
-    }
-    expect(Math.min(sides[10], sides[11])).toBeLessThan(384);
+    const d = decide(at(15, 384), win(), null, 8, 256);
+    expect(d).toMatchObject({ action: 'down', reason: 'max-lowered' });
+    expect(d.state).toMatchObject({ fps: 8, side: 256 });
   });
 
-  test('wired: the rate climbs to the maximums and stays there', () => {
-    let s = initialRateState(15, 384);
-    // One probe per watch period: about 42 windows from the start.
-    for (let i = 0; i < 60; i++) {
-      s = decideFilmstripRate({
-        window: win({ clips: samples(15, 16000, 3 + (i % 6)) }),
-        state: s,
-        maxFps: 15,
-        maxSide: 384,
-      }).state;
-    }
-    expect([s.fps, s.side]).toEqual([15, 384]);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Final-review fixes (2026-11-19). Each block failed before its fix.
-
-/** A link that takes `perSendMs + bytes / capBytesPerSec` per send. */
-function linkWindow(state: RateState, capBytesPerSec: number, perSendMs: number, voice: boolean): RateWindow {
-  const bytes = clipBytesModel(state.side, null);
-  const awaitMs = perSendMs + (bytes / capBytesPerSec) * 1000;
-  const fit = Math.max(1, Math.floor(1000 / awaitMs));
-  const sent = Math.min(state.fps, fit);
-  const clips = samples(sent, bytes, awaitMs);
-  return {
-    clips,
-    voice: voice ? samples(17, 300, perSendMs + 2) : [],
-    dropped: state.fps - sent,
-    windowMs: 1000,
-    feedback: fullRate(clips),
-  };
-}
-
-describe('final review F1: the capacity estimate forms on a steady link', () => {
-  test('a steady 400 kbps link converges within 30% and enforces the voice budget', () => {
-    let s = initialRateState(15, 384);
-    for (let i = 0; i < 20; i++) {
-      s = decideFilmstripRate({ window: linkWindow(s, 50_000, 6, true), state: s, maxFps: 15, maxSide: 384 }).state;
-    }
-    const cap = s.estimate.capacityBytesPerSec;
-    expect(cap).not.toBeNull();
-    expect(Math.abs(cap! - 50_000) / 50_000).toBeLessThan(0.3);
-    expect(s.side).toBe(128);
-  });
-});
-
-describe('final review F2: a successful probe resets the backoff', () => {
-  test('a probe that survives its watch windows clears the backoff', () => {
-    let s = at(6, 192, { windowsSinceProbe: 0, probeBackoff: 4 });
-    for (let i = 0; i < FILMSTRIP_PROBE_WATCH_WINDOWS; i++) s = decideFilmstripRate({ window: win(), state: s, maxFps: 15, maxSide: 384 }).state;
-    expect(s.probeBackoff).toBe(0);
-  });
-});
-
-describe('final review F4: the slow-voice threshold has headroom over one clip', () => {
-  test('a voice send behind one in-budget clip is not congestion', () => {
-    const d = decideFilmstripRate({
-      window: win({ voice: [{ bytes: 300, awaitMs: 70 }] }),
-      state: initialRateState(15, 384), maxFps: 15, maxSide: 384,
-    });
-    expect(d.reason).not.toBe('congested-voice');
-  });
-  test('a voice send slower than two budgets is congestion', () => {
-    const d = decideFilmstripRate({
-      window: win({ voice: [{ bytes: 300, awaitMs: 121 }] }),
-      state: initialRateState(15, 384), maxFps: 15, maxSide: 384,
-    });
-    expect(d.reason).toBe('congested-voice');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Receiver feedback (spec D6).
-
-describe('receiver feedback', () => {
-  const run = (state: RateState, window: RateWindow) =>
-    decideFilmstripRate({ window, state, maxFps: 15, maxSide: 384 });
-  const ready = (over: Partial<RateState> = {}) => at(6, 192, { cleanWindows: 2, ...over });
-
-  test('a delay rise of 400 ms is congestion, and the rate drops under 80% of what arrived', () => {
-    const d = run(at(12, 384), win({ clips: samples(12, 16000, 3), feedback: { status: 'fresh', rxBps: 300_000, delayRiseMs: 400, unreported: false } }));
-    expect(d.reason).toBe('congested-delay');
-    expect(d.state.estimate.capacityBytesPerSec).toBe(300_000 / 8);
-    const nominalBps = d.state.fps * clipBytesModel(d.state.side, d.state.estimate.clipBytes) * 8;
-    expect(nominalBps).toBeLessThanOrEqual(0.8 * 300_000);
+  test('fast sends leave the capacity estimate unchanged', () => {
+    const d = decide(at(6, 192), win());
+    expect(d.state.estimate.capacityBytesPerSec).toBeNull();
   });
 
-  test('a target gone silent steps each dimension down once', () => {
-    const d = run(at(6, 192), win({ feedback: { status: 'stale' } }));
-    expect(d.reason).toBe('congested-silence');
-    expect([d.state.fps, d.state.side]).toEqual([5, 160]);
+  test('a slow send sets the capacity from its transmit time', () => {
+    const d = decide(at(6, 192, { estimate: est(null, 5) }), win({ clips: samples(1, 6400, 105) }));
+    expect(d.state.estimate.capacityBytesPerSec).toBeCloseTo(64_000, -2);
   });
 
-  test('with no feedback, no step goes above the start level', () => {
-    const d = run(ready(), win({ feedback: { status: 'none' } }));
-    expect(d.action).toBe('hold');
-    expect(d.reason).toBe('unconfirmed');
+  test('a capacity estimate expires', () => {
+    const state = at(6, 192, { estimate: est(1000), capacityAgeWindows: FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS - 1 });
+    const d = decide(state, win());
+    expect(d.state.estimate.capacityBytesPerSec).toBeNull();
+    expect(d.state.capacityAgeWindows).toBe(0);
   });
 
-  test('with no feedback, a step up to the start level is allowed', () => {
-    const d = run(at(5, 160, { cleanWindows: 2 }), win({ feedback: { status: 'none' } }));
-    expect(d.action).toBe('up');
-    expect(d.state.fps).toBeLessThanOrEqual(6);
-    expect(d.state.side).toBeLessThanOrEqual(192);
-  });
-
-  test('a delay rise over 150 ms blocks the step up', () => {
-    const w = win();
-    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 1e9, delayRiseMs: 200, unreported: false } });
-    expect(d.reason).toBe('unconfirmed');
-  });
-
-  test('a received rate under 85% of the sent rate blocks the step up', () => {
-    const w = win();
-    const sent = (w.feedback as { rxBps: number }).rxBps;
-    const d = run(ready(), { ...w, feedback: { status: 'fresh', rxBps: 0.8 * sent, delayRiseMs: 0, unreported: false } });
-    expect(d.reason).toBe('unconfirmed');
-  });
-
-  test('full rate and no rise lets the probe go ahead', () => {
-    const d = run(ready(), win());
-    expect(d.reason).toBe('probe-size');
-  });
-
-  test('a size step the estimate rules out becomes an fps step', () => {
-    // 264 kbps: 128 px fits the 60 ms voice budget, 160 px does not.
-    const s = at(4, 128, { cleanWindows: 2, estimate: est(264) });
-    const d = run(s, win({ clips: samples(4, 3740, 20), voice: samples(17, 300, 8) }));
-    expect(d.reason).not.toBe('probe-size');
+  test('a clip larger than the transmit-time budget is cut at once, and the cap follows', () => {
+    // 400 kbps with voice: the 60 ms budget allows 128 px.
+    const d = decide(at(6, 192, { estimate: est(400) }), win({ voice: [{ bytes: 300, awaitMs: 5 }] }), demandOf(2_000_000));
+    expect(d).toMatchObject({ action: 'down', reason: 'over-budget' });
     expect(d.state.side).toBe(128);
-  });
-
-  test('replay of the 2026-11-19 hotspot climb steps down at the first 900 ms rise', () => {
-    let s = at(10, 384);
-    const rises = [0, 300, 900, 2500];
-    const reasons: string[] = [];
-    for (const rise of rises) {
-      const clips = samples(10, 16000, 3); // sends finish in 3 ms: the sender sees nothing
-      const d = run(s, win({ clips, feedback: { status: 'fresh', rxBps: 264_000, delayRiseMs: rise, unreported: false } }));
-      reasons.push(d.reason);
-      s = d.state;
-    }
-    expect(reasons[2]).toBe('congested-delay');
-    expect(reasons.slice(0, 2)).not.toContain('probe-size');
-    expect(reasons.slice(0, 2)).not.toContain('probe-fps');
+    expect(d.state.uploadCap).toEqual({ fps: 8, side: 128 });
   });
 });
 
-// ---------------------------------------------------------------------------
-// Second review (2026-11-19). Each block failed before its fix.
+describe('decideFilmstripRate: the upload cap and its release', () => {
+  const capped = (over: Partial<RateState> = {}) =>
+    at(5, 160, { uploadCap: { fps: 5, side: 160 }, uploadBackoff: 1, ...over });
 
-describe('second review: the delay path drains instead of cascading (F2)', () => {
-  const fb = (rxBps: number, delayRiseMs: number): Feedback =>
-    ({ status: 'fresh', rxBps, delayRiseMs, unreported: false });
-  const run = (state: RateState, window: RateWindow) =>
-    decideFilmstripRate({ window, state, maxFps: 15, maxSide: 384 });
-
-  test('after a delay move, a high but falling rise holds while the queue drains', () => {
-    let s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
-    const after = [s.fps, s.side];
-    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 1500) }));
-    expect(d.reason).toBe('draining');
-    expect([d.state.fps, d.state.side]).toEqual(after);
+  test('after congested-busy the cap holds the level under the demand', () => {
+    const d = decide(capped({ uploadBackoff: 2 }), win(), demandOf(2_000_000, { searching: true }));
+    expect(d.state).toMatchObject({ fps: 5, side: 160, uploadCap: { fps: 5, side: 160 } });
   });
 
-  test('a growing rise with less arriving than we send steps down again', () => {
-    const s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
-    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(50_000, 2600) }));
-    expect(d.action).toBe('down');
+  test('the cap rises one step after 3 clean windows, size first', () => {
+    const d = decide(capped({ uploadBackoff: 0, cleanWindows: 2 }), win(), demandOf(2_000_000, { searching: true }));
+    expect(d.reason).toBe('upload-release');
+    expect(d.state).toMatchObject({ uploadCap: { fps: 5, side: 192 }, cleanWindows: 0, side: 192, fps: 5 });
+    expect(d.action).toBe('up');
   });
 
-  test('sending less than arrives holds even while a stale report still shows the rise growing', () => {
-    const s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
-    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 2600) }));
-    expect(d.reason).toBe('draining');
+  test('at the size maximum the cap rises in frame rate', () => {
+    const state = at(5, 384, { uploadCap: { fps: 5, side: 384 }, cleanWindows: 2 });
+    const d = decide(state, win(), demandOf(2_000_000));
+    expect(d.state.uploadCap).toEqual({ fps: 6, side: 384 });
   });
 
-  test('a rise back under 150 ms ends the drain', () => {
-    let s = run(at(15, 384), win({ clips: samples(15, 16000, 3), feedback: fb(264_000, 2000) })).state;
-    s = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 1500) })).state;
-    const d = run(s, win({ clips: samples(s.fps, 3740, 3), feedback: fb(200_000, 100) }));
-    expect(d.state.draining).toBe(false);
-  });
-});
-
-describe('second review: capacity samples and expiry (F3, F4)', () => {
-  const run = (state: RateState, window: RateWindow) =>
-    decideFilmstripRate({ window, state, maxFps: 15, maxSide: 384 });
-
-  test('a delay rise with everything we sent arriving takes no capacity sample', () => {
-    const s = at(6, 192, { estimate: est(400) });
-    const clips = samples(6, 6400, 5);
-    const sent = (fullRate(clips) as { rxBps: number }).rxBps;
-    const d = run(s, win({ clips, feedback: { status: 'fresh', rxBps: sent, delayRiseMs: 500, unreported: false } }));
-    expect(d.state.estimate.capacityBytesPerSec).toBe(50_000);
+  test('a second step down doubles the wait to 6 windows', () => {
+    const early = decide(capped({ cleanWindows: 2 }), win(), demandOf(2_000_000));
+    expect(early.reason).not.toBe('upload-release');
+    expect(early.state).toMatchObject({ uploadCap: { fps: 5, side: 160 }, cleanWindows: 3 });
+    const late = decide(capped({ cleanWindows: 5 }), win(), demandOf(2_000_000));
+    expect(late.reason).toBe('upload-release');
   });
 
-  test('a confirmed window raises capacity to at least what arrived', () => {
-    const s = at(6, 192, { estimate: est(100) });
-    const d = run(s, win());
-    const rx = (win().feedback as { rxBps: number }).rxBps;
-    expect(d.state.estimate.capacityBytesPerSec).toBeGreaterThanOrEqual(rx / 8);
+  test('a window at half busy or more is not clean', () => {
+    const d = decide(capped({ cleanWindows: 2, uploadBackoff: 0 }), win({ clips: samples(5, 6400, 110) }), demandOf(2_000_000));
+    expect(d.state).toMatchObject({ uploadCap: { fps: 5, side: 160 }, cleanWindows: 0 });
   });
 
-  test('an fps step the estimate rules out is not made', () => {
-    // 264 kbps with voice: 8 fps at 128 px is the most that fits.
-    const s = at(8, 128, { cleanWindows: 2, estimate: est(264) });
-    const d = run(s, win({ clips: samples(8, 3740, 20), voice: samples(17, 300, 8) }));
-    expect(d.reason).toBe('estimate-limit');
+  test('a cap at the maximums clears, and the backoff with it', () => {
+    const state = at(12, 384, { uploadCap: { fps: 12, side: 384 }, uploadBackoff: 0, cleanWindows: 2 });
+    const d = decide(state, win({ clips: samples(12, 16_000, 5) }), demandOf(2_000_000));
+    expect(d.state).toMatchObject({ uploadCap: null, uploadBackoff: 0 });
   });
 
-  test('a capacity estimate expires, so probing resumes', () => {
-    let s = at(8, 128, { estimate: est(264) });
-    let reason = '';
-    for (let i = 0; i < FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS + 4; i++) {
-      const d = run(s, win({ clips: samples(8, 3740, 5), voice: samples(17, 300, 8) }));
-      s = d.state;
-      reason = d.reason;
-      if (d.action === 'up') break;
-    }
-    expect(reason).toMatch(/^probe-|estimate-allows/);
-  });
-
-  test('a probe that fails within the feedback lag doubles the backoff', () => {
-    const s = at(6, 192, { windowsSinceProbe: 4 });
-    const d = run(s, win({ feedback: { status: 'fresh', rxBps: 1, delayRiseMs: 500, unreported: false } }));
-    expect(d.state.probeBackoff).toBe(1);
+  test('the cap does not rise to a size the estimate rules out', () => {
+    // 300 kbps without voice allows 128 px at 6 fps or more.
+    const state = at(6, 128, { estimate: est(300), uploadCap: { fps: 6, side: 128 }, cleanWindows: 2 });
+    const d = decide(state, win({ clips: samples(6, 3750, 5) }), demandOf(2_000_000));
+    expect(d.reason).not.toBe('over-budget');
+    expect(d.state.uploadCap!.side).toBe(128);
   });
 });
 
-describe('second review: one unreported peer does not blind the room (F5)', () => {
-  test('a reporting peer with a large rise still steps the room down', () => {
-    const d = decideFilmstripRate({
-      window: win({ feedback: { status: 'fresh', rxBps: 100_000, delayRiseMs: 5000, unreported: true } }),
-      state: at(6, 192), maxFps: 15, maxSide: 384,
-    });
-    expect(d.reason).toBe('congested-delay');
+describe('decideFilmstripRate: the level follows the demand', () => {
+  test('a demand in search raises the level at once, and stamps the size change', () => {
+    const d = decide(at(6, 192), win(), demandOf(1_917_000, { searching: true }));
+    expect(d).toMatchObject({ action: 'up' });
+    expect(d.state).toMatchObject({ fps: 15, side: 384, lastSizeChangeAtMs: NOW });
   });
 
-  test('an unreported peer blocks steps above the start', () => {
-    const w = win();
-    const d = decideFilmstripRate({
-      window: { ...w, feedback: { ...(w.feedback as any), unreported: true } },
-      state: at(6, 192, { cleanWindows: 2 }), maxFps: 15, maxSide: 384,
-    });
-    expect(d.reason).toBe('unconfirmed');
+  test('a lower demand lowers the frame rate and keeps the size', () => {
+    const d = decide(at(15, 384, { lastSizeChangeAtMs: 0 }), win({ clips: samples(15, 16_000, 5) }), demandOf(900_000));
+    expect(d).toMatchObject({ action: 'down', reason: 'demand-fps' });
+    expect(d.state).toMatchObject({ fps: 8, side: 384, lastSizeChangeAtMs: 0 });
+  });
+
+  test('no demand keeps the level', () => {
+    const d = decide(at(8, 256), win({ clips: samples(8, 9000, 5) }), null);
+    expect(d).toMatchObject({ action: 'hold' });
+    expect(d.state).toMatchObject({ fps: 8, side: 256 });
+  });
+
+  test('the user maximums bound the level', () => {
+    const d = decide(at(6, 192), win(), demandOf(1_917_000, { searching: true }), 8, 256);
+    expect(d.state).toMatchObject({ fps: 8, side: 256 });
   });
 });
 
+describe('followDemand', () => {
+  const follow = (state: RateState, demand: TargetDemand | null) =>
+    followDemand({ state, demand, nowMs: NOW, maxFps: 15, maxSide: 384 });
 
-describe('clips held back by the ack window (D7)', () => {
-  const decide = (w: RateWindow, s: RateState) =>
-    decideFilmstripRate({ window: w, state: s, maxFps: 15, maxSide: 384 });
-  const fresh = (rxBps: number, delayRiseMs: number): Feedback =>
-    ({ status: 'fresh', rxBps, delayRiseMs, unreported: false });
-
-  test('held back with the delay over the clean bound is congestion, sized from what arrived', () => {
-    // The 20 kbps replay: one 6.4 KB clip a window gets through, five held.
-    const d = decide(
-      win({ clips: samples(1, 6400, 3), heldBack: 5, feedback: fresh(40_000, 1190) }),
-      at(6, 192),
-    );
-    expect(d.reason).toBe('congested-window');
-    expect(d.state.estimate.capacityBytesPerSec).toBe(5000);
-    expect(d.state.fps * clipBytesModel(d.state.side, null)).toBeLessThan(6 * clipBytesModel(192, null));
+  test('follows the demand between two stats windows', () => {
+    const d = follow(at(6, 192), demandOf(1_917_000, { searching: true }));
+    expect(d.state).toMatchObject({ fps: 15, side: 384, lastSizeChangeAtMs: NOW });
   });
 
-  test('the draining hold does not mask it: we send less than arrives only because the window holds clips', () => {
-    const d = decide(
-      win({ clips: samples(1, 6400, 3), heldBack: 5, feedback: fresh(48_000, 2900) }),
-      at(6, 192, { draining: true, lastDelayRiseMs: 3000 }),
-    );
-    expect(d.reason).toBe('congested-window');
+  test('clamps to the upload cap', () => {
+    const state = at(5, 160, { uploadCap: { fps: 5, side: 160 } });
+    const d = follow(state, demandOf(1_917_000, { searching: true }));
+    expect(d.state).toMatchObject({ fps: 5, side: 160 });
+    expect(d.action).toBe('hold');
   });
 
-  test('held back with a clean delay is not congestion (a fast link while the window grows)', () => {
-    const d = decide(
-      win({ clips: samples(3, 6400, 3), heldBack: 3, feedback: fresh(160_000, 0) }),
-      at(6, 192),
-    );
-    expect(d.action).not.toBe('down');
+  test('changes nothing but the level', () => {
+    const state = at(6, 192, { cleanWindows: 2, uploadBackoff: 1, estimate: est(1000) });
+    const d = follow(state, demandOf(900_000));
+    expect(d.state).toMatchObject({ cleanWindows: 2, uploadBackoff: 1, estimate: state.estimate });
   });
 
-  test('no step up while clips are held back, however clean', () => {
-    const d = decide(
-      win({ clips: samples(3, 6400, 3), heldBack: 3, feedback: fresh(160_000, 0) }),
-      at(6, 192, { cleanWindows: 50 }),
-    );
-    expect(d).toMatchObject({ action: 'hold', reason: 'window-limited' });
-    expect(d.state.cleanWindows).toBe(0);
-  });
-
-  test('a window where every clip was held back is still decided', () => {
-    const d = decide(win({ clips: [], heldBack: 6, feedback: fresh(20_000, 1500) }), at(6, 192));
-    expect(d.reason).toBe('congested-window');
+  test('no demand keeps the level', () => {
+    const state = at(8, 256);
+    expect(follow(state, null).state).toMatchObject({ fps: 8, side: 256 });
   });
 });

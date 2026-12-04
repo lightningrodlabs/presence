@@ -4,7 +4,10 @@
 // 2. A report never acknowledges more than we sent: `recordSent` tracks `highestSentSeq`, and `recordReport` clamps `report.seq` to it. A report above it (a receiver still holding a previous session's high-water after our numbering restarted) sets no ordering baseline, so the receiver's true reports that follow are not dropped as older. Presence takes `Math.max` of the raw seq.
 //    Cost of the clamp: a receiver that still holds a previous session's high-water sends out-of-range reports until its receive window resets (a stop, or 5 s of inactivity). During that time the window bounds only the bytes sent between two reports, and the reorder guard in 1 is off for that target.
 /**
- * Sender-side acknowledgement window for filmstrip clips (spec
+ * Sender-side acknowledgement ledger, window and pacer for filmstrip
+ * clips, one per target (spec
+ * `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`,
+ * D4 and D5; the ledger is from
  * `docs/superpowers/specs/2026-11-19-filmstrip-send-backpressure-design.md`, D7).
  *
  * The 2026-11-19 mobile run: the laptop's upload carried about 25 kbps.
@@ -12,30 +15,29 @@
  * video 11 s after it started, but by then about 250 KB were queued, and
  * the queue took two minutes to drain, holding voice and pings behind it.
  * Queued data cannot be withdrawn, so the bound has to apply before the
- * send: a clip goes out only while the bytes no receiver has acknowledged
- * (`RxReport.seq`) fit the window.
+ * send: a clip goes to a target only while the bytes that target has not
+ * acknowledged (`RxReport.seq`) fit its window (`decideTargetAdmission`).
  *
  * Every constant bounds the queue we build on the shared ordered stream,
  * on the filmstrip clock, declared NOT liveness (working agreement 2).
  * This file reads no time.
  */
 
-import { FILMSTRIP_DELAY_RISE_CLEAN_MS } from './filmstrip-rate-policy.js';
 import { FILMSTRIP_FEEDBACK_WINDOW_MS, type RxReport } from './filmstrip-feedback-policy.js';
 
-/** The window before the first report, and its floor. About 1.3 s of
- *  queue at 25 kbps. */
+/** The window before the first report (one clip in flight), and the
+ *  window's floor. About 1.3 s of queue at 25 kbps. */
 export const FILMSTRIP_INITIAL_WINDOW_BYTES = 4000;
-/** A report whose delay rise is past the clean bound sets the window to
- *  this much of what arrived. */
-export const FILMSTRIP_MAX_QUEUE_MS = 2000;
 /** The window's ceiling: under the 1.25 MB QUIC stream window kitsune2
  *  keeps, which is where the queue stops being ours to bound. */
 export const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000;
 /**
  * A target that has not acknowledged anything this long after our first
- * clip to it predates D7 and is not waited for. A receiver of this build
- * reports within about a second of the first clip arriving.
+ * clip to it is taken as one that sends no reports (a build before the
+ * receiver feedback). It then has no window, only its allowance. Until
+ * then it has one clip in flight (`decideTargetAdmission`). A receiver
+ * of this build reports within about a second of the first clip
+ * arriving. Serves filmstrip send pacing; NOT liveness.
  */
 export const FILMSTRIP_ACK_GRACE_MS = 10_000;
 /**
@@ -76,8 +78,6 @@ export type AckLedger = {
   /** Highest report seq that did not exceed `highestSentSeq` when it
    *  arrived: the baseline `isOlderReport` orders against. */
   reportedSeq: number | null;
-  /** Bytes this target may have unacknowledged. */
-  windowBytes: number;
   /** Recent times from a clip's send to the report that acknowledged it. */
   ackLags: number[];
   /** When the newest clip was sent to this target. */
@@ -92,7 +92,6 @@ export function initialAckLedger(): AckLedger {
     ackedSeq: null,
     highestSentSeq: null,
     reportedSeq: null,
-    windowBytes: FILMSTRIP_INITIAL_WINDOW_BYTES,
     ackLags: [],
     lastSentAtMs: null,
   };
@@ -124,13 +123,9 @@ export function isOlderReport(l: AckLedger, report: RxReport): boolean {
 }
 
 /**
- * One report from this target. Its `seq` acknowledges clips; its delay
- * rise moves the window. A clean report doubles it: the rate the report
- * shows is only what we sent, a lower bound, so sizing the window from
- * it would hold an idle link at one clip per report (closed-loop
- * simulation, 2026-11-19). A rise past the clean bound means the queue
- * is growing, so what arrived is the link: the window becomes
- * `FILMSTRIP_MAX_QUEUE_MS` of it.
+ * One report from this target. Its `seq` acknowledges clips and gives an
+ * ack lag sample. The window is not stored: `targetWindowBytes` computes
+ * it from the target's allowed rate and the ack lag.
  */
 export function recordReport(l: AckLedger, report: RxReport, nowMs: number): AckLedger {
   if (isOlderReport(l, report)) return l;
@@ -144,13 +139,6 @@ export function recordReport(l: AckLedger, report: RxReport, nowMs: number): Ack
   const reportedSeq =
     inRange ? (l.reportedSeq === null ? report.seq! : Math.max(l.reportedSeq, report.seq!)) : l.reportedSeq;
   const sent = ackedSeq === null ? l.sent : l.sent.filter(c => c.seq > ackedSeq);
-  const left = sent.reduce((sum, c) => sum + c.bytes, 0);
-  const windowBytes =
-    report.delayRiseMs >= FILMSTRIP_DELAY_RISE_CLEAN_MS
-      ? Math.max(FILMSTRIP_INITIAL_WINDOW_BYTES, (report.rxBps / 8) * (FILMSTRIP_MAX_QUEUE_MS / 1000))
-      : left <= l.windowBytes / 2
-        ? Math.min(FILMSTRIP_MAX_WINDOW_BYTES, l.windowBytes * 2)
-        : l.windowBytes;
   // The ack lag (D4): from the send of the newest clip this report
   // acknowledged to the report's arrival. Only an in-range report gives a
   // sample: one above the highest seq sent says nothing about any clip.
@@ -166,7 +154,6 @@ export function recordReport(l: AckLedger, report: RxReport, nowMs: number): Ack
   }
   return {
     ...l,
-    windowBytes,
     acking: l.acking || report.seq !== undefined,
     ackedSeq,
     reportedSeq,
@@ -291,31 +278,4 @@ export function expireUnacked(l: AckLedger, nowMs: number): AckLedger {
 
 export function outstandingBytes(l: AckLedger): number {
   return l.sent.reduce((sum, c) => sum + c.bytes, 0);
-}
-
-export type ClipAdmission = {
-  admit: boolean;
-  reason: 'no-acking-target' | 'within-window' | 'window-full';
-};
-
-/**
- * A clip goes out if every target we wait for has it inside its window.
- * A target with nothing outstanding always admits one, so a clip larger
- * than the window still goes, one at a time.
- */
-export function decideClipAdmission(input: {
-  /** One ledger per current signals target. */
-  ledgers: AckLedger[];
-  clipBytes: number;
-  nowMs: number;
-}): ClipAdmission {
-  const waitedFor = input.ledgers.map(l => expireUnacked(l, input.nowMs)).filter(
-    l => l.acking || l.firstSentAtMs === null || input.nowMs - l.firstSentAtMs < FILMSTRIP_ACK_GRACE_MS,
-  );
-  if (waitedFor.length === 0) return { admit: true, reason: 'no-acking-target' };
-  const full = waitedFor.some(l => {
-    const out = outstandingBytes(l);
-    return out > 0 && out + input.clipBytes > l.windowBytes;
-  });
-  return full ? { admit: false, reason: 'window-full' } : { admit: true, reason: 'within-window' };
 }

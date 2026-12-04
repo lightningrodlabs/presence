@@ -18,7 +18,6 @@
  * declared NOT liveness (working agreement 2). This file reads no time:
  * each arrival carries its own `nowMs`.
  */
-import type { Feedback } from './filmstrip-rate-policy.js';
 
 /** A window closes on the first arrival at least this long after it opened. */
 export const FILMSTRIP_FEEDBACK_WINDOW_MS = 1000;
@@ -184,38 +183,4 @@ export const FILMSTRIP_FEEDBACK_STALE_MS = 3000;
 export function feedbackStaleMs(sendFps: number): number {
   const clipIntervalMs = 1000 / Math.max(1, sendFps);
   return Math.max(FILMSTRIP_FEEDBACK_STALE_MS, 4 * clipIntervalMs + FILMSTRIP_FEEDBACK_WINDOW_MS);
-}
-
-/**
- * Combines the latest report of each current signals target into the
- * policy's feedback input (spec D6). Any stale target makes the result
- * stale. Otherwise the worst values over the targets that reported
- * count, the lowest received rate and the highest rise, with
- * `unreported` set if some target has not reported yet (second review
- * F5: one silent newcomer must not hide another peer's rising delay).
- * No report from any target gives none.
- */
-export function combineFeedback(
-  targets: Iterable<string>,
-  latest: Map<string, { report: RxReport; atMs: number }>,
-  nowMs: number,
-  staleMs: number,
-): Feedback {
-  let unreported = false;
-  let rxBps = Infinity;
-  let delayRiseMs = -Infinity;
-  let reported = 0;
-  for (const t of targets) {
-    const entry = latest.get(t);
-    if (!entry) {
-      unreported = true;
-      continue;
-    }
-    if (nowMs - entry.atMs > staleMs) return { status: 'stale' };
-    reported++;
-    rxBps = Math.min(rxBps, entry.report.rxBps);
-    delayRiseMs = Math.max(delayRiseMs, entry.report.delayRiseMs);
-  }
-  if (reported === 0) return { status: 'none' };
-  return { status: 'fresh', rxBps, delayRiseMs, unreported };
 }

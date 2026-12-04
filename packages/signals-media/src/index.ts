@@ -182,10 +182,7 @@ export {
   FILMSTRIP_PROBE_BACKOFF_MAX,
   FILMSTRIP_DELAY_RISE_CONGESTED_MS,
   FILMSTRIP_DELAY_RISE_CLEAN_MS,
-  FILMSTRIP_FEEDBACK_RX_RATIO_MIN,
   FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
-  FILMSTRIP_PROBE_WATCH_WINDOWS,
-  FILMSTRIP_SATURATED_RX_RATIO,
   initialRateState,
   clipBytesModel,
   chooseByEstimate,
@@ -198,13 +195,13 @@ export {
   levelBps,
   maxLevelBps,
   chooseEncodeLevel,
+  followDemand,
 } from './filmstrip-rate-policy.js';
 export type {
   TargetDemand,
   EncodeLevelReason,
   SendSample,
   RateWindow,
-  Feedback,
   LinkEstimate,
   RateState,
   RateDecision,
@@ -222,7 +219,6 @@ export {
   parseRxReport,
   FILMSTRIP_FEEDBACK_STALE_MS,
   feedbackStaleMs,
-  combineFeedback,
 } from './filmstrip-feedback-policy.js';
 export type {
   RxReport,
@@ -231,7 +227,6 @@ export type {
 
 export {
   FILMSTRIP_INITIAL_WINDOW_BYTES,
-  FILMSTRIP_MAX_QUEUE_MS,
   FILMSTRIP_MAX_WINDOW_BYTES,
   FILMSTRIP_ACK_GRACE_MS,
   FILMSTRIP_ACK_STALL_MS,
@@ -241,7 +236,6 @@ export {
   recordReport,
   expireUnacked,
   outstandingBytes,
-  decideClipAdmission,
   FILMSTRIP_QUEUE_BUDGET_MS,
   FILMSTRIP_ACK_LAG_SAMPLES,
   FILMSTRIP_ACK_LAG_MAX_MS,
@@ -256,7 +250,6 @@ export {
 } from './filmstrip-ack-window.js';
 export type {
   AckLedger,
-  ClipAdmission,
   TargetPacer,
   TargetAdmission,
 } from './filmstrip-ack-window.js';

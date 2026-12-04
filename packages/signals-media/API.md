@@ -2116,34 +2116,10 @@ const FILMSTRIP_DELAY_RISE_CLEAN_MS = 150
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
 
-### `FILMSTRIP_FEEDBACK_RX_RATIO_MIN`
-
-```ts
-const FILMSTRIP_FEEDBACK_RX_RATIO_MIN = 0.85
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
 ### `FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS`
 
 ```ts
 const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
-### `FILMSTRIP_PROBE_WATCH_WINDOWS`
-
-```ts
-const FILMSTRIP_PROBE_WATCH_WINDOWS = 6
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
-### `FILMSTRIP_SATURATED_RX_RATIO`
-
-```ts
-const FILMSTRIP_SATURATED_RX_RATIO = 0.95
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2160,14 +2136,6 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 
 ```ts
 type RateWindow
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
-### `Feedback`
-
-```ts
-type Feedback
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2340,26 +2308,10 @@ function feedbackStaleMs(…)
 
 See the source docblock in `src/filmstrip-feedback-policy.ts`.
 
-### `combineFeedback`
-
-```ts
-function combineFeedback(…)
-```
-
-See the source docblock in `src/filmstrip-feedback-policy.ts`.
-
 ### `FILMSTRIP_INITIAL_WINDOW_BYTES`
 
 ```ts
 const FILMSTRIP_INITIAL_WINDOW_BYTES = 4000
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
-### `FILMSTRIP_MAX_QUEUE_MS`
-
-```ts
-const FILMSTRIP_MAX_QUEUE_MS = 2000
 ```
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
@@ -2441,22 +2393,6 @@ See the source docblock in `src/filmstrip-ack-window.ts`.
 
 ```ts
 function outstandingBytes(…)
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
-### `ClipAdmission`
-
-```ts
-type ClipAdmission
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
-### `decideClipAdmission`
-
-```ts
-function decideClipAdmission(…)
 ```
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
@@ -2900,6 +2836,14 @@ function shouldLogTargetChange(…)
 ```
 
 See the source docblock in `src/filmstrip-targets.ts`.
+
+### `followDemand`
+
+```ts
+function followDemand(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
 
 ### `SEND_TIMINGS_MAX_SAMPLES`
 

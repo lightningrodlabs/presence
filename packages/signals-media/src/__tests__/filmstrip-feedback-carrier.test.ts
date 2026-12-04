@@ -3,10 +3,12 @@
 /**
  * Receiver feedback wiring (spec D6): the carrier reports what it
  * received to each clip's sender on kind `filmstrip-feedback`, and feeds
- * its targets' reports into the rate policy.
+ * its targets' reports into each target's own state (`filmstrip-targets.ts`,
+ * spec 2026-12-03).
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FilmstripCarrier } from '../filmstrip-carrier.js';
+import { FILMSTRIP_START_BPS, initialTargetLink } from '../filmstrip-target-link.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
 
@@ -26,6 +28,23 @@ const report = (rxBps: number, delayRiseMs: number, seq?: number) =>
 
 const reports = () => fake.sent.filter(s => s.kind === 'filmstrip-feedback');
 const feedback = (from: string, body: string) => fake.deliver('filmstrip-feedback', from, body);
+/** Sends one clip from our side, as the worker would hand it over. */
+async function sendClip(bytes = 300) {
+  ctl._handleClipFromWorker({
+    bytes: new ArrayBuffer(bytes), w: 64, h: 64, n: 1, p: 167, t0: 0, capturedAt: Date.now(),
+  });
+  await new Promise(r => setTimeout(r, 0));
+}
+/** Drives target A into an episode: a first report, then one with a large delay rise. */
+async function congestA() {
+  await sendClip();
+  feedback(A, report(5e6, 0, 0));
+  clock.advance(500);
+  await sendClip();
+  clock.advance(500);
+  feedback(A, report(20_000, 1200, 1));
+}
+const targetLines = () => fake.logs.filter(l => l.startsWith('FilmstripTarget'));
 
 beforeEach(() => {
   clock = new ManualClock(10_000);
@@ -53,26 +72,47 @@ describe('receiver feedback wiring', () => {
     expect(JSON.parse(reports()[0].payload).v).toBe(1);
   });
 
-  test("a current target's report reaches the policy as fresh", () => {
-    feedback(A, report(5e6, 0));
-    expect(ctl._currentFeedback()).toEqual({ status: 'fresh', rxBps: 5e6, delayRiseMs: 0, unreported: false });
+  test("a current target's report reaches that target's state", async () => {
+    await sendClip();
+    feedback(A, report(5e6, 0, 0));
+    const t = ctl._targets.get(A);
+    expect(t.lastReportAtMs).toBe(clock.now());
+    expect(t.ledger.acking).toBe(true);
+    expect(carrier.getAckState(A)).toMatchObject({ unackedBytes: 0, acking: true, phase: 'search' });
   });
 
   test('a report from a peer we do not send to is ignored', () => {
     feedback(B, report(5e6, 0));
-    expect(ctl._feedbackByPeer.has(B)).toBe(false);
+    expect(ctl._targets.has(B)).toBe(false);
   });
 
-  test('a target that reported, then went silent for 3 s, is stale', () => {
-    feedback(A, report(5e6, 0));
+  test('a target that reported, then went silent with a clip unacknowledged, gets a silence cut', async () => {
+    await sendClip();
+    feedback(A, report(5e6, 0, 0));
+    await sendClip();
     clock.advance(3001);
-    expect(ctl._currentFeedback()).toEqual({ status: 'stale' });
+    ctl._onStatsWindow(1000);
+    expect(carrier.getAckState(A)).toMatchObject({ phase: 'episode', allowedBps: FILMSTRIP_START_BPS / 2 });
+    expect(targetLines()).toHaveLength(1);
+    expect(targetLines()[0]).toMatch(/reason=silence-cut/);
   });
 
-  test('a new target with no report is flagged unreported', () => {
-    feedback(A, report(5e6, 0));
+  test('negative control: with nothing unacknowledged the same silence cuts nothing', async () => {
+    await sendClip();
+    feedback(A, report(5e6, 0, 0));
+    clock.advance(3001);
+    ctl._onStatsWindow(1000);
+    expect(carrier.getAckState(A)).toMatchObject({ phase: 'search', allowedBps: FILMSTRIP_START_BPS });
+    expect(targetLines()).toEqual([]);
+  });
+
+  test('a new target starts in search at the start rate, whatever the others do', async () => {
+    await congestA();
     fake.setTargets([A, B]);
-    expect(ctl._currentFeedback()).toMatchObject({ status: 'fresh', unreported: true });
+    clock.advance(1000);
+    await sendClip();
+    expect(ctl._targets.get(A).link.phase).toBe('episode');
+    expect(ctl._targets.get(B).link).toEqual(initialTargetLink());
   });
 
   test('the report counts the bytes the sender sent (second review F1)', () => {
@@ -86,18 +126,17 @@ describe('receiver feedback wiring', () => {
     expect(r.rxBps).toBe(chunk.length * 8);
   });
 
-  test('a peer that leaves the targets and returns starts unreported (second review F6)', () => {
-    feedback(A, report(5e6, 0));
+  // Review Focus 3.
+  test('a peer that leaves the targets and returns starts again in search at the start rate', async () => {
+    await congestA();
+    expect(ctl._targets.get(A).link.phase).toBe('episode');
     fake.setTargets([B]);
-    ctl._currentFeedback();
-    fake.setTargets([A]);
-    expect(ctl._currentFeedback()).toEqual({ status: 'none' });
-  });
-
-  test('a window with no sends forgets the feedback (second review F6)', () => {
-    feedback(A, report(5e6, 0));
     ctl._onStatsWindow(1000);
-    expect(ctl._feedbackByPeer.size).toBe(0);
+    expect(ctl._targets.has(A)).toBe(false);
+    fake.setTargets([A]);
+    ctl._onStatsWindow(1000);
+    expect(ctl._targets.get(A).link).toEqual(initialTargetLink());
+    expect(carrier.getAckState(A)).toBeNull();
   });
 
   test('a stop resets the receive window for that peer (second review F6)', () => {
@@ -153,34 +192,28 @@ describe('a clip that arrives after a newer one', () => {
  * policy's feedback back to an older picture of the link.
  */
 describe('reports that arrive out of order', () => {
-  async function sendClips(n: number) {
-    for (let i = 0; i < n; i++) {
-      ctl._handleClipFromWorker({
-        bytes: new ArrayBuffer(300), w: 64, h: 64, n: 1, p: 167, t0: 0, capturedAt: Date.now(),
-      });
-      await new Promise(r => setTimeout(r, 0));
-    }
-  }
-
   test('feedback older than the newest report changes nothing', async () => {
-    await sendClips(3); // seqs 0, 1, 2
+    await sendClip(); // seq 0
+    feedback(A, report(80_000, 0, 0));
+    await sendClip(); // seq 1
+    await sendClip(); // seq 2
     feedback(A, report(80_000, 0, 2));
-    const ack = carrier.getAckState(A);
-    const fb = ctl._currentFeedback();
-    expect(ack).toEqual({ unackedBytes: 0, windowBytes: 8000, acking: true });
+    const before = ctl._targets;
+    expect(carrier.getAckState(A)).toMatchObject({ unackedBytes: 0, acking: true, phase: 'search' });
 
     // Sent before the report above, delivered after it: a congested
     // picture of an older window.
     feedback(A, report(1_000, 5_000, 1));
 
-    expect(carrier.getAckState(A)).toEqual(ack);
-    expect(ctl._currentFeedback()).toEqual(fb);
+    expect(ctl._targets).toBe(before);
+    expect(targetLines()).toEqual([]);
   });
 
   test('a report at the same seq (an idle window closing) still applies', async () => {
-    await sendClips(1);
+    await sendClip();
     feedback(A, report(80_000, 0, 0));
+    clock.advance(500);
     feedback(A, report(9_000, 0, 0));
-    expect(ctl._currentFeedback()).toMatchObject({ status: 'fresh', rxBps: 9_000 });
+    expect(ctl._targets.get(A).lastReportAtMs).toBe(clock.now());
   });
 });

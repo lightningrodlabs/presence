@@ -3,10 +3,8 @@ import { describe, expect, test } from 'vitest';
 import {
   expireUnacked,
   FILMSTRIP_ACK_STALL_MS,
-  decideClipAdmission,
   FILMSTRIP_ACK_GRACE_MS,
   FILMSTRIP_INITIAL_WINDOW_BYTES,
-  FILMSTRIP_MAX_QUEUE_MS,
   FILMSTRIP_MAX_WINDOW_BYTES,
   initialAckLedger,
   isOlderReport,
@@ -55,106 +53,26 @@ describe('the ack ledger', () => {
     expect(outstandingBytes(l)).toBe(0);
   });
 
-  test('a report without seq moves the window but acknowledges nothing', () => {
+  test('a report without seq acknowledges nothing', () => {
     const l = recordReport(sent([1, 100]), clean(), 0);
     expect(outstandingBytes(l)).toBe(100);
     expect(l.acking).toBe(false);
   });
 });
 
-describe('the window', () => {
-  test('starts at FILMSTRIP_INITIAL_WINDOW_BYTES', () => {
-    expect(initialAckLedger().windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES);
-  });
-
-  test('doubles on each clean report, up to FILMSTRIP_MAX_WINDOW_BYTES', () => {
-    let l = initialAckLedger();
-    l = recordReport(l, clean(0), 0);
-    expect(l.windowBytes).toBe(2 * FILMSTRIP_INITIAL_WINDOW_BYTES);
-    for (let i = 0; i < 30; i++) l = recordReport(l, clean(0), 0);
-    expect(l.windowBytes).toBe(FILMSTRIP_MAX_WINDOW_BYTES);
-  });
-
-  test('a delay rise past the clean bound sets it to FILMSTRIP_MAX_QUEUE_MS of what arrived', () => {
-    let l = initialAckLedger();
-    for (let i = 0; i < 10; i++) l = recordReport(l, clean(0), 0);
-    l = recordReport(l, rising(200_000), 0);
-    expect(l.windowBytes).toBe((200_000 / 8) * (FILMSTRIP_MAX_QUEUE_MS / 1000));
-  });
-
-  test('never below the initial window', () => {
-    expect(recordReport(initialAckLedger(), rising(100), 0).windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES);
-  });
-});
-
-describe('decideClipAdmission', () => {
-  const at = (nowMs: number, ledgers: AckLedger[], clipBytes: number) =>
-    decideClipAdmission({ ledgers, clipBytes, nowMs });
-
-  test('nothing outstanding admits even a clip larger than the window', () => {
-    expect(at(0, [initialAckLedger()], 50_000)).toEqual({ admit: true, reason: 'within-window' });
-  });
-
-  test('a clip that would overflow the window is held back', () => {
-    const l = sent([1, FILMSTRIP_INITIAL_WINDOW_BYTES - 1000]);
-    expect(at(100, [l], 1000).admit).toBe(true);
-    expect(at(100, [l], 1001)).toEqual({ admit: false, reason: 'window-full' });
-  });
-
-  test('any target with the clip outside its window holds it back', () => {
-    const quick = recordReport(sent([1, 3000]), clean(1), 0);
-    const behind = sent([1, 3000]);
-    expect(at(100, [quick, behind], 1001).admit).toBe(false);
-  });
-
-  test('a target that never acked within FILMSTRIP_ACK_GRACE_MS of our first send is not waited for (an older build)', () => {
-    const old = recordSent(initialAckLedger(), 1, 20_000, 0);
-    expect(at(FILMSTRIP_ACK_GRACE_MS - 1, [old], 1000).admit).toBe(false);
-    expect(at(FILMSTRIP_ACK_GRACE_MS, [old], 1000)).toEqual({ admit: true, reason: 'no-acking-target' });
-  });
-
-  // Review wave 2026-11-26: "however late" wedged video to every target
-  // when one clip or its report was lost (a send or a report that failed
-  // is swallowed, so the ledger never learns).
-  test('a target that acked once is waited for while its oldest unacknowledged clip is younger than FILMSTRIP_ACK_STALL_MS', () => {
+describe('expireUnacked', () => {
+  // Review wave 2026-11-26: a lost clip or a lost report otherwise held
+  // the window shut for good (a send or a report that failed is
+  // swallowed, so the ledger never learns).
+  test('a clip unacknowledged for FILMSTRIP_ACK_STALL_MS is given up as lost', () => {
     const l = recordSent(recordReport(sent([1, 10]), clean(1), 0), 2, 20_000, 1000);
-    expect(at(1000 + FILMSTRIP_ACK_STALL_MS - 1, [l], 1000).admit).toBe(false);
-  });
-
-  test('past that, the clip is given up as lost and the next one goes out', () => {
-    const l = recordSent(recordReport(sent([1, 10]), clean(1), 0), 2, 20_000, 1000);
-    expect(at(1000 + FILMSTRIP_ACK_STALL_MS, [l], 1000).admit).toBe(true);
-    const expired = expireUnacked(l, 1000 + FILMSTRIP_ACK_STALL_MS);
-    expect(expired.sent).toEqual([]);
+    expect(expireUnacked(l, 1000 + FILMSTRIP_ACK_STALL_MS).sent).toEqual([]);
     expect(expireUnacked(l, 1000 + FILMSTRIP_ACK_STALL_MS - 1).sent).toHaveLength(1);
   });
 
-  test('a stalled target then gets one clip per FILMSTRIP_ACK_STALL_MS, not a stream', () => {
-    let l = recordSent(recordReport(sent([1, 10]), clean(1), 0), 2, 20_000, 1000);
-    const t = 1000 + FILMSTRIP_ACK_STALL_MS;
-    l = recordSent(expireUnacked(l, t), 3, 20_000, t);
-    expect(at(t + 1, [l], 1000).admit).toBe(false);
-  });
-
-  test('no targets admits', () => {
-    expect(at(0, [], 1000)).toEqual({ admit: true, reason: 'no-acking-target' });
-  });
-});
-
-describe('window growth needs the pipe to keep up (closed-loop simulation, 2026-11-19)', () => {
-  test('a clean report that leaves more than half the window unacknowledged does not grow it', () => {
-    let l = initialAckLedger();
-    l = recordSent(l, 1, 1000, 0);
-    l = recordSent(l, 2, FILMSTRIP_INITIAL_WINDOW_BYTES / 2 + 1, 0);
-    l = recordReport(l, clean(1), 0);
-    expect(l.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES);
-  });
-  test('one that leaves half or less does', () => {
-    let l = initialAckLedger();
-    l = recordSent(l, 1, 1000, 0);
-    l = recordSent(l, 2, FILMSTRIP_INITIAL_WINDOW_BYTES / 2, 0);
-    l = recordReport(l, clean(1), 0);
-    expect(l.windowBytes).toBe(2 * FILMSTRIP_INITIAL_WINDOW_BYTES);
+  test('a ledger with nothing to give up is returned as it is', () => {
+    const l = recordSent(initialAckLedger(), 1, 100, 0);
+    expect(expireUnacked(l, 5)).toBe(l);
   });
 });
 
@@ -164,15 +82,14 @@ describe('window growth needs the pipe to keep up (closed-loop simulation, 2026-
  * the header of `filmstrip-ack-window.ts`.
  */
 describe('a report older than the newest one', () => {
-  test('changes nothing: no window collapse, no acknowledgement lowered', () => {
+  test('changes nothing: no lag sample, no acknowledgement lowered', () => {
     const l = recordReport(sent([0, 1000], [1, 1000], [2, 1000]), clean(2), 0);
-    expect(l.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES * 2);
     const after = recordReport(l, rising(1000, 1), 0);
     expect(after).toBe(l);
     expect(isOlderReport(l, rising(1000, 1))).toBe(true);
   });
 
-  test('changes nothing: no window growth either', () => {
+  test('changes nothing after a report with a rise either', () => {
     const l = recordReport(sent([0, 1000], [1, 3000], [2, 1000]), rising(8_000, 2), 0);
     expect(recordReport(l, clean(1), 0)).toBe(l);
   });
@@ -215,7 +132,6 @@ describe('a report of a seq we never sent', () => {
     expect(isOlderReport(l, rising(1000, 40))).toBe(false);
     const after = recordReport(l, rising(1000, 40), 0);
     expect(after.ackedSeq).toBe(45); // never lowered
-    expect(after.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES); // the rise applied
     expect(outstandingBytes(after)).toBe(100);
   });
 
@@ -231,6 +147,24 @@ describe('a report of a seq we never sent', () => {
 // Spec `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`, D4 and D5.
 const report = (seq: number | undefined, more: Partial<RxReport> = {}): RxReport =>
   ({ v: 1, rxBps: 0, delayRiseMs: 0, windowMs: 1000, ...(seq === undefined ? {} : { seq }), ...more });
+
+describe('a target before its first acknowledgement', () => {
+  const pacer = { tokens: 1_000_000, atMs: 0 };
+  const l = recordSent(initialAckLedger(), 1, 3000, 0);
+  const at = (nowMs: number) =>
+    decideTargetAdmission({ ledger: l, pacer, allowedBps: 800_000, clipBytes: 3000, nowMs });
+
+  test('has one clip in flight until FILMSTRIP_ACK_GRACE_MS after its first clip', () => {
+    expect(at(FILMSTRIP_ACK_GRACE_MS - 1 - 500)).toEqual({ admit: false, reason: 'window-full' });
+  });
+
+  test('after that it is taken as a target that sends no reports', () => {
+    const later = recordSent(l, 2, 3000, FILMSTRIP_ACK_GRACE_MS);
+    expect(
+      decideTargetAdmission({ ledger: later, pacer, allowedBps: 800_000, clipBytes: 3000, nowMs: FILMSTRIP_ACK_GRACE_MS + 100 }),
+    ).toEqual({ admit: true, reason: 'admitted' });
+  });
+});
 
 describe('ack lag', () => {
   test('a report gives a lag sample from the newest acknowledged clip', () => {

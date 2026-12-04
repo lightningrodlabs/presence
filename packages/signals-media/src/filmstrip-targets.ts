@@ -4,9 +4,9 @@
  * pacer (`filmstrip-ack-window.ts`) per target.
  *
  * Design: `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`
- * (D1 to D5). Replaces the carrier's two maps (`_ackLedgers`,
- * `_feedbackByPeer`) and the rule that one clip waits for every target
- * (`decideClipAdmission`). `FilmstripCarrier` and the link simulations
+ * (D1 to D5). Replaced the carrier's two per-peer maps (ledgers and
+ * latest reports) and the rule that one clip waits for every target
+ * (deleted 2026-12-03). `FilmstripCarrier` and the link simulations
  * (`__tests__/link-sim.ts`) both run these functions, so the simulations
  * test the code that ships.
  *
