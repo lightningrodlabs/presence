@@ -348,6 +348,20 @@ Final review (2026-12-03), three fixes, each with a test that failed first:
 - A pause in our sending counted toward the wait before a try when the first report after it acknowledged one clip (`sendingGapMs` in `filmstrip-targets.ts`).
 - A ceiling sample is never under `FILMSTRIP_MIN_TARGET_BPS` (`endEpisode`).
 
+### 8.2 Robustness (2026-12-04, before the review)
+
+The room owner asked how brittle the design is: it has many constants, and its simulations had no noise. `src/__tests__/filmstrip-target-link-robustness.test.ts` answers with three measurements. `link-sim.ts` gained optional noise for them: each clip and each report is late by an independent exponential time, from a seeded generator. A mean of 115 ms gives a median of 80 ms, the figure of the 2026-11-24 field logs for voice. The model is not validated against a field log, and it has no clumps.
+
+1. The constants. Each of the 14 numeric members of `TargetLinkParams` was moved alone, to both ends of its valid range. On a clean link every value keeps the bounds of the field replay, of the halving and of a 300 kbps link. One exception: a start rate of twice the default leaves a 300 kbps link 3.5 s behind. The constants outside `TargetLinkParams` (the window formula, the encode level choice) were not varied.
+2. Noise. This is where the design is brittle.
+   - A steady link at the field jitter: the median run of 40 uses 89% to 98% of the link. The worst uses 64%.
+   - At 1.5 times the field jitter, 4 to 16 of 40 runs use under 70%. At about twice, the median run uses 33% to 49%, and a 5 Mbps link with no congestion at all can fall to 4%.
+   - The cause: the noise makes a report window's delay rise pass 150 ms and its received rate read low. The policy starts an episode and cuts to 0.85 times that low reading. If the ledger calls the target queued (the report itself was late), the episode stores a ceiling far under the link. The ceiling memory then holds the false value, and tries above it fail on the same noise.
+   - Recovery after a real dip (5 Mbps, 20 s at a lower rate): 63 to 86 s with no jitter. With the field jitter the median is 320 s after a dip to 100 kbps and 751 s after a dip to 300 kbps. After a dip to 1 Mbps most runs do not recover in 15 minutes.
+3. The size of a drop. The queue after a sudden drop is in proportion to the drop. From 2 Mbps: 1.7 s (by 2), 4.6 s (by 4), 10.3 s (by 8), 22 s (by 16). The sender holds about one report interval of data at the old rate, and that data crosses at the new rate. No constant changes this. The report interval and the rate before the drop set it.
+
+None of this is fixed. The unmet bounds are `test.fails` cases. Open for the room owner and the review: whether the ceiling memory stays as it is, given finding 2. Levers, none tried: a congestion signal that needs two reports in a row, a baseline that is not the lowest of 60 window medians, a ceiling that ages, a try that does not double its wait after a failure.
+
 ## 9. Testing
 
 - Table tests, no mocks, for the target link policy, the pacer and window, and the reduced encode level policy. Both new policy files join the package's `no-ambient-clock.test.ts`.

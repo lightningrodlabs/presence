@@ -16,8 +16,15 @@
  * sends it. The receiver closes a window no arrival closed 1050 ms after
  * it opened, as `FilmstripCarrier._armRxIdleTimer` does.
  *
- * Not modelled: jitter and reordering of signals, the sender's own
- * upload limit (`decideFilmstripRate`'s send-await half), voice.
+ * Optional noise, per target (`SimTarget.noise`), from a seeded
+ * generator so that a run repeats: each clip and each report is late by
+ * an exponentially distributed time (which also reorders them, as
+ * Holochain direct signals are reordered in the field), and a report is
+ * lost with a given probability. A mean of 115 ms gives a median of
+ * 80 ms, the field figure of 2026-11-24.
+ *
+ * Not modelled: the sender's own upload limit (`decideFilmstripRate`'s
+ * send-await half), voice.
  */
 import { feedbackStaleMs, closeIdleWindow, initialRxWindow, recordClipArrival, type RxReport, type RxWindowState } from '../filmstrip-feedback-policy.js';
 import { chooseEncodeLevel, clipBytesModel, maxLevelBps, FILMSTRIP_START } from '../filmstrip-rate-policy.js';
@@ -30,6 +37,7 @@ import {
   syncTargets,
   targetDemand,
   tickTargets,
+  type TargetChange,
   type TargetsState,
 } from '../filmstrip-targets.js';
 
@@ -42,7 +50,29 @@ export type SimTarget = {
   stalled?: (tMs: number) => boolean;
   /** Default 100. */
   reverseDelayMs?: number;
+  noise?: SimNoise;
 };
+
+export type SimNoise = {
+  /** Mean of the exponential extra delay of each clip, after the link. */
+  clipJitterMeanMs?: number;
+  /** Mean of the exponential extra delay of each report. */
+  reportJitterMeanMs?: number;
+  /** Probability that a report never arrives. */
+  reportLossRate?: number;
+};
+
+/** mulberry32: a small seeded generator, so that a noisy run repeats. */
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export type SimSample = {
   tMs: number;
@@ -120,7 +150,13 @@ export function simulateFilmstrip(input: {
   params?: TargetLinkParams;
   maxFps?: number;
   maxSide?: number;
+  /** Seed of the noise generator. Default 1. */
+  seed?: number;
+  /** Called for each change of a target's rate or phase, for reading a run. */
+  onChange?: (change: TargetChange, nowMs: number) => void;
 }): SimSample[] {
+  const random = seededRandom(input.seed ?? 1);
+  const late = (meanMs: number | undefined): number => (meanMs ? -Math.log(1 - random()) * meanMs : 0);
   const params = input.params ?? DEFAULT_TARGET_LINK_PARAMS;
   const maxFps = input.maxFps ?? 15;
   const maxSide = input.maxSide ?? 384;
@@ -164,7 +200,10 @@ export function simulateFilmstrip(input: {
   };
 
   const sendReport = (peer: string, report: RxReport, atMs: number): void => {
-    queue.push({ atMs: atMs + (input.targets[peer].reverseDelayMs ?? 100), type: 'report', peer, report });
+    const noise = input.targets[peer].noise;
+    if (noise?.reportLossRate && random() < noise.reportLossRate) return;
+    const delay = (input.targets[peer].reverseDelayMs ?? 100) + late(noise?.reportJitterMeanMs);
+    queue.push({ atMs: atMs + delay, type: 'report', peer, report });
   };
 
   for (;;) {
@@ -188,7 +227,7 @@ export function simulateFilmstrip(input: {
             l.sentBytes += bytes;
             l.queueMs = Math.max(l.queueMs, l.freeAtMs - now);
             queue.push({
-              atMs: stalledUntil(peer, l.freeAtMs),
+              atMs: stalledUntil(peer, l.freeAtMs) + late(model.noise?.clipJitterMeanMs),
               type: 'arrive',
               peer,
               seq,
@@ -237,12 +276,16 @@ export function simulateFilmstrip(input: {
       case 'report': {
         const applied = applyReport(targets, e.peer, e.report, now, maxBps, params);
         targets = applied.state;
-        if (applied.change) follow(now);
+        if (applied.change) {
+          input.onChange?.(applied.change, now);
+          follow(now);
+        }
         break;
       }
       case 'second': {
         const ticked = tickTargets(targets, now, feedbackStaleMs(level.fps), maxBps, params);
         targets = ticked.state;
+        for (const c of ticked.changes) input.onChange?.(c, now);
         follow(now);
         const perTarget: SimSample['perTarget'] = {};
         for (const peer of peers) {

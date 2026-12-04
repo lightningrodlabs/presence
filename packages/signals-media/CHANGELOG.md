@@ -111,6 +111,15 @@ each unmet bound as a `test.fails` case.
 - A receiver that stalls for 3 s or more is read as a slower link. The ceiling
   fell from 1000 to 724 kbps in the simulation. The tries repair it, 15% per
   try.
+- Late clips and late reports (jitter) are read as congestion. Measured in
+  `src/__tests__/filmstrip-target-link-robustness.test.ts`, with a noise model
+  that no field log validated. At the jitter of the 2026-11-24 field logs a
+  steady link keeps 89% to 98% of its rate in the median run. At 1.5 times
+  that, up to 16 of 40 runs use under 70%. At twice, the rate collapses. After
+  a real dip of 20 s, recovery takes 60 to 90 s with no jitter and a median of
+  5 to 12 minutes with the field jitter.
+- The queue after a sudden drop is in proportion to the drop: 1.7 s for a
+  halving from 2 Mbps, 10 s for a drop by 8, 22 s for a drop by 16.
 - The ceiling sample reads up to one clip high. On links of 100 to 300 kbps
   the target then holds at the link's full rate with a standing queue of about
   1 s.
