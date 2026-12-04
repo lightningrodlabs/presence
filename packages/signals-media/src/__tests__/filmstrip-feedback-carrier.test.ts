@@ -150,25 +150,22 @@ describe('receiver feedback wiring', () => {
  * The conductor does not keep the order of direct signals (2026-11-24,
  * see `voice-reorder.ts`). A clip that arrives after a newer one is not
  * shown, because the picture never steps back, but it did arrive: it is
- * not a loss, and its bytes belong in the report the sender's rate
+ * counted late, and its bytes belong in the report the sender's rate
  * control reads.
  */
 describe('a clip that arrives after a newer one', () => {
-  test('is counted late, not lost', () => {
+  test('is counted late', () => {
     fake.deliver('filmstrip', A, clipFrom(1));
     fake.deliver('filmstrip', A, clipFrom(3));
-    expect(ctl.peers.get(A).clipsLost).toBe(1);
     fake.deliver('filmstrip', A, clipFrom(2));
-    expect(ctl.peers.get(A).clipsLost).toBe(0);
     expect(carrier.getLateClips(A)).toBe(1);
     expect(ctl.peers.get(A).lastSeq).toBe(3);
   });
 
-  test('a clip that never arrives stays lost', () => {
+  test('a clip that never arrives is not counted late', () => {
     fake.deliver('filmstrip', A, clipFrom(1));
     fake.deliver('filmstrip', A, clipFrom(3));
     fake.deliver('filmstrip', A, clipFrom(4));
-    expect(ctl.peers.get(A).clipsLost).toBe(1);
     expect(carrier.getLateClips(A)).toBe(0);
   });
 

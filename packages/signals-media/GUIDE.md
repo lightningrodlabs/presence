@@ -515,7 +515,7 @@ Per-peer, updated as frames arrive:
 - `voice.peerAudioLevels: Map<PeerId, number>` — peak of the most recently
   decoded block, for a level meter
 - `filmstrip.signalsVideoStats: Map<PeerId, VideoSignalsStats>` —
-  `jitterMs`, `lossPercent`, `kbps`, `fpsActual`, `bufferDepth`, `transitMs`,
+  `jitterMs`, `kbps`, `fpsActual`, `bufferDepth`, `transitMs`,
   `avSkewMs`
 - `voice.peerLastSentMs` / `voice.peerLastRecvMs`, and the same pair on
   `filmstrip` — both stamped on `host.clock`, so a consumer never compares two
@@ -527,7 +527,7 @@ Per-peer, updated as frames arrive:
   `getReceiveCounters`, `takeReceivePeaks`, `getSendCounters`,
   `takeSendPeakQueueMs`, `getFramesPaused`, `getSendQuality`, `getSendStats`,
   `takeSendSpread`. Filmstrip: `getSendingRate`, `getSendKbps`,
-  `getSendLogState`, `getAckState`, `getLateClips`. The `take…` methods are
+  `getSendLogState`, `getAckState`, `getLateClips`, `shownFrameAgeMs`. The `take…` methods are
   meant for one reader each: they return the worst value since the last call
   and reset it.
 

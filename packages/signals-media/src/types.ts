@@ -71,6 +71,11 @@ export interface VoiceHost extends MediaHost {
 export interface FilmstripHost extends MediaHost {
   acquireCamera(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
+  /**
+   * Is video still expected from this peer? True keeps the last frame on
+   * screen when clips stop. Paint, NOT liveness.
+   */
+  videoExpected?(peer: PeerId): boolean;
 }
 
 export interface VoiceRxStats {

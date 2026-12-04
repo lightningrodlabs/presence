@@ -417,7 +417,7 @@ back to the sender.
 
 A clip that arrives after a newer one, or numbered at or below a stop within
 `FILMSTRIP_STOP_REORDER_MS` of it, is not shown. The first kind is counted as
-late (`getLateClips`), not lost, and still reaches the report. A clip that
+late (`getLateClips`) and still reaches the report. A clip that
 waited far longer than the fastest recent clip (`FILMSTRIP_STALE_DISPLAY_MS`)
 is reported but not shown. Swapped-out
 URLs are revoked on a delay, so a subscriber that has not yet painted the new
@@ -498,6 +498,17 @@ getAckState(peer: PeerId): { unackedBytes: number; windowBytes: number; acking: 
 What we have queued to `peer` against their acknowledgement window. `acking` is
 false until they send a report that carries `seq`. `null` if we sent them no
 clip.
+
+#### `FilmstripCarrier.shownFrameAgeMs(peer)`
+
+```ts
+shownFrameAgeMs(peer: PeerId): number | null
+```
+
+How long the frame on screen for `peer` has been there, in ms on the host
+clock. Null with no frame. With `FilmstripHost.videoExpected` returning true
+the last frame stays up after clips stop, and this age is how a host tells a
+held frame from a fresh one. Paint, not liveness.
 
 #### `FilmstripCarrier.getLateClips(peer)`
 
@@ -858,8 +869,14 @@ batch ([Guide, Batching and the capability gate](GUIDE.md#batching-and-the-capab
 interface FilmstripHost extends MediaHost {
   acquireCamera(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
+  videoExpected?(peer: PeerId): boolean;
 }
 ```
+
+`videoExpected` answers whether video is still expected from a peer. True
+keeps the last frame on screen when clips stop for 5 s. A host without it, or
+one whose callback throws, gets the clear. A stop payload always clears. Paint,
+not liveness.
 
 Same acquisition contract as `acquireMic`. `createWorker` overrides the default
 `new URL('./filmstrip-worker.js', import.meta.url)` resolution — pass
@@ -948,7 +965,6 @@ Voice receive quality over the rolling window, per peer.
 ```ts
 interface VideoSignalsStats {
   jitterMs: number | null;
-  lossPercent: number | null;
   kbps: number | null;
   fpsActual: number | null;
   bufferDepth: number | null;
