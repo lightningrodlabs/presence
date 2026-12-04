@@ -239,10 +239,11 @@ function endEpisode(
   // stalled (G4). It teaches nothing about the ceiling.
   const limited = ep.sampleBps !== null && ep.sampleBps < ep.preAllowedBps;
   if (ep.sampleBps !== null && limited && p.ceilingMemory) {
+    // Never under the minimum rate: a stall window with one clip reports
+    // a tiny rate, and the clip-block rule reads the ceiling.
+    const sample = Math.max(p.minBps, ep.sampleBps);
     ceilingBps =
-      ceilingBps === null
-        ? ep.sampleBps
-        : ceilingBps + p.ceilingSampleWeight * (ep.sampleBps - ceilingBps);
+      ceilingBps === null ? sample : ceilingBps + p.ceilingSampleWeight * (sample - ceilingBps);
   }
   if (ceilingBps !== null) {
     return {

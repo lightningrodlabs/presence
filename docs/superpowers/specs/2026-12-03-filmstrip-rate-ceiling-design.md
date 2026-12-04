@@ -176,6 +176,8 @@ On the first congested report, an episode starts for that target:
 
 Known limit, declared: the receiver's delay baseline is the lowest median transit of the last 60 s (`FILMSTRIP_DELAY_BASELINE_MS`). A queue that stands for more than 60 s becomes the baseline. The queue test on the ledger does not drift, which is why the drain test uses both.
 
+Correction (final review, 2026-12-03): the queue test drifts too. `ackLagMs` is the smallest of the last 10 samples, so a queue that stands for about 10 reports is taken into the lag, and the test then reads no queue.
+
 Known limit, declared: two senders into one receiver each learn their own share of its downlink. When one of them changes its rate, the other finds out through a failed or a surviving try. No coordination is added.
 
 ### 7.5 D4: the window on unacknowledged bytes
@@ -339,6 +341,12 @@ Two more findings, not fixed:
 
 - A receiver stall of 3 s or more is read as a slower link. The silence rule halves the rate. The reports of the catch-up then show a queue at that cut rate, and the ceiling takes it as a sample. Measured: the ceiling falls from 1000 to 724 kbps. The tries above the ceiling repair it, 15% per try. The S4 case holds this as its negative control.
 - The ceiling sample reads up to one clip high, because the receiver's window closes on an arrival. On a 264 kbps link the sample was 293 kbps. The target then holds at the link's full rate with a standing queue of about 1 s, and stays in the episode phase for long spans. The 100 kbps link shows the same.
+
+Final review (2026-12-03), three fixes, each with a test that failed first:
+
+- A slow target beside fast ones never got a ceiling. The encode followed the strongest target, every clip was large, and the slow target's episode never ended. The clip-block rule of 7.7 had no rate for it. Measured before the fix: 6.4 s of queue at a 20 kbps target beside two 10 Mbps targets. Now a target in an episode with no ceiling counts with its cut rate (`targetDemand`). Measured after: peak 1.8 s at 20 kbps, 1.1 s at 100 kbps, 0.8 s at 264 kbps. The room's size is then 128 px for the first two, by the declared rule of section 13.
+- A pause in our sending counted toward the wait before a try when the first report after it acknowledged one clip (`sendingGapMs` in `filmstrip-targets.ts`).
+- A ceiling sample is never under `FILMSTRIP_MIN_TARGET_BPS` (`endEpisode`).
 
 ## 9. Testing
 

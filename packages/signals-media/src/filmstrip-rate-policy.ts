@@ -474,7 +474,8 @@ export type TargetDemand = {
   bps: number;
   /** The target with that rate is in `search`: the level follows at once. */
   searching: boolean;
-  /** Every target's ceiling, for the clip-block rule. */
+  /** For the clip-block rule: every target's ceiling, and the cut rate of
+   *  a target in an episode that has no ceiling yet (`targetDemand`). */
   ceilingsBps: number[];
 };
 

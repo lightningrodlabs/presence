@@ -174,8 +174,10 @@ export function ackLagMs(l: AckLedger): number {
 
 /**
  * The queue test (D3): the oldest unacknowledged clip is older than the
- * ack lag plus the queue budget. Unlike the receiver's delay baseline,
- * this test does not drift when a queue stands for a long time.
+ * ack lag plus the queue budget. It drifts too, sooner than the
+ * receiver's delay baseline: `ackLagMs` is the smallest of the last
+ * `FILMSTRIP_ACK_LAG_SAMPLES` (10) samples, so a queue that stands for
+ * about 10 reports is taken into the lag (final review, 2026-12-03).
  */
 export function queueExists(l: AckLedger, nowMs: number): boolean {
   if (l.sent.length === 0) return false;

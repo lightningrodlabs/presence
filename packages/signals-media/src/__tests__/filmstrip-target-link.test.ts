@@ -550,6 +550,27 @@ describe('decideTargetLink', () => {
     expect(d.state.allowedBps).toBeLessThanOrEqual(Math.max(MAX, state.allowedBps));
   });
 
+  // Final review: a queued report with a tiny received rate (a stall
+  // window with one clip, or 0) must not store a ceiling under the
+  // minimum rate. The clip-block rule would read it and drop the size
+  // for every target.
+  test.each([0, 500])('an episode sample of %i bps is floored at the minimum rate', rx => {
+    const ended = decideTargetLink({
+      state: episode(FILMSTRIP_MIN_TARGET_BPS, { preAllowedBps: 400_000, sampleBps: rx }, null),
+      event: rep({ rx: 30_000, sent: 30_000, rise: 0, queued: false }),
+      maxBps: MAX,
+    }).state;
+    expect(ended.phase).toBe('hold');
+    expect(ended.ceilingBps).toBe(FILMSTRIP_MIN_TARGET_BPS);
+    // And with an older ceiling: the sample that moves it is floored too.
+    const moved = decideTargetLink({
+      state: episode(FILMSTRIP_MIN_TARGET_BPS, { preAllowedBps: 400_000, sampleBps: rx }, 100_000),
+      event: rep({ rx: 30_000, sent: 30_000, rise: 0, queued: false }),
+      maxBps: MAX,
+    }).state;
+    expect(moved.ceilingBps).toBeCloseTo(100_000 + 0.3 * (FILMSTRIP_MIN_TARGET_BPS - 100_000), 3);
+  });
+
   test('the input state is not changed', () => {
     const before = hold(1_000_000, { cleanSinceMs: 10_000 });
     const copy = JSON.parse(JSON.stringify(before));

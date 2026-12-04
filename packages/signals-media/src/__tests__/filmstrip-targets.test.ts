@@ -267,6 +267,23 @@ describe('applyReport', () => {
     expect(d.state.get('a')!.link.cleanSinceMs).toBeGreaterThan(20_000);
   });
 
+  // Final review, Important 2: a one-clip-per-second target. The first
+  // report after the pause acknowledges one clip, which gives no rate
+  // measure, and the gap was dropped with the measure.
+  test('a pause does not count when the first report after it acknowledges one clip', () => {
+    let s = sendClips(syncTargets(emptyTargets(), ['a']), 'a', 0, 2, 0, 1000);
+    s = withLink(s, 'a', { phase: 'hold', ceilingBps: 57_000, allowedBps: 51_200, cleanSinceMs: 1000 });
+    s = applyReport(s, 'a', R(1, 51_200), 2200, MAX).state;
+    expect(s.get('a')!.link.cleanSinceMs).toBe(1000);
+    // 40 s with nothing sent, then one clip per second again.
+    s = recordClipSent(s, ['a'], 2, CLIP, 42_000);
+    s = applyReport(s, 'a', R(2, 51_200), 43_200, MAX).state;
+    s = recordClipSent(s, ['a'], 3, CLIP, 43_000);
+    const d = applyReport(s, 'a', R(3, 51_200), 44_200, MAX);
+    expect(d.state.get('a')!.link.attempt).toBeNull();
+    expect(d.state.get('a')!.link.cleanSinceMs).toBeGreaterThan(40_000);
+  });
+
   test('without the pause the same reports start a try', () => {
     let s = sendClips(syncTargets(emptyTargets(), ['a']), 'a', 0, 12, 30_000);
     s = withLink(s, 'a', { phase: 'hold', ceilingBps: 600_000, allowedBps: 540_000, cleanSinceMs: 1000 });
@@ -321,6 +338,20 @@ describe('tickTargets', () => {
 describe('targetDemand', () => {
   test('null with no targets', () => {
     expect(targetDemand(emptyTargets())).toBeNull();
+  });
+
+  // Final review, Important 1.
+  test('a target in an episode with no ceiling stands in with its cut rate', () => {
+    let s = syncTargets(emptyTargets(), ['a', 'b']);
+    s = withLink(s, 'a', { allowedBps: 1_200_000 });
+    s = withLink(s, 'b', { phase: 'episode', ceilingBps: null, allowedBps: 40_000 });
+    expect(targetDemand(s)).toEqual({ bps: 1_200_000, searching: true, ceilingsBps: [40_000] });
+    // With a ceiling the ceiling counts, not the cut rate.
+    s = withLink(s, 'b', { phase: 'episode', ceilingBps: 90_000, allowedBps: 40_000 });
+    expect(targetDemand(s)!.ceilingsBps).toEqual([90_000]);
+    // A target in search has no stand-in.
+    s = withLink(s, 'b', { phase: 'search', ceilingBps: null, allowedBps: 40_000 });
+    expect(targetDemand(s)!.ceilingsBps).toEqual([]);
   });
 
   test('demand is the highest allowed rate, with every ceiling', () => {

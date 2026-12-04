@@ -158,7 +158,7 @@ export function recordClipSent(
 function sentRate(
   t: TargetState,
   report: RxReport,
-): { sentBps: number; gapMs: number; throughAtMs: number } | null {
+): { sentBps: number } | null {
   const { ledger } = t;
   if (report.seq === undefined || ledger.highestSentSeq === null) return null;
   if (report.seq > ledger.highestSentSeq) return null;
@@ -175,7 +175,26 @@ function sentRate(
   const bytes = acked.reduce((sum, c) => sum + c.bytes, 0) - (fresh ? first.bytes : 0);
   const spanMs = last.atMs - fromMs;
   if (spanMs <= 0 || bytes <= 0) return null;
-  return { sentBps: (bytes * 8 * 1000) / spanMs, gapMs: fresh ? gapMs : 0, throughAtMs: last.atMs };
+  return { sentBps: (bytes * 8 * 1000) / spanMs };
+}
+
+/**
+ * A gap in our sending that the report spans: the time from the newest
+ * clip acknowledged before to the first clip this report newly
+ * acknowledges, when it is longer than the receiver's own window limit (a
+ * cadence pause, a hold). 0 otherwise. The wait before a try counts clean
+ * time only, so `applyReport` moves its start by this, also for a report
+ * that gives no rate measure (one clip per second after a pause).
+ */
+function sendingGapMs(t: TargetState, report: RxReport): number {
+  const { ledger } = t;
+  if (t.ackedThroughAtMs === null) return 0;
+  if (report.seq === undefined || ledger.highestSentSeq === null) return 0;
+  if (report.seq > ledger.highestSentSeq) return 0;
+  const first = ledger.sent.find(c => c.seq <= report.seq!);
+  if (!first) return 0;
+  const gapMs = first.atMs - t.ackedThroughAtMs;
+  return gapMs > FILMSTRIP_FEEDBACK_WINDOW_MAX_MS ? gapMs : 0;
 }
 
 /** The newest clip of ours the report acknowledges, if it acknowledges any. */
@@ -224,7 +243,12 @@ export function applyReport(
   if (!t || isOlderReport(t.ledger, report)) return { state: s, change: null };
   const measured = sentRate(t, report);
   const ledger = recordReport(t.ledger, report, nowMs);
-  let link = t.link;
+  // The wait before a try counts clean time only: a gap in our sending moves its start.
+  const gapMs = sendingGapMs(t, report);
+  let link: TargetLinkState =
+    gapMs > 0 && t.link.cleanSinceMs !== null
+      ? { ...t.link, cleanSinceMs: t.link.cleanSinceMs + gapMs }
+      : t.link;
   let change: TargetChange | null = null;
   const newest = newestAcked(t.ledger, report);
   const firstAck = t.lastReportAtMs === null && newest !== null && measured === null;
@@ -246,11 +270,6 @@ export function applyReport(
     link = d.state;
   }
   if (measured !== null) {
-    // The wait before a try counts clean time only: a gap in our sending moves its start.
-    const base: TargetLinkState =
-      measured.gapMs > 0 && link.cleanSinceMs !== null
-        ? { ...link, cleanSinceMs: link.cleanSinceMs + measured.gapMs }
-        : link;
     const event: TargetLinkEvent = {
       type: 'report',
       nowMs,
@@ -259,7 +278,7 @@ export function applyReport(
       sentBps: measured.sentBps,
       queued: queueExists(ledger, nowMs),
     };
-    const d = decideTargetLink({ state: base, event, maxBps, params });
+    const d = decideTargetLink({ state: link, event, maxBps, params });
     change = changeOf(peer, t.link, d.state, d.reason);
     link = d.state;
   }
@@ -313,6 +332,11 @@ export function targetDemand(s: TargetsState): TargetDemand | null {
   for (const t of s.values()) {
     if (top === null || t.link.allowedBps > top.link.allowedBps) top = t;
     if (t.link.ceilingBps !== null) ceilingsBps.push(t.link.ceilingBps);
+    // A target in an episode with no ceiling yet stands in with its cut
+    // rate. Beside faster targets its every clip is large, the episode
+    // then never ends (one clip outlasts the queue budget), and without
+    // this the clip-block rule had no rate to protect it with.
+    else if (t.link.phase === 'episode') ceilingsBps.push(t.link.allowedBps);
   }
   if (top === null) return null;
   return { bps: top.link.allowedBps, searching: top.link.phase === 'search', ceilingsBps };

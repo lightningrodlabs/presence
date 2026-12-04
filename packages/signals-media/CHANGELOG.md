@@ -37,7 +37,9 @@ each failed step up. A clip also waited until every target had room for it.
   (`chooseEncodeLevel`, `filmstrip-rate-policy.ts`). The frame rate absorbs
   rate changes, and the size changes at most once per 10 s. A target whose
   ceiling cannot carry one clip in `FILMSTRIP_CLIP_BLOCK_MAX_MS` (250 ms)
-  lowers the size for every target.
+  lowers the size for every target. A target in an episode that has no
+  ceiling yet counts with its cut rate. A ceiling sample is never under
+  `FILMSTRIP_MIN_TARGET_BPS`.
 - `decideFilmstripRate` keeps its sender-upload half only: the drop, busy and
   voice rules, the clip transmit-time budget and the fixed mode. After a step
   down for one of those, the level stays capped and the cap rises one step
@@ -116,7 +118,10 @@ each unmet bound as a `test.fails` case.
   Nothing coordinates them.
 - A queue that stands for more than 60 s becomes the receiver's delay
   baseline (`FILMSTRIP_DELAY_BASELINE_MS`). The queue test on the sender's
-  ledger does not drift.
+  ledger takes a standing queue into its lag sooner, after about 10 reports
+  (`FILMSTRIP_ACK_LAG_SAMPLES`).
+- A target whose first clip or first report is lost gets no second clip for
+  `FILMSTRIP_ACK_GRACE_MS` (10 s).
 
 ## 0.2.2 — 2026-12-02
 

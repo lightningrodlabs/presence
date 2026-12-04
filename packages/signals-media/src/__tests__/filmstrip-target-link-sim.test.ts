@@ -183,6 +183,22 @@ describe('S5 link improves: 0.8 Mbps, then 1.6 Mbps from 120 s', () => {
   });
 });
 
+// Final review, Important 1: beside fast targets the encode follows the
+// strongest one, so a slow target's every clip is large. Its episode then
+// never ends (one clip outlasts the queue budget), it never gets a
+// ceiling, and the clip-block rule had no rate to protect it with.
+describe('a slow target beside two fast ones stays bounded', () => {
+  const fast = { capacityBps: () => 10_000_000 };
+  test.each([20_000, 100_000, 264_000])('%i bps for 240 s', bps => {
+    const run = simulateFilmstrip({
+      targets: { slow: { capacityBps: () => bps }, a: fast, b: fast },
+      durationMs: 240_000,
+    });
+    const settled = run.filter(s => s.tMs >= 60_000);
+    expect(peak(settled, 'slow')).toBeLessThan(2000);
+  });
+});
+
 describe('slow links stay bounded', () => {
   test.each([20_000, 100_000, 264_000, 600_000])('%i bps for 240 s', bps => {
     const run = simulateFilmstrip({ targets: { a: { capacityBps: () => bps } }, durationMs: 240_000 });
