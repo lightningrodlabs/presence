@@ -2469,6 +2469,174 @@ type SendKind
 
 See the source docblock in `src/send-timing.ts`.
 
+### `FILMSTRIP_CUT_FRACTION`
+
+```ts
+const FILMSTRIP_CUT_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_RX_CAP_FACTOR`
+
+```ts
+const FILMSTRIP_RX_CAP_FACTOR
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_RX_CLEAN_RATIO`
+
+```ts
+const FILMSTRIP_RX_CLEAN_RATIO
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_SENDER_LIMITED_FRACTION`
+
+```ts
+const FILMSTRIP_SENDER_LIMITED_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_CEILING_SAMPLE_WEIGHT`
+
+```ts
+const FILMSTRIP_CEILING_SAMPLE_WEIGHT
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_CEILING_HOLD_FRACTION`
+
+```ts
+const FILMSTRIP_CEILING_HOLD_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_CEILING_PROBE_STEP`
+
+```ts
+const FILMSTRIP_CEILING_PROBE_STEP
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_CEILING_PROBE_WAIT_MS`
+
+```ts
+const FILMSTRIP_CEILING_PROBE_WAIT_MS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS`
+
+```ts
+const FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS`
+
+```ts
+const FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_MIN_TARGET_BPS`
+
+```ts
+const FILMSTRIP_MIN_TARGET_BPS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_START_BPS`
+
+```ts
+const FILMSTRIP_START_BPS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkParams`
+
+```ts
+type TargetLinkParams
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `DEFAULT_TARGET_LINK_PARAMS`
+
+```ts
+const DEFAULT_TARGET_LINK_PARAMS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkPhase`
+
+```ts
+type TargetLinkPhase
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkState`
+
+```ts
+type TargetLinkState
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkEvent`
+
+```ts
+type TargetLinkEvent
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkReason`
+
+```ts
+type TargetLinkReason
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkDecision`
+
+```ts
+type TargetLinkDecision
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `initialTargetLink`
+
+```ts
+function initialTargetLink(…)
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `decideTargetLink`
+
+```ts
+function decideTargetLink(…)
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
 ### `SEND_TIMINGS_MAX_SAMPLES`
 
 ```ts

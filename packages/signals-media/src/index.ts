@@ -240,6 +240,32 @@ export type {
 } from './filmstrip-ack-window.js';
 
 export {
+  FILMSTRIP_CUT_FRACTION,
+  FILMSTRIP_RX_CAP_FACTOR,
+  FILMSTRIP_RX_CLEAN_RATIO,
+  FILMSTRIP_SENDER_LIMITED_FRACTION,
+  FILMSTRIP_CEILING_SAMPLE_WEIGHT,
+  FILMSTRIP_CEILING_HOLD_FRACTION,
+  FILMSTRIP_CEILING_PROBE_STEP,
+  FILMSTRIP_CEILING_PROBE_WAIT_MS,
+  FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS,
+  FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS,
+  FILMSTRIP_MIN_TARGET_BPS,
+  FILMSTRIP_START_BPS,
+  DEFAULT_TARGET_LINK_PARAMS,
+  initialTargetLink,
+  decideTargetLink,
+} from './filmstrip-target-link.js';
+export type {
+  TargetLinkParams,
+  TargetLinkPhase,
+  TargetLinkState,
+  TargetLinkEvent,
+  TargetLinkReason,
+  TargetLinkDecision,
+} from './filmstrip-target-link.js';
+
+export {
   SEND_TIMINGS_MAX_SAMPLES,
   SendTimings,
 } from './send-timing.js';
