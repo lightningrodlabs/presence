@@ -1,0 +1,347 @@
+# Filmstrip rate control: remembered ceiling, fast start, per-target pacing, steady tiles
+
+Date: 2026-12-03. Branch: `feat/filmstrip-rate-ceiling` off `main-0.7`.
+Package: `packages/signals-media` (next version 0.3.0). Presence edits are limited to `ui/`.
+
+## 1. Intent
+
+The filmstrip is the low-rate video that the signals carrier sends as JPEG clips.
+Its sender must find the rate a receiver can take within seconds of a call start.
+It must then stay near that rate.
+If a receiver falls behind, the sender must back off fast.
+A rate change must never look like a dropped call to the people in the room.
+
+The reason is the 2026-12-03 field call (four seats, one in Uruguay, export `Presence_merged_0.17.3_2026-12-3-11_09_08.json`).
+Voice shares one ordered stream with video, so video queued ahead of voice makes voice late.
+
+## 2. Evidence
+
+The numbers below exclude two 77-second transport stalls, which are a Holochain problem and out of scope.
+
+- Voice into the Uruguay seat: 5.2% to 5.3% of frames missing. In about 30% of the 10-second windows the 90th-percentile lateness was over 400 ms. In about 17% it was over 1.5 s.
+- Voice between the other three seats: 0% to 2% missing, lateness under 400 ms in almost every window.
+- The lateness spikes at the Uruguay seat hit voice from two senders in the same windows. The bottleneck is that seat's downlink.
+- The local seat's video into that seat ran at up to 12 fps and 2.3 Mbps. The `FilmstripRateChange` lines show a cycle of 60 to 100 s: climb one step every 6 to 8 s to 15 fps at 384 px, congest, drop, climb again.
+- Each cycle made voice 1 to 8 s late at the Uruguay seat.
+
+Three causes are in the code today:
+
+1. `decideFilmstripRate` (`packages/signals-media/src/filmstrip-rate-policy.ts`) counts congestion as a failed probe only within `FILMSTRIP_PROBE_WATCH_WINDOWS` (6) of a step. Congestion that comes later leaves `probeBackoff` at 0. A probe that lasts 6 windows clears the backoff.
+2. The policy keeps no record of the rate at which a receiver congested. Its only capacity estimate comes from the sender's own send awaits (2 to 3 ms), so it measures the sender's upload.
+3. After congestion, `recordReport` (`filmstrip-ack-window.ts`) sets the ack window to `FILMSTRIP_MAX_QUEUE_MS` (2 s) of the arrival rate. Up to 2 s of video can queue ahead of voice.
+
+On the receiving side, two rules make a short video gap look like a lost peer:
+
+4. If `filmstripLive` is false, `describePeerTile` (`ui/src/peer-tile-policy.ts`) shows the avatar. `filmstripLive` reads the media-flowing window (`MEDIA_LIVE_WINDOW_MS`, 3 s).
+5. `FilmstripCarrier` clears a peer's display after `RECEIVE_INACTIVITY_TTL_MS` (5 s) without a clip (`filmstrip-carrier.ts`).
+
+## 3. Goals, non-goals, anti-goals
+
+Goals:
+
+- G1. At a capture start, reach 80% of a receiver's capacity in 5 s or less.
+- G2. After the first congestion, hold a rate under the receiver's ceiling. Repeated overshoot (the sawtooth) stops.
+- G3. On a sudden drop, cut within one report (about 1 s). Keep video queued ahead of voice to about 1.5 s in the worst case. Keep it to about 0.3 s in the steady state.
+- G4. A receiver's processing backlog does not leave a low ceiling behind after the receiver recovers.
+- G5. A slow receiver gets fewer clips. The other receivers keep the full rate.
+- G6. While audio is flowing, a video rate change or a video gap shows no avatar flip and no alarming copy.
+
+Non-goals:
+
+- The 77-second per-pair transport stalls.
+- A second encode at a smaller size (Approach B below). Its trigger is recorded in section 12.
+- Voice send pacing. `voice-send-window.ts` is unchanged.
+- Any wire change.
+
+Anti-goals:
+
+- Video that is safe only because it is always slow. A strong link must still reach 15 fps at 384 px.
+- A frozen picture that looks live. A held frame must be visibly a held frame after a short time.
+- A new liveness source. The presence predicate and the media-flowing predicate are not touched.
+
+## 4. Constraints
+
+- The transport is reliable and ordered per peer connection (one QUIC stream in kitsune2). A sent clip cannot be withdrawn. Loss appears as delay.
+- Feedback is one `RxReport` per second per receiver: `rxBps`, `delayRiseMs`, `windowMs`, `seq` (`filmstrip-feedback-policy.ts`). The send await carries no information until a transport window fills.
+- One encode feeds every target. Each clip is one `host.send` call with a list of targets (Presence: one `sendDirectSignal`).
+- Receivers on 0.2.x must keep working with a 0.3.0 sender, and the reverse.
+- Repo rules (`CLAUDE.md`): decisions are pure functions with table tests, each threshold names its predicate, each change names what it replaces.
+
+## 5. Research summary
+
+The full report with sources is in section 14. These mechanisms carry over from WebRTC's congestion control (GCC, in libwebrtc), SCReAM (RFC 8298) and BBR:
+
+| Mechanism | Source | Use here |
+|---|---|---|
+| Cut to 0.85 × the rate the receiver measured, then hold until the queue drains | GCC AIMD controller | D3 |
+| Remember the rate at each congestion. Near that rate, climb slowly. Clearly away from it, climb fast | GCC `LinkCapacityEstimator`, SCReAM | D2 |
+| Never raise the estimate far above the delivered rate (GCC: 1.5 ×, here 2 × so that the start can double). Do not learn from windows where the sender was limited by itself | GCC, ALR | D2 |
+| Start with multiplied probes, accept a probe from the receiver's measured rate | libwebrtc `ProbeController` | D1 |
+| If the delivered rate is under half the estimate, cut again at once | GCC | D3 |
+| Limit unacknowledged bytes to rate × (round trip + 350 ms) | GCC congestion-window pushback | D4 |
+| Measure capacity from the delivery rate while a queue exists, with a maximum filter | BBR | D3 |
+| One shared stream follows its most restricted path, so select per receiver | RFC 7667 §3.4, simulcast layer selection | D5 |
+| Quality indicators drop at once and rise slowly. "Stopped to save bandwidth" is a different state from "interrupted" | Jitsi | D7, D8 |
+
+Three mechanisms do not carry over:
+
+- The per-packet delay-trend detector. It needs feedback every few tens of ms.
+- Loss-based control. This transport has no loss.
+- BBR's periodic 1.25 × probe. Each probe queues ahead of voice.
+
+## 6. Approaches
+
+For one encode and several receivers:
+
+- A. Frame rate per target (chosen by the room owner, 2026-12-03). One encode at the size and rate the strongest target can take. A slower target gets fewer of the clips. No second encode.
+- B. A second, smaller encode for slow targets. More motion for a slow seat, at the cost of a second encode per frame and a second send call. Not chosen. Trigger in section 12.
+- C. The weakest target sets the rate for all (today). Rejected: one weak seat lowers video for the room.
+
+For the rate control:
+
+- Patch: lengthen the probe watch and stop clearing the backoff. Rejected as the whole answer: it slows the sawtooth and does not remove its cause, which is the missing ceiling memory.
+- Rebuild the receiver-feedback half of the policy on the GCC mechanisms in section 5 (chosen).
+
+A refinement of A made while writing this design: no fixed groups. Each target has its own byte allowance. A clip goes to every target whose allowance covers it. That is still one encode and one send call per clip, so two rates and four rates cost the same.
+
+## 7. Design
+
+### 7.1 Parts
+
+| Part | File (all in `packages/signals-media/src/`) | Role |
+|---|---|---|
+| Target link policy | new `filmstrip-target-link.ts` | Pure. One state per target. Report in, allowed rate and reason out. Owns the ceiling memory (D1, D2, D3). |
+| Target pacer and window | `filmstrip-ack-window.ts` (changed) | Pure. Per target: does this clip go to this target now? (D4, D5) |
+| Encode level policy | `filmstrip-rate-policy.ts` (reduced) | Pure. Picks the one (fps, side) from the strongest allowed rate and the sender's own upload limits (D6). |
+| Carrier | `filmstrip-carrier.ts` | Executes the three decisions. Holds the display (D7). |
+| Tile | `ui/src/peer-tile-policy.ts`, `ui/src/room/elements/peer-filmstrip.ts`, `ui/src/streams-store.ts` | Background and copy (D8). |
+
+### 7.2 D1: fast start
+
+A target with no ceiling is in phase `search`.
+It starts at the rate of `FILMSTRIP_START` (6 fps at 192 px, about 300 kbps).
+After each clean report its allowed rate doubles.
+A clean report meets two conditions.
+The delay rise is under `FILMSTRIP_DELAY_RISE_CLEAN_MS` (150 ms).
+The received rate is at least 90% of the rate sent to that target in the report's window.
+The allowed rate never exceeds 2 × the last reported received rate (`FILMSTRIP_RX_CAP_FACTOR`).
+In `search` the encode level follows the allowed rate at once. It can move several steps of size and frame rate in one decision, and the size hold of 7.7 does not apply.
+In some windows the sender sends less than 80% of the allowed rate to that target.
+The causes are a camera limit, a pacer hold, or an encode level below the allowance.
+Such a window is not clean and not congested. It changes nothing.
+The search ends at the first congestion (D3) or at the maximum level.
+
+### 7.3 D2: the ceiling memory
+
+Each target's state holds `ceilingBps`, or null.
+A congestion episode (D3) gives one sample.
+The first sample sets the ceiling. A later sample moves it by a weight of 0.3 (`FILMSTRIP_CEILING_SAMPLE_WEIGHT`).
+
+With a ceiling, the phase is `hold`:
+
+- The allowed rate is 0.9 × the ceiling (`FILMSTRIP_CEILING_HOLD_FRACTION`).
+- After `FILMSTRIP_CEILING_PROBE_WAIT_MS` (30 s) of clean reports, the policy tries the ceiling × 1.15 (`FILMSTRIP_CEILING_PROBE_STEP`).
+- The try runs until `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS` (8) clean reports in a row arrive. Then it survived.
+- An episode (D3) that starts during the try fails the try. An episode that starts within one base wait (30 s) after the try survived fails it too. In the second case the ceiling goes back to its value from before the try, and then takes the episode's sample.
+- An episode that starts later than that is a plain episode. It updates the ceiling and restarts the wait at its current length.
+- A failed try doubles the wait, up to 8 minutes (`FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS`). The episode's sample updates the ceiling as usual.
+- A try that survives sets the ceiling to the tried rate and resets the wait to 30 s.
+- Two tries in a row that survive mean the link improved. The ceiling is dropped and the phase is `search` again, starting from the current rate.
+
+The memory has no timer. It lasts for the capture session.
+If the target leaves the target set, the memory is dropped with the target's ledger.
+
+### 7.4 D3: congestion, the cut, and the episode
+
+A congested report meets one of these conditions:
+
+- the delay rise is at or over `FILMSTRIP_DELAY_RISE_CONGESTED_MS` (400 ms),
+- the delay rise is at or over 150 ms and the received rate is under 90% of the sent rate,
+- the target reported before and has now been silent past the existing stale bound (`feedbackStaleMs`).
+
+On the first congested report, an episode starts for that target:
+
+- The allowed rate becomes 0.85 × the reported received rate (`FILMSTRIP_CUT_FRACTION`). On silence there is no report, so the allowed rate halves once per stale window, down to `FILMSTRIP_MIN_TARGET_BPS`.
+- While the episode runs, a further report whose received rate is under half the allowed rate cuts again at once. Otherwise the rate holds.
+- The queue test runs after a report is applied. Take the oldest unacknowledged clip in the target's ledger. If it is older than `ackLagMs + FILMSTRIP_QUEUE_BUDGET_MS`, a queue exists. D4 defines both terms.
+- The episode ends at the first report that has a delay rise under 150 ms and no queue by that test.
+- The ceiling sample is the highest `rxBps` among the episode's reports at which a queue existed. That is the delivery rate while the link was the limit. If no report of the episode had a queue, the episode gives no sample. After a bandwidth drop it is the new capacity. After a processing backlog the catch-up burst is fast, so the sample is not low (G4).
+- After the episode the allowed rate is 0.9 × the updated ceiling, and not above the allowed rate from before the episode. An episode with no sample and no ceiling resumes `search` from 0.85 × the rate from before the episode.
+
+Known limit, declared: the receiver's delay baseline is the lowest median transit of the last 60 s (`FILMSTRIP_DELAY_BASELINE_MS`). A queue that stands for more than 60 s becomes the baseline. The queue test on the ledger does not drift, which is why the drain test uses both.
+
+Known limit, declared: two senders into one receiver each learn their own share of its downlink. When one of them changes its rate, the other finds out through a failed or a surviving try. No coordination is added.
+
+### 7.5 D4: the window on unacknowledged bytes
+
+This replaces the doubling window and `FILMSTRIP_MAX_QUEUE_MS`.
+
+For each target: `windowBytes = allowedBytesPerSec × (FILMSTRIP_FEEDBACK_WINDOW_MS + ackLagMs + FILMSTRIP_QUEUE_BUDGET_MS)`.
+
+- `FILMSTRIP_FEEDBACK_WINDOW_MS` is the existing 1 s report interval. Acknowledgements arrive once per report, so about 1 s of sent data is unacknowledged with no queue at all.
+- `ackLagMs` stands for the round trip. For each report, take the time from the send of the newest clip it acknowledged to the report's arrival. `ackLagMs` is the smallest of the recent values, clamped to 0 to 1000 ms.
+- `FILMSTRIP_QUEUE_BUDGET_MS` is 300 ms.
+- The floor stays `FILMSTRIP_INITIAL_WINDOW_BYTES` and the ceiling stays `FILMSTRIP_MAX_WINDOW_BYTES`.
+- A target with nothing outstanding always admits one clip, as today.
+
+Consequence, declared: with reports once per second, a sudden halving of a link can queue about 1.5 s of video before the cut lands. A shorter report interval is the next lever. It needs no wire change, and it is not part of this work. The simulation in section 9 measures the figure.
+
+### 7.6 D5: per-target pacing
+
+Admission becomes per target. It replaces the rule that every target must have room before a clip goes out.
+
+For each sampled clip and each target, the pacer admits the clip under two conditions:
+
+- the target's window (D4) has room for it,
+- the target's byte allowance covers it. The allowance fills at the target's allowed rate. It holds at most `FILMSTRIP_QUEUE_BUDGET_MS` of that rate plus one clip.
+
+The clip is sent once, to the list of targets that admitted it. A clip that no target admits consumes no `seq` and is counted as held back, as today.
+A target whose allowed rate is under one clip per second at the current size still gets one clip per second. Section 7.7 bounds the size for that case.
+
+Consequences, declared:
+
+- A slow target sees gaps in `seq`. The receiver's count of lost clips from `seq` gaps (`clipsLost`, `filmstrip-carrier.ts`) no longer means loss. It is deleted, with the `loss` field of the receive stats. The count of late clips stays. A 0.2.x receiver shows the gaps as loss in its statistics record. No behavior reads that number.
+- The acknowledgement rules of `filmstrip-ack-window.ts` are per target already and are unchanged. Those rules drop older reports and clamp a report to the highest `seq` sent to that target.
+- The targets a clip waited for under `FILMSTRIP_ACK_GRACE_MS` no longer freeze each other. A target that sends no reports (a build before the receiver feedback) gets the start rate and never more.
+
+### 7.7 D6: the one encode level
+
+`decideFilmstripRate` keeps its sender-upload half: the in-flight cap, `congested-drops`, `congested-busy`, `congested-voice`, the clip transmit-time budget from the send-await estimate, and the fixed mode. Its receiver-feedback half is deleted.
+That half is the probe ladder, `probeBackoff`, `probeFrom`, `draining` and the `combineFeedback` input.
+It also includes the reasons `congested-delay`, `congested-silence`, `congested-window`, `window-limited`, `probe-failed`, `unconfirmed`, `estimate-allows`, `probe-size` and `probe-fps`.
+
+Its new input is the highest allowed rate over the targets. The level follows these rules:
+
+- Frame rate absorbs rate changes. Size changes are rare.
+- At the current size, the frame rate is the highest step whose rate fits the input, up to the user's maximum.
+- If the current size gives under 4 fps (`FILMSTRIP_SIZE_DOWN_FPS`), the size steps down.
+- If the next size gives at least 8 fps (`FILMSTRIP_SIZE_UP_FPS`), the size steps up. The last size change must be at least `FILMSTRIP_SIZE_CHANGE_MIN_MS` (10 s) old.
+- A clip must not block a target's voice for long. The rule applies to each target that has a ceiling. The clip's transmit time at that target's ceiling must be under `FILMSTRIP_CLIP_BLOCK_MAX_MS` (250 ms). If it is not, the size steps down for everyone, without the 10 s hold. This is the one way a very slow target still lowers the picture for the room. The clip model of `filmstrip-rate-policy.ts` gives the limits. 384 px needs a ceiling of about 0.5 Mbps. 256 px needs about 0.3 Mbps, and 192 px about 0.2 Mbps. A target in `search` has no ceiling, and the window of D4 protects it.
+- Cost, declared: a slow target's voice can be up to 250 ms late behind one clip. The voice playout buffer absorbs that.
+
+In fixed mode the level is pinned, and D4 and D5 still pace each target.
+
+### 7.8 D7: the receiver keeps the last frame
+
+`FilmstripHost` gains one optional member: `videoExpected?(peer): boolean`.
+When the display-hold timer (`RECEIVE_INACTIVITY_TTL_MS`) fires and the host answers true, the carrier keeps the frame and re-arms the timer.
+It still resets the rest of that peer's receive state, as the clear does today: `lastSeq`, the stop record and the feedback window. A sender that restarted its `seq` is then accepted.
+With no such member, or with any other answer, it clears the display as today.
+A stop payload clears at once, as today.
+
+The carrier also exposes the age of the held frame per peer (`shownFrameAgeMs(peer)`, or null with no held frame).
+
+Presence answers true under three conditions. The peer is in the present set. Its conversation payload says `cameraOn === true`. The peer has no connected WebRTC slot. A camera turned off without a stop payload therefore clears within one timer period. So does a held frame of a peer that moved to WebRTC.
+
+### 7.9 D8: the tile
+
+- `describePeerTile` takes a new input `filmstripShown` (the carrier holds a frame for the peer). If `filmstripShown` is true and `peerCameraOn !== false`, the background is `filmstrip`. `filmstripLive` stays an input of `peer-link-policy.ts` and of the silence stamps. Declared: `filmstripShown` is a paint input, not liveness.
+- `FILMSTRIP_HELD_NOTICE_MS` is 10 s. It is a paint timer, not liveness. If the held frame is older than that and audio is flowing or muted, the tile dims the canvas. The tile also shows the existing `VIDEO_PACED_COPY` (`video paused — slow connection`) with attention `none`. Before that, the tile shows the frame with nothing added.
+- A tile that never had a frame keeps today's rule (avatar, the copy after `INTENT_DIFF_GRACE_MS`).
+- The audio arms of `describePeerTile` are unchanged. A peer whose audio is not flowing still gets the `no audio — reconnecting…` line. The held frame does not hide that.
+- No copy and no glyph for a change of frame rate or size.
+- The sender's own `camera-paced` badge is unchanged.
+
+Text sketch of a tile whose video stalled while audio plays:
+
+```
+0 to 10 s:   [ last frame, as it was        ]   meter moving
+after 10 s:  [ last frame, dimmed           ]   meter moving
+             video paused — slow connection
+camera off:  [ avatar                       ]
+```
+
+### 7.10 Forensics
+
+- `FilmstripRateChange` stays for the encode level. A new custom line `FilmstripTarget [peer] from=<bps> to=<bps> phase=<search|hold|episode> reason=<...> ceil=<bps|->` is logged on each change of a target's allowed rate of 15% or more, and on each phase change.
+- The `vtx` part of the `CarrierStats` record (`ui/src/carrier-stats-log.ts`) gains `allow=`, `ceil=` and `phase=` for the target. The `vrx` part loses `loss=`.
+
+## 8. Replace or declare
+
+| New | Replaces |
+|---|---|
+| Target link policy (D1 to D3) | The receiver-feedback half of `decideFilmstripRate`, `combineFeedback`, the probe ladder and its constants |
+| Window from rate and time (D4) | The doubling window and `FILMSTRIP_MAX_QUEUE_MS` in `recordReport` |
+| Per-target admission (D5) | The all-targets rule of `decideClipAdmission` |
+| `filmstripShown` for the tile background (D8) | `filmstripLive` in that one place |
+| `videoExpected` re-arm (D7) | Nothing. The timer and its clear stay for hosts without the member |
+
+New thresholds and the predicate each serves. None is a liveness predicate.
+
+| Constant | Value | Serves |
+|---|---|---|
+| `FILMSTRIP_CUT_FRACTION` | 0.85 | filmstrip send pacing |
+| `FILMSTRIP_CEILING_SAMPLE_WEIGHT` | 0.3 | filmstrip send pacing |
+| `FILMSTRIP_CEILING_HOLD_FRACTION` | 0.9 | filmstrip send pacing |
+| `FILMSTRIP_CEILING_PROBE_STEP` | 1.15 | filmstrip send pacing |
+| `FILMSTRIP_CEILING_PROBE_WAIT_MS`, `_MAX_MS` | 30 s, 8 min | filmstrip send pacing, on the report clock |
+| `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS` | 8 | filmstrip send pacing |
+| `FILMSTRIP_MIN_TARGET_BPS` | builder's call, about one 128 px clip per second | filmstrip send pacing |
+| `FILMSTRIP_QUEUE_BUDGET_MS` | 300 ms | filmstrip send pacing (voice delay budget) |
+| `FILMSTRIP_CLIP_BLOCK_MAX_MS` | 250 ms | filmstrip send pacing (voice delay budget) |
+| `FILMSTRIP_RX_CAP_FACTOR` | 2 | filmstrip send pacing |
+| `FILMSTRIP_SIZE_DOWN_FPS`, `_UP_FPS`, `FILMSTRIP_SIZE_CHANGE_MIN_MS` | 4, 8, 10 s | encode level choice |
+| `FILMSTRIP_HELD_NOTICE_MS` | 10 s | paint (tile copy and dim) |
+
+All values are starting points. The simulations in section 9 decide the final ones. A changed value is recorded in this document.
+
+## 9. Testing
+
+- Table tests, no mocks, for the target link policy, the pacer and window, and the reduced encode level policy. Both new policy files join the package's `no-ambient-clock.test.ts`.
+- Closed-loop link simulations, in the style of `filmstrip-feedback-link-sim.test.ts`. The policy constants are one parameter object with the values of section 8 as defaults. Each new case has a negative control that turns one mechanism off through that object and fails the assertion. For S1 the control turns the ceiling memory off. No copy of the 0.2.2 policy is kept.
+  - S1, the field replay: three targets, one with a 1.5 Mbps downlink that a second sender also loads with 0.5 Mbps. The assertions cover 10 minutes after the first 30 s. No video queue is over 400 ms at the slow target. Its rate is between 70% and 95% of the free capacity. The other targets are at the maximum level.
+  - S2, start: 80% of a 2 Mbps capacity within 5 s, and the peak queue recorded.
+  - S3, sudden halving: the peak queue and the time to drain recorded, and asserted at 1.5 s and 4 s.
+  - S4, processing backlog: the receiver delivers nothing for 2 s and then catches up. Within 10 s the allowed rate is back at 80% of its earlier value.
+  - S5, link improves: capacity doubles. The rate reaches 80% of the new capacity within 3 minutes.
+- Carrier tests: a clip goes to the admitting subset in one `host.send`. If no target admits, no `seq` is consumed. `videoExpected` true keeps the frame, false clears it.
+- Presence: new rows in `peer-tile-policy.test.ts` for `filmstripShown`, the held notice, and audio silence over a held frame. Render pins for the dim class. The host-seam block of `streams-store-wiring.test.ts` gains `videoExpected`.
+- Field check, manual: a call with the Uruguay seat. The `FilmstripTarget` lines and the `arx late=` percentiles answer whether the sawtooth is gone.
+
+## 10. Interop
+
+- No wire change. A 0.2.x receiver's reports drive a 0.3.0 sender in full.
+- A 0.2.x receiver that gets fewer clips shows `loss` in its statistics record. In Presence 0.17.3 it falls back to the avatar after 3 s without a clip, as today.
+- A 0.2.x sender into a 0.3.0 receiver behaves as today. The held frame applies to it as well.
+- A target that sends no reports stays at the start rate.
+
+## 11. Release
+
+`signals-media` 0.3.0 (new optional host member, deleted exports, behavior changes listed in its CHANGELOG), then a Presence point release. No happ change.
+
+## 12. Left to the builder, and not planned
+
+Left to the builder:
+
+- The exact state shape and reason names of the target link policy.
+- How `ackLagMs` is measured from the ledger.
+- The dim style of the held frame.
+- Which deleted exports need a CHANGELOG row.
+
+Not planned, with triggers:
+
+- Approach B, a second smaller encode. The trigger is a field log in which the size rule of 7.7 lowers the room's picture for one seat for most of a call. The worker's measured encode time must also allow it.
+- A shorter report interval. The trigger is S3 or a field log that shows the 1.5 s worst case to be a problem.
+- A receiver-side delay trend (the slope of clip transit times) as an earlier signal: same trigger.
+- Coordination between senders into one receiver.
+
+## 13. Decisions made by the author, for the room owner to check
+
+- Per-target allowances instead of two fixed groups (section 6).
+- A very slow target (a ceiling under about 0.5 Mbps) still lowers the clip size for everyone, through the 250 ms rule of 7.7. Above that, a slow target's voice can be up to 250 ms late behind one clip.
+- A try above the ceiling comes at most every 30 s, in steps of 15%. A link that improved is followed within about 3 minutes (S5).
+- The held frame stays as long as the peer is present with its camera on, dimmed after 10 s.
+- The receiver's lost-clip counter is deleted.
+
+## 14. Sources
+
+The research report of 2026-12-03 lists every source with links:
+
+- draft-ietf-rmcat-gcc-02
+- the libwebrtc `goog_cc` sources: `aimd_rate_control.cc`, `link_capacity_estimator.cc`, `probe_controller.cc` and the congestion-window pushback
+- RFC 8298 (SCReAM), RFC 8698 (NADA) and RFC 7667
+- the BBR drafts
+- the Jitsi sources for the quality indicator
+ The report is `docs/superpowers/specs/2026-12-03-webrtc-rate-control-research.md`.
+
+Not verified from a primary source: the behavior of Meet and Zoom, and whether a starved WebRTC receiver keeps its last frame.
