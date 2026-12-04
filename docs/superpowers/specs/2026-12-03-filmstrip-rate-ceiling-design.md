@@ -213,11 +213,13 @@ It also includes the reasons `congested-delay`, `congested-silence`, `congested-
 Its new input is the highest allowed rate over the targets. The level follows these rules:
 
 - Frame rate absorbs rate changes. Size changes are rare.
-- At the current size, the frame rate is the highest step whose rate fits the input, up to the user's maximum.
+- At the current size, the frame rate is the lowest step whose rate covers the input, up to the user's maximum. The pacer of 7.6 trims each target to its allowance. Amended while planning: with the highest step that fits, the strongest target sends under 80% of its allowance between two steps, and D1 then sees no clean report.
 - If the current size gives under 4 fps (`FILMSTRIP_SIZE_DOWN_FPS`), the size steps down.
 - If the next size gives at least 8 fps (`FILMSTRIP_SIZE_UP_FPS`), the size steps up. The last size change must be at least `FILMSTRIP_SIZE_CHANGE_MIN_MS` (10 s) old.
 - A clip must not block a target's voice for long. The rule applies to each target that has a ceiling. The clip's transmit time at that target's ceiling must be under `FILMSTRIP_CLIP_BLOCK_MAX_MS` (250 ms). If it is not, the size steps down for everyone, without the 10 s hold. This is the one way a very slow target still lowers the picture for the room. The clip model of `filmstrip-rate-policy.ts` gives the limits. 384 px needs a ceiling of about 0.5 Mbps. 256 px needs about 0.3 Mbps, and 192 px about 0.2 Mbps. A target in `search` has no ceiling, and the window of D4 protects it.
 - Cost, declared: a slow target's voice can be up to 250 ms late behind one clip. The voice playout buffer absorbs that.
+
+The sender-upload half keeps one release rule, added while planning because the deleted probe ladder did this before. After a step down for `congested-drops`, `congested-busy` or `congested-voice`, the level stays capped at the lowered level. The cap rises one step after `FILMSTRIP_CLEAN_WINDOWS_TO_PROBE` clean windows. Each repeat doubles that wait, up to `FILMSTRIP_PROBE_BACKOFF_MAX`.
 
 In fixed mode the level is pinned, and D4 and D5 still pace each target.
 
@@ -276,10 +278,13 @@ New thresholds and the predicate each serves. None is a liveness predicate.
 | `FILMSTRIP_CEILING_PROBE_STEP` | 1.15 | filmstrip send pacing |
 | `FILMSTRIP_CEILING_PROBE_WAIT_MS`, `_MAX_MS` | 30 s, 8 min | filmstrip send pacing, on the report clock |
 | `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS` | 8 | filmstrip send pacing |
-| `FILMSTRIP_MIN_TARGET_BPS` | builder's call, about one 128 px clip per second | filmstrip send pacing |
+| `FILMSTRIP_MIN_TARGET_BPS` | 30 kbps, about one 128 px clip per second | filmstrip send pacing |
 | `FILMSTRIP_QUEUE_BUDGET_MS` | 300 ms | filmstrip send pacing (voice delay budget) |
 | `FILMSTRIP_CLIP_BLOCK_MAX_MS` | 250 ms | filmstrip send pacing (voice delay budget) |
 | `FILMSTRIP_RX_CAP_FACTOR` | 2 | filmstrip send pacing |
+| `FILMSTRIP_RX_CLEAN_RATIO` | 0.9 | filmstrip send pacing (the 90% of 7.2 and 7.4) |
+| `FILMSTRIP_SENDER_LIMITED_FRACTION` | 0.8 | filmstrip send pacing (the 80% of 7.2) |
+| `FILMSTRIP_MIN_CLIP_INTERVAL_MS` | 1 s | filmstrip send pacing (the one clip per second of 7.6) |
 | `FILMSTRIP_SIZE_DOWN_FPS`, `_UP_FPS`, `FILMSTRIP_SIZE_CHANGE_MIN_MS` | 4, 8, 10 s | encode level choice |
 | `FILMSTRIP_HELD_NOTICE_MS` | 10 s | paint (tile copy and dim) |
 
