@@ -11,7 +11,7 @@ import '@shoelace-style/shoelace/dist/components/avatar/avatar.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
-import { mdiMicrophone, mdiVideo } from '@mdi/js';
+import { mdiMicrophone, mdiTransitConnectionVariant, mdiVideo } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 
 import {
@@ -21,6 +21,8 @@ import {
 } from '@holochain-open-dev/profiles';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import { AudioLinkState, ConnectionStatus, LastSeenBucket } from '../../types';
+import { describePairRelay } from '../../peer-link-policy';
+import type { PairRelay } from '../../peer-link-policy';
 import {
   audioLinkToColor,
   audioLinkToText,
@@ -103,6 +105,21 @@ export class AgentConnectionStatusIcon extends LitElement {
   @property({ type: String })
   audioCarrier: 'webrtc' | 'signals' | 'none' | undefined;
 
+  /**
+   * The pair's relay state (`decidePairRelay`, `peer-link-policy.ts`); the
+   * marker shows when it is relayed, the tooltip says whose end relays.
+   */
+  @property({ attribute: false })
+  relay: PairRelay | undefined;
+
+  /** The observer of the pair; undefined when the observer is you. */
+  @property({ attribute: false })
+  relayObserver: AgentPubKey | undefined;
+
+  /** The agent this element shows is you (a peer's tile, your avatar). */
+  @property({ type: Boolean })
+  relayObservedIsYou = false;
+
   /** Dependencies */
 
   /**
@@ -127,6 +144,30 @@ export class AgentConnectionStatusIcon extends LitElement {
     if (changedProperties.has('agentPubKey')) {
       this.requestUpdate();
     }
+  }
+
+  /**
+   * @internal The observer's profile, for the relay tooltip's label. Reads
+   * the shown agent's profile when the observer is you (unused then).
+   */
+  private _observerProfile = new StoreSubscriber(
+    this,
+    () => this.store.profiles.get(this.relayObserver ?? this.agentPubKey)!,
+    () => [this.relayObserver, this.agentPubKey, this.store]
+  );
+
+  private _relayText(profile: EntryRecord<Profile> | undefined): string | null {
+    if (!this.relay) return null;
+    // Before a profile loads, a neutral label rather than a pubkey.
+    const possessive = (name: string | undefined) =>
+      name ? `${name}'s` : "the other person's";
+    const observerValue = this._observerProfile.value;
+    const observerName =
+      observerValue.status === 'complete' ? observerValue.value?.entry.nickname : undefined;
+    return describePairRelay(this.relay, {
+      observer: this.relayObserver === undefined ? 'your' : possessive(observerName),
+      observed: this.relayObservedIsYou ? 'your' : possessive(profile?.entry.nickname),
+    });
   }
 
   /**
@@ -164,6 +205,33 @@ export class AgentConnectionStatusIcon extends LitElement {
     }
   }
 
+  /**
+   * The element's ONE tooltip. The markers inside it (last-seen dot, "!",
+   * mic, camera, relay) have no tooltips of their own: a tooltip nested in
+   * this one opened a second tooltip on the same hover. Each marker's
+   * meaning is one part of this text instead.
+   */
+  private _tooltipText(
+    profile: EntryRecord<Profile> | undefined,
+    linkText: string,
+  ): string {
+    const parts = [`${profile ? profile.entry.nickname : 'Unknown'} (${linkText})`];
+    parts.push(
+      this.onlyToldAbout
+        ? 'only learnt through signals from others that this person is part of the room'
+        : lastSeenBucketToText(this._effectiveLastSeenBucket()),
+    );
+    if (this.audioStatus) {
+      const carrier =
+        this.audioCarrier && this.audioCarrier !== 'none' ? ` (${this.audioCarrier})` : '';
+      parts.push(`audio: ${this.audioStatus}${carrier}`);
+    }
+    if (this.videoStatus) parts.push(`video: ${this.videoStatus}`);
+    const relayText = this._relayText(profile);
+    if (relayText) parts.push(relayText);
+    return parts.join(' | ');
+  }
+
   renderProfile(profile: EntryRecord<Profile> | undefined) {
     const ringColor = this.audioLink
       ? audioLinkToColor(this.audioLink)
@@ -177,6 +245,11 @@ export class AgentConnectionStatusIcon extends LitElement {
     // icons would be meaningless ("not in room" already implies no flow).
     const hideTrackIcons =
       this.audioLink === 'absent' || this.audioLink === 'unknown';
+    const showTrackIcons =
+      !hideTrackIcons &&
+      (this.audioStatus !== undefined || this.videoStatus !== undefined);
+    // The relay marker is not a track icon: it shows whenever the pair is
+    // relayed, so it never disagrees with the tooltip text.
     const linkText = this.audioLink
       ? audioLinkToText(this.audioLink)
       : this.statusToText(this.connectionStatus);
@@ -185,15 +258,7 @@ export class AgentConnectionStatusIcon extends LitElement {
         class="tooltip-filled"
         placement="top"
         hoist
-        content=${`${
-          profile ? profile.entry.nickname : 'Unknown'
-        } (${linkText})${
-          this.audioStatus ? ` | audio: ${this.audioStatus}` : ''
-        }${this.videoStatus ? ` | video: ${this.videoStatus}` : ''}${
-          this.audioCarrier && this.audioCarrier !== 'none'
-            ? ` via ${this.audioCarrier}`
-            : ''
-        }`}
+        content=${this._tooltipText(profile, linkText)}
       >
         <div
           class="row"
@@ -202,34 +267,13 @@ export class AgentConnectionStatusIcon extends LitElement {
             : ''}"
         >
           ${this.onlyToldAbout
-            ? html`
-                <sl-tooltip
-                  hoist
-                  class="tooltip-filled tooltip-red"
-                  placement="bottom"
-                  content="has only learnt through signals from others that this person is part of the room"
-                >
-                  <div class="only-told-indicator tertiary-font">!</div>
-                </sl-tooltip>
-              `
-            : html`
-                <sl-tooltip
-                  hoist
-                  class="tooltip-filled"
-                  placement="bottom"
-                  content="${lastSeenBucketToText(this._effectiveLastSeenBucket())}"
-                  style="--sl-tooltip-background-color: ${lastSeenBucketToColor(
-                    this._effectiveLastSeenBucket()
-                  )};"
-                >
-                  <div
-                    class="last-seen-indicator"
-                    style="background: ${lastSeenBucketToColor(
-                      this._effectiveLastSeenBucket()
-                    )};"
-                  ></div>
-                </sl-tooltip>
-              `}
+            ? html`<div class="only-told-indicator tertiary-font">!</div>`
+            : html`<div
+                class="last-seen-indicator"
+                style="background: ${lastSeenBucketToColor(
+                  this._effectiveLastSeenBucket()
+                )};"
+              ></div>`}
           ${profile && profile.entry.fields.avatar
             ? html`
                 <img
@@ -250,42 +294,28 @@ export class AgentConnectionStatusIcon extends LitElement {
                 >
                 </holo-identicon>
               `}
-          ${!hideTrackIcons &&
-          (this.audioStatus !== undefined || this.videoStatus !== undefined)
+          ${showTrackIcons || this.relay?.relayed
             ? html`
                 <div class="track-indicators">
-                  ${this.audioStatus !== undefined
-                    ? html`<sl-tooltip
-                        hoist
-                        class="tooltip-filled"
-                        placement="top"
-                        content="audio: ${this.audioStatus}${this.audioCarrier &&
-                        this.audioCarrier !== 'none'
-                          ? ` (${this.audioCarrier})`
-                          : ''}"
-                      >
-                        <sl-icon
-                          class="track-icon"
-                          style="color: ${audioTrackColor(
-                            this.audioStatus
-                          )};"
-                          .src=${wrapPathInSvg(mdiMicrophone)}
-                        ></sl-icon>
-                      </sl-tooltip>`
+                  ${showTrackIcons && this.audioStatus !== undefined
+                    ? html`<sl-icon
+                        class="track-icon"
+                        style="color: ${audioTrackColor(this.audioStatus)};"
+                        .src=${wrapPathInSvg(mdiMicrophone)}
+                      ></sl-icon>`
                     : html``}
-                  ${this.videoStatus !== undefined
-                    ? html`<sl-tooltip
-                        hoist
-                        class="tooltip-filled"
-                        placement="top"
-                        content="video: ${this.videoStatus}"
-                      >
-                        <sl-icon
-                          class="track-icon"
-                          style="color: ${videoTrackColor(this.videoStatus)};"
-                          .src=${wrapPathInSvg(mdiVideo)}
-                        ></sl-icon>
-                      </sl-tooltip>`
+                  ${showTrackIcons && this.videoStatus !== undefined
+                    ? html`<sl-icon
+                        class="track-icon"
+                        style="color: ${videoTrackColor(this.videoStatus)};"
+                        .src=${wrapPathInSvg(mdiVideo)}
+                      ></sl-icon>`
+                    : html``}
+                  ${this.relay?.relayed
+                    ? html`<sl-icon
+                        class="track-icon relay-icon"
+                        .src=${wrapPathInSvg(mdiTransitConnectionVariant)}
+                      ></sl-icon>`
                     : html``}
                 </div>
               `
@@ -328,10 +358,6 @@ export class AgentConnectionStatusIcon extends LitElement {
         --sl-tooltip-font-family: 'Ubuntu', sans-serif;
       }
 
-      .tooltip-red {
-        --sl-tooltip-background-color: #ebc3c3;
-      }
-
       .only-told-indicator {
         position: absolute;
         bottom: -1px;
@@ -367,6 +393,10 @@ export class AgentConnectionStatusIcon extends LitElement {
 
       .track-icon {
         font-size: 16px;
+      }
+
+      .relay-icon {
+        color: #e7a008;
       }
     `,
   ];

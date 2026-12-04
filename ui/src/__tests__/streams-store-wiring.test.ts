@@ -3667,7 +3667,7 @@ describe('stats forensics (2026-09-24 incident, spec Part 2)', () => {
     expect(logger.customMessages.some(m => m.includes('Track refresh outbound'))).toBe(false);
   });
 
-  it('logs a candidate-pair state histogram when no pair succeeded 2s after connected', async () => {
+  it('logs a candidate-pair state histogram when no pair is selected 2s after connected', async () => {
     const { transports, logger, clock } = makeStarted();
     const media = transports.media!;
     media.setIceConnectionState(peerA, 'connected');
@@ -3685,16 +3685,16 @@ describe('stats forensics (2026-09-24 incident, spec Part 2)', () => {
     await flush();
 
     const line = logger.customMessages.find(m =>
-      m.startsWith(`ICE pair [${peerA.slice(0, 8)}]: no succeeded pair`)
+      m.startsWith(`ICE pair [${peerA.slice(0, 8)}]: no selected pair`)
     );
     expect(line).toBeDefined();
     expect(line).toContain('states=in-progress=1,failed=2');
     expect(line).toContain('ice=connected');
-    // Negative control: the succeeded-pair line is NOT logged.
+    // Negative control: the selected-pair line is NOT logged.
     expect(logger.customMessages.some(m => /ICE pair \[.*\]: local=/.test(m))).toBe(false);
   });
 
-  it('stays silent about states when a pair did succeed (existing line only)', async () => {
+  it('logs the selected pair, not the histogram, when the transport names one', async () => {
     const { transports, logger, clock } = makeStarted();
     const media = transports.media!;
     media.getStats = async () =>
@@ -3702,12 +3702,13 @@ describe('stats forensics (2026-09-24 incident, spec Part 2)', () => {
         { id: 'p', type: 'candidate-pair', state: 'succeeded', localCandidateId: 'l', remoteCandidateId: 'r' },
         { id: 'l', type: 'local-candidate', candidateType: 'srflx', address: '1.2.3.4', port: 1, protocol: 'udp' },
         { id: 'r', type: 'remote-candidate', candidateType: 'relay', address: '5.6.7.8', port: 2 },
+        { id: 't', type: 'transport', selectedCandidatePairId: 'p' },
       ]);
     media.emitPhase(peerA, 'conn-1', 'signaling');
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
     clock.advance(2000);
     await flush();
-    expect(logger.customMessages.some(m => m.includes('no succeeded pair'))).toBe(false);
+    expect(logger.customMessages.some(m => m.includes('no selected pair'))).toBe(false);
     expect(logger.customMessages.some(m => m.includes(`ICE pair [${peerA.slice(0, 8)}]: local=srflx`))).toBe(true);
   });
 });
@@ -4851,5 +4852,114 @@ describe('the signals-media host seam', () => {
     expect(triple()).toEqual({ rttMs: 140, jitterMs: 12.5, lossPercent: 3 });
     voiceController.voiceRxStats.delete(peerA);
     expect(triple()).toEqual({ rttMs: 140, jitterMs: null, lossPercent: null });
+  });
+});
+
+describe('relay detection (2026-12-03 field log: one side never saw its own TURN link)', () => {
+  const statsWith = (reports: Record<string, unknown>[]) => ({
+    raw: new Map(reports.map((r, i) => [String(r.id ?? i), r])) as unknown as RTCStatsReport,
+  });
+  const relayedPair = (state: string) => [
+    { id: 'L', type: 'local-candidate', candidateType: 'relay' },
+    { id: 'R', type: 'remote-candidate', candidateType: 'srflx' },
+    { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', state },
+    { id: 'T', type: 'transport', selectedCandidatePairId: 'P' },
+  ];
+
+  it('every health poll reads the selected pair, and the answer is broadcast in the pair snapshot', async () => {
+    const { store, transports, logger } = makeStarted();
+    const media = transports.media!;
+    let reports: Record<string, unknown>[] = [];
+    media.getStats = async () => statsWith(reports);
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+
+    // No selected pair yet: unknown, nothing written.
+    await store.trackHealth.checkTrackHealth();
+    expect(get(store._openConnections)[peerA].relayed).toBeUndefined();
+
+    // The selected pair shows in-progress (Chromium consent check): still read.
+    reports = relayedPair('in-progress');
+    await store.trackHealth.checkTrackHealth();
+    expect(get(store._openConnections)[peerA].relayed).toBe(true);
+    expect(get(store._openConnections)[peerA].relayLocal).toBe(true);
+    // Our end is the relay, and the only local candidate is a relay: forced.
+    expect(store.peerLinkFor(peerA)).toMatchObject({
+      relayed: true,
+      relayOwnEnd: true,
+      forcedTurn: true,
+    });
+    expect(logger.customMessages.filter(m => m.includes("relayed via TURN"))).toHaveLength(1);
+
+    // Unknown again keeps the answer; a later poll that says no clears it.
+    reports = [];
+    await store.trackHealth.checkTrackHealth();
+    expect(get(store._openConnections)[peerA].relayed).toBe(true);
+    reports = relayedPair('succeeded').map(r =>
+      r.id === 'L' ? { ...r, candidateType: 'srflx' } : r,
+    );
+    await store.trackHealth.checkTrackHealth();
+    expect(get(store._openConnections)[peerA].relayed).toBe(false);
+    expect(store.peerLinkFor(peerA).relayed).toBeUndefined();
+  });
+
+  it('forced comes from the link (relay-only local candidates), not from the current setting', async () => {
+    const { store, transports, local } = makeStarted();
+    const media = transports.media!;
+    let reports = relayedPair('succeeded');
+    media.getStats = async () => statsWith(reports);
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    expect(store.peerLinkFor(peerA).forcedTurn).toBe(true);
+    // Turning the switch off mid-call does not relabel the built link.
+    local.setItem('iceTransportPolicy', 'all');
+    expect(store.peerLinkFor(peerA).forcedTurn).toBe(true);
+    // A link that also gathered a host candidate relayed because it had to.
+    reports = [...relayedPair('succeeded'), { id: 'H', type: 'local-candidate', candidateType: 'host' }];
+    await store.trackHealth.checkTrackHealth();
+    expect(store.peerLinkFor(peerA).forcedTurn).toBe(false);
+  });
+
+  it('an unchanged answer is not logged again', async () => {
+    const { store, transports, logger } = makeStarted();
+    const media = transports.media!;
+    media.getStats = async () => statsWith(relayedPair('succeeded'));
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    for (let i = 0; i < 3; i += 1) await store.trackHealth.checkTrackHealth();
+    expect(logger.customMessages.filter(m => m.includes('relayed via TURN'))).toHaveLength(1);
+  });
+
+  it('stats read before the slot was replaced do not land on the new connection', async () => {
+    const { store, transports } = makeStarted();
+    const media = transports.media!;
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    media.getStats = async () => {
+      // The FSM replaces the connection while getStats is in flight.
+      media.emitPhase(peerA, 'conn-2', 'signaling');
+      media.emitPhase(peerA, 'conn-2', 'connected', 'connecting');
+      return statsWith(relayedPair('succeeded'));
+    };
+    await store.trackHealth.checkTrackHealth();
+    const slot = get(store._openConnections)[peerA];
+    expect(slot.connectionId).toBe('conn-2');
+    expect(slot.relayed).toBeUndefined();
+  });
+
+  it('a relay seen only at the far end reports our own end as direct', async () => {
+    const { store, transports } = makeStarted();
+    const media = transports.media!;
+    media.getStats = async () =>
+      statsWith(
+        relayedPair('succeeded').map(r =>
+          r.id === 'L' ? { ...r, candidateType: 'srflx' } : r.id === 'R' ? { ...r, candidateType: 'relay' } : r,
+        ),
+      );
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    expect(store.peerLinkFor(peerA)).toMatchObject({ relayed: true, relayOwnEnd: false });
   });
 });

@@ -43,6 +43,12 @@ export type LinkSlot = {
   audio: boolean;
   /** Remote video track present on the connection. */
   video: boolean;
+  /** Our own answer from `decideRelayed` (`transport/track-health-policy.ts`). */
+  relayed?: boolean;
+  /** Our own end of the selected pair is a TURN relay candidate. */
+  relayLocal?: boolean;
+  /** This connection was built with force TURN (`decideRelayed.forced`). */
+  relayForced?: boolean;
   videoMuted?: boolean;
 };
 
@@ -164,13 +170,124 @@ export function buildPeerLinkSnapshot(s: PeerLinkInputs): PeerLinkSnapshot {
         ? 'muted'
         : 'off';
 
-  return {
+  const snap: PeerLinkSnapshot = {
     audioLink: s.audioLink,
     carrier,
     audio,
     video,
     lastSeen: s.lastSeen,
   };
+  // Only a connected relayed slot's answer is broadcast; the fields are
+  // absent otherwise, and absent on builds before they existed.
+  if (s.slot?.connected && s.slot.relayed) {
+    snap.relayed = true;
+    snap.relayOwnEnd = s.slot.relayLocal === true;
+    snap.forcedTurn = s.slot.relayForced === true;
+  }
+  return snap;
+}
+
+/** What one end of a relayed pair contributes. */
+export type RelayEnd =
+  | 'relay-forced' // this end relays and its force-TURN switch is on
+  | 'relay-needed' // this end relays with the switch off: no direct path
+  | 'relay' // this end relays; the switch state is not known
+  | 'direct'
+  | 'unknown';
+
+export type PairRelay =
+  | { relayed: false }
+  | { relayed: true; observerEnd: RelayEnd; observedEnd: RelayEnd };
+
+type RelayReport = Pick<PeerLinkSnapshot, 'carrier' | 'relayed' | 'relayOwnEnd' | 'forcedTurn'>;
+
+function ownEnd(r: RelayReport | undefined): RelayEnd {
+  if (!r?.relayed || r.relayOwnEnd === undefined) return 'unknown';
+  if (!r.relayOwnEnd) return 'direct';
+  return r.forcedTurn === true
+    ? 'relay-forced'
+    : r.forcedTurn === false
+      ? 'relay-needed'
+      : 'relay';
+}
+
+/**
+ * The two reports about one pair, oriented: `observer` is the observer's
+ * report about the observed peer, `observed` the observed peer's report
+ * about the observer. A report by us comes from our own slot (`ownLink`,
+ * `StreamsStore.peerLinkFor`); a report by anyone else is their broadcast
+ * `peerLinks` (`broadcastLinks`). The one place the overlay's orientation
+ * is decided; room-view calls it at both tile kinds.
+ */
+export function relayReportsFor<R>(s: {
+  observer: string;
+  observed: string;
+  me: string;
+  ownLink: (about: string) => R;
+  broadcastLinks: (of: string) => Record<string, R> | undefined;
+}): { observer: R | undefined; observed: R | undefined } {
+  const report = (from: string, about: string) =>
+    from === s.me ? s.ownLink(about) : s.broadcastLinks(from)?.[about];
+  return {
+    observer: report(s.observer, s.observed),
+    observed: report(s.observed, s.observer),
+  };
+}
+
+/**
+ * The relay state of the pair (observer, observed), from both sides'
+ * reports (oriented by `relayReportsFor`). The pair counts only while it
+ * is on WebRTC: the observer's report decides that when it exists (a far
+ * end's broadcast can lag a closed link by a pong interval or more),
+ * else the observed side's. Each side reports only its OWN
+ * end, which it reads reliably (its local candidate type); a side that
+ * reports its end as direct while relayed saw the relay at the far end
+ * (`decideRelayed` counts a relay on either side), so the far end is a
+ * relay even when the far side reported nothing. Either side's `relayed`
+ * makes the pair relayed, so both overlays agree.
+ */
+export function decidePairRelay(s: {
+  observer: RelayReport | undefined;
+  observed: RelayReport | undefined;
+}): PairRelay {
+  const linkReport = s.observer ?? s.observed;
+  if (linkReport?.carrier !== 'webrtc') return { relayed: false };
+  if (!s.observer?.relayed && !s.observed?.relayed) return { relayed: false };
+  let observerEnd = ownEnd(s.observer);
+  let observedEnd = ownEnd(s.observed);
+  if (observedEnd === 'unknown' && observerEnd === 'direct') observedEnd = 'relay';
+  if (observerEnd === 'unknown' && observedEnd === 'direct') observerEnd = 'relay';
+  return { relayed: true, observerEnd, observedEnd };
+}
+
+const RELAY_QUALIFIER: Record<RelayEnd, string | null> = {
+  'relay-forced': ' (force TURN on)',
+  'relay-needed': ' (no direct path)',
+  relay: '',
+  direct: null,
+  unknown: null,
+};
+
+/**
+ * Tooltip text for a pair's relay state; null when not relayed. `labels`
+ * are possessives ("your", "Ana's") for the two ends.
+ */
+export function describePairRelay(
+  pair: PairRelay,
+  labels: { observer: string; observed: string },
+): string | null {
+  if (!pair.relayed) return null;
+  const ends: string[] = [];
+  for (const [end, label] of [
+    [pair.observerEnd, labels.observer],
+    [pair.observedEnd, labels.observed],
+  ] as const) {
+    const q = RELAY_QUALIFIER[end];
+    if (q !== null) ends.push(`${label} TURN server${q}`);
+  }
+  return ends.length > 0
+    ? `WebRTC relayed via ${ends.join(' and ')}`
+    : 'WebRTC relayed via TURN';
 }
 
 /** An audio link an observer can actually hear over — either carrier. */

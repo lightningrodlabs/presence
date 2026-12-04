@@ -861,6 +861,28 @@ export class StreamsStore {
       mainStream: () => this.mainStream,
       webrtcStats: this.webrtcStats,
       webrtcSendStats: this.webrtcSendStats,
+      setRelayed: (pubKeyB64, connectionId, relay) => {
+        const conn = get(this._openConnections)[pubKeyB64];
+        // The slot may have been replaced or closed during the getStats await.
+        if (!conn || !conn.connected || conn.connectionId !== connectionId) return false;
+        if (
+          conn.relayed === relay.relayed &&
+          conn.relayLocal === relay.relayLocal &&
+          conn.relayForced === relay.relayForced
+        ) {
+          return false;
+        }
+        this._openConnections.update(current => {
+          const c = current[pubKeyB64];
+          if (c) {
+            c.relayed = relay.relayed;
+            c.relayLocal = relay.relayLocal;
+            c.relayForced = relay.relayForced;
+          }
+          return current;
+        });
+        return true;
+      },
       logger: this.logger,
       now: () => this.clock.now(),
     });
