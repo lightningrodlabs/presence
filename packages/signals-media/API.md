@@ -492,12 +492,16 @@ started. `null` while the camera is not sending.
 #### `FilmstripCarrier.getAckState(peer)`
 
 ```ts
-getAckState(peer: PeerId): { unackedBytes: number; windowBytes: number; acking: boolean } | null
+getAckState(peer: PeerId): {
+  unackedBytes: number; windowBytes: number; acking: boolean;
+  allowedBps: number; ceilingBps: number | null; phase: TargetLinkPhase;
+} | null
 ```
 
-What we have queued to `peer` against their acknowledgement window. `acking` is
-false until they send a report that carries `seq`. `null` if we sent them no
-clip.
+What we have queued to `peer` against their acknowledgement window, and the
+link policy's state for them: the allowed rate, the remembered ceiling (`null`
+before the first congestion episode) and the phase. `acking` is false until
+they send a report that carries `seq`. `null` if we sent them no clip.
 
 #### `FilmstripCarrier.shownFrameAgeMs(peer)`
 
@@ -1986,7 +1990,14 @@ both internally.
 
 ## Filmstrip rate, feedback, acknowledgement window and send timings
 
-Copies of Presence's pure filmstrip policies and the send-timing store. Every constant is a send-pacing or display-order value, declared NOT a liveness predicate. See each source docblock for detail.
+The pure filmstrip policies and the send-timing store. Every constant is a send-pacing or display-order value, declared NOT a liveness predicate. See each source docblock for detail.
+
+Since 0.3.0 the rate control is per target. Four authorities, each a pure function:
+
+- `decideTargetLink` (`src/filmstrip-target-link.ts`): one target's allowed rate, phase and ceiling, from its reports.
+- `decideTargetAdmission` (`src/filmstrip-ack-window.ts`): does this clip go to this target now.
+- `chooseEncodeLevel` (`src/filmstrip-rate-policy.ts`): the one fps and size, from the highest allowed rate. `decideFilmstripRate` adds the sender's own upload limits.
+- The composition (`src/filmstrip-targets.ts`): `syncTargets`, `admitClip`, `recordClipSent`, `applyReport`, `tickTargets`, `targetDemand`. `FilmstripCarrier` runs these, and so do the link simulations in `src/__tests__/link-sim.ts`.
 
 ### `FILMSTRIP_FPS_STEPS`
 
@@ -2584,10 +2595,18 @@ See the source docblock in `src/filmstrip-target-link.ts`.
 ### `decideTargetLink`
 
 ```ts
-function decideTargetLink(…)
+function decideTargetLink(input: {
+  state: TargetLinkState; event: TargetLinkEvent; maxBps: number; params?: TargetLinkParams;
+}): TargetLinkDecision
 ```
 
-See the source docblock in `src/filmstrip-target-link.ts`.
+The one authority for a target's allowed rate. Events: `report` (one receiver
+report with the rate we sent in its window and whether a queue exists),
+`first-ack` (the first report, for the one clip sent before it) and `silence`.
+Phases: `search` doubles on each clean report, `episode` runs from the first
+congested report until a report with no delay rise and no queue, and `hold`
+keeps 0.9 times the ceiling and tries above it after a wait. A cut never raises
+the rate. See the source docblock for each rule.
 
 ### `FILMSTRIP_QUEUE_BUDGET_MS`
 
@@ -2688,10 +2707,16 @@ See the source docblock in `src/filmstrip-ack-window.ts`.
 ### `decideTargetAdmission`
 
 ```ts
-function decideTargetAdmission(…)
+function decideTargetAdmission(input: {
+  ledger: AckLedger; pacer: TargetPacer; allowedBps: number; clipBytes: number; nowMs: number;
+}): TargetAdmission
 ```
 
-See the source docblock in `src/filmstrip-ack-window.ts`.
+The one authority for whether a clip goes to a target now. It admits when the
+target's window of unacknowledged bytes (`targetWindowBytes`) has room and the
+pacer's allowance covers the clip. A target with nothing outstanding always
+admits one clip per `FILMSTRIP_MIN_CLIP_INTERVAL_MS`. Before its first report a
+target has one clip in flight. Replaced `decideClipAdmission` in 0.3.0.
 
 ### `FILMSTRIP_SIZE_DOWN_FPS`
 
@@ -2760,10 +2785,16 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 ### `chooseEncodeLevel`
 
 ```ts
-function chooseEncodeLevel(…)
+function chooseEncodeLevel(…): { fps: number; side: number; reason: EncodeLevelReason }
 ```
 
-See the source docblock in `src/filmstrip-rate-policy.ts`.
+The one fps and size for all targets, from `TargetDemand` (the highest allowed
+rate, whether that target is in `search`, and the ceilings). The frame rate is
+the lowest step that covers the demand at the current size. The size steps
+down under `FILMSTRIP_SIZE_DOWN_FPS` and up at `FILMSTRIP_SIZE_UP_FPS`, at most
+once per `FILMSTRIP_SIZE_CHANGE_MIN_MS`, except in `search`. A ceiling that
+cannot carry one clip in `FILMSTRIP_CLIP_BLOCK_MAX_MS` steps the size down at
+once.
 
 ### `TargetState`
 

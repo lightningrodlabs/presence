@@ -189,6 +189,7 @@ const host: VoiceHost & FilmstripHost = {
   log: line => myLogger.log(line),
   heardFromAgoMs: peer => msSinceAnythingFrom(peer),   // optional, null = never
   sendTimings: () => sharedSendTimings,                // optional, one SendTimings
+  videoExpected: peer => cameraIsOnFor(peer),          // optional, keeps the last frame
 
   audioContext: () => sharedAudioContext,              // 48 kHz, gesture-unlocked
   async acquireMic(onTrackChanged) { /* -> { track, release() } | null */ },
@@ -272,10 +273,10 @@ receiver sends back to the sender. Carry all four. Route a received
 `'voice-ack'` to the sender's `VoiceCarrier.receiveAck` and a received
 `'filmstrip-feedback'` to its `FilmstripCarrier.receiveFeedback`. A host that
 routes only the first two still works, but the sender then has no send window
-and no rate feedback: voice is sent without a window, and video never rises
-above 6 fps at 192 px. A target that never sends `'filmstrip-feedback'` also
-freezes video to every target for `FILMSTRIP_ACK_GRACE_MS` (10 s), at each
-capture start and each time such a target joins. Do not end your router with a
+and no rate feedback: voice is sent without a window, and video to such a
+target never rises above the start rate (about 300 kbps). A target that never
+sends `'filmstrip-feedback'` gets one clip in its first `FILMSTRIP_ACK_GRACE_MS`
+(10 s). Since 0.3.0 it does not hold back video to the other targets. Do not end your router with a
 catch-all `else filmstrip.receiveFrame(...)`: it sends the new kinds into
 `receiveFrame`, which drops them as invalid geometry.
 
@@ -467,6 +468,14 @@ queue trimming, after a frame is drawn and for a decode that finishes after
 release returns an `HTMLImageElement` or manages its bitmaps itself.
 `QueuedFrame.height` is the per-frame height in the strip.
 
+**Keeping the last frame.** With no clip for 5 s the carrier delivers `null`
+and the picture clears. A slow target receives a clip only now and then, so
+answer `host.videoExpected(peer)` with true while you still expect video from
+that peer (its camera is on and no other carrier has its video). The carrier
+then keeps the last frame and asks again every 5 s. A stop payload always
+clears. `filmstrip.shownFrameAgeMs(peer)` is the age of the frame on screen,
+for a host that dims a frame it held for long.
+
 A clip that arrives after a newer clip is not shown; the picture never steps
 back. It is counted (`getLateClips`) and reported to the sender. For
 `FILMSTRIP_STOP_REORDER_MS` (2 s) after a stop, a clip numbered at or below the
@@ -493,11 +502,15 @@ sends no `'voice-ack'` (a 0.1.0 build) still hears voice.
 
 **Video.** `setRateMode({ mode: 'auto', maxFps, maxSide })` is the default
 (start 6 fps at 192 px, maximums 15 fps and 384 px, restored at each capture
-start). Auto lowers or raises fps and size from the send timings and the
-receivers' reports. `setRateMode({ mode: 'fixed', fps, side })` pins both and
-keeps the in-flight cap (one clip in flight; a clip captured while one is unresolved is dropped, and a send unresolved for `FILMSTRIP_SEND_STALL_MS` is given up). A clip is also held
-back while a target has more unacknowledged bytes than its window; held clips
-use no sequence number and are not drops. `getSendingRate()` reports the fps
+start). Since 0.3.0 each target has its own allowed rate, learned from its
+reports: the rate doubles until the first congestion, then holds just under the
+ceiling that congestion showed, and tries above it every 30 s or more. Auto
+sets fps and size from the highest allowed rate and the send timings, and each
+clip goes only to the targets whose allowance and window have room. A slow
+target gets fewer clips. `getAckState(peer)` shows a target's rate, ceiling and
+phase. `setRateMode({ mode: 'fixed', fps, side })` pins both and
+keeps the in-flight cap (one clip in flight; a clip captured while one is unresolved is dropped, and a send unresolved for `FILMSTRIP_SEND_STALL_MS` is given up). A clip that no target admits is held back: it uses no sequence number and is
+not a drop. `getSendingRate()` reports the fps
 and size in use.
 
 **Cadence.** `decideSignalsMediaCadence` also takes `quietestMs` (time since
@@ -535,7 +548,8 @@ Per-peer, updated as frames arrive:
 nothing else: `VoiceSessionAdopt` when a peer's capture session is adopted,
 `VoiceStaleSkipped` when frames were skipped as too old, `VoicePlayoutReset`
 (throttled), `VoiceSendWindow` when a target's hold starts and ends, and
-`FilmstripRateChange` when the Auto rate moves.
+`FilmstripRateChange` when the Auto rate moves, and `FilmstripTarget` when a
+target's allowed rate moves by 15% or more or its phase changes.
 
 **Console output.** The filmstrip capture path logs the camera's track settings
 with `console.log`. Failure paths in both carriers use `console.error` and

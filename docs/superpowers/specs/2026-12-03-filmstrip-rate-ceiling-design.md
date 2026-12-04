@@ -118,6 +118,8 @@ A refinement of A made while writing this design: no fixed groups. Each target h
 
 ### 7.2 D1: fast start
 
+Status (2026-12-03): landed with amendment. Before its first report a target has one clip in flight, and the first report gives a first rate sample (the `first-ack` event). The class of a window in which the sender sent under 80% of the allowance applies in `search` and `hold` only. See 8.1.
+
 A target with no ceiling is in phase `search`.
 It starts at the rate of `FILMSTRIP_START` (6 fps at 192 px, about 300 kbps).
 After each clean report its allowed rate doubles.
@@ -132,6 +134,8 @@ Such a window is not clean and not congested. It changes nothing.
 The search ends at the first congestion (D3) or at the maximum level.
 
 ### 7.3 D2: the ceiling memory
+
+Status (2026-12-03): landed with amendment. A sample at or above the rate from before the episode is discarded. A tried rate is stored after the cap at the maximum level.
 
 Each target's state holds `ceilingBps`, or null.
 A congestion episode (D3) gives one sample.
@@ -152,6 +156,8 @@ The memory has no timer. It lasts for the capture session.
 If the target leaves the target set, the memory is dropped with the target's ledger.
 
 ### 7.4 D3: congestion, the cut, and the episode
+
+Status (2026-12-03): landed with amendment. A cut never raises the rate. A silence event also counts from the send of the oldest unacknowledged clip. A gap in our sending longer than the receiver's window limit is not clean time. The bounds of S3 are not met (8.1).
 
 A congested report meets one of these conditions:
 
@@ -174,6 +180,8 @@ Known limit, declared: two senders into one receiver each learn their own share 
 
 ### 7.5 D4: the window on unacknowledged bytes
 
+Status (2026-12-03): landed with amendment. `ackLagMs` is the smallest of the last 10 samples (`FILMSTRIP_ACK_LAG_SAMPLES`), clamped to 1000 ms (`FILMSTRIP_ACK_LAG_MAX_MS`). `FILMSTRIP_ACK_GRACE_MS` stays, for the target with no first report (8.1). The measured worst case after a halving is 1.2 to 1.7 s, not 1.5 s.
+
 This replaces the doubling window and `FILMSTRIP_MAX_QUEUE_MS`.
 
 For each target: `windowBytes = allowedBytesPerSec × (FILMSTRIP_FEEDBACK_WINDOW_MS + ackLagMs + FILMSTRIP_QUEUE_BUDGET_MS)`.
@@ -187,6 +195,8 @@ For each target: `windowBytes = allowedBytesPerSec × (FILMSTRIP_FEEDBACK_WINDOW
 Consequence, declared: with reports once per second, a sudden halving of a link can queue about 1.5 s of video before the cut lands. A shorter report interval is the next lever. It needs no wire change, and it is not part of this work. The simulation in section 9 measures the figure.
 
 ### 7.6 D5: per-target pacing
+
+Status (2026-12-03): landed with amendment. A target that sends no reports gets one clip in its first 10 s and the start rate after that. The sent rate of a report is measured from the ledger (8.1).
 
 Admission becomes per target. It replaces the rule that every target must have room before a clip goes out.
 
@@ -205,6 +215,8 @@ Consequences, declared:
 - The targets a clip waited for under `FILMSTRIP_ACK_GRACE_MS` no longer freeze each other. A target that sends no reports (a build before the receiver feedback) gets the start rate and never more.
 
 ### 7.7 D6: the one encode level
+
+Status (2026-12-03): landed with amendment. The upload cap clamps the maximums given to `chooseEncodeLevel`, so the frame rate still moves under the cap. The cap does not rise to a level that the send-await estimate rules out.
 
 `decideFilmstripRate` keeps its sender-upload half: the in-flight cap, `congested-drops`, `congested-busy`, `congested-voice`, the clip transmit-time budget from the send-await estimate, and the fixed mode. Its receiver-feedback half is deleted.
 That half is the probe ladder, `probeBackoff`, `probeFrom`, `draining` and the `combineFeedback` input.
@@ -225,6 +237,8 @@ In fixed mode the level is pinned, and D4 and D5 still pace each target.
 
 ### 7.8 D7: the receiver keeps the last frame
 
+Status (2026-12-03): landed. The held frame also drops the peer's published video stats row. A callback that throws counts as false.
+
 `FilmstripHost` gains one optional member: `videoExpected?(peer): boolean`.
 When the display-hold timer (`RECEIVE_INACTIVITY_TTL_MS`) fires and the host answers true, the carrier keeps the frame and re-arms the timer.
 It still resets the rest of that peer's receive state, as the clear does today: `lastSeq`, the stop record and the feedback window. A sender that restarted its `seq` is then accepted.
@@ -236,6 +250,8 @@ The carrier also exposes the age of the held frame per peer (`shownFrameAgeMs(pe
 Presence answers true under three conditions. The peer is in the present set. Its conversation payload says `cameraOn === true`. The peer has no connected WebRTC slot. A camera turned off without a stop payload therefore clears within one timer period. So does a held frame of a peer that moved to WebRTC.
 
 ### 7.9 D8: the tile
+
+Status (2026-12-03): landed with amendment. The input is `filmstripShownAgeMs` (the age of the held frame, null for none), which carries both `filmstripShown` and the age for the 10 s notice. The result carries `videoHeld`, and `<peer-filmstrip>` dims its canvas with the class `held`.
 
 - `describePeerTile` takes a new input `filmstripShown` (the carrier holds a frame for the peer). If `filmstripShown` is true and `peerCameraOn !== false`, the background is `filmstrip`. `filmstripLive` stays an input of `peer-link-policy.ts` and of the silence stamps. Declared: `filmstripShown` is a paint input, not liveness.
 - `FILMSTRIP_HELD_NOTICE_MS` is 10 s. It is a paint timer, not liveness. If the held frame is older than that and audio is flowing or muted, the tile dims the canvas. The tile also shows the existing `VIDEO_PACED_COPY` (`video paused — slow connection`) with attention `none`. Before that, the tile shows the frame with nothing added.
@@ -254,6 +270,8 @@ camera off:  [ avatar                       ]
 ```
 
 ### 7.10 Forensics
+
+Status (2026-12-03): landed with amendment. The `vtx` part is `vtx unacked=<bytes>/<window> allow= ceil= phase=`: with a separate `window=` field the record of a four-peer room exceeded the export budget pinned in `ui/src/__tests__/carrier-stats-log.test.ts`. `FilmstripRateChange` lost its `held=` field.
 
 - `FilmstripRateChange` stays for the encode level. A new custom line `FilmstripTarget [peer] from=<bps> to=<bps> phase=<search|hold|episode> reason=<...> ceil=<bps|->` is logged on each change of a target's allowed rate of 15% or more, and on each phase change.
 - The `vtx` part of the `CarrierStats` record (`ui/src/carrier-stats-log.ts`) gains `allow=`, `ceil=` and `phase=` for the target. The `vrx` part loses `loss=`.
@@ -289,6 +307,8 @@ New thresholds and the predicate each serves. None is a liveness predicate.
 | `FILMSTRIP_HELD_NOTICE_MS` | 10 s | paint (tile copy and dim) |
 
 All values are starting points. The simulations in section 9 decide the final ones. A changed value is recorded in this document.
+
+Final constants (2026-12-03): every value in the table landed unchanged. Three constants were added while building, all for filmstrip send pacing and none a liveness predicate: `FILMSTRIP_ACK_LAG_SAMPLES` (10), `FILMSTRIP_ACK_LAG_MAX_MS` (1000 ms) and `FILMSTRIP_START_BPS` (the rate of `FILMSTRIP_START` from the clip model, about 307 kbps). `FILMSTRIP_ACK_GRACE_MS` (10 s) and `FILMSTRIP_INITIAL_WINDOW_BYTES` (4000) stay from 0.2.x. The log rule for `FilmstripTarget` lines uses a private 15% step (`TARGET_LOG_STEP`, forensics only).
 
 ### 8.1 What the simulations changed and found (2026-12-03)
 
@@ -341,6 +361,8 @@ Two more findings, not fixed:
 - A target that sends no reports stays at the start rate.
 
 ## 11. Release
+
+Status (2026-12-03): the package is at 0.3.0 on the branch. It is not published and the branch is not merged. Both wait for the review by another session and for the field check of section 9.
 
 `signals-media` 0.3.0 (new optional host member, deleted exports, behavior changes listed in its CHANGELOG), then a Presence point release. No happ change.
 
