@@ -4,7 +4,9 @@
  * worker, the wire, the rate policy, receiver feedback, the acknowledgement
  * window and the receive side. This file owns the host record built from the
  * store and the two module registrations that route received data to the
- * carrier. Painting is `room/elements/peer-filmstrip.ts`.
+ * carrier. Painting is `room/elements/peer-filmstrip.ts`. The host also
+ * answers `videoExpected` (`StreamsStore.filmstripVideoExpected`), which
+ * keeps the last frame up through a gap in clips.
  *
  * Capture: the carrier acquires the camera from `CameraSource` as consumer
  * `video-filmstrip` and samples it through a detached `<video>` and
@@ -28,6 +30,7 @@ export function filmstripHostFor(store: StreamsStore): FilmstripHost {
     ...mediaHostFor(store),
     acquireCamera: onTrackChanged =>
       store.cameraSource.acquire({ id: 'video-filmstrip', onTrackChanged }),
+    videoExpected: peer => store.filmstripVideoExpected(peer),
   };
 }
 

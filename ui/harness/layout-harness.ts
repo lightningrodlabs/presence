@@ -480,7 +480,7 @@ const TILE_BASE: PeerTileInputs = {
   peerMicMuted: false,
   peerCameraOn: true,
   slot: undefined,
-  filmstripLive: false,
+  filmstripShownAgeMs: null,
   audioSilentSince: undefined,
   videoSilentSince: undefined,
   qualityBucket: undefined,

@@ -34,8 +34,8 @@ const signalsFull: PeerStatsRecord = {
     lateMaxMs: 420, bufMaxMs: 140, holdMaxMs: 90, late: { p50: 30, p90: 110, p99: 380 }, gaps: 2,
   },
   audioTx: { ep: 77, framesSent: 5000, framesHeld: 36, queueMaxMs: 1700 },
-  videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lossPercent: 0, lateClips: 14, bufferDepth: 2 },
-  videoTx: { unackedBytes: 12_000, windowBytes: 64_000, acking: true },
+  videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lateClips: 14, bufferDepth: 2 },
+  videoTx: { unackedBytes: 12_000, windowBytes: 64_000, acking: true, allowedBps: 812_345, ceilingBps: 900_000, phase: 'hold' },
 };
 
 describe('formatPeerStats', () => {
@@ -44,8 +44,8 @@ describe('formatPeerStats', () => {
       'carrier=signals rtt=194 jit=31 miss=0.5' +
       ' | arx ep=5 prim=4980 red=12 missing=8 reord=30 stale=3 lostMs=missing:160,late:0,burst:60 silenceMs=340 lateMax=420 late=30/110/380 bufMax=140 holdMax=90 gaps=2' +
       ' | atx ep=77 sent=5000 held=36 queueMax=1700' +
-      ' | vrx fps=5.8 kbps=210 transit=230 loss=0 late=14 buf=2' +
-      ' | vtx unacked=12000 window=64000' +
+      ' | vrx fps=5.8 kbps=210 transit=230 late=14 buf=2' +
+      ' | vtx unacked=12000/64000 allow=812345 ceil=900000 phase=hold' +
       ' | bytes tx=1000 rx=2000',
     );
   });
@@ -62,8 +62,8 @@ describe('formatPeerStats', () => {
 
   it('a video target that has not acknowledged yet says so', () => {
     expect(
-      formatPeerStats({ ...base, videoTx: { unackedBytes: 9000, windowBytes: 4000, acking: false } }),
-    ).toContain('| vtx unacked=9000 window=4000 noack');
+      formatPeerStats({ ...base, videoTx: { unackedBytes: 9000, windowBytes: 4000, acking: false, allowedBps: 96_000, ceilingBps: null, phase: 'search' } }),
+    ).toContain('| vtx unacked=9000/4000 allow=96000 ceil=- phase=search noack');
   });
 
   it('a WebRTC peer: loss, not miss, and what we send them', () => {

@@ -76,12 +76,19 @@ export type PeerStatsRecord = {
     fps: number;
     kbps: number;
     transitMs: number;
-    lossPercent: number;
     /** Clips that arrived after a newer one and were not shown; cumulative. */
     lateClips: number;
     bufferDepth: number | null;
   } | null;
-  videoTx: { unackedBytes: number; windowBytes: number; acking: boolean } | null;
+  videoTx: {
+    unackedBytes: number;
+    windowBytes: number;
+    acking: boolean;
+    /** The rate the link policy allows this target, and its remembered ceiling. */
+    allowedBps: number;
+    ceilingBps: number | null;
+    phase: string;
+  } | null;
   rtc: {
     kbps: number | null;
     video: { width: number; height: number; fps: number | null } | null;
@@ -159,12 +166,15 @@ export function formatPeerStats(r: PeerStatsRecord): string {
   if (r.videoRx) {
     const x = r.videoRx;
     parts.push(
-      `vrx fps=${x.fps} kbps=${x.kbps} transit=${x.transitMs} loss=${x.lossPercent} late=${x.lateClips} buf=${v(x.bufferDepth)}`,
+      `vrx fps=${x.fps} kbps=${x.kbps} transit=${x.transitMs} late=${x.lateClips} buf=${v(x.bufferDepth)}`,
     );
   }
   if (r.videoTx) {
     const x = r.videoTx;
-    parts.push(`vtx unacked=${x.unackedBytes} window=${x.windowBytes}${x.acking ? '' : ' noack'}`);
+    parts.push(
+      `vtx unacked=${x.unackedBytes}/${x.windowBytes} allow=${Math.round(x.allowedBps)}` +
+      ` ceil=${x.ceilingBps === null ? '-' : Math.round(x.ceilingBps)} phase=${x.phase}${x.acking ? '' : ' noack'}`,
+    );
   }
   if (r.rtc) {
     const x = r.rtc;

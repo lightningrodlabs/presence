@@ -3555,6 +3555,7 @@ export class RoomView extends LitElement {
       <peer-filmstrip
         .agentPubKeyB64=${pubkeyB64}
         .onActiveChange=${(active: boolean) => this._onFilmstripActive(pubkeyB64, active)}
+        .held=${tile.videoHeld}
       ></peer-filmstrip>
 
       <!--
