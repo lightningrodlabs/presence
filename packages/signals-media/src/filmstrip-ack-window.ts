@@ -254,11 +254,22 @@ export function decideTargetAdmission(input: {
   nowMs: number;
 }): TargetAdmission {
   const ledger = expireUnacked(input.ledger, input.nowMs);
+  const out = outstandingBytes(ledger);
   if (ledger.acking) {
-    const out = outstandingBytes(ledger);
     if (out > 0 && out + input.clipBytes > targetWindowBytes(input.allowedBps, ackLagMs(ledger))) {
       return { admit: false, reason: 'window-full' };
     }
+  } else if (
+    // Before its first acknowledgement nothing is known about the link:
+    // one clip in flight, as the window started before this design. A
+    // target that still sent no report `FILMSTRIP_ACK_GRACE_MS` after its
+    // first clip is taken as one that sends none, and has no window.
+    ledger.firstSentAtMs !== null &&
+    input.nowMs - ledger.firstSentAtMs < FILMSTRIP_ACK_GRACE_MS &&
+    out > 0 &&
+    out + input.clipBytes > FILMSTRIP_INITIAL_WINDOW_BYTES
+  ) {
+    return { admit: false, reason: 'window-full' };
   }
   if (input.pacer.tokens === null || input.pacer.tokens >= input.clipBytes) {
     return { admit: true, reason: 'admitted' };

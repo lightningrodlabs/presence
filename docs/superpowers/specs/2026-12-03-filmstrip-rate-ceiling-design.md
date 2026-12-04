@@ -290,6 +290,36 @@ New thresholds and the predicate each serves. None is a liveness predicate.
 
 All values are starting points. The simulations in section 9 decide the final ones. A changed value is recorded in this document.
 
+### 8.1 What the simulations changed and found (2026-12-03)
+
+No value in the table changed. The simulations added five rules. Each has a row in a table test.
+
+- A cut never raises the rate. The cut is the lower of the current rate and 0.85 times the received rate (`decideTargetLink`).
+- A ceiling sample at or above the rate from before the episode is no sample. The link was not the limit in that episode (`endEpisode`).
+- Before its first report, a target has one clip in flight (`decideTargetAdmission`). `FILMSTRIP_INITIAL_WINDOW_BYTES` and `FILMSTRIP_ACK_GRACE_MS` stay for this rule. A target that sends no report for 10 s after its first clip is taken as one that sends none. It then has an allowance and no window. Without this rule a 20 kbps link queued 585 s of video in the simulation, because nothing bounds a target before its first report.
+- The first report gives a first rate sample: the one clip's size over its crossing time. The start rate drops to twice that sample and never rises from it (the `first-ack` event of `decideTargetLink`). The wait for the first report is no part of the sent rate (`applyReport`).
+- The sent rate is the bytes a report newly acknowledges over the time in which we sent them (`sentRate` in `filmstrip-targets.ts`). The plan's counter of bytes sent since the last report compared two different time spans.
+
+Measured results, from `filmstrip-target-link-sim.test.ts`:
+
+| Case | Bound in section 9 | Measured |
+|---|---|---|
+| S1 slow target, queue | 400 ms | 490 ms for about 2 s at each try above the ceiling, 4 tries in 10 minutes. Under 400 ms at all other times |
+| S1 slow target, rate | 70% to 95% of the free 1 Mbps | 90% |
+| S2 start | 1.6 Mbps in 5 s | met |
+| S3 peak queue | 1.5 s | 1.17 s to 1.72 s, by where the drop falls in the report window |
+| S3 drain | under 400 ms in 4 s | in 5 s |
+| S4 stall of 2 s | 80% of the rate by 72 s | 100%, at every phase of the report window |
+| S5 link improves | 1.28 Mbps by 300 s | met, at about 281 s |
+| Slow links, 20 to 600 kbps | settled queue under 2 s | 0.8 s to 1.5 s |
+
+Three bounds are not met: the S1 queue, the S3 peak and the S3 drain. The test file holds each as a `test.fails` case with the bound unchanged, and holds the measured value in a passing case beside it. No constant meets them. The queue budget was tried from 150 to 300 ms, the try step from 1.07 to 1.15, and the cut fraction from 0.7 to 0.85. The cause is the 1 s report interval: the sender learns of a queue one to two reports after it starts. This is a question for the room owner (section 12, "A shorter report interval").
+
+Two more findings, not fixed:
+
+- A receiver stall of 3 s or more is read as a slower link. The silence rule halves the rate. The reports of the catch-up then show a queue at that cut rate, and the ceiling takes it as a sample. Measured: the ceiling falls from 1000 to 724 kbps. The tries above the ceiling repair it, 15% per try. The S4 case holds this as its negative control.
+- The ceiling sample reads up to one clip high, because the receiver's window closes on an arrival. On a 264 kbps link the sample was 293 kbps. The target then holds at the link's full rate with a standing queue of about 1 s, and stays in the episode phase for long spans. The 100 kbps link shows the same.
+
 ## 9. Testing
 
 - Table tests, no mocks, for the target link policy, the pacer and window, and the reduced encode level policy. Both new policy files join the package's `no-ambient-clock.test.ts`.

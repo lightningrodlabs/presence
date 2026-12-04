@@ -132,7 +132,14 @@ export type TargetLinkEvent =
       queued: boolean;
     }
   /** The target reported before and is now silent past the stale bound. */
-  | { type: 'silence'; nowMs: number };
+  | { type: 'silence'; nowMs: number }
+  /**
+   * The target's first report, acknowledging the one clip sent to it
+   * before any acknowledgement. `transitMs` is the time from that clip's
+   * send to the report, less the receiver's own report window: an upper
+   * bound on the clip's crossing time.
+   */
+  | { type: 'first-ack'; nowMs: number; clipBytes: number; transitMs: number };
 
 export type TargetLinkReason =
   | 'search-up'
@@ -144,6 +151,7 @@ export type TargetLinkReason =
   | 'episode-hold'
   | 'episode-end'
   | 'silence-cut'
+  | 'first-ack'
   | 'hold'
   | 'try-start'
   | 'try-watch'
@@ -225,7 +233,11 @@ function endEpisode(
   p: TargetLinkParams,
 ): TargetLinkState {
   let ceilingBps = state.ceilingBps;
-  if (ep.sampleBps !== null && p.ceilingMemory) {
+  // A sample at or above the rate we sent before the episode shows no
+  // limit of the link: it is the catch-up burst after the receiver
+  // stalled (G4). It teaches nothing about the ceiling.
+  const limited = ep.sampleBps !== null && ep.sampleBps < ep.preAllowedBps;
+  if (ep.sampleBps !== null && limited && p.ceilingMemory) {
     ceilingBps =
       ceilingBps === null
         ? ep.sampleBps
@@ -269,13 +281,32 @@ export function decideTargetLink(input: {
     };
   }
 
+  if (event.type === 'first-ack') {
+    // One clip's crossing time is a rate sample of the link, read low
+    // (the time includes the report's way back). The start rate drops to
+    // `rxCapFactor` times it, so a slow link is found from its first
+    // clip. A fast link's sample is above the start rate and changes
+    // nothing. The phase stays: the search rule takes over from here.
+    if (event.transitMs <= 0) return { reason: 'first-ack', state };
+    const sampleBps = (event.clipBytes * 8 * 1000) / event.transitMs;
+    return {
+      reason: 'first-ack',
+      state: {
+        ...state,
+        allowedBps: Math.max(p.minBps, Math.min(state.allowedBps, p.rxCapFactor * sampleBps)),
+      },
+    };
+  }
+
   /** Every raise: not above the maximum, and not above a multiple of what arrived. */
   const raiseTo = (wantedBps: number): number =>
     Math.max(
       p.minBps,
       Math.min(wantedBps, Math.min(maxBps, Math.max(state.allowedBps, p.rxCapFactor * event.rxBps))),
     );
-  const cutTo = (): number => Math.max(p.minBps, p.cutFraction * event.rxBps);
+  /** Every cut: a share of what arrived, and never above the current rate. */
+  const cutTo = (): number =>
+    Math.max(p.minBps, Math.min(state.allowedBps, p.cutFraction * event.rxBps));
 
   const phase = state.phase;
   switch (phase) {

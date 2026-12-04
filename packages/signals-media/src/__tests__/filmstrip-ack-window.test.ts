@@ -375,7 +375,12 @@ describe('decideTargetAdmission', () => {
     ['min-rate', acking([1, 5000, 9000]), empty, 800_000, 5000, { admit: true, reason: 'min-rate' }],
     ['min-rate with nothing sent yet', initialAckLedger(), empty, 800_000, 5000, { admit: true, reason: 'min-rate' }],
     ['the window comes before min-rate', acking([1, 4000, 9000]), empty, 30_000, 5000, { admit: false, reason: 'window-full' }],
-    ['not acking skips the window', silent([1, 4000, 9900]), full, 30_000, 5000, { admit: true, reason: 'admitted' }],
+    // Before its first acknowledgement a target has one clip in flight (FILMSTRIP_INITIAL_WINDOW_BYTES).
+    ['before the first ack, a second clip waits', silent([1, 4000, 9900]), full, 800_000, 5000, { admit: false, reason: 'window-full' }],
+    ['before the first ack, the first clip goes', silent(), full, 800_000, 5000, { admit: true, reason: 'admitted' }],
+    ['before the first ack, the wait comes before min-rate', silent([1, 4000, 8000]), empty, 800_000, 5000, { admit: false, reason: 'window-full' }],
+    // FILMSTRIP_ACK_GRACE_MS after its first clip, a target with no ack sends no reports: allowance only.
+    ['not acking past the grace skips the window', silent([1, 100, 0], [2, 4000, 9900]), full, 30_000, 5000, { admit: true, reason: 'admitted' }],
     ['nothing outstanding always passes the window', acking(), full, 30_000, 50_000, { admit: true, reason: 'admitted' }],
     ['a clip given up as lost no longer fills the window', acking([1, 4000, NOW - FILMSTRIP_ACK_STALL_MS]), full, 30_000, 5000, { admit: true, reason: 'admitted' }],
   ])('%s', (_name, ledger, pacer, allowedBps, clipBytes, expected) => {

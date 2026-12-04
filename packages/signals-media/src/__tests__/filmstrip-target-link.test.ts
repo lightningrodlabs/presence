@@ -35,6 +35,12 @@ const rep = (r: {
   queued: r.queued ?? false,
 });
 const silence = (now = 100_000): TargetLinkEvent => ({ type: 'silence', nowMs: now });
+const firstAck = (clipBytes: number, transitMs: number): TargetLinkEvent => ({
+  type: 'first-ack',
+  nowMs: 100_000,
+  clipBytes,
+  transitMs,
+});
 
 /** A hold-phase state at 0.9 x the ceiling. */
 const hold = (ceilingBps: number, more: Partial<TargetLinkState> = {}): TargetLinkState => ({
@@ -105,6 +111,37 @@ const ROWS: Row[] = [
     { ...S, allowedBps: 800_000 },
     rep({ rx: 300_000, sent: 300_000, rise: 450 }),
     { phase: 'episode', allowedBps: 255_000, reason: 'episode-start' },
+  ],
+  // The first acknowledgement: one clip's crossing time bounds the start rate.
+  [
+    'a first clip that took 2.66 s lowers the rate to twice what it shows',
+    S,
+    firstAck(6400, 2660),
+    { phase: 'search', allowedBps: near((2 * 6400 * 8000) / 2660), reason: 'first-ack' },
+  ],
+  [
+    'a first clip that crossed fast leaves the start rate',
+    S,
+    firstAck(6400, 126),
+    { phase: 'search', allowedBps: FILMSTRIP_START_BPS, reason: 'first-ack' },
+  ],
+  [
+    'a very slow first clip floors at minBps',
+    S,
+    firstAck(6400, 10_000),
+    { allowedBps: FILMSTRIP_MIN_TARGET_BPS, reason: 'first-ack' },
+  ],
+  [
+    'a first-ack event with no crossing time changes nothing',
+    S,
+    firstAck(6400, 0),
+    { allowedBps: FILMSTRIP_START_BPS, reason: 'first-ack' },
+  ],
+  [
+    'a first-ack event never raises the rate',
+    { ...S, allowedBps: 100_000 },
+    firstAck(6400, 126),
+    { allowedBps: 100_000, reason: 'first-ack' },
   ],
   // D3
   [
@@ -222,9 +259,9 @@ const ROWS: Row[] = [
   ],
   [
     'the rate after an episode is not above the rate before it',
-    episode(425_000, { preAllowedBps: 500_000, sampleBps: 800_000 }, 1_000_000),
+    episode(425_000, { preAllowedBps: 500_000, sampleBps: 450_000 }, 1_000_000),
     rep({ rx: 425_000, sent: 425_000 }),
-    { phase: 'hold', ceilingBps: near(940_000), allowedBps: 500_000, reason: 'episode-end' },
+    { phase: 'hold', ceilingBps: near(835_000), allowedBps: 500_000, reason: 'episode-end' },
   ],
   [
     'an episode with no sample keeps the ceiling it had',
@@ -237,6 +274,24 @@ const ROWS: Row[] = [
     episode(200_000, { preAllowedBps: 600_000, sampleBps: null }, null),
     rep({ rx: 200_000, sent: 200_000 }),
     { phase: 'search', ceilingBps: null, allowedBps: 510_000, episode: null, reason: 'episode-end' },
+  ],
+  [
+    'a cut never raises the rate (a catch-up burst after a receiver stall)',
+    hold(1_000_000),
+    rep({ rx: 2_700_000, sent: 900_000, rise: 900, queued: true }),
+    { phase: 'episode', allowedBps: 900_000, episode: { preAllowedBps: 900_000, sampleBps: 2_700_000 }, reason: 'episode-start' },
+  ],
+  [
+    'a sample at or above the rate before the episode is no sample: the link was not the limit',
+    episode(680_000, { preAllowedBps: 900_000, sampleBps: 2_700_000 }, 1_000_000),
+    rep({ rx: 680_000, sent: 680_000 }),
+    { phase: 'hold', ceilingBps: 1_000_000, allowedBps: 900_000, reason: 'episode-end' },
+  ],
+  [
+    'a sample at the rate before the episode sets no first ceiling',
+    episode(680_000, { preAllowedBps: 900_000, sampleBps: 900_000 }, null),
+    rep({ rx: 680_000, sent: 680_000 }),
+    { phase: 'search', ceilingBps: null, allowedBps: 765_000, reason: 'episode-end' },
   ],
   [
     'silence outside an episode starts one and halves the rate',
@@ -456,6 +511,12 @@ const ROWS: Row[] = [
     rep({ rx: 425_000, sent: 425_000 }),
     { phase: 'search', ceilingBps: null, allowedBps: 510_000, reason: 'episode-end' },
     NO_MEMORY,
+  ],
+  [
+    'the ceiling sample is the highest rate seen while queued',
+    episode(850_000, { preAllowedBps: 1_000_000, sampleBps: 900_000 }, null),
+    rep({ rx: 500_000, sent: 850_000, rise: 300, queued: true }),
+    { phase: 'episode', episode: { preAllowedBps: 1_000_000, sampleBps: 900_000 }, reason: 'episode-hold' },
   ],
 ];
 

@@ -98,10 +98,10 @@ describe('admitClip and recordClipSent', () => {
   test('a target that never reports stays at the start rate while another climbs', () => {
     let s = syncTargets(emptyTargets(), ['a', 'silent']);
     let seq = 0;
-    const got = { a: 0, silent: 0 };
+    const got = { a: 0, silent: 0, silentInGrace: 0 };
     let ackedBytes = 0;
     let lastSeqToA = -1;
-    for (let t = 0; t < 5000; t += 100) {
+    for (let t = 0; t < 15_000; t += 100) {
       const { state, admitted } = admitClip(s, CLIP, t);
       s = state;
       if (admitted.length > 0) {
@@ -111,7 +111,7 @@ describe('admitClip and recordClipSent', () => {
           ackedBytes += CLIP;
           lastSeqToA = seq;
         }
-        if (admitted.includes('silent')) got.silent++;
+        if (admitted.includes('silent')) t < 10_000 ? got.silentInGrace++ : got.silent++;
         seq++;
       }
       if (t % 1000 === 900) {
@@ -122,7 +122,10 @@ describe('admitClip and recordClipSent', () => {
     }
     expect(s.get('a')!.link.allowedBps).toBeGreaterThan(2 * FILMSTRIP_START_BPS);
     expect(s.get('silent')!.link).toEqual(initialTargetLink());
-    // The silent target is bound by its allowance: 38400 bytes/s is 6 clips per second.
+    // Before any acknowledgement, one clip in flight for the grace
+    // (`decideTargetAdmission`). After it the silent target is bound by
+    // its allowance: 38400 bytes/s is 6 clips per second.
+    expect(got.silentInGrace).toBe(1);
     expect(got.silent).toBeGreaterThanOrEqual(28);
     expect(got.silent).toBeLessThanOrEqual(33);
     expect(got.a).toBeGreaterThan(got.silent);
@@ -195,10 +198,59 @@ describe('applyReport', () => {
   });
 
   test('the queue test reaches the link policy', () => {
-    // Clips 0..11 sent from 1000 to 2100. The report acknowledges clip 5
-    // 2 s later: clip 6 (sent at 1600) is older than lag + 300 ms.
-    const d = applyReport(started(), 'a', R(5, 200_000, 600), 3600, MAX);
+    // Clips 0..11 sent from 1000 to 2100. A first report acknowledges clip 0
+    // at once. The next acknowledges clip 5 2.5 s later: clip 6 (sent at
+    // 1600) is older than lag + 300 ms.
+    const s = applyReport(started(), 'a', R(0, 50_000), 1100, MAX).state;
+    const d = applyReport(s, 'a', R(5, 200_000, 600), 3600, MAX);
     expect(d.state.get('a')!.link.episode).toEqual({ preAllowedBps: FILMSTRIP_START_BPS, sampleBps: 200_000 });
+  });
+
+  test('the first report of a slow link lowers the rate before more is sent', () => {
+    // One 6400-byte clip, acknowledged 3.71 s later by a report whose
+    // window ran 1050 ms: the clip took 2.66 s to cross and come back.
+    const s = recordClipSent(syncTargets(emptyTargets(), ['a']), ['a'], 0, CLIP, 0);
+    const d = applyReport(s, 'a', { ...R(0, 48_762), windowMs: 1050 }, 3710, MAX);
+    expect(d.change).toMatchObject({ peer: 'a', reason: 'first-ack', fromBps: FILMSTRIP_START_BPS });
+    expect(d.state.get('a')!.link.allowedBps).toBeCloseTo((2 * CLIP * 8000) / 2660, 3);
+  });
+
+  test('the first report of a fast link keeps the start rate', () => {
+    const s = recordClipSent(syncTargets(emptyTargets(), ['a']), ['a'], 0, CLIP, 0);
+    const d = applyReport(s, 'a', { ...R(0, 48_762), windowMs: 1050 }, 1180, MAX);
+    expect(d.change).toBeNull();
+    expect(d.state.get('a')!.link.allowedBps).toBe(FILMSTRIP_START_BPS);
+  });
+
+  test('the wait for the first report is no part of the sent rate', () => {
+    // Clip 0 at 0, first report at 1150. Six clips from 1200 to 2200 at
+    // the start rate, all arrived: clean at the full rate, so the rate
+    // doubles. Measured from clip 0 the same clips read 163 kbps:
+    // sender-limited, and no raise.
+    let s = recordClipSent(syncTargets(emptyTargets(), ['a']), ['a'], 0, CLIP, 0);
+    s = applyReport(s, 'a', { ...R(0, 48_762), windowMs: 1050 }, 1150, MAX).state;
+    for (let i = 1; i <= 6; i++) s = recordClipSent(s, ['a'], i, CLIP, 1000 + i * 200);
+    const d = applyReport(s, 'a', R(6, 310_000), 2400, MAX);
+    expect(d.change).toMatchObject({ reason: 'search-up', toBps: 2 * FILMSTRIP_START_BPS });
+  });
+
+  test('only the first report is read that way', () => {
+    let s = recordClipSent(syncTargets(emptyTargets(), ['a']), ['a'], 0, CLIP, 0);
+    s = applyReport(s, 'a', { ...R(0, 48_762), windowMs: 1050 }, 1180, MAX).state;
+    s = recordClipSent(s, ['a'], 1, CLIP, 10_000);
+    const d = applyReport(s, 'a', { ...R(1, 48_762), windowMs: 1050 }, 13_710, MAX);
+    expect(d.state.get('a')!.link.allowedBps).toBe(FILMSTRIP_START_BPS);
+  });
+
+  test('a target at one clip per second is still measured', () => {
+    // Each report acknowledges one clip. The sent rate is that clip over
+    // the second since the clip before it: 51.2 kbps.
+    let s = syncTargets(emptyTargets(), ['a']);
+    s = recordClipSent(s, ['a'], 0, CLIP, 0);
+    s = applyReport(s, 'a', R(0, 40_000), 300, MAX).state;
+    s = recordClipSent(s, ['a'], 1, CLIP, 1000);
+    const d = applyReport(s, 'a', R(1, 20_000, 500), 2300, MAX);
+    expect(d.change).toMatchObject({ reason: 'episode-start', toBps: 30_000 });
   });
 
   // Review Focus 5.

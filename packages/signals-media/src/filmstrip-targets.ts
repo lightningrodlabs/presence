@@ -178,6 +178,14 @@ function sentRate(
   return { sentBps: (bytes * 8 * 1000) / spanMs, gapMs: fresh ? gapMs : 0, throughAtMs: last.atMs };
 }
 
+/** The newest clip of ours the report acknowledges, if it acknowledges any. */
+function newestAcked(ledger: AckLedger, report: RxReport): { bytes: number; atMs: number } | null {
+  if (report.seq === undefined || ledger.highestSentSeq === null) return null;
+  if (report.seq > ledger.highestSentSeq) return null;
+  const acked = ledger.sent.filter(c => c.seq <= report.seq!);
+  return acked.length === 0 ? null : acked[acked.length - 1];
+}
+
 function changeOf(
   peer: string,
   before: TargetLinkState,
@@ -218,6 +226,25 @@ export function applyReport(
   const ledger = recordReport(t.ledger, report, nowMs);
   let link = t.link;
   let change: TargetChange | null = null;
+  const newest = newestAcked(t.ledger, report);
+  const firstAck = t.lastReportAtMs === null && newest !== null && measured === null;
+  if (firstAck) {
+    // The first report, for the one clip sent before any acknowledgement
+    // (`decideTargetAdmission`): its crossing time bounds the start rate.
+    const d = decideTargetLink({
+      state: link,
+      event: {
+        type: 'first-ack',
+        nowMs,
+        clipBytes: newest!.bytes,
+        transitMs: nowMs - newest!.atMs - report.windowMs,
+      },
+      maxBps,
+      params,
+    });
+    change = changeOf(peer, t.link, d.state, d.reason);
+    link = d.state;
+  }
   if (measured !== null) {
     // The wait before a try counts clean time only: a gap in our sending moves its start.
     const base: TargetLinkState =
@@ -240,7 +267,10 @@ export function applyReport(
     ...t,
     link,
     ledger,
-    ackedThroughAtMs: measured !== null ? measured.throughAtMs : t.ackedThroughAtMs,
+    // Also when no rate was measured: the next report measures from here.
+    // After the first report it measures from now: we sent nothing while
+    // we waited for it, and that wait is no part of the sent rate.
+    ackedThroughAtMs: firstAck ? nowMs : newest !== null ? newest.atMs : t.ackedThroughAtMs,
     lastReportAtMs: nowMs,
   });
   return { state: next, change };
