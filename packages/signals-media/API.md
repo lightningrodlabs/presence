@@ -2741,6 +2741,78 @@ function decideTargetAdmission(…)
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
 
+### `FILMSTRIP_SIZE_DOWN_FPS`
+
+```ts
+const FILMSTRIP_SIZE_DOWN_FPS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_SIZE_UP_FPS`
+
+```ts
+const FILMSTRIP_SIZE_UP_FPS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_SIZE_CHANGE_MIN_MS`
+
+```ts
+const FILMSTRIP_SIZE_CHANGE_MIN_MS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_BLOCK_MAX_MS`
+
+```ts
+const FILMSTRIP_CLIP_BLOCK_MAX_MS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `TargetDemand`
+
+```ts
+type TargetDemand
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `EncodeLevelReason`
+
+```ts
+type EncodeLevelReason
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `levelBps`
+
+```ts
+function levelBps(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `maxLevelBps`
+
+```ts
+function maxLevelBps(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `chooseEncodeLevel`
+
+```ts
+function chooseEncodeLevel(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
 ### `SEND_TIMINGS_MAX_SAMPLES`
 
 ```ts

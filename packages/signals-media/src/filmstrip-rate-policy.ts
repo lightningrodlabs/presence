@@ -601,3 +601,146 @@ export function decideFilmstripRate(input: {
   }
   return { action: 'hold', reason: 'estimate-limit', state: held };
 }
+
+// ---------------------------------------------------------------------
+// The encode level from the demand (spec
+// `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`, D6).
+// One encode feeds every target, so the level follows the strongest
+// target's allowed rate (`filmstrip-target-link.ts`), and the per-target
+// pacer (`filmstrip-ack-window.ts`) trims every other target.
+// ---------------------------------------------------------------------
+
+/** Under this frame rate at the current size, the size steps down. Serves the encode level choice; NOT liveness. */
+export const FILMSTRIP_SIZE_DOWN_FPS = 4;
+/** At or over this frame rate at the next size, the size steps up. Serves the encode level choice; NOT liveness. */
+export const FILMSTRIP_SIZE_UP_FPS = 8;
+/** The least time between a size change and a size step up, so that the frame rate absorbs rate changes. Serves the encode level choice; NOT liveness. */
+export const FILMSTRIP_SIZE_CHANGE_MIN_MS = 10_000;
+/**
+ * The most time one clip may take to transmit at a target's ceiling. A
+ * clip blocks that target's voice on the shared ordered stream for that
+ * long. Serves filmstrip send pacing (the voice delay budget); NOT liveness.
+ */
+export const FILMSTRIP_CLIP_BLOCK_MAX_MS = 250;
+
+/** What the targets ask of the one encode. */
+export type TargetDemand = {
+  /** The highest allowed rate over the targets. */
+  bps: number;
+  /** The target with that rate is in `search`: the level follows at once. */
+  searching: boolean;
+  /** Every target's ceiling, for the clip-block rule. */
+  ceilingsBps: number[];
+};
+
+export type EncodeLevelReason =
+  | 'demand-fps'
+  | 'demand-size-down'
+  | 'demand-size-up'
+  | 'clip-block'
+  | 'size-hold'
+  | 'at-max'
+  | 'steady';
+
+/** Bits per second of a level, from the clip model or a measured clip size. */
+export function levelBps(
+  fps: number,
+  side: number,
+  ref: { side: number; bytes: number } | null,
+): number {
+  return fps * clipBytesModel(side, ref) * 8;
+}
+
+/** The rate of the highest level under the maximums. */
+export function maxLevelBps(
+  maxFps: number,
+  maxSide: number,
+  ref: { side: number; bytes: number } | null,
+): number {
+  return levelBps(
+    largestAtMost(FILMSTRIP_FPS_STEPS, maxFps),
+    largestAtMost(FILMSTRIP_AUTO_SIDES, maxSide),
+    ref,
+  );
+}
+
+/**
+ * The (fps, side) for a demand. Frame rate absorbs rate changes and
+ * rounds UP to the next step: the pacer trims each target to its
+ * allowance, and with a round down the strongest target would send
+ * under its allowance and never see a clean report. Size changes are
+ * rare, except in `search` and under the clip-block rule.
+ */
+export function chooseEncodeLevel(input: {
+  demand: TargetDemand;
+  current: { fps: number; side: number };
+  lastSizeChangeAtMs: number | null;
+  nowMs: number;
+  maxFps: number;
+  maxSide: number;
+  /** Measured reference for `clipBytesModel`. */
+  clipBytes: { side: number; bytes: number } | null;
+}): { fps: number; side: number; reason: EncodeLevelReason } {
+  const { demand, current, maxFps, maxSide } = input;
+  const bytes = (side: number) => clipBytesModel(side, input.clipBytes);
+  const need = (side: number) => demand.bps / (bytes(side) * 8);
+  const topFps = largestAtMost(FILMSTRIP_FPS_STEPS, maxFps);
+  const topSide = largestAtMost(FILMSTRIP_AUTO_SIDES, maxSide);
+
+  // Rule 1, clip block: no clip may take FILMSTRIP_CLIP_BLOCK_MAX_MS or
+  // more at any target's ceiling.
+  let blockSide: number = FILMSTRIP_AUTO_SIDES[0];
+  for (const s of FILMSTRIP_AUTO_SIDES) {
+    const fits = demand.ceilingsBps.every(
+      c => ((bytes(s) * 8) / c) * 1000 < FILMSTRIP_CLIP_BLOCK_MAX_MS,
+    );
+    if (s <= topSide && fits) blockSide = s;
+  }
+
+  let side: number = largestAtMost(FILMSTRIP_AUTO_SIDES, Math.min(current.side, topSide));
+  let reason: EncodeLevelReason | null = null;
+  if (side > blockSide) {
+    side = blockSide;
+    reason = 'clip-block';
+  }
+
+  const holdOver =
+    input.lastSizeChangeAtMs === null ||
+    input.nowMs - input.lastSizeChangeAtMs >= FILMSTRIP_SIZE_CHANGE_MIN_MS;
+  // Rules 2 and 3: one size step per decision, or as many as apply in search.
+  for (let i = 0; i < FILMSTRIP_AUTO_SIDES.length; i++) {
+    const down = stepDown(FILMSTRIP_AUTO_SIDES, side);
+    const up = stepUp(FILMSTRIP_AUTO_SIDES, side, blockSide);
+    if (need(side) < FILMSTRIP_SIZE_DOWN_FPS && down < side) {
+      side = down;
+      reason = reason ?? 'demand-size-down';
+    } else if (up > side && need(up) >= FILMSTRIP_SIZE_UP_FPS) {
+      if (!demand.searching && !holdOver) {
+        reason = reason ?? 'size-hold';
+        break;
+      }
+      side = up;
+      reason = reason ?? 'demand-size-up';
+    } else {
+      break;
+    }
+    if (!demand.searching) break;
+  }
+
+  // Rule 4: the lowest frame-rate step that covers the demand.
+  const wanted = need(side);
+  let fps: number = topFps;
+  for (const step of FILMSTRIP_FPS_STEPS) {
+    if (step <= topFps && step >= wanted) {
+      fps = step;
+      break;
+    }
+  }
+
+  if (reason === null) {
+    if (fps !== current.fps) reason = 'demand-fps';
+    else if (fps >= topFps && side >= topSide) reason = 'at-max';
+    else reason = 'steady';
+  }
+  return { fps, side, reason };
+}

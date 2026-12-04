@@ -191,8 +191,17 @@ export {
   chooseByEstimate,
   windowBusyFraction,
   decideFilmstripRate,
+  FILMSTRIP_SIZE_DOWN_FPS,
+  FILMSTRIP_SIZE_UP_FPS,
+  FILMSTRIP_SIZE_CHANGE_MIN_MS,
+  FILMSTRIP_CLIP_BLOCK_MAX_MS,
+  levelBps,
+  maxLevelBps,
+  chooseEncodeLevel,
 } from './filmstrip-rate-policy.js';
 export type {
+  TargetDemand,
+  EncodeLevelReason,
   SendSample,
   RateWindow,
   Feedback,
