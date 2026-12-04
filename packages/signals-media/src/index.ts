@@ -288,6 +288,22 @@ export type {
 } from './filmstrip-target-link.js';
 
 export {
+  emptyTargets,
+  syncTargets,
+  admitClip,
+  recordClipSent,
+  applyReport,
+  tickTargets,
+  targetDemand,
+  shouldLogTargetChange,
+} from './filmstrip-targets.js';
+export type {
+  TargetState,
+  TargetsState,
+  TargetChange,
+} from './filmstrip-targets.js';
+
+export {
   SEND_TIMINGS_MAX_SAMPLES,
   SendTimings,
 } from './send-timing.js';

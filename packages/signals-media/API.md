@@ -2813,6 +2813,94 @@ function chooseEncodeLevel(…)
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
 
+### `TargetState`
+
+```ts
+type TargetState
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `TargetsState`
+
+```ts
+type TargetsState
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `TargetChange`
+
+```ts
+type TargetChange
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `emptyTargets`
+
+```ts
+function emptyTargets(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `syncTargets`
+
+```ts
+function syncTargets(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `admitClip`
+
+```ts
+function admitClip(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `recordClipSent`
+
+```ts
+function recordClipSent(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `applyReport`
+
+```ts
+function applyReport(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `tickTargets`
+
+```ts
+function tickTargets(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `targetDemand`
+
+```ts
+function targetDemand(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `shouldLogTargetChange`
+
+```ts
+function shouldLogTargetChange(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
 ### `SEND_TIMINGS_MAX_SAMPLES`
 
 ```ts

@@ -1,0 +1,302 @@
+/**
+ * The filmstrip's per-target state for a set of targets: one link policy
+ * state (`filmstrip-target-link.ts`), one acknowledgement ledger and one
+ * pacer (`filmstrip-ack-window.ts`) per target.
+ *
+ * Design: `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`
+ * (D1 to D5). Replaces the carrier's two maps (`_ackLedgers`,
+ * `_feedbackByPeer`) and the rule that one clip waits for every target
+ * (`decideClipAdmission`). `FilmstripCarrier` and the link simulations
+ * (`__tests__/link-sim.ts`) both run these functions, so the simulations
+ * test the code that ships.
+ *
+ * Every function is pure: state in, new state out. This file reads no
+ * clock. It holds no threshold of its own.
+ */
+
+import {
+  chargePacer,
+  decideTargetAdmission,
+  expireUnacked,
+  initialAckLedger,
+  initialPacer,
+  isOlderReport,
+  queueExists,
+  recordReport,
+  recordSent,
+  refillPacer,
+  type AckLedger,
+  type TargetPacer,
+} from './filmstrip-ack-window.js';
+import { FILMSTRIP_FEEDBACK_WINDOW_MAX_MS, type RxReport } from './filmstrip-feedback-policy.js';
+import type { TargetDemand } from './filmstrip-rate-policy.js';
+import {
+  decideTargetLink,
+  initialTargetLink,
+  type TargetLinkEvent,
+  type TargetLinkParams,
+  type TargetLinkPhase,
+  type TargetLinkReason,
+  type TargetLinkState,
+} from './filmstrip-target-link.js';
+
+export type TargetState = {
+  link: TargetLinkState;
+  ledger: AckLedger;
+  pacer: TargetPacer;
+  /**
+   * Send time of the newest clip a report acknowledged. The next report's
+   * sent rate is measured from here: the bytes it newly acknowledges over
+   * the time in which we sent them.
+   */
+  ackedThroughAtMs: number | null;
+  lastReportAtMs: number | null;
+  lastSilenceAtMs: number | null;
+};
+
+export type TargetsState = ReadonlyMap<string, TargetState>;
+
+/** One change of a target's allowed rate or phase, for the log and the encode level. */
+export type TargetChange = {
+  peer: string;
+  fromBps: number;
+  toBps: number;
+  phase: TargetLinkPhase;
+  fromPhase: TargetLinkPhase;
+  reason: TargetLinkReason;
+  ceilingBps: number | null;
+};
+
+const EMPTY: TargetsState = new Map();
+
+export function emptyTargets(): TargetsState {
+  return EMPTY;
+}
+
+function newTarget(params: TargetLinkParams | undefined): TargetState {
+  return {
+    link: initialTargetLink(params),
+    ledger: initialAckLedger(),
+    pacer: initialPacer(),
+    ackedThroughAtMs: null,
+    lastReportAtMs: null,
+    lastSilenceAtMs: null,
+  };
+}
+
+/**
+ * Drops peers not in `peers`, adds new ones in search at the start rate.
+ * A target that leaves loses its ceiling with its ledger (D2). An
+ * unchanged set returns the same state.
+ */
+export function syncTargets(
+  s: TargetsState,
+  peers: Iterable<string>,
+  params?: TargetLinkParams,
+): TargetsState {
+  const wanted = new Set(peers);
+  let same = wanted.size === s.size;
+  if (same) for (const p of wanted) if (!s.has(p)) same = false;
+  if (same) return s;
+  const next = new Map<string, TargetState>();
+  for (const p of wanted) next.set(p, s.get(p) ?? newTarget(params));
+  return next;
+}
+
+/** Refills each pacer and decides per target. Changes no ledger. */
+export function admitClip(
+  s: TargetsState,
+  clipBytes: number,
+  nowMs: number,
+): { state: TargetsState; admitted: string[] } {
+  const next = new Map<string, TargetState>();
+  const admitted: string[] = [];
+  for (const [peer, t] of s) {
+    const pacer = refillPacer(t.pacer, t.link.allowedBps, clipBytes, nowMs);
+    next.set(peer, { ...t, pacer });
+    const d = decideTargetAdmission({
+      ledger: t.ledger,
+      pacer,
+      allowedBps: t.link.allowedBps,
+      clipBytes,
+      nowMs,
+    });
+    if (d.admit) admitted.push(peer);
+  }
+  return { state: next, admitted };
+}
+
+/** Charges the pacer and records the clip for each admitted peer. */
+export function recordClipSent(
+  s: TargetsState,
+  admitted: string[],
+  seq: number,
+  bytes: number,
+  nowMs: number,
+): TargetsState {
+  const next = new Map(s);
+  for (const peer of admitted) {
+    const t = s.get(peer);
+    if (!t) continue;
+    next.set(peer, {
+      ...t,
+      pacer: chargePacer(t.pacer, bytes),
+      ledger: recordSent(expireUnacked(t.ledger, nowMs), seq, bytes, nowMs),
+    });
+  }
+  return next;
+}
+
+/**
+ * What we sent in the time the report covers: the bytes the report newly
+ * acknowledges, over the time in which we sent them. The receiver's rate
+ * is the same clips over the time in which they ARRIVED, so the two
+ * differ only when a queue grows or shrinks, whatever the pacer skipped.
+ * Null when the report gives no measure (it acknowledges nothing new, or
+ * one clip with nothing before it).
+ */
+function sentRate(
+  t: TargetState,
+  report: RxReport,
+): { sentBps: number; gapMs: number; throughAtMs: number } | null {
+  const { ledger } = t;
+  if (report.seq === undefined || ledger.highestSentSeq === null) return null;
+  if (report.seq > ledger.highestSentSeq) return null;
+  const acked = ledger.sent.filter(c => c.seq <= report.seq!);
+  if (acked.length === 0) return null;
+  const first = acked[0];
+  const last = acked[acked.length - 1];
+  // A gap in our sending longer than the receiver's own window limit (a
+  // pause, a hold): the receiver started a new window at the first clip
+  // after it, so the measure starts there too.
+  const gapMs = t.ackedThroughAtMs === null ? 0 : first.atMs - t.ackedThroughAtMs;
+  const fresh = t.ackedThroughAtMs === null || gapMs > FILMSTRIP_FEEDBACK_WINDOW_MAX_MS;
+  const fromMs = fresh ? first.atMs : t.ackedThroughAtMs!;
+  const bytes = acked.reduce((sum, c) => sum + c.bytes, 0) - (fresh ? first.bytes : 0);
+  const spanMs = last.atMs - fromMs;
+  if (spanMs <= 0 || bytes <= 0) return null;
+  return { sentBps: (bytes * 8 * 1000) / spanMs, gapMs: fresh ? gapMs : 0, throughAtMs: last.atMs };
+}
+
+function changeOf(
+  peer: string,
+  before: TargetLinkState,
+  after: TargetLinkState,
+  reason: TargetLinkReason,
+): TargetChange | null {
+  if (before.allowedBps === after.allowedBps && before.phase === after.phase) return null;
+  return {
+    peer,
+    fromBps: before.allowedBps,
+    toBps: after.allowedBps,
+    phase: after.phase,
+    fromPhase: before.phase,
+    reason,
+    ceilingBps: after.ceilingBps,
+  };
+}
+
+/**
+ * One report from one target. An unknown peer and an older report change
+ * nothing. The report always reaches the ledger. It reaches the link
+ * policy only if it acknowledges clips we can measure a sent rate from:
+ * a report with nothing new to acknowledge (we sent nothing, as in a
+ * cadence pause) says nothing about the rate, and time with nothing sent
+ * is not clean time.
+ */
+export function applyReport(
+  s: TargetsState,
+  peer: string,
+  report: RxReport,
+  nowMs: number,
+  maxBps: number,
+  params?: TargetLinkParams,
+): { state: TargetsState; change: TargetChange | null } {
+  const t = s.get(peer);
+  if (!t || isOlderReport(t.ledger, report)) return { state: s, change: null };
+  const measured = sentRate(t, report);
+  const ledger = recordReport(t.ledger, report, nowMs);
+  let link = t.link;
+  let change: TargetChange | null = null;
+  if (measured !== null) {
+    // The wait before a try counts clean time only: a gap in our sending moves its start.
+    const base: TargetLinkState =
+      measured.gapMs > 0 && link.cleanSinceMs !== null
+        ? { ...link, cleanSinceMs: link.cleanSinceMs + measured.gapMs }
+        : link;
+    const event: TargetLinkEvent = {
+      type: 'report',
+      nowMs,
+      rxBps: report.rxBps,
+      delayRiseMs: report.delayRiseMs,
+      sentBps: measured.sentBps,
+      queued: queueExists(ledger, nowMs),
+    };
+    const d = decideTargetLink({ state: base, event, maxBps, params });
+    change = changeOf(peer, t.link, d.state, d.reason);
+    link = d.state;
+  }
+  const next = new Map(s).set(peer, {
+    ...t,
+    link,
+    ledger,
+    ackedThroughAtMs: measured !== null ? measured.throughAtMs : t.ackedThroughAtMs,
+    lastReportAtMs: nowMs,
+  });
+  return { state: next, change };
+}
+
+/**
+ * Silence events (D3). A target gets one only if it reported before and
+ * holds a clip that is unacknowledged past `staleMs`, counted from the
+ * newest of its last report, its last silence event and that clip's
+ * send. A target we sent nothing to gets none.
+ */
+export function tickTargets(
+  s: TargetsState,
+  nowMs: number,
+  staleMs: number,
+  maxBps: number,
+  params?: TargetLinkParams,
+): { state: TargetsState; changes: TargetChange[] } {
+  let next: Map<string, TargetState> | null = null;
+  const changes: TargetChange[] = [];
+  for (const [peer, t] of s) {
+    if (t.lastReportAtMs === null) continue;
+    const ledger = expireUnacked(t.ledger, nowMs);
+    if (ledger.sent.length === 0) continue;
+    const since = Math.max(t.lastReportAtMs, t.lastSilenceAtMs ?? 0, ledger.sent[0].atMs);
+    if (nowMs - since <= staleMs) continue;
+    const d = decideTargetLink({ state: t.link, event: { type: 'silence', nowMs }, maxBps, params });
+    const change = changeOf(peer, t.link, d.state, d.reason);
+    if (change) changes.push(change);
+    next = next ?? new Map(s);
+    next.set(peer, { ...t, link: d.state, lastSilenceAtMs: nowMs });
+  }
+  return { state: next ?? s, changes };
+}
+
+/** What the targets ask of the one encode. Null with no targets. */
+export function targetDemand(s: TargetsState): TargetDemand | null {
+  let top: TargetState | null = null;
+  const ceilingsBps: number[] = [];
+  for (const t of s.values()) {
+    if (top === null || t.link.allowedBps > top.link.allowedBps) top = t;
+    if (t.link.ceilingBps !== null) ceilingsBps.push(t.link.ceilingBps);
+  }
+  if (top === null) return null;
+  return { bps: top.link.allowedBps, searching: top.link.phase === 'search', ceilingsBps };
+}
+
+/** The share of the last logged rate by which a rate must move to be logged again. Forensics only; NOT liveness. */
+const TARGET_LOG_STEP = 0.15;
+
+/**
+ * The log rule for `FilmstripTarget` lines: every phase change, and every
+ * change of 15% or more from the rate last logged for that target.
+ */
+export function shouldLogTargetChange(lastLoggedBps: number | null, c: TargetChange): boolean {
+  if (c.phase !== c.fromPhase) return true;
+  const base = lastLoggedBps ?? c.fromBps;
+  return base > 0 && Math.abs(c.toBps - base) / base >= TARGET_LOG_STEP - 1e-9;
+}
