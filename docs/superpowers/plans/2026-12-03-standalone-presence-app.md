@@ -67,9 +67,9 @@ This plan keeps the path open with three rules:
 
 - Shared code in `ui/src` has no static import of `@tauri-apps/*`. The stand-alone host loads it with a dynamic import. `host-seam.test.ts` holds this.
 - `decideHostKind` returns a tagged union, and every reader switches on it exhaustively. A later `web-guest` kind is then a compile error at each site that must handle it.
-- Only the lobby, the home screen and the `RoomClient` construction read `PresenceHost.appClient`. `room-view.ts` and `StreamsStore` do not. Stage 3 replaces `RoomClient` and `RoomStore` with a shim, and that boundary is where the shim enters. Part A's review checks this.
+- `presence-app.ts` is the only file that reads `PresenceHost.appClient`. It republishes the client on `clientContext`. The lobby cards and `room-online-agents.ts` consume that context to construct a `RoomClient`. `room-view.ts` and `StreamsStore` do not read `appClient`. Stage 3 replaces `RoomClient` and `RoomStore` with a shim, and that boundary is where the shim enters.
 
-Observed 2026-12-07: `presence-app.ts` is the one reader of `PresenceHost.appClient` and republishes it on `clientContext`; `ui/src/room/logs-graph.ts` consumes `clientContext` for `myPubKey`, and `ui/src/room/room-view.ts` reads `roomStore.client.client.myPubKey`; the Stage 3 shim must supply both.
+Observed 2026-12-07 at the end of Part A: two readers reach the agent key by other routes. `ui/src/room/logs-graph.ts` consumes `clientContext` for `myPubKey`, and `ui/src/room/room-view.ts` reads `roomStore.client.client.myPubKey`. The Stage 3 shim must supply both.
 
 ## Global Constraints
 
