@@ -170,7 +170,8 @@ export interface PresenceHost {
   localModels?: LocalModelsApi;
 }
 
-export type ProfilesView = Pick<ProfilesStore, 'profiles' | 'myProfile'> & {
+export type ProfilesView = Pick<ProfilesStore, 'profiles' | 'myProfile' | 'agentsProfiles'> & {
+  config: Pick<ProfilesConfig, 'avatarMode'>;
   client: Pick<ProfilesClient, 'getAgentProfile'>;
 };
 
@@ -223,7 +224,7 @@ export const profilesViewContext = createContext<ProfilesView>('presence_profile
 ```ts
 export interface HostAssets {
   assetInfo(wal: WAL): Promise<AssetLocationAndInfo | undefined>;
-  openAsset(wal: WAL, mode?: 'side'): Promise<void>;
+  openAsset(wal: WAL, mode?: OpenAssetMode): Promise<void>;
   userSelectAsset(): Promise<WAL | undefined>;
   addAssetRelation(src: WAL, dst: WAL): Promise<void>;
   removeAssetRelation(relationHash: EntryHash): Promise<void>;
@@ -390,7 +391,7 @@ Rules:
 
 - [ ] **Step 1: Write the failing policy tables.** `parsePeerProfile`: a valid profile passes. A nickname of 51 characters is cut to 50. A nickname that is empty after trim gives `undefined`. A nickname with `<script>` stays plain text (Lit escapes it, and the test asserts that the string is unchanged). An avatar of 4097 characters is dropped and the nickname is kept. An avatar that does not start with `data:image/` is dropped. `null`, a number and an array give `undefined`. Keys `__proto__` and `constructor` on the raw object are ignored. `profileHash`: equal profiles give equal numbers, a changed nickname or avatar gives another number, the result is an integer from 0 to 2^32 - 1, and `{nickname:'ab'}` differs from `{nickname:'a', avatar:'b'}`. `parseProfileMessage`: both shapes pass, a `profile` message with a bad profile or a non-integer `h` gives `undefined`, and text that is not JSON gives `undefined`. `decideProfileAsk` and `decideProfileAnswer`: one row per reason.
 - [ ] **Step 2: Write the failing `PeerProfiles` test.** `set` then `get`. A subscriber fires on a new hash and not on an equal one. A new instance over the same storage reads the old entries. Entry 201 drops the oldest. A storage that throws on `setItem` does not throw out of `set`.
-- [ ] **Step 3: Write the failing `peerProfilesStore` test.** With a group store that has a profile for A, `profiles.get(A)` yields the group's and ignores the cache. With no group profile, it yields the cached one as `{ entry: { nickname, fields: { avatar } } }`. A cache write after the first read reaches the subscriber. This is the negative control for the library store, which sets a peer's profile one time and never again (`node_modules/@holochain-open-dev/profiles/dist/profiles-store.js`, the `profiles` map). `client.getAgentProfile` follows the same order.
+- [ ] **Step 3: Write the failing `peerProfilesStore` test.** With a group store that has a profile for A, `profiles.get(A)` yields the group's and ignores the cache. With no group profile, it yields the cached one as `{ entry: { nickname, fields: { avatar } } }`. A cache write after the first read reaches the subscriber. This is the negative control for the library store, which sets a peer's profile one time and never again (`node_modules/@holochain-open-dev/profiles/dist/profiles-store.js`, the `profiles` map). `client.getAgentProfile` follows the same order. `agentsProfiles([A, B])` yields the same two entries that `profiles.get` yields (build it with `sliceAndJoin` over `profiles`, as the library does). `config.avatarMode` is the group store's value, or `'avatar-optional'` with no group store.
 - [ ] **Step 4: Write the failing `ProfileExchange` test** with a fake clock and a recording `send`: `onPong` with an unknown hash sends one `ask`. With the held hash it sends nothing. With no hash it sends nothing. `onData` with `ask` sends the own profile with `h = ownHash()`. A second `ask` inside `PING_INTERVAL` sends nothing, and one after it sends again. `onData` with `profile` writes the cache under the message's `h`. A `profile` message with a 1 MB avatar writes the nickname only, under the message's `h`. A bad chunk does nothing and does not throw.
 - [ ] **Step 5: Write the failing wiring tests** in `streams-store-wiring.test.ts`, block `profile exchange`: a pong built by the store carries `profileHash` equal to `profileHash(deps.ownProfile())` and no other profile field. Two stores on one bus: after one ping round each holds the other's profile, and a later round sends no `profile` module data. A changed own profile changes the next pong's hash and the peer fetches it again. With no `ownProfile` dep, the pong has no `profileHash` key, and an `ask` gets no answer. A pong with a hash still applies its roster merge when the ask's `send` rejects.
 - [ ] **Step 6: Run all five.** Expected: FAIL.

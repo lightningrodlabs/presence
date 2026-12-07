@@ -96,6 +96,8 @@ All `weaveClient` use moves behind one host interface with two implementations, 
 
 The new host seams enter through `StreamsStoreDeps`. This fires the trigger recorded in `CLAUDE.md` to move `screenSourceSelection` and `captureAudioSources` into that record.
 
+Part A of the Stage 2 plan (this section) landed 2026-12-07 on branch `refactor/host-interface` off `main-0.7`. Whether it has reached a line is checked with `git merge-base --is-ancestor <branch tip> <line>`, not trusted from this line.
+
 ### Joining by share code
 
 Presence in Moss shows a share code and QR: the provisioned cell's DNA hash, network seed, bootstrap address, relay address where known, group name. The stand-alone app bundles the released happ and installs it with that seed. If the installed cell's DNA hash differs from the code's, the app removes the install. (Amended 2026-12-07: the DNA hash replaces the happ hash, and the relay address is optional.) Rooms are clone cells, which the app creates through the App API from the room list.
