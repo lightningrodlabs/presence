@@ -89,6 +89,7 @@ import {
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
+import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
 import {
@@ -112,7 +113,7 @@ import { filmstripController, filmstripHostFor } from './room/modules/video-film
 import { transcriptionController } from './room/modules/transcription';
 import type { TranscriptEntry } from './room/modules/transcription';
 import { getTranscriptStore } from './room/transcripts/store';
-import type { LocalModelsApi, WeaveClient } from '@theweave/api';
+import type { LocalModelsApi } from '@theweave/api';
 import { getStreamInfo } from './utils';
 import { parseSignalPayload } from './signal-payload';
 import { encodeRtcAction } from './rtc-message-policy';
@@ -125,7 +126,7 @@ import type { AudioSourceCapture, CaptureAudioSourcesOptions } from '@theweave/a
 
 declare const __APP_VERSION__: string;
 
-/** The host seam for system audio (spec Section 4): `WeaveClient.captureAudioSources`, absent on hosts without the feature. */
+/** The host seam for system audio (spec Section 4): `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
 export type CaptureAudioSourcesFn = (
   opts: CaptureAudioSourcesOptions,
 ) => Promise<AudioSourceCapture | null>;
@@ -278,8 +279,6 @@ export class StreamsStore {
 
   private allAgents: AgentPubKey[] = [];
 
-  private screenSourceSelection: () => Promise<string>;
-
   private eventCallback: (ev: StoreEventPayload) => any = () => undefined;
 
   logger: PresenceLogger;
@@ -340,6 +339,12 @@ export class StreamsStore {
   /** True iff the host offered `captureAudioSources` — the menu row renders only then. */
   get canCaptureAudioSources(): boolean {
     return this.captureAudioSources !== undefined;
+  }
+
+  /** True iff the host offered `acquireScreen` — the screen-share button
+   *  renders only then. */
+  get canShareScreen(): boolean {
+    return this.deps.acquireScreen !== undefined;
   }
 
   /**
@@ -470,7 +475,8 @@ export class StreamsStore {
   cameraSource!: CameraSource;
 
   /** The host seam for system audio (spec Section 4); undefined on a host
-   *  without `WeaveClient.captureAudioSources`. Set at construction. */
+   *  without `PresenceHost.captureAudioSources`. Read from the deps record
+   *  at construction. */
   private captureAudioSources: CaptureAudioSourcesFn | undefined;
 
   /** The active host grant, or null when no system audio is included. */
@@ -633,18 +639,12 @@ export class StreamsStore {
   /** Transcript persistence for this room; undefined when not wired. */
   readonly transcripts: StreamsStoreDeps['transcripts'];
 
-  constructor(
-    deps: StreamsStoreDeps,
-    screenSourceSelection: () => Promise<string>,
-    logger: PresenceLogger,
-    captureAudioSources?: CaptureAudioSourcesFn
-  ) {
+  constructor(deps: StreamsStoreDeps, logger: PresenceLogger) {
     // The one wire seam, metered: every send and every received Message
     // is counted by kind (signals-traffic.ts).
     this.deps = { ...deps, bus: meterBus(deps.bus, this.signalsTraffic) };
-    this.screenSourceSelection = screenSourceSelection;
     this.logger = logger;
-    this.captureAudioSources = captureAudioSources;
+    this.captureAudioSources = deps.captureAudioSources;
     this.clock = deps.clock;
     this.localModels = deps.localModels;
     this.transcripts = deps.transcripts;
@@ -1498,13 +1498,10 @@ export class StreamsStore {
 
   static async connect(
     roomStore: RoomStore,
-    screenSourceSelection: () => Promise<string>,
     logger: PresenceLogger,
-    // The two host seams are `| undefined` (absent on hosts without the
-    // feature) but not optional: every argument is positional and
-    // required, so tsc rejects a call that drops one and shifts the rest.
-    captureAudioSources: CaptureAudioSourcesFn | undefined,
-    weaveClient: Pick<WeaveClient, 'localModels'> | undefined,
+    // The host seams, each absent on a host without the feature. They
+    // enter the store only through the deps record built below.
+    host: Pick<PresenceHost, 'acquireScreen' | 'captureAudioSources' | 'localModels'>,
     roomKey: string
   ): Promise<StreamsStore> {
     // The production deps record — the ONE place the ambient world is
@@ -1527,15 +1524,15 @@ export class StreamsStore {
       },
       transportFactory: (_purpose, options) => new FsmTransport(options),
       mediaDevices: navigator.mediaDevices,
-      localModels: weaveClient?.localModels,
+      // Called through the host, so an implementation's `this` survives.
+      acquireScreen: host.acquireScreen
+        ? () => host.acquireScreen!()
+        : undefined,
+      captureAudioSources: host.captureAudioSources,
+      localModels: host.localModels,
       transcripts: { store: getTranscriptStore(), roomKey },
     };
-    const streamsStore = new StreamsStore(
-      deps,
-      screenSourceSelection,
-      logger,
-      captureAudioSources
-    );
+    const streamsStore = new StreamsStore(deps, logger);
     streamsStore.start();
 
     // One subscription serves both jobs: gate the first ping on the initial
@@ -2181,17 +2178,12 @@ export class StreamsStore {
         track.enabled = true;
       });
     } else {
+      const acquireScreen = this.deps.acquireScreen;
+      // No host seam: nothing can be shared, so no intent is written
+      // (the button does not render; `canShareScreen`).
+      if (!acquireScreen) return;
       try {
-        const screenSource = await this.screenSourceSelection();
-        this.screenShareStream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: {
-            mandatory: {
-              chromeMediaSource: 'desktop',
-              chromeMediaSourceId: screenSource,
-            },
-          } as any,
-        });
+        this.screenShareStream = await acquireScreen();
       } catch (e: any) {
         if (!e.toString().includes('Selection canceled by user')) {
           const error = `Failed to get media devices (screen share): ${e.toString()}`;

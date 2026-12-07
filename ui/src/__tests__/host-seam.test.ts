@@ -35,16 +35,6 @@ function filesOutsideHost(): string[] {
 
 const MOSS_CLIENT_NAMES = ['WeaveClient', 'weaveClientContext', 'isWeaveContext'];
 
-/**
- * Task 4 deletes this allowlist. Files that still name `WeaveClient`
- * because `StreamsStore.connect` takes the raw client for its
- * `localModels` argument; Task 4 changes that signature.
- */
-const TASK_4_ALLOWLIST = [
-  'streams-store.ts',
-  join('__tests__', 'streams-store-wiring.test.ts'),
-];
-
 function namesMossClient(path: string): string[] {
   const text = readFileSync(join(SRC, path), 'utf8');
   return MOSS_CLIENT_NAMES.filter(name => text.includes(name));
@@ -58,18 +48,18 @@ describe('host seam', () => {
     expect(files).toContain('presence-app.ts');
   });
 
+  it('negative control: the matcher finds the Moss client names where they live', () => {
+    expect(namesMossClient(join('host', 'moss-host.ts'))).toEqual([
+      'WeaveClient',
+      'isWeaveContext',
+    ]);
+  });
+
   it('no file outside ui/src/host names WeaveClient, weaveClientContext or isWeaveContext', () => {
     const offenders = filesOutsideHost()
-      .filter(p => !TASK_4_ALLOWLIST.includes(p))
       .map(p => ({ file: p, names: namesMossClient(p) }))
       .filter(o => o.names.length > 0);
     expect(offenders).toEqual([]);
-  });
-
-  it('every Task 4 allowlist entry still names WeaveClient (a stale entry fails)', () => {
-    for (const p of TASK_4_ALLOWLIST) {
-      expect(namesMossClient(p), p).toContain('WeaveClient');
-    }
   });
 
   it('no file outside ui/src/host mentions profilesStoreContext', () => {

@@ -27,7 +27,8 @@
  *     screen link;
  *   - `share()` = ACQUISITION INJECTION ONLY: it assigns a
  *     `canvas.captureStream` track to `store.screenShareStream`, standing
- *     exactly where `screenShareOn`'s `getUserMedia` stands — that call
+ *     exactly where `screenShareOn`'s `deps.acquireScreen` result stands
+ *     (the Moss host's `getUserMedia`, `host/moss-host.ts`) — that call
  *     needs Electron's `chromeMediaSource: 'desktop'` and cannot run in
  *     plain Chromium (the declared out-of-scope media-acquisition area).
  *     Everything downstream — per-peer initiation, setLocalStream, slot
@@ -256,7 +257,7 @@ function observe(role: Role, transport: PeerTransport): void {
 
 function start(): void {
   if (store) return;
-  store = new StreamsStore(deps, async () => '', logger);
+  store = new StreamsStore(deps, logger);
   store.start();
 
   // Observe (never apply) both real screen transports, after the store's
@@ -318,7 +319,8 @@ function makeShareStream(): MediaStream {
 
 /**
  * Acquisition injection — the ONLY stand-in for `screenShareOn`, whose
- * `getUserMedia({chromeMediaSource:'desktop'})` needs Electron. Assigning
+ * `deps.acquireScreen` (the Moss host's
+ * `getUserMedia({chromeMediaSource:'desktop'})`) needs Electron. Assigning
  * the stream is all it takes: the store's own pong cycle notices
  * (`handlePingUi`/`handlePongUi` → `ScreenShareLinks.ensureOutgoingScreenShare`),
  * sets the transport's local stream, allocates the epoch, and installs

@@ -1,6 +1,9 @@
 /**
  * The Moss host: `PresenceHost` over `@theweave/api`'s `WeaveClient`. Each
- * member forwards to the `WeaveClient` call Presence made before the seam.
+ * member forwards to the `WeaveClient` call Presence made before the seam;
+ * `acquireScreen` is the screen acquisition `StreamsStore.screenShareOn`
+ * ran before it, moved here whole. `StreamsStore.connect` takes this host
+ * and copies its media seams into the store's deps record.
  */
 import { encodeHashToBase64 } from '@holochain/client';
 import {
@@ -12,15 +15,6 @@ import {
 } from '@theweave/api';
 import { ProfilesStore } from '@holochain-open-dev/profiles';
 import type { HostAssets, HostView, PresenceHost } from './host';
-
-/**
- * Transitional: `weaveClient` is for `room-container`'s
- * `StreamsStore.connect` arguments, not yet on the seam. Task 4 of the
- * stand-alone plan deletes it.
- */
-export type MossPresenceHost = PresenceHost & {
-  readonly weaveClient: WeaveClient;
-};
 
 /** Whether Presence is running inside Moss (`@theweave/api`'s
  *  `isWeaveContext`). */
@@ -59,7 +53,7 @@ export function mossHostView(
 
 export async function connectMossHost(
   services: AppletServices
-): Promise<MossPresenceHost> {
+): Promise<PresenceHost> {
   const weaveClient = await WeaveClient.connect(services);
   const renderInfo = weaveClient.renderInfo;
   const view = mossHostView(renderInfo);
@@ -83,11 +77,15 @@ export async function connectMossHost(
     groupProfile: hash => weaveClient.groupProfile(hash),
   };
 
+  // Both optional seams are read once, here: `WeaveClient.connect`
+  // attaches `captureAudioSources` only when the host offers it, and
+  // `localModels` reads through to the host API the iframe set up before
+  // `connect` resolved. A host without either yields an absent seam.
   const captureAudioSources = weaveClient.captureAudioSources;
+  const localModels = weaveClient.localModels;
 
   return {
     kind: 'moss',
-    weaveClient,
     appClient: renderInfo.appletClient as any,
     view,
     profiles: new ProfilesStore(renderInfo.profilesClient as any),
@@ -124,11 +122,25 @@ export async function connectMossHost(
     },
     requestClose: () => weaveClient.requestClose(),
     assets,
+    // The screen source the user picks in Moss's picker, captured with
+    // Electron's desktop source constraints. A canceled picker rejects
+    // with 'Selection canceled by user', which the store tells apart from
+    // a failure.
+    async acquireScreen() {
+      const screenSource = await weaveClient.userSelectScreen();
+      return navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: screenSource,
+          },
+        } as any,
+      });
+    },
     captureAudioSources: captureAudioSources
       ? opts => weaveClient.captureAudioSources!(opts)
       : undefined,
-    get localModels() {
-      return weaveClient.localModels;
-    },
+    localModels,
   };
 }

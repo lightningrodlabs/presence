@@ -54,13 +54,10 @@ import { clientContext } from './contexts';
 import {
   presenceHostContext,
   profilesViewContext,
+  type PresenceHost,
   type ProfilesView,
 } from './host/host';
-import {
-  connectMossHost,
-  inMossContext,
-  type MossPresenceHost,
-} from './host/moss-host';
+import { connectMossHost, inMossContext } from './host/moss-host';
 
 import './room/room-container';
 import './room/elements/toggle-switch';
@@ -117,7 +114,7 @@ export class PresenceApp extends LitElement {
 
   @provide({ context: presenceHostContext })
   @property({ type: Object })
-  _host!: MossPresenceHost;
+  _host!: PresenceHost;
 
   @provide({ context: profilesViewContext })
   @property({ type: Object })

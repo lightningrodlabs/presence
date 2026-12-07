@@ -2819,7 +2819,7 @@ export class RoomView extends LitElement {
         `;})() : ''}
 
         <!-- screen-share, timer -->
-        ${this._renderModuleToolbarButton('screen-share')}
+        ${this._renderScreenShareToolbarButton()}
         ${this._renderModuleToolbarButton('timer')}
 
         ${this._renderTranscriptionToolbarButton()}
@@ -3145,6 +3145,13 @@ export class RoomView extends LitElement {
         @click=${clickable ? () => icon.onSelect!(icon.currentState!) : undefined}
       ></sl-icon>
     `;
+  }
+
+  /** The screen-share toolbar button, only on a host that can acquire a
+   *  screen (`StreamsStore.canShareScreen`). Moss always can. */
+  _renderScreenShareToolbarButton() {
+    if (!this.streamsStore.canShareScreen) return html``;
+    return this._renderModuleToolbarButton('screen-share');
   }
 
   _renderModuleToolbarButton(moduleId: string) {

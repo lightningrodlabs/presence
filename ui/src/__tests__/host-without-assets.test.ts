@@ -10,9 +10,10 @@
  *
  * The element is mounted for real (connected to the document, rendered,
  * firstUpdated run) over a real `StreamsStore` on the fakes of
- * `store-deps.testing.ts`. Contexts are not provided by an ancestor; the
- * consumed fields are assigned directly, the pattern of the other room-view
- * tests.
+ * `store-deps.testing.ts`, inside an ancestor that provides its four
+ * contexts (host, profiles view, streams store, room store) with
+ * `ContextProvider`, as presence-app and room-container provide them in the
+ * app. Each started store is disconnected after its test.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readable } from 'svelte/store';
@@ -37,6 +38,7 @@ import { roomStoreContext, streamsStoreContext } from '../contexts';
 import type { RoomStore } from '../room/room-store';
 
 const mounted: any[] = [];
+const stores: StreamsStore[] = [];
 /** Rejections out of the element's async lifecycle (firstUpdated is async,
  *  so a throw there is an unhandled rejection, not a mount exception). */
 const lifecycleErrors: unknown[] = [];
@@ -50,6 +52,7 @@ beforeEach(() => {
 afterEach(() => {
   process.off('unhandledRejection', onRejection);
   for (const el of mounted.splice(0)) el.remove();
+  for (const store of stores.splice(0)) store.disconnect('test');
 });
 
 function fakeAssets(): HostAssets {
@@ -95,12 +98,9 @@ const fakeProfiles = {
 
 async function mountRoomView(assets: HostAssets | undefined): Promise<any> {
   const fakes = makeFakeDeps();
-  const store = new StreamsStore(
-    fakes.deps,
-    async () => '',
-    new FakeLogger().asPresenceLogger()
-  );
+  const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
   store.start();
+  stores.push(store);
   const roomStore = {
     client: {
       client: { myPubKey: new Uint8Array(39).fill(1) },
@@ -173,6 +173,9 @@ describe('<room-view> on a host without assets', () => {
     expect(c.attachmentsBtn).not.toBeNull();
     expect(c.paperclipCount).toBeNull();
     expect(c.shareAsset).toBeNull();
+    // Cannot fail: room-view has no render site for <wal-to-pocket-btn>
+    // with or without assets. The real check is the <shared-room-card>
+    // case below.
     expect(c.pocket).toBeNull();
     const p = await openPanel(el);
     expect(p.addAttachment).toBeNull();

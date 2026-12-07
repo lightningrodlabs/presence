@@ -19,7 +19,6 @@ import { RoomClient } from './room-client';
 import { sharedStyles } from '../sharedStyles';
 import { getCellTypes } from '../utils';
 import { presenceHostContext, type PresenceHost } from '../host/host';
-import type { MossPresenceHost } from '../host/moss-host';
 import { StreamsStore } from '../streams-store';
 import { PresenceLogger } from '../logging';
 import { roomTranscriptKey } from './transcripts/store';
@@ -87,18 +86,10 @@ export class RoomContainer extends LitElement {
     const roomKey = roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), this.roleName);
 
     this._presenceLogger = new PresenceLogger(roomKey);
-    // Transitional (Task 4 of the stand-alone plan): `connect` still takes
-    // the raw Moss client, read through the host until its signature moves
-    // onto the seam.
-    const weaveClient = (this._host as MossPresenceHost).weaveClient;
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
-      () => weaveClient.userSelectScreen(),
       this._presenceLogger,
-      weaveClient.captureAudioSources
-        ? opts => weaveClient.captureAudioSources!(opts)
-        : undefined,
-      weaveClient,
+      this._host,
       roomKey
     );
 

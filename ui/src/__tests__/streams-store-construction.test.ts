@@ -27,7 +27,7 @@ const peerB = encodeHashToBase64(new Uint8Array(39).fill(3));
 
 function makeUnstartedStore(clock: ManualClock): StreamsStore {
   const { deps } = makeFakeDeps({ clock, myPubKey });
-  return new StreamsStore(deps, async () => '', {} as PresenceLogger);
+  return new StreamsStore(deps, {} as PresenceLogger);
 }
 
 describe('StreamsStore construction/activation split', () => {
