@@ -287,3 +287,33 @@ describe('slow links', () => {
     }
   });
 });
+
+describe('reports that arrive late (second review, 2026-12-07)', () => {
+  // A report rides the receiver's own upload, behind that seat's clips.
+  // Every other case here delays it by 100 ms.
+  const run = (bps: number, reverseDelayMs: number) =>
+    measure(
+      simulateFilmstrip({ targets: { a: { capacityBps: steady(bps), reverseDelayMs } }, durationMs: 300_000 }),
+      'a',
+      steady(bps),
+      30_000,
+    );
+  test.each([300_000, 1_000_000])('%i bps, reports 1 s late: 95% of the link, never over 1 s behind', bps => {
+    const m = run(bps, 1000);
+    expect(m.share).toBeGreaterThanOrEqual(0.95);
+    expect(m.over1000).toBe(0);
+  });
+  // Declared limit. The window counts at most `FILMSTRIP_ACK_LAG_MAX_MS`
+  // (1 s) of report delay, so with later reports it is full before the
+  // report comes, and the stale bound (3 s) reads silence. A clamp of 3 s
+  // met this bound and broke others: the queue after a drop by 8 and on
+  // links of 20 to 30 kbps, where a forward queue reads as report delay.
+  test.fails.each([300_000, 1_000_000])('%i bps, reports 2 s late: 85% of the link', bps => {
+    expect(run(bps, 2000).share).toBeGreaterThanOrEqual(0.85);
+  });
+  test('measured: reports 2 s late: 45% of a 1 Mbps link, 70% of a 300 kbps link, no queue', () => {
+    expect(run(1_000_000, 2000).share).toBeGreaterThanOrEqual(0.45);
+    expect(run(300_000, 2000).share).toBeGreaterThanOrEqual(0.7);
+    expect(run(1_000_000, 2000).over1000).toBe(0);
+  });
+});

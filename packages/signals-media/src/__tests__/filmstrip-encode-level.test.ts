@@ -62,6 +62,18 @@ const ROWS: Row[] = [
   // 384 px needs a ceiling of about 0.51 Mbps, 320 px about 0.40 Mbps.
   ['a 400 kbps ceiling holds the size at 256 for everyone', demand(1_920_000, { searching: true, ceilingsBps: [400_000] }), at(15, 384), { fps: 15, side: 256, reason: 'clip-block' }],
   ['a 400 kbps ceiling stops a size step up at 256', demand(1_920_000, { ceilingsBps: [2_000_000, 400_000] }), at(10, 256), { fps: 15, side: 256, reason: 'demand-fps' }],
+  // Second review, 2026-12-07: a size above the current one must fit with
+  // a margin (a clip of 320 px needs 402 kbps to keep, 503 kbps to gain).
+  ['a known rate just over a size limit does not gain the size', demand(1_920_000, { ceilingsBps: [420_000] }), at(15, 256), { fps: 15, side: 256 }],
+  ['a known rate just over a size limit keeps the size', demand(1_920_000, { ceilingsBps: [420_000] }), at(15, 320), { fps: 15, side: 320 }],
+  ['a known rate 25% over the limit gains the size', demand(1_920_000, { ceilingsBps: [510_000] }), at(15, 256), { fps: 15, side: 320, reason: 'demand-size-up' }],
+  [
+    'while the clip-block rule holds the size down, a searching top target does not skip the hold',
+    demand(1_000_000, { searching: true, ceilingsBps: [510_000] }),
+    at(15, 256),
+    { fps: 15, side: 256, reason: 'size-hold' },
+    { lastSizeChangeAtMs: NOW - 1000 },
+  ],
   ['a 150 kbps ceiling steps the size to 128 at once', demand(1_000_000, { ceilingsBps: [150_000] }), at(6, 192), { fps: 15, side: 128, reason: 'clip-block' }, { lastSizeChangeAtMs: NOW - 1000 }],
   ['a ceiling under every size keeps the smallest size', demand(1_000_000, { ceilingsBps: [50_000] }), at(6, 128), { fps: 15, side: 128 }],
   ['demand above the maximum level is at-max', demand(3_000_000), at(15, 384), { fps: 15, side: 384, reason: 'at-max' }],

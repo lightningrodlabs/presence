@@ -50,6 +50,8 @@ export type TargetState = {
    * the time in which we sent them.
    */
   ackedThroughAtMs: number | null;
+  /** The seq of the first clip sent to this target. A report below it is for an earlier capture. */
+  firstSentSeq: number | null;
   lastReportAtMs: number | null;
   lastSilenceAtMs: number | null;
 };
@@ -79,6 +81,7 @@ function newTarget(params: TargetLinkParams | undefined): TargetState {
     ledger: initialAckLedger(),
     pacer: initialPacer(),
     ackedThroughAtMs: null,
+    firstSentSeq: null,
     lastReportAtMs: null,
     lastSilenceAtMs: null,
   };
@@ -141,6 +144,7 @@ export function recordClipSent(
     next.set(peer, {
       ...t,
       pacer: chargePacer(t.pacer, bytes),
+      firstSentSeq: t.firstSentSeq ?? seq,
       ledger: recordSent(expireUnacked(t.ledger, nowMs), seq, bytes, nowMs),
     });
   }
@@ -223,7 +227,10 @@ export function applyReport(
   if (!t || isOlderReport(t.ledger, report)) return { state: s, change: null };
   // A report for a target we sent no clip to (the receiver closing a
   // window of an earlier capture) says nothing about this one.
-  if (t.ledger.highestSentSeq === null) return { state: s, change: null };
+  if (t.firstSentSeq === null) return { state: s, change: null };
+  // So does a late report of an earlier capture (`seq` continues across
+  // captures): it acknowledges no clip of this one.
+  if (report.seq !== undefined && report.seq < t.firstSentSeq) return { state: s, change: null };
   const measured = sentRate(t, report);
   const ledger = recordReport(t.ledger, report, nowMs);
   let link: TargetLinkState = t.link;

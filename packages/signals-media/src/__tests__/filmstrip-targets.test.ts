@@ -193,6 +193,20 @@ describe('applyReport', () => {
     expect(first.change).toMatchObject({ reason: 'first-ack' });
   });
 
+  // Review of 2026-12-07, second round: `seq` continues across captures,
+  // so a late report of the LAST capture can arrive after this capture's
+  // first clip. It opened the full window (seven clips in 3 s on a link
+  // that took 2.66 s for one) and the first-ack reading was skipped.
+  test('a report for a clip from before this capture changes nothing', () => {
+    const sent = recordClipSent(syncTargets(emptyTargets(), ['a']), ['a'], 100, CLIP, 0);
+    const d = applyReport(sent, 'a', R(99, 500_000), 200, MAX);
+    expect(d.state).toBe(sent);
+    expect(d.change).toBeNull();
+    expect(admitClip(d.state, CLIP, 1000).admitted).toEqual([]);
+    const first = applyReport(d.state, 'a', { ...R(100, 48_762), windowMs: 1050 }, 3710, MAX);
+    expect(first.change).toMatchObject({ reason: 'first-ack' });
+  });
+
   test('an older report changes nothing', () => {
     const s = applyReport(started(), 'a', R(11, 500_000), 2200, MAX).state;
     const d = applyReport(s, 'a', R(5, 100_000, 900), 2300, MAX);

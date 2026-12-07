@@ -272,6 +272,20 @@ export function decideTargetLink(input: {
       };
     }
     case 'uneasy':
+      // In `track` the ease stops at the low edge of the near zone. A
+      // rise with no shortfall is a queue that does not grow, and a rate
+      // under what the target is known to take drains it. A larger clip
+      // also reads as such a rise (its own crossing time), and with no
+      // floor the ease lowered a healthy target's rate report after
+      // report. A known rate that is too high shows as a shortfall, and
+      // the congested rules replace it.
+      if (state.phase === 'track' && state.ceilingBps !== null) {
+        const floor = state.ceilingBps * p.nearLowFraction;
+        return {
+          reason: 'ease',
+          state: { ...state, allowedBps: Math.min(state.allowedBps, Math.max(eased, floor)), congestedRxBps: null },
+        };
+      }
       return { reason: 'ease', state: { ...state, allowedBps: eased, congestedRxBps: null } };
     case 'draining':
       return { reason: 'draining', state: { ...state, congestedRxBps: null } };

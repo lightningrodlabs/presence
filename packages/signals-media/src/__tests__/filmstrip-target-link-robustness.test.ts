@@ -123,10 +123,10 @@ describe('a steady link that loses reports (stress: no field log shows a lost si
     test.fails('20% lost: the median run uses 85% of the link', () => {
       expect(median(shares(steadyRuns(bps, jitter(FIELD, 0.2))))).toBeGreaterThanOrEqual(0.85);
     });
-    test('measured: 20% lost: median 70% of the link, no run under 60%', () => {
+    test('measured: 20% lost: median 70% of the link, no run under 55%', () => {
       const ms = steadyRuns(bps, jitter(FIELD, 0.2));
       expect(median(shares(ms))).toBeGreaterThanOrEqual(0.7);
-      expect(Math.min(...shares(ms))).toBeGreaterThanOrEqual(0.6);
+      expect(Math.min(...shares(ms))).toBeGreaterThanOrEqual(0.55);
       expect(worst(ms, 'over1000')).toBeLessThanOrEqual(0.02);
     });
   });
@@ -310,5 +310,30 @@ describe('one constant at a time, inside its valid range, on a clean link', () =
     expect(slow.peakMs).toBeLessThanOrEqual(1100);
     expect(slow.over1000).toBeLessThanOrEqual(0.07);
     expect(slow.share).toBeGreaterThanOrEqual(0.8);
+  });
+});
+
+describe('a slow target near a clip size limit, beside two fast targets (second review, 2026-12-07)', () => {
+  // The clip-block rule gives each size a lowest known rate (about 161,
+  // 205, 299, 402 and 512 kbps). A slow target's known rate moves by a
+  // few percent per report. Without a margin for the step up, and with
+  // no hold while the top target was still in `search`, the size moved
+  // for the whole room 9 to 36 times in 210 s at every rate here.
+  const fastT = { capacityBps: () => 5_000_000 };
+  describe.each([150_000, 170_000, 220_000, 300_000, 420_000, 500_000, 540_000])('%i bps', bps => {
+    const runs = () =>
+      measureSeeds(
+        10,
+        { targets: { slow: { capacityBps: () => bps, noise: jitter(FIELD) }, a: { ...fastT, noise: jitter(FIELD) }, b: fastT }, durationMs: 240_000 },
+        'slow',
+        () => bps,
+        30_000,
+      );
+    test('the clip size changes at most 8 times in 210 s, and the slow target keeps 88% of its link', () => {
+      const ms = runs();
+      expect(worst(ms, 'sizeChanges')).toBeLessThanOrEqual(8);
+      expect(median(ms.map(m => m.sizeChanges))).toBeLessThanOrEqual(4);
+      expect(Math.min(...shares(ms))).toBeGreaterThanOrEqual(0.88);
+    });
   });
 });

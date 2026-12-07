@@ -29,6 +29,10 @@ wrong reading can hold for long.
   shortfall, lowers the rate by 3%. In `track` a clean report raises the rate
   by 8%, or by 1.5% while the rate is between 0.9 and 1.2 times the rate the
   target received in its last congested report (`ceilingBps`).
+- In `track` a delay rise with no shortfall does not lower the rate under 0.9
+  times `ceilingBps`. A larger clip takes longer to cross, the receiver reads
+  that as a delay rise, and without the floor the rate of a healthy 540 kbps
+  target fell to 165 kbps in 50 s.
 - A target that reported before and then leaves a clip unacknowledged for the
   stale bound is silent (`tickTargets`). Every silence gives up the
   unacknowledged clips, so a full window opens again. The first silence after
@@ -52,7 +56,11 @@ wrong reading can hold for long.
   `FILMSTRIP_CLIP_BLOCK_MAX_MS` (250 ms) lowers the size for every target.
   What a target is known to take is its `ceilingBps`, or its allowed rate
   once that is higher. A slow first clip sets it from the first report.
-  `ceilingBps` is never under `FILMSTRIP_MIN_TARGET_BPS`. The size hold also
+  `ceilingBps` is never under `FILMSTRIP_MIN_TARGET_BPS`. A larger size is
+  gained only when every such rate is 25% over that size's limit
+  (`FILMSTRIP_CLIP_BLOCK_UP_FRACTION`), and after the 10 s size hold. Without
+  both, a slow target near a limit moved the size for the room every 10 to
+  20 s. The size hold also
   applies to a top target that sits at the maximum rate in `search`.
 - `decideFilmstripRate` keeps its sender-upload half only: the drop, busy and
   voice rules, the clip transmit-time budget and the fixed mode. In fixed
@@ -72,7 +80,7 @@ wrong reading can hold for long.
   `FilmstripTarget [peer] from= to= phase= reason= ceil=`, is logged on each
   phase change of a target and on each change of its rate by 15% or more.
 - A `'filmstrip-feedback'` report from a target that was sent no clip in this
-  capture is ignored.
+  capture is ignored, and so is a report for a clip of an earlier capture.
 
 ### Added
 
@@ -151,11 +159,19 @@ measured value. The noise models are not validated against a field log.
   a lost report a sender with a full window waits for the stale bound (3 s).
   With 10% of reports lost the median run uses 84% to 90% of the link, with
   20% lost 75% to 80%. No field log shows a lost signal.
+- Late reports. A report rides the receiver's own upload. With reports 1 s
+  late a target keeps 95% of its link. With reports 2 s late it gets 50% of a
+  1 Mbps link and 76% of a 300 kbps link: the window counts at most 1 s of
+  report delay (`FILMSTRIP_ACK_LAG_MAX_MS`), and the log shows `silence-cut`
+  on a link whose forward path is fine. A clamp of 3 s met this case and
+  made the queue after a large drop and on links of 20 to 30 kbps worse.
 - Under 100 kbps. At 30 kbps, the lowest allowed rate, the median run uses
   70% of the link or more, and the video is over 1 s behind in up to 35% of
   the seconds and never over 3 s. A link under 30 kbps always has a queue (it stays under 5 s).
 - A target that is known to take under about 0.5 Mbps lowers the clip size
-  for every target (`FILMSTRIP_CLIP_BLOCK_MAX_MS`). A 100 kbps target beside
+  for every target (`FILMSTRIP_CLIP_BLOCK_MAX_MS`), and the room regains the
+  top size only when that target takes about 0.64 Mbps. Under field jitter
+  the size still changes up to 8 times in 210 s in such a room. A 100 kbps target beside
   fast ones puts everyone at 128 px.
 - Two senders into one receiver each learn their own share of its downlink.
   Nothing coordinates them.

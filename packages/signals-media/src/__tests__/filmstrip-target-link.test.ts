@@ -134,6 +134,23 @@ const ROWS: Row[] = [
     'cut',
     track(MIN, MIN, 0),
   ],
+  // A larger clip takes longer to cross, and the receiver reads that as a
+  // delay rise with no shortfall. Before this floor the 3% ease walked a
+  // healthy 540 kbps target down to 165 kbps in 50 s (2026-12-07).
+  [
+    'in track an ease stops at 0.9 x the rate the target is known to take',
+    track(910_000, 1_000_000),
+    rep({ rx: 900_000, sent: 910_000, rise: 200 }),
+    'ease',
+    track(900_000, 1_000_000),
+  ],
+  [
+    'in track an ease under that floor changes nothing',
+    track(500_000, 1_000_000),
+    rep({ rx: 500_000, sent: 500_000, rise: 200 }),
+    'ease',
+    track(500_000, 1_000_000),
+  ],
   // Any other report between two congested ones: no cut.
   [
     'a clean report forgets the congested one',

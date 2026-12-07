@@ -2739,6 +2739,14 @@ const FILMSTRIP_CLIP_BLOCK_MAX_MS
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
 
+### `FILMSTRIP_CLIP_BLOCK_UP_FRACTION`
+
+```ts
+const FILMSTRIP_CLIP_BLOCK_UP_FRACTION
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
 ### `TargetDemand`
 
 ```ts

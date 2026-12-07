@@ -518,6 +518,14 @@ export function maxLevelBps(
 }
 
 /**
+ * The share of `FILMSTRIP_CLIP_BLOCK_MAX_MS` a clip of a LARGER size may
+ * take at each known rate before the size steps up to it: a known rate
+ * must be 25% over a size's limit to gain the size, and falls under the
+ * limit itself to lose it. Serves the encode level choice; NOT liveness.
+ */
+export const FILMSTRIP_CLIP_BLOCK_UP_FRACTION = 0.8;
+
+/**
  * The (fps, side) for a demand. Frame rate absorbs rate changes and
  * rounds UP to the next step: the pacer trims each target to its
  * allowance, and with a round down the strongest target would send
@@ -542,12 +550,18 @@ export function chooseEncodeLevel(input: {
 
   // Rule 1, clip block: no clip may take FILMSTRIP_CLIP_BLOCK_MAX_MS or
   // more at any target's ceiling.
+  // A size above the current one must fit with a margin
+  // (`FILMSTRIP_CLIP_BLOCK_UP_FRACTION`): a slow target's known rate
+  // moves by a few percent from report to report, and without the
+  // margin a rate near a size's limit moved the size for the whole room
+  // every 10 to 20 s (review of 2026-12-07).
   let blockSide: number = FILMSTRIP_AUTO_SIDES[0];
   for (const s of FILMSTRIP_AUTO_SIDES) {
-    const fits = demand.ceilingsBps.every(
-      c => ((bytes(s) * 8) / c) * 1000 < FILMSTRIP_CLIP_BLOCK_MAX_MS,
-    );
+    const limitMs =
+      s > current.side ? FILMSTRIP_CLIP_BLOCK_MAX_MS * FILMSTRIP_CLIP_BLOCK_UP_FRACTION : FILMSTRIP_CLIP_BLOCK_MAX_MS;
+    const fits = demand.ceilingsBps.every(c => ((bytes(s) * 8) / c) * 1000 < limitMs);
     if (s <= topSide && fits) blockSide = s;
+    else if (!fits) break;
   }
 
   let side: number = largestAtMost(FILMSTRIP_AUTO_SIDES, Math.min(current.side, topSide));
@@ -559,7 +573,12 @@ export function chooseEncodeLevel(input: {
 
   // A top target at the maximum is not searching for a rate any more
   // (a target faster than the maximum never leaves `search`).
-  const searching = demand.searching && demand.bps < levelBps(topFps, topSide, input.clipBytes);
+  // Nor is the size free to follow it while the clip-block rule holds
+  // the size under the maximum: the top target then cannot reach the
+  // maximum rate and never leaves `search`, and the size would step up
+  // with no hold each time the rule relaxed.
+  const searching =
+    demand.searching && blockSide >= topSide && demand.bps < levelBps(topFps, topSide, input.clipBytes);
   const holdOver =
     input.lastSizeChangeAtMs === null ||
     input.nowMs - input.lastSizeChangeAtMs >= FILMSTRIP_SIZE_CHANGE_MIN_MS;

@@ -476,6 +476,24 @@ Declared limits, not fixed:
 - A held frame that is dimmed stays dimmed for up to 5 s after the peer's `cameraOn` goes false with no stop message.
 - A held frame is not dimmed while an audio status line shows on the tile.
 
+### 8.4 Review of the plain controller (2026-12-07)
+
+A session that did not write section 8.3 reviewed it. It found no Critical defect and no state the controller cannot leave. Each of 14 rule mutations turned a test red. It found three Important defects, and the fix work found a fourth. Each fix had a test that was red first.
+
+1. Fixed. A slow target near a clip size limit moved the size for the whole room 9 to 36 times in 210 s. The rates in the suite (20, 100, 264, 600 kbps) sat between the limits. Two rules: a size above the current one is gained only when each known rate is 25% over that size's limit (`FILMSTRIP_CLIP_BLOCK_UP_FRACTION`, 0.8, serves the encode level choice, NOT liveness). And a top target in `search` does not skip the 10 s size hold while the clip-block rule holds the size under the maximum. Measured after, 10 seeds per rate from 150 to 540 kbps at the field jitter: 0 to 8 changes, a median of 4 or under. Cost: the room regains the top size only when the slow target takes about 0.64 Mbps.
+2. Fixed, found during 1. A larger clip takes longer to cross. The receiver reads that as a delay rise with no shortfall, and the 3% ease lowered a healthy 540 kbps target to 165 kbps in 50 s. In `track` an ease now stops at 0.9 times `ceilingBps`.
+3. Fixed. `seq` continues across captures. A late report of the last capture opened the full window of the new one and skipped the first-acknowledgement reading. `applyReport` ignores a report below the first seq sent to the target (`TargetState.firstSentSeq`).
+4. Declared, not fixed. Reports that arrive 2 s late leave a target 50% of a 1 Mbps link and 76% of a 300 kbps link, with `silence-cut` in the log on a healthy forward path. Every other simulation delays a report by 100 ms. The lever is `FILMSTRIP_ACK_LAG_MAX_MS` (1 s). A value of 3 s met the case and failed five others: a forward queue reads as report delay, so the window grows with the queue. The sender cannot tell the two apart from the ledger alone. A field log decides whether this matters: a slow seat's upload carries its reports. `filmstrip-target-link-sim.test.ts` holds the case as `test.fails` beside the measured values.
+
+Minor findings, recorded and not fixed:
+
+- A report with no measurable sent rate, and a silence, do not clear the stored congested rate. Two congested reports with a pause between them still cut once.
+- On links of 30 to 50 kbps the rate settles above the link and the video is over 1 s behind in 11% to 81% of the seconds. The limit of 8.3 says "30 kbps and under".
+- After 120 s at 40 kbps, a link that goes to 1 Mbps takes 76 s to send 800 kbps.
+- The simulation keeps the maximum rate constant. In production it follows the measured clip size.
+- The phase field is `ph=` in the `vtx` part and `phase=` in the `FilmstripTarget` line.
+- With 20% of reports lost the worst of 20 runs at 300 kbps now uses 59% of the link (60% before the size margin).
+
 ## 9. Testing
 
 - Table tests, no mocks, for the target link policy, the pacer and window, and the reduced encode level policy. Both new policy files join the package's `no-ambient-clock.test.ts`.
@@ -498,7 +516,7 @@ Declared limits, not fixed:
 
 ## 11. Release
 
-Status (2026-12-07): the package is at 0.3.0 on the branch. It is not published and the branch is not merged. The first cut was reviewed by two other sessions on 2026-12-07. The policy of section 8.3 replaced it after that review and is not reviewed. Publish and merge wait for that review and for the field check of section 9.
+Status (2026-12-07): the package is at 0.3.0 on the branch. It is not published and the branch is not merged. The first cut was reviewed by two other sessions on 2026-12-07. The policy of section 8.3 replaced it after that review, and one more session reviewed that policy the same day (8.4). The fixes of 8.4 are not re-reviewed. Publish and merge wait for that review and for the field check of section 9.
 
 `signals-media` 0.3.0 (new optional host member, deleted exports, behavior changes listed in its CHANGELOG), then a Presence point release. No happ change.
 
