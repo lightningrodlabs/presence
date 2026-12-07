@@ -88,7 +88,7 @@ import {
   isSignalMsgType,
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
-import type { CaptureAudioSourcesFn, StreamsStoreDeps } from './store-deps';
+import type { StreamsStoreDeps } from './store-deps';
 import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -334,7 +334,7 @@ export class StreamsStore {
 
   /** True iff the host offered `captureAudioSources` — the menu row renders only then. */
   get canCaptureAudioSources(): boolean {
-    return this.captureAudioSources !== undefined;
+    return this.deps.captureAudioSources !== undefined;
   }
 
   /** True iff the host offered `acquireScreen` — the screen-share button
@@ -352,7 +352,7 @@ export class StreamsStore {
    */
   get systemAudioRequest(): SystemAudioRequestDecision {
     return decideSystemAudioRequest({
-      seamAvailable: this.captureAudioSources !== undefined,
+      seamAvailable: this.deps.captureAudioSources !== undefined,
       active: this._systemAudioCapture !== null,
       pending: this._systemAudioPending,
       hostRefused: this._systemAudioRefusal ?? undefined,
@@ -469,11 +469,6 @@ export class StreamsStore {
    * cleanly into a generic open/close handler. Assigned in start().
    */
   cameraSource!: CameraSource;
-
-  /** The host seam for system audio (spec Section 4); undefined on a host
-   *  without `PresenceHost.captureAudioSources`. Read from the deps record
-   *  at construction. */
-  private captureAudioSources: CaptureAudioSourcesFn | undefined;
 
   /** The active host grant, or null when no system audio is included. */
   private _systemAudioCapture: AudioSourceCapture | null = null;
@@ -640,7 +635,6 @@ export class StreamsStore {
     // is counted by kind (signals-traffic.ts).
     this.deps = { ...deps, bus: meterBus(deps.bus, this.signalsTraffic) };
     this.logger = logger;
-    this.captureAudioSources = deps.captureAudioSources;
     this.clock = deps.clock;
     this.localModels = deps.localModels;
     this.transcripts = deps.transcripts;
@@ -1520,11 +1514,14 @@ export class StreamsStore {
       },
       transportFactory: (_purpose, options) => new FsmTransport(options),
       mediaDevices: navigator.mediaDevices,
-      // Called through the host, so an implementation's `this` survives.
+      // Both capture seams are called through the host, so an
+      // implementation's `this` survives; an absent seam stays undefined.
       acquireScreen: host.acquireScreen
         ? () => host.acquireScreen!()
         : undefined,
-      captureAudioSources: host.captureAudioSources,
+      captureAudioSources: host.captureAudioSources
+        ? opts => host.captureAudioSources!(opts)
+        : undefined,
       localModels: host.localModels,
       transcripts: { store: getTranscriptStore(), roomKey },
     };
@@ -2268,7 +2265,7 @@ export class StreamsStore {
    * user's own `systemAudioOff` goes through `_systemAudioLost`.
    */
   async systemAudioOn(): Promise<void> {
-    const seam = this.captureAudioSources;
+    const seam = this.deps.captureAudioSources;
     if (!seam) return;
     // The row disables itself from this same decision, so every remaining
     // reason here is benign: no host seam, a share already running, a

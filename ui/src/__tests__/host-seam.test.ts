@@ -7,8 +7,9 @@ import { join, relative, sep } from 'node:path';
  * Source pin for the host seam (`ui/src/host/host.ts`): profile readers
  * consume `profilesViewContext`, never the library's `profilesStoreContext`,
  * and only `ui/src/host/` names the Moss client (`WeaveClient`,
- * `weaveClientContext`, `isWeaveContext`). Type-only imports of other
- * `@theweave/api` names stay legal. Reads source as text, following the
+ * `weaveClientContext`, `isWeaveContext`), the raw Moss host API global
+ * (`__WEAVE_API__`) or a Tauri package (`@tauri-apps/`). Type-only imports
+ * of other `@theweave/api` names stay legal. Reads source as text, following the
  * other source-pin tests.
  */
 const SRC = fileURLToPath(new URL('..', import.meta.url));
@@ -33,11 +34,20 @@ function filesOutsideHost(): string[] {
     .filter(p => p !== THIS_FILE);
 }
 
-const MOSS_CLIENT_NAMES = ['WeaveClient', 'weaveClientContext', 'isWeaveContext'];
+const HOST_ONLY_NAMES = [
+  'WeaveClient',
+  'weaveClientContext',
+  'isWeaveContext',
+  '__WEAVE_API__',
+  '@tauri-apps/',
+];
+
+function hostOnlyNamesIn(text: string): string[] {
+  return HOST_ONLY_NAMES.filter(name => text.includes(name));
+}
 
 function namesMossClient(path: string): string[] {
-  const text = readFileSync(join(SRC, path), 'utf8');
-  return MOSS_CLIENT_NAMES.filter(name => text.includes(name));
+  return hostOnlyNamesIn(readFileSync(join(SRC, path), 'utf8'));
 }
 
 describe('host seam', () => {
@@ -55,7 +65,15 @@ describe('host seam', () => {
     ]);
   });
 
-  it('no file outside ui/src/host names WeaveClient, weaveClientContext or isWeaveContext', () => {
+  it('negative control: the matcher finds the raw global and a Tauri import', () => {
+    expect(
+      hostOnlyNamesIn(
+        "window.__WEAVE_API__.openAsset(w); import { invoke } from '@tauri-apps/api/core';"
+      )
+    ).toEqual(['__WEAVE_API__', '@tauri-apps/']);
+  });
+
+  it('no file outside ui/src/host names WeaveClient, weaveClientContext, isWeaveContext, __WEAVE_API__ or @tauri-apps/', () => {
     const offenders = filesOutsideHost()
       .map(p => ({ file: p, names: namesMossClient(p) }))
       .filter(o => o.names.length > 0);

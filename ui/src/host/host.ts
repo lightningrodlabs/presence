@@ -16,6 +16,8 @@ import type {
   AppletInfo,
   AssetLocationAndInfo,
   AssetStore,
+  AudioSourceCapture,
+  CaptureAudioSourcesOptions,
   GroupProfile,
   LocalModelsApi,
   OpenAssetMode,
@@ -26,7 +28,12 @@ import type {
   ProfilesConfig,
   ProfilesStore,
 } from '@holochain-open-dev/profiles';
-import type { CaptureAudioSourcesFn } from '../store-deps';
+
+/** The host seam for system audio (spec Section 4):
+ *  `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
+export type CaptureAudioSourcesFn = (
+  opts: CaptureAudioSourcesOptions,
+) => Promise<AudioSourceCapture | null>;
 
 /** What the host asked Presence to show at load. */
 export type HostView =

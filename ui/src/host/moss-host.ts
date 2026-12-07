@@ -58,6 +58,8 @@ export async function connectMossHost(
   const renderInfo = weaveClient.renderInfo;
   const view = mossHostView(renderInfo);
   if ('error' in view) throw new Error(view.error);
+  // Unreachable (mossHostView already rejected every other type); it is
+  // here only to narrow `renderInfo` to the applet view for TypeScript.
   if (renderInfo.type !== 'applet-view') throw new Error(NOT_IMPLEMENTED_VIEW);
 
   const groupHash = renderInfo.groupHash;

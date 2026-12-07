@@ -4060,6 +4060,33 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     }
   });
 
+  it('a method-style host keeps its `this` through the captureAudioSources seam', async () => {
+    // A host class whose seam reads instance state, as a second host
+    // implementation may. connect wraps the seam, so the store's bare call
+    // (`seam(opts)` in systemAudioOn) still reaches the method on its host.
+    class MethodHost {
+      readonly calls: unknown[] = [];
+      async captureAudioSources(opts: unknown): Promise<null> {
+        this.calls.push(opts);
+        return null; // a canceled picker
+      }
+    }
+    const host = new MethodHost();
+    const store = await StreamsStore.connect(
+      fakeRoomStore(),
+      new FakeLogger().asPresenceLogger(),
+      host as unknown as Pick<PresenceHost, 'captureAudioSources'>,
+      'room-key'
+    );
+    try {
+      expect(store.canCaptureAudioSources).toBe(true);
+      await store.systemAudioOn();
+      expect(host.calls).toHaveLength(1);
+    } finally {
+      store.disconnect('wiring-test-connect-method-host');
+    }
+  });
+
   it('a host without the optional seams yields none of them', async () => {
     const store = await StreamsStore.connect(
       fakeRoomStore(),
