@@ -264,6 +264,18 @@ export type SimpleEventType =
   // (deleted 2026-12-03): the sender skips clips for a slow target by
   // design, so a seq gap is not a loss; `late=` stays.
   | 'CarrierStats'
+  // The conductor's connection to this peer (network-stats.ts,
+  // 2026-12-07), logged when it changes and every
+  // `networkLinkLogIntervalMs`. `detail` is `describeLink`:
+  // `direct=1|0` (0 = a relay server carries it), `relay=` the host of
+  // the peer's url, `open=` when the connection opened (UNIX seconds),
+  // `tx=`/`rx=` bytes on the whole connection since then (gossip
+  // included), `age=` how old the conductor's answer is (ms).
+  // `conn=none` = the conductor lists no connection to the peer. Our
+  // `tx` against the peer's `rx` for the same connection is what waits
+  // in transit. An event, not a custom line: the 2026-12-07 export cut
+  // custom lines to under 3 minutes on the seats of interest.
+  | 'NetworkLink'
   // The seat's half of the same record, logged under our own key:
   // `formatSeatStats`. Signals traffic by kind as msgs/characters, sent
   // (every copy) and received, cumulative since the room was joined; the
@@ -358,6 +370,7 @@ export const SIMPLE_EVENT_TAXONOMY = {
   PresenceRemove: 'emitted',
   SenderParams: 'emitted',
   CarrierStats: 'emitted',
+  NetworkLink: 'emitted',
   SignalsTraffic: 'emitted',
 } as const satisfies Record<SimpleEventType, SimpleEventStatus>;
 

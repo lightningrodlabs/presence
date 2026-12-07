@@ -163,6 +163,7 @@ describe('SimpleEvent taxonomy', () => {
         "MyVideoOn": "emitted",
         "MyWebrtcDisable": "emitted",
         "MyWebrtcEnable": "emitted",
+        "NetworkLink": "emitted",
         "PeerAudioOffSignal": "emitted",
         "PeerAudioOnSignal": "emitted",
         "PeerChangeAudioInput": "emitted",

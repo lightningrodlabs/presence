@@ -31,6 +31,7 @@ import {
 } from './transport/carrier-stats-policy';
 import { meterBus, SignalsTraffic } from './signals-traffic';
 import { LoopLagMonitor } from './loop-lag';
+import { NetworkStatsMonitor } from './network-stats';
 import {
   CarrierStatsLog,
   type PeerStatsRecord,
@@ -259,6 +260,10 @@ export class StreamsStore {
   /** This page's timer lag, for the stats log (`loop-lag.ts`). Armed in
    *  `_startPresenceTicking`, disarmed in `_teardownTimers`. */
   private _loopLag: LoopLagMonitor | undefined;
+
+  /** The conductor's connections, for the log (`network-stats.ts`).
+   *  Undefined without a `deps.network`. */
+  private _networkStats: NetworkStatsMonitor | undefined;
 
   /**
    * The single time authority (Phase 2 item 1). Every timing read and
@@ -840,6 +845,9 @@ export class StreamsStore {
       seatRecord: () => this._carrierStatsSeatRecord(),
       logger: this.logger,
     });
+    this._networkStats = this.deps.network
+      ? new NetworkStatsMonitor({ now: () => this.clock.now(), source: this.deps.network })
+      : undefined;
     this.trackHealth = new TrackHealthMonitor({
       mediaTransport: () => this.mediaTransport,
       openConnections: () => get(this._openConnections),
@@ -1165,6 +1173,10 @@ export class StreamsStore {
       this._recomputeIntentDiffs();
       this._stampTileSilence();
       this._syncCameraOnPayload();
+      // The conductor's connections (network-stats.ts), log only: ask
+      // when due, and log each present peer's link when it changed or its
+      // interval passed.
+      this._logNetworkLinks();
       // The periodic stats record: at most one per interval.
       this.carrierStatsLog.tick();
     });
@@ -1542,6 +1554,7 @@ export class StreamsStore {
       },
       transportFactory: (_purpose, options) => new FsmTransport(options),
       mediaDevices: navigator.mediaDevices,
+      network: roomClient.networkSource(),
       // Both capture seams are called through the host, so an
       // implementation's `this` survives; an absent seam stays undefined.
       acquireScreen: host.acquireScreen
@@ -3706,7 +3719,26 @@ export class StreamsStore {
       loopLag: this._loopLag?.take() ?? null,
       voiceSend: voiceController.takeSendSpread(),
       rtc: this.ownWebrtcSend(),
+      net: this._networkStats?.seat() ?? null,
     };
+  }
+
+  /** Runs on the presence tick, so it stops with it at disconnect. */
+  private _logNetworkLinks(): void {
+    const monitor = this._networkStats;
+    if (!monitor) return;
+    monitor.tick();
+    const peers = [...get(this._presentPeers)];
+    for (const peer of peers) {
+      const line = monitor.takeLinkLine(peer, peers.length);
+      if (!line) continue;
+      this.logger.logAgentEvent({
+        agent: peer,
+        timestamp: this.clock.now(),
+        event: 'NetworkLink',
+        detail: line,
+      });
+    }
   }
 
   /** Current OpenConnectionInfo for a peer, or undefined. */
