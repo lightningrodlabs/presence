@@ -65,9 +65,11 @@ Order of work: Stage 1, then Stage 3 with the browser guest as its first open qu
 
 This plan keeps the path open with three rules:
 
-- Shared code in `ui/src` has no static import of `@tauri-apps/*`. The stand-alone host loads it with a dynamic import. Task 3's source pin `host-seam.test.ts` holds this.
+- Shared code in `ui/src` has no static import of `@tauri-apps/*`. The stand-alone host loads it with a dynamic import. `host-seam.test.ts` holds this.
 - `decideHostKind` returns a tagged union, and every reader switches on it exhaustively. A later `web-guest` kind is then a compile error at each site that must handle it.
 - Only the lobby, the home screen and the `RoomClient` construction read `PresenceHost.appClient`. `room-view.ts` and `StreamsStore` do not. Stage 3 replaces `RoomClient` and `RoomStore` with a shim, and that boundary is where the shim enters. Part A's review checks this.
+
+Observed 2026-12-07: `presence-app.ts` is the one reader of `PresenceHost.appClient` and republishes it on `clientContext`; `ui/src/room/logs-graph.ts` consumes `clientContext` for `myPubKey`, and `ui/src/room/room-view.ts` reads `roomStore.client.client.myPubKey`; the Stage 3 shim must supply both.
 
 ## Global Constraints
 
