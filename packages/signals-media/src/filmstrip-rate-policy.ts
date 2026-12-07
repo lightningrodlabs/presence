@@ -207,7 +207,13 @@ export function chooseByEstimate(
   return { fps: fpsAt(side), side };
 }
 
-function updateEstimate(est: LinkEstimate, clips: SendSample[], side: number): LinkEstimate {
+/**
+ * Folds one window's clip sends into the estimate. `decideFilmstripRate`
+ * runs it in Auto mode. In Fixed mode the carrier runs it for the
+ * measured clip size alone, which the link policy's highest rate reads
+ * (`FilmstripCarrier._maxBps`).
+ */
+export function updateEstimate(est: LinkEstimate, clips: SendSample[], side: number): LinkEstimate {
   const recentAwaits = [...est.recentAwaits, ...clips.map(c => c.awaitMs)].slice(
     -FILMSTRIP_AWAIT_HISTORY,
   );
@@ -474,8 +480,9 @@ export type TargetDemand = {
   bps: number;
   /** The target with that rate is in `search`: the level follows at once. */
   searching: boolean;
-  /** For the clip-block rule: every target's ceiling, and the cut rate of
-   *  a target in an episode that has no ceiling yet (`targetDemand`). */
+  /** For the clip-block rule: the rate each target is known to take
+   *  (`targetDemand`). A target in `search` at or above the start rate
+   *  has none. */
   ceilingsBps: number[];
 };
 
@@ -550,6 +557,9 @@ export function chooseEncodeLevel(input: {
     reason = 'clip-block';
   }
 
+  // A top target at the maximum is not searching for a rate any more
+  // (a target faster than the maximum never leaves `search`).
+  const searching = demand.searching && demand.bps < levelBps(topFps, topSide, input.clipBytes);
   const holdOver =
     input.lastSizeChangeAtMs === null ||
     input.nowMs - input.lastSizeChangeAtMs >= FILMSTRIP_SIZE_CHANGE_MIN_MS;
@@ -561,7 +571,7 @@ export function chooseEncodeLevel(input: {
       side = down;
       reason = reason ?? 'demand-size-down';
     } else if (up > side && need(up) >= FILMSTRIP_SIZE_UP_FPS) {
-      if (!demand.searching && !holdOver) {
+      if (!searching && !holdOver) {
         reason = reason ?? 'size-hold';
         break;
       }
@@ -570,7 +580,7 @@ export function chooseEncodeLevel(input: {
     } else {
       break;
     }
-    if (!demand.searching) break;
+    if (!searching) break;
   }
 
   // Rule 4: the lowest frame-rate step that covers the demand.

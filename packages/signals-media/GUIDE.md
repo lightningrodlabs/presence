@@ -503,12 +503,13 @@ sends no `'voice-ack'` (a 0.1.0 build) still hears voice.
 **Video.** `setRateMode({ mode: 'auto', maxFps, maxSide })` is the default
 (start 6 fps at 192 px, maximums 15 fps and 384 px, restored at each capture
 start). Since 0.3.0 each target has its own allowed rate, learned from its
-reports: the rate doubles until the first congestion, then holds just under the
-ceiling that congestion showed, and tries above it every 30 s or more. Auto
+reports: the rate doubles until the first congestion. From then on two
+congested reports in a row cut it to 0.85 times what arrived, and a clean report
+raises it by 8%, or by 1.5% near the rate of the last congestion. Auto
 sets fps and size from the highest allowed rate and the send timings, and each
 clip goes only to the targets whose allowance and window have room. A slow
-target gets fewer clips. `getAckState(peer)` shows a target's rate, ceiling and
-phase. `setRateMode({ mode: 'fixed', fps, side })` pins both and
+target gets fewer clips. `getAckState(peer)` shows a target's rate, the rate it
+is known to take and its phase. `setRateMode({ mode: 'fixed', fps, side })` pins both and
 keeps the in-flight cap (one clip in flight; a clip captured while one is unresolved is dropped, and a send unresolved for `FILMSTRIP_SEND_STALL_MS` is given up). A clip that no target admits is held back: it uses no sequence number and is
 not a drop. `getSendingRate()` reports the fps
 and size in use.

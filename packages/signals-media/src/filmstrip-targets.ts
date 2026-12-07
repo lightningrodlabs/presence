@@ -178,25 +178,6 @@ function sentRate(
   return { sentBps: (bytes * 8 * 1000) / spanMs };
 }
 
-/**
- * A gap in our sending that the report spans: the time from the newest
- * clip acknowledged before to the first clip this report newly
- * acknowledges, when it is longer than the receiver's own window limit (a
- * cadence pause, a hold). 0 otherwise. The wait before a try counts clean
- * time only, so `applyReport` moves its start by this, also for a report
- * that gives no rate measure (one clip per second after a pause).
- */
-function sendingGapMs(t: TargetState, report: RxReport): number {
-  const { ledger } = t;
-  if (t.ackedThroughAtMs === null) return 0;
-  if (report.seq === undefined || ledger.highestSentSeq === null) return 0;
-  if (report.seq > ledger.highestSentSeq) return 0;
-  const first = ledger.sent.find(c => c.seq <= report.seq!);
-  if (!first) return 0;
-  const gapMs = first.atMs - t.ackedThroughAtMs;
-  return gapMs > FILMSTRIP_FEEDBACK_WINDOW_MAX_MS ? gapMs : 0;
-}
-
 /** The newest clip of ours the report acknowledges, if it acknowledges any. */
 function newestAcked(ledger: AckLedger, report: RxReport): { bytes: number; atMs: number } | null {
   if (report.seq === undefined || ledger.highestSentSeq === null) return null;
@@ -224,12 +205,11 @@ function changeOf(
 }
 
 /**
- * One report from one target. An unknown peer and an older report change
- * nothing. The report always reaches the ledger. It reaches the link
+ * One report from one target. An unknown peer, an older report and a
+ * report for a target we sent nothing to change nothing. The report always reaches the ledger. It reaches the link
  * policy only if it acknowledges clips we can measure a sent rate from:
  * a report with nothing new to acknowledge (we sent nothing, as in a
- * cadence pause) says nothing about the rate, and time with nothing sent
- * is not clean time.
+ * cadence pause) says nothing about the rate.
  */
 export function applyReport(
   s: TargetsState,
@@ -241,14 +221,12 @@ export function applyReport(
 ): { state: TargetsState; change: TargetChange | null } {
   const t = s.get(peer);
   if (!t || isOlderReport(t.ledger, report)) return { state: s, change: null };
+  // A report for a target we sent no clip to (the receiver closing a
+  // window of an earlier capture) says nothing about this one.
+  if (t.ledger.highestSentSeq === null) return { state: s, change: null };
   const measured = sentRate(t, report);
   const ledger = recordReport(t.ledger, report, nowMs);
-  // The wait before a try counts clean time only: a gap in our sending moves its start.
-  const gapMs = sendingGapMs(t, report);
-  let link: TargetLinkState =
-    gapMs > 0 && t.link.cleanSinceMs !== null
-      ? { ...t.link, cleanSinceMs: t.link.cleanSinceMs + gapMs }
-      : t.link;
+  let link: TargetLinkState = t.link;
   let change: TargetChange | null = null;
   const newest = newestAcked(t.ledger, report);
   const firstAck = t.lastReportAtMs === null && newest !== null && measured === null;
@@ -296,10 +274,21 @@ export function applyReport(
 }
 
 /**
- * Silence events (D3). A target gets one only if it reported before and
- * holds a clip that is unacknowledged past `staleMs`, counted from the
- * newest of its last report, its last silence event and that clip's
- * send. A target we sent nothing to gets none.
+ * Silence. A target is silent if it reported before and holds a clip
+ * that is unacknowledged past `staleMs`, counted from the newest of its
+ * last report, its last silence and that clip's send. A target we sent
+ * nothing to is never silent.
+ *
+ * Every silence gives up the clips the target did not acknowledge.
+ * Without that, a sender stopped by a full window, whose one unblocking
+ * report was lost, stayed stopped until `FILMSTRIP_ACK_STALL_MS`: the
+ * receiver sends no further report while no clip arrives.
+ *
+ * The first silence after a report does no more than that. A lost report
+ * looks the same as a blocked link, and the reopened window bounds what
+ * the next clips can add to a queue that is still there. A second
+ * silence with no report between is the link policy's silence event (it
+ * halves the rate), and so is each further one.
  */
 export function tickTargets(
   s: TargetsState,
@@ -316,11 +305,17 @@ export function tickTargets(
     if (ledger.sent.length === 0) continue;
     const since = Math.max(t.lastReportAtMs, t.lastSilenceAtMs ?? 0, ledger.sent[0].atMs);
     if (nowMs - since <= staleMs) continue;
+    if (t.lastSilenceAtMs === null || t.lastSilenceAtMs < t.lastReportAtMs) {
+      // The first silence since the last report.
+      next = next ?? new Map(s);
+      next.set(peer, { ...t, lastSilenceAtMs: nowMs, ledger: { ...t.ledger, sent: [] } });
+      continue;
+    }
     const d = decideTargetLink({ state: t.link, event: { type: 'silence', nowMs }, maxBps, params });
     const change = changeOf(peer, t.link, d.state, d.reason);
     if (change) changes.push(change);
     next = next ?? new Map(s);
-    next.set(peer, { ...t, link: d.state, lastSilenceAtMs: nowMs });
+    next.set(peer, { ...t, link: d.state, lastSilenceAtMs: nowMs, ledger: { ...t.ledger, sent: [] } });
   }
   return { state: next ?? s, changes };
 }
@@ -331,12 +326,10 @@ export function targetDemand(s: TargetsState): TargetDemand | null {
   const ceilingsBps: number[] = [];
   for (const t of s.values()) {
     if (top === null || t.link.allowedBps > top.link.allowedBps) top = t;
-    if (t.link.ceilingBps !== null) ceilingsBps.push(t.link.ceilingBps);
-    // A target in an episode with no ceiling yet stands in with its cut
-    // rate. Beside faster targets its every clip is large, the episode
-    // then never ends (one clip outlasts the queue budget), and without
-    // this the clip-block rule had no rate to protect it with.
-    else if (t.link.phase === 'episode') ceilingsBps.push(t.link.allowedBps);
+    // The rate a target is known to take, for the clip-block rule: its
+    // rate at the last congestion, or its allowed rate once that is
+    // higher (the link improved, or the congestion was a false signal).
+    if (t.link.ceilingBps !== null) ceilingsBps.push(Math.max(t.link.ceilingBps, t.link.allowedBps));
   }
   if (top === null) return null;
   return { bps: top.link.allowedBps, searching: top.link.phase === 'search', ceilingsBps };

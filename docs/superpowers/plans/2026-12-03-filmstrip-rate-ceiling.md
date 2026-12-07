@@ -8,6 +8,8 @@
 
 **Tech Stack:** TypeScript, vitest, `packages/signals-media` (0.2.2 to 0.3.0), Lit in `ui/`.
 
+**Status (2026-12-07):** built. The link policy of Tasks for D2 and D3 (the ceiling memory and the episode) was replaced after review by the policy in the spec's section 8.3. The task text below records the first cut.
+
 **Spec:** `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`. Read it first. Section numbers below (D1 to D8, 7.x) refer to it.
 
 ## Global Constraints

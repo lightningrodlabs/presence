@@ -8,6 +8,7 @@ import {
   followDemand,
   initialRateState,
   levelBps,
+  updateEstimate,
   maxLevelBps,
   windowBusyFraction,
   FILMSTRIP_AUTO_SIDES,
@@ -765,7 +766,17 @@ export class FilmstripCarrier {
     const ticked = tickTargets(this._targets, now, feedbackStaleMs(this._sendingFps), this._maxBps());
     this._targets = ticked.state;
     this._logTargetChanges(ticked.changes);
-    if (this._rateMode.mode !== 'auto') return;
+    if (this._rateMode.mode !== 'auto') {
+      // Fixed mode decides no level, but it measures its clips. Without
+      // the measure the targets' highest rate was the model's, and clips
+      // of twice the modelled size reached each target at half of the
+      // fixed frame rate.
+      this._rateState = {
+        ...this._rateState,
+        estimate: updateEstimate(this._rateState.estimate, window.clips, this._rateMode.side),
+      };
+      return;
+    }
     const from = this._rateState;
     const decision = decideFilmstripRate({
       window,

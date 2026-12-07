@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FILMSTRIP_STOP_REORDER_MS, FilmstripCarrier } from '../filmstrip-carrier.js';
 import { FILMSTRIP_ACK_STALL_MS, FILMSTRIP_INITIAL_WINDOW_BYTES, targetWindowBytes } from '../filmstrip-ack-window.js';
+import { levelBps } from '../filmstrip-rate-policy.js';
 import { FILMSTRIP_START_BPS, initialTargetLink } from '../filmstrip-target-link.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
@@ -371,9 +372,10 @@ describe('a report of a seq we never sent', () => {
     await send(); // seq 3
     expect(carrier.getAckState(A)!.unackedBytes).toBeGreaterThan(0);
     clock.advance(300);
+    const before = carrier.getAckState(A)!.allowedBps;
     report(3, 1200);
     expect(carrier.getAckState(A)!.unackedBytes).toBe(0);
-    expect(carrier.getAckState(A)!.phase).toBe('episode');
+    expect(carrier.getAckState(A)!.allowedBps).toBeCloseTo(0.97 * before, 3);
   });
 });
 
@@ -468,14 +470,20 @@ describe('per-target pacing', () => {
     await send();
     clock.advance(500);
     report(A, 1, { rxBps: 100_000, delayRiseMs: 900 });
+    // The first congested report eases by 3%: nothing to log.
+    expect(targetLines()).toEqual([]);
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 2, { rxBps: 100_000, delayRiseMs: 900 });
     expect(targetLines()).toEqual([
-      `FilmstripTarget [${A.slice(0, 12)}] from=${FILMSTRIP_START_BPS} to=85000 phase=episode reason=episode-start ceil=-`,
+      `FilmstripTarget [${A.slice(0, 12)}] from=${Math.round(0.97 * FILMSTRIP_START_BPS)} to=85000 phase=track reason=cut ceil=100000`,
     ]);
     // The same rate again: nothing to log.
     clock.advance(500);
     await send();
     clock.advance(500);
-    report(A, 2, { rxBps: 100_000, delayRiseMs: 900 });
+    report(A, 3, { rxBps: 100_000, delayRiseMs: 900 });
     expect(targetLines()).toHaveLength(1);
   });
 
@@ -503,13 +511,34 @@ describe('per-target pacing', () => {
     expect(ctl._totals.heldBack).toBe(1);
   });
 
+  // Review of 2026-12-07: in fixed mode nothing measured the clip size,
+  // so the highest allowed rate was the model's. With clips of twice the
+  // modelled size every target got about half of the fixed frame rate.
+  test('fixed mode measures its clip size, so the highest rate covers the fixed level', async () => {
+    carrier.setRateMode({ mode: 'fixed', fps: 6, side: 192 });
+    const modelled = levelBps(6, 192, null);
+    expect(ctl._maxBps()).toBe(modelled);
+    await send(12_000);
+    report(A, 0);
+    clock.advance(1000);
+    await send(12_000);
+    ctl._onStatsWindow(1000);
+    const wireBytes = sends()[0].payload.length;
+    expect(wireBytes).toBeGreaterThan(2 * 6400);
+    expect(ctl._maxBps()).toBe(6 * wireBytes * 8);
+  });
+
   test('a new capture starts every target in search at the start rate', async () => {
     await send(); report(A, 0);
     clock.advance(500);
     await send();
     clock.advance(500);
     report(A, 1, { rxBps: 100_000, delayRiseMs: 900 });
-    expect(carrier.getAckState(A)!.phase).toBe('episode');
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 2, { rxBps: 100_000, delayRiseMs: 900 });
+    expect(carrier.getAckState(A)!.phase).toBe('track');
     ctl._resetRateForNewCapture();
     await send();
     expect(ctl._targets.get(A).link).toEqual(initialTargetLink());

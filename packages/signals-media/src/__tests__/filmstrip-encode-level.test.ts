@@ -51,8 +51,13 @@ const ROWS: Row[] = [
   ['the size does not step up 9 s after a size change', demand(620_000), at(10, 192), { fps: 15, side: 192, reason: 'size-hold' }, { lastSizeChangeAtMs: NOW - 9000 }],
   ['under 8 fps at the next size the size stays', demand(590_000), at(10, 192), { fps: 12, side: 192, reason: 'demand-fps' }],
   ['outside search the size moves one step per decision', demand(1_920_000), at(6, 192), { fps: 15, side: 256, reason: 'demand-size-up' }],
-  ['searching moves several sizes in one decision', demand(1_920_000, { searching: true }), at(6, 192), { fps: 15, side: 384 }],
-  ['searching ignores the size hold', demand(1_920_000, { searching: true }), at(6, 192), { fps: 15, side: 384 }, { lastSizeChangeAtMs: NOW - 1000 }],
+  ['searching moves several sizes in one decision', demand(1_800_000, { searching: true }), at(6, 192), { fps: 15, side: 384 }],
+  ['searching ignores the size hold', demand(1_800_000, { searching: true }), at(6, 192), { fps: 15, side: 384 }, { lastSizeChangeAtMs: NOW - 1000 }],
+  // A target faster than the maximum never leaves `search`. Without the
+  // hold, a slower target's clip-block limit moved the size for everyone
+  // each time it changed (review of 2026-12-07).
+  ['a searching top target at the maximum rate keeps the size hold', demand(1_920_000, { searching: true }), at(6, 192), { fps: 15, side: 192, reason: 'size-hold' }, { lastSizeChangeAtMs: NOW - 1000 }],
+  ['a searching top target at the maximum rate moves one size per decision', demand(1_920_000, { searching: true }), at(6, 192), { fps: 15, side: 256, reason: 'demand-size-up' }],
   ['searching moves several sizes down', demand(59_000, { searching: true }), at(15, 384), { fps: 2, side: 128, reason: 'demand-size-down' }],
   // 384 px needs a ceiling of about 0.51 Mbps, 320 px about 0.40 Mbps.
   ['a 400 kbps ceiling holds the size at 256 for everyone', demand(1_920_000, { searching: true, ceilingsBps: [400_000] }), at(15, 384), { fps: 15, side: 256, reason: 'clip-block' }],

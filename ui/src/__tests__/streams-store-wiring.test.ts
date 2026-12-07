@@ -5089,7 +5089,23 @@ describe('the signals-media host seam', () => {
     const tile = store.peerTileFor(peerA);
     expect(age).toHaveBeenCalledWith(peerA);
     expect(tile.background).toBe('filmstrip');
-    expect(tile.videoHeld).toBe(tile.statusLine !== undefined && tile.reason === 'video-held');
+    // The age itself reaches the policy: with a muted peer (no audio
+    // line ahead of the video arms) a frame of 12 s is held and dimmed,
+    // and one of 5 s is not.
+    store._peerModuleStates.update(s => ({
+      ...s,
+      [peerA]: {
+        conversation: {
+          moduleId: 'conversation',
+          active: true,
+          payload: JSON.stringify({ micMuted: true, cameraOn: true }),
+          updatedAt: clock.now(),
+        },
+      },
+    }));
+    expect(store.peerTileFor(peerA)).toMatchObject({ background: 'filmstrip', videoHeld: true, reason: 'video-held' });
+    age.mockReturnValue(5000);
+    expect(store.peerTileFor(peerA)).toMatchObject({ background: 'filmstrip', videoHeld: false });
   });
 
   it('a voice send through the bound carrier lands in the shared send timings', async () => {

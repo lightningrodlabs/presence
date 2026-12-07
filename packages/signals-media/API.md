@@ -499,8 +499,9 @@ getAckState(peer: PeerId): {
 ```
 
 What we have queued to `peer` against their acknowledgement window, and the
-link policy's state for them: the allowed rate, the remembered ceiling (`null`
-before the first congestion episode) and the phase. `acking` is false until
+link policy's state for them: the allowed rate, the rate they are known to take
+(`ceilingBps`, `null` until a slow first clip or a congested report sets it) and
+the phase (`search` or `track`). `acking` is false until
 they send a report that carries `seq`. `null` if we sent them no clip.
 
 #### `FilmstripCarrier.shownFrameAgeMs(peer)`
@@ -1994,7 +1995,7 @@ The pure filmstrip policies and the send-timing store. Every constant is a send-
 
 Since 0.3.0 the rate control is per target. Four authorities, each a pure function:
 
-- `decideTargetLink` (`src/filmstrip-target-link.ts`): one target's allowed rate, phase and ceiling, from its reports.
+- `decideTargetLink` (`src/filmstrip-target-link.ts`): one target's allowed rate, phase and known rate, from its reports.
 - `decideTargetAdmission` (`src/filmstrip-ack-window.ts`): does this clip go to this target now.
 - `chooseEncodeLevel` (`src/filmstrip-rate-policy.ts`): the one fps and size, from the highest allowed rate. `decideFilmstripRate` adds the sender's own upload limits.
 - The composition (`src/filmstrip-targets.ts`): `syncTargets`, `admitClip`, `recordClipSent`, `applyReport`, `tickTargets`, `targetDemand`. `FilmstripCarrier` runs these, and so do the link simulations in `src/__tests__/link-sim.ts`.
@@ -2456,66 +2457,42 @@ const FILMSTRIP_RX_CLEAN_RATIO
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
-### `FILMSTRIP_SENDER_LIMITED_FRACTION`
+### `FILMSTRIP_RAISE_FAR_FRACTION`
 
 ```ts
-const FILMSTRIP_SENDER_LIMITED_FRACTION
+const FILMSTRIP_RAISE_FAR_FRACTION
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
-### `FILMSTRIP_CEILING_SAMPLE_WEIGHT`
+### `FILMSTRIP_RAISE_NEAR_FRACTION`
 
 ```ts
-const FILMSTRIP_CEILING_SAMPLE_WEIGHT
+const FILMSTRIP_RAISE_NEAR_FRACTION
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
-### `FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS`
+### `FILMSTRIP_NEAR_LOW_FRACTION`
 
 ```ts
-const FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS
+const FILMSTRIP_NEAR_LOW_FRACTION
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
-### `FILMSTRIP_CEILING_HOLD_FRACTION`
+### `FILMSTRIP_NEAR_HIGH_FRACTION`
 
 ```ts
-const FILMSTRIP_CEILING_HOLD_FRACTION
+const FILMSTRIP_NEAR_HIGH_FRACTION
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
-### `FILMSTRIP_CEILING_PROBE_STEP`
+### `FILMSTRIP_EASE_FRACTION`
 
 ```ts
-const FILMSTRIP_CEILING_PROBE_STEP
-```
-
-See the source docblock in `src/filmstrip-target-link.ts`.
-
-### `FILMSTRIP_CEILING_PROBE_WAIT_MS`
-
-```ts
-const FILMSTRIP_CEILING_PROBE_WAIT_MS
-```
-
-See the source docblock in `src/filmstrip-target-link.ts`.
-
-### `FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS`
-
-```ts
-const FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS
-```
-
-See the source docblock in `src/filmstrip-target-link.ts`.
-
-### `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS`
-
-```ts
-const FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS
+const FILMSTRIP_EASE_FRACTION
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
@@ -2611,10 +2588,14 @@ function decideTargetLink(input: {
 The one authority for a target's allowed rate. Events: `report` (one receiver
 report with the rate we sent in its window and whether a queue exists),
 `first-ack` (the first report, for the one clip sent before it) and `silence`.
-Phases: `search` doubles on each clean report, `episode` runs from the first
-congested report until a report with no delay rise and no queue, and `hold`
-keeps 0.9 times the ceiling and tries above it after a wait. A cut never raises
-the rate. See the source docblock for each rule.
+Phases: `search` doubles on each clean report until the first cut, and `track`
+is every state after it. Two congested reports in a row cut the rate to 0.85
+times the mean rate received in them. One congested report, or a report with a
+delay rise and no shortfall, lowers the rate by 3%. A clean report in `track`
+raises it by 8%, or by 1.5% near the rate of the last congestion
+(`ceilingBps`). A cut never raises the rate. The policy replaced the ceiling
+state machine of the unpublished first cut of 0.3.0 (phases `search`, `hold`,
+`episode`). See the source docblock for each rule.
 
 ### `FILMSTRIP_QUEUE_BUDGET_MS`
 
@@ -2800,7 +2781,8 @@ The one fps and size for all targets, from `TargetDemand` (the highest allowed
 rate, whether that target is in `search`, and the ceilings). The frame rate is
 the lowest step that covers the demand at the current size. The size steps
 down under `FILMSTRIP_SIZE_DOWN_FPS` and up at `FILMSTRIP_SIZE_UP_FPS`, at most
-once per `FILMSTRIP_SIZE_CHANGE_MIN_MS`, except in `search`. A ceiling that
+once per `FILMSTRIP_SIZE_CHANGE_MIN_MS`, except in `search` under the maximum
+rate. A known rate that
 cannot carry one clip in `FILMSTRIP_CLIP_BLOCK_MAX_MS` steps the size down at
 once.
 

@@ -35,7 +35,7 @@ const signalsFull: PeerStatsRecord = {
   },
   audioTx: { ep: 77, framesSent: 5000, framesHeld: 36, queueMaxMs: 1700 },
   videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lateClips: 14, bufferDepth: 2 },
-  videoTx: { unackedBytes: 12_000, windowBytes: 64_000, acking: true, allowedBps: 812_345, ceilingBps: 900_000, phase: 'hold' },
+  videoTx: { unackedBytes: 12_000, windowBytes: 64_000, acking: true, allowedBps: 812_345, ceilingBps: 900_000, phase: 'search' },
 };
 
 describe('formatPeerStats', () => {
@@ -45,7 +45,7 @@ describe('formatPeerStats', () => {
       ' | arx ep=5 prim=4980 red=12 missing=8 reord=30 stale=3 lostMs=missing:160,late:0,burst:60 silenceMs=340 lateMax=420 late=30/110/380 bufMax=140 holdMax=90 gaps=2' +
       ' | atx ep=77 sent=5000 held=36 queueMax=1700' +
       ' | vrx fps=5.8 kbps=210 transit=230 late=14 buf=2' +
-      ' | vtx unacked=12000/64000 allow=812345 ceil=900000 phase=hold' +
+      ' | vtx unacked=12000/64000 allow=812345 ceil=900000 ph=search' +
       ' | bytes tx=1000 rx=2000',
     );
   });
@@ -63,7 +63,16 @@ describe('formatPeerStats', () => {
   it('a video target that has not acknowledged yet says so', () => {
     expect(
       formatPeerStats({ ...base, videoTx: { unackedBytes: 9000, windowBytes: 4000, acking: false, allowedBps: 96_000, ceilingBps: null, phase: 'search' } }),
-    ).toContain('| vtx unacked=9000/4000 allow=96000 ceil=- phase=search noack');
+    ).toContain('| vtx unacked=9000/4000 allow=96000 ceil=- ph=search noack');
+  });
+
+  // The window is a product of a rate and a time, so it is no whole
+  // number. Printed raw it read `552000.0000000001` and took the record
+  // past the size the budget test below counts on.
+  it('the window is printed as whole bytes', () => {
+    expect(
+      formatPeerStats({ ...base, videoTx: { unackedBytes: 9000, windowBytes: 551_999.9999999999, acking: true, allowedBps: 1_920_000.4, ceilingBps: 1_800_000.6, phase: 'search' } }),
+    ).toContain('| vtx unacked=9000/552000 allow=1920000 ceil=1800001 ph=search');
   });
 
   it('a WebRTC peer: loss, not miss, and what we send them', () => {
@@ -225,7 +234,8 @@ describe('CarrierStatsLog', () => {
     expect(carrierStatsLogIntervalMs(0)).toBe(CARRIER_STATS_LOG_INTERVAL_MS);
     // One full signals record per peer and one seat record per interval,
     // over the whole export window. 120 and 500 are the JSON wrapper of an
-    // event and a generous seat record.
+    // event and a generous seat record. `signalsFull` carries the longest
+    // phase name.
     for (let peers = 1; peers <= 16; peers++) {
       const perInterval = peers * (formatPeerStats(signalsFull).length + 120) + 500;
       const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers);

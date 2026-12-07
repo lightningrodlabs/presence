@@ -57,7 +57,7 @@ describe('syncTargets', () => {
   // Review Focus 3.
   test('a target that leaves and returns starts again in search at the start rate', () => {
     let s = syncTargets(emptyTargets(), ['a', 'b']);
-    s = withLink(s, 'a', { phase: 'hold', ceilingBps: 900_000, allowedBps: 810_000 });
+    s = withLink(s, 'a', { phase: 'track', ceilingBps: 900_000, allowedBps: 810_000 });
     s = sendClips(s, 'a', 0, 3, 1000);
     s = syncTargets(s, ['b']);
     s = syncTargets(s, ['a', 'b']);
@@ -144,13 +144,16 @@ describe('applyReport', () => {
     const short = applyReport(started(), 'a', R(11, 300_000, 200), 2200, MAX);
     expect(short.change).toMatchObject({
       peer: 'a',
-      reason: 'episode-start',
+      reason: 'congested-once',
       fromPhase: 'search',
-      phase: 'episode',
+      phase: 'search',
       fromBps: FILMSTRIP_START_BPS,
-      toBps: 255_000,
+      toBps: 0.97 * FILMSTRIP_START_BPS,
       ceilingBps: null,
     });
+    // The same rise with everything received is no shortfall.
+    const whole = applyReport(started(), 'a', R(11, 500_000, 200), 2200, MAX);
+    expect(whole.change?.reason).toBe('ease');
   });
 
   test('a later report measures from the clip the last one acknowledged', () => {
@@ -158,8 +161,9 @@ describe('applyReport', () => {
     // 10 more clips, one per 50 ms: 1024 kbps sent, 500 kbps received, rise 200.
     s = sendClips(s, 'a', 12, 10, 2150, 50);
     const d = applyReport(s, 'a', R(21, 500_000, 200), 3000, MAX);
-    expect(d.change?.reason).toBe('episode-start');
-    expect(d.change?.toBps).toBe(425_000);
+    // Measured from clip 0 the sent rate reads about 530 kbps and the
+    // report an `ease`.
+    expect(d.change?.reason).toBe('congested-once');
   });
 
   test('a report records its arrival and acknowledges clips', () => {
@@ -172,6 +176,21 @@ describe('applyReport', () => {
   test('a report for an unknown peer changes nothing', () => {
     const s = started();
     expect(applyReport(s, 'zzz', R(11, 500_000), 2200, MAX)).toEqual({ state: s, change: null });
+  });
+
+  // Review of 2026-12-07: a report that arrived before the capture's
+  // first clip (the receiver still closing a window of the last capture)
+  // marked the target as acknowledging, and the start with one clip in
+  // flight and the first-ack reading were skipped.
+  test('a report before any clip was sent to the target changes nothing', () => {
+    const s = syncTargets(emptyTargets(), ['a']);
+    const d = applyReport(s, 'a', R(7, 500_000), 500, MAX);
+    expect(d.state).toBe(s);
+    expect(d.change).toBeNull();
+    // The first clip and its report are then read as the first.
+    const sent = recordClipSent(d.state, ['a'], 0, CLIP, 1000);
+    const first = applyReport(sent, 'a', { ...R(0, 48_762), windowMs: 1050 }, 4710, MAX);
+    expect(first.change).toMatchObject({ reason: 'first-ack' });
   });
 
   test('an older report changes nothing', () => {
@@ -199,15 +218,15 @@ describe('applyReport', () => {
 
   test('the queue test reaches the link policy', () => {
     // Clips 0..11 sent from 1000 to 2100. A first report acknowledges clip 0
-    // at once. The next acknowledges clip 5 2.5 s later: clip 6 (sent at
-    // 1600) is older than lag + 300 ms.
+    // at once. The next acknowledges clip 5 with no rise and no shortfall.
+    // At 3600 clip 6 (sent at 1600) is older than lag + 300 ms: a queue,
+    // so no raise. At 1700 it is not, and the rate doubles.
     const s = applyReport(started(), 'a', R(0, 50_000), 1100, MAX).state;
-    const d = applyReport(s, 'a', R(5, 200_000, 600), 3600, MAX);
-    expect(d.state.get('a')!.link.episode).toEqual({
-      preAllowedBps: FILMSTRIP_START_BPS,
-      sampleBps: 200_000,
-      queuedReports: 1,
-    });
+    const queued = applyReport(s, 'a', R(5, 2_000_000), 3600, MAX);
+    expect(queued.change).toBeNull();
+    expect(queued.state.get('a')!.link.allowedBps).toBe(FILMSTRIP_START_BPS);
+    const free = applyReport(s, 'a', R(5, 2_000_000), 1700, MAX);
+    expect(free.change).toMatchObject({ reason: 'search-up', toBps: 2 * FILMSTRIP_START_BPS });
   });
 
   test('the first report of a slow link lowers the rate before more is sent', () => {
@@ -230,7 +249,7 @@ describe('applyReport', () => {
     // Clip 0 at 0, first report at 1150. Six clips from 1200 to 2200 at
     // the start rate, all arrived: clean at the full rate, so the rate
     // doubles. Measured from clip 0 the same clips read 163 kbps:
-    // sender-limited, and no raise.
+    // capped at twice what arrived, and no raise.
     let s = recordClipSent(syncTargets(emptyTargets(), ['a']), ['a'], 0, CLIP, 0);
     s = applyReport(s, 'a', { ...R(0, 48_762), windowMs: 1050 }, 1150, MAX).state;
     for (let i = 1; i <= 6; i++) s = recordClipSent(s, ['a'], i, CLIP, 1000 + i * 200);
@@ -253,46 +272,10 @@ describe('applyReport', () => {
     s = recordClipSent(s, ['a'], 0, CLIP, 0);
     s = applyReport(s, 'a', R(0, 40_000), 300, MAX).state;
     s = recordClipSent(s, ['a'], 1, CLIP, 1000);
-    const d = applyReport(s, 'a', R(1, 20_000, 500), 2300, MAX);
-    expect(d.change).toMatchObject({ reason: 'episode-start', toBps: 30_000 });
-  });
-
-  // Review Focus 5.
-  test('a pause does not count toward the wait before a try', () => {
-    let s = sendClips(syncTargets(emptyTargets(), ['a']), 'a', 0, 12, 1000);
-    s = withLink(s, 'a', { phase: 'hold', ceilingBps: 600_000, allowedBps: 540_000, cleanSinceMs: 1000 });
-    s = applyReport(s, 'a', R(11, 500_000), 2200, MAX).state;
-    expect(s.get('a')!.link.attempt).toBeNull();
-    // 23 s with nothing sent, then 12 clips and a clean report.
-    s = sendClips(s, 'a', 12, 12, 25_000);
-    const d = applyReport(s, 'a', R(23, 500_000), 26_200, MAX);
-    expect(d.state.get('a')!.link.attempt).toBeNull();
-    expect(d.state.get('a')!.link.phase).toBe('hold');
-    expect(d.state.get('a')!.link.cleanSinceMs).toBeGreaterThan(20_000);
-  });
-
-  // Final review, Important 2: a one-clip-per-second target. The first
-  // report after the pause acknowledges one clip, which gives no rate
-  // measure, and the gap was dropped with the measure.
-  test('a pause does not count when the first report after it acknowledges one clip', () => {
-    let s = sendClips(syncTargets(emptyTargets(), ['a']), 'a', 0, 2, 0, 1000);
-    s = withLink(s, 'a', { phase: 'hold', ceilingBps: 57_000, allowedBps: 51_200, cleanSinceMs: 1000 });
-    s = applyReport(s, 'a', R(1, 51_200), 2200, MAX).state;
-    expect(s.get('a')!.link.cleanSinceMs).toBe(1000);
-    // 40 s with nothing sent, then one clip per second again.
-    s = recordClipSent(s, ['a'], 2, CLIP, 42_000);
-    s = applyReport(s, 'a', R(2, 51_200), 43_200, MAX).state;
-    s = recordClipSent(s, ['a'], 3, CLIP, 43_000);
-    const d = applyReport(s, 'a', R(3, 51_200), 44_200, MAX);
-    expect(d.state.get('a')!.link.attempt).toBeNull();
-    expect(d.state.get('a')!.link.cleanSinceMs).toBeGreaterThan(40_000);
-  });
-
-  test('without the pause the same reports start a try', () => {
-    let s = sendClips(syncTargets(emptyTargets(), ['a']), 'a', 0, 12, 30_000);
-    s = withLink(s, 'a', { phase: 'hold', ceilingBps: 600_000, allowedBps: 540_000, cleanSinceMs: 1000 });
-    s = applyReport(s, 'a', R(11, 500_000), 31_200, MAX).state;
-    expect(s.get('a')!.link.attempt).not.toBeNull();
+    // 20 kbps received with a rise of 200 ms is a shortfall against 51.2
+    // kbps. With no measure of the sent rate the report reads `ease`.
+    const d = applyReport(s, 'a', R(1, 20_000, 200), 2300, MAX);
+    expect(d.change).toMatchObject({ reason: 'congested-once' });
   });
 });
 
@@ -318,24 +301,64 @@ describe('tickTargets', () => {
     expect(tickTargets(s, 9000, STALE, MAX).changes).toEqual([]);
   });
 
-  test('a silent target that reported before halves once per stale window', () => {
-    const before = reported().get('a')!.link.allowedBps;
-    let s = recordClipSent(reported(), ['a'], 12, CLIP, 1500);
-    expect(tickTargets(s, 4400, STALE, MAX).changes).toEqual([]);
+  // One silence is weak evidence: a lost report looks the same, and the
+  // receiver sends no further report while no clip arrives. With a
+  // halving at the first silence, 10% of reports lost took a 300 kbps
+  // link to 12% of its rate in the worst of 20 runs (2026-12-07).
+  test('the first silence after a report gives up the unacknowledged clips and keeps the rate', () => {
+    const s = recordClipSent(reported(), ['a'], 12, CLIP, 1500);
+    expect(tickTargets(s, 4400, STALE, MAX).state).toBe(s);
     const first = tickTargets(s, 4600, STALE, MAX);
-    expect(first.changes).toHaveLength(1);
-    expect(first.changes[0]).toMatchObject({
-      peer: 'a',
-      reason: 'silence-cut',
-      phase: 'episode',
-      fromBps: before,
-      toBps: before / 2,
-    });
-    s = first.state;
-    expect(tickTargets(s, 5600, STALE, MAX).changes).toEqual([]);
-    const second = tickTargets(s, 7700, STALE, MAX);
+    expect(first.changes).toEqual([]);
+    expect(first.state.get('a')!.link).toBe(s.get('a')!.link);
+    expect(first.state.get('a')!.ledger.sent).toEqual([]);
+    expect(first.state.get('a')!.lastSilenceAtMs).toBe(4600);
+    // Nothing is in flight after it, so nothing follows.
+    expect(tickTargets(first.state, 9000, STALE, MAX).state).toBe(first.state);
+  });
+
+  test('a second silence with no report between halves the rate, and each further one again', () => {
+    const before = reported().get('a')!.link.allowedBps;
+    let s = tickTargets(recordClipSent(reported(), ['a'], 12, CLIP, 1500), 4600, STALE, MAX).state;
+    // A further unacknowledged clip is measured from its own send.
+    s = recordClipSent(s, ['a'], 13, CLIP, 4700);
+    expect(tickTargets(s, 7700, STALE, MAX).changes).toEqual([]);
+    const second = tickTargets(s, 7800, STALE, MAX);
     expect(second.changes).toHaveLength(1);
-    expect(second.state.get('a')!.link.allowedBps).toBe(before / 4);
+    expect(second.changes[0]).toMatchObject({ peer: 'a', reason: 'silence-cut', phase: 'search', fromBps: before, toBps: before / 2 });
+    expect(second.state.get('a')!.ledger.sent).toEqual([]);
+    s = recordClipSent(second.state, ['a'], 14, CLIP, 7900);
+    const third = tickTargets(s, 11_000, STALE, MAX);
+    expect(third.state.get('a')!.link.allowedBps).toBe(before / 4);
+  });
+
+  test('a report between two silences makes the second one a first again', () => {
+    let s = tickTargets(recordClipSent(reported(), ['a'], 12, CLIP, 1500), 4600, STALE, MAX).state;
+    s = recordClipSent(s, ['a'], 13, CLIP, 4700);
+    s = recordClipSent(s, ['a'], 14, CLIP, 4800);
+    s = applyReport(s, 'a', R(13, 500_000), 5000, MAX).state;
+    const rate = s.get('a')!.link.allowedBps;
+    const d = tickTargets(s, 8100, STALE, MAX);
+    expect(d.changes).toEqual([]);
+    expect(d.state.get('a')!.link.allowedBps).toBe(rate);
+    expect(d.state.get('a')!.ledger.sent).toEqual([]);
+  });
+
+  // A sender stopped by a full window, whose one unblocking report was
+  // lost, stayed stopped for `FILMSTRIP_ACK_STALL_MS`.
+  test('the first silence opens a full window', () => {
+    let s = reported();
+    let seq = 12;
+    for (let t = 1300; t < 2300; t += 10) {
+      const a = admitClip(s, CLIP, t);
+      s = a.state;
+      if (a.admitted.length > 0) s = recordClipSent(s, a.admitted, seq++, CLIP, t);
+    }
+    expect(s.get('a')!.ledger.sent.length).toBeGreaterThan(5);
+    const blocked = admitClip(s, CLIP, 5400);
+    expect(blocked.admitted).toEqual([]);
+    const ticked = tickTargets(blocked.state, 5400, STALE, MAX);
+    expect(admitClip(ticked.state, CLIP, 5400).admitted).toEqual(['a']);
   });
 });
 
@@ -344,27 +367,39 @@ describe('targetDemand', () => {
     expect(targetDemand(emptyTargets())).toBeNull();
   });
 
-  // Final review, Important 1.
-  test('a target in an episode with no ceiling stands in with its cut rate', () => {
-    let s = syncTargets(emptyTargets(), ['a', 'b']);
-    s = withLink(s, 'a', { allowedBps: 1_200_000 });
-    s = withLink(s, 'b', { phase: 'episode', ceilingBps: null, allowedBps: 40_000 });
-    expect(targetDemand(s)).toEqual({ bps: 1_200_000, searching: true, ceilingsBps: [40_000] });
-    // With a ceiling the ceiling counts, not the cut rate.
-    s = withLink(s, 'b', { phase: 'episode', ceilingBps: 90_000, allowedBps: 40_000 });
-    expect(targetDemand(s)!.ceilingsBps).toEqual([90_000]);
-    // A target in search has no stand-in.
-    s = withLink(s, 'b', { phase: 'search', ceilingBps: null, allowedBps: 40_000 });
-    expect(targetDemand(s)!.ceilingsBps).toEqual([]);
-  });
-
-  test('demand is the highest allowed rate, with every ceiling', () => {
+  test('demand is the highest allowed rate, with what every cut target is known to take', () => {
     let s = syncTargets(emptyTargets(), ['a', 'b', 'c']);
-    s = withLink(s, 'a', { phase: 'hold', ceilingBps: 900_000, allowedBps: 810_000 });
-    s = withLink(s, 'b', { phase: 'hold', ceilingBps: 400_000, allowedBps: 360_000 });
+    s = withLink(s, 'a', { phase: 'track', ceilingBps: 900_000, allowedBps: 810_000 });
+    s = withLink(s, 'b', { phase: 'track', ceilingBps: 400_000, allowedBps: 360_000 });
     expect(targetDemand(s)).toEqual({ bps: 810_000, searching: false, ceilingsBps: [900_000, 400_000] });
     s = withLink(s, 'c', { allowedBps: 1_200_000 });
     expect(targetDemand(s)).toEqual({ bps: 1_200_000, searching: true, ceilingsBps: [900_000, 400_000] });
+  });
+
+  // A stale-low ceiling fed the clip-block rule, the level could not send
+  // the allowed rate, and the rate then never moved (2026-12-07).
+  test('a target whose rate rose above its last cut counts with its rate', () => {
+    let s = syncTargets(emptyTargets(), ['a']);
+    s = withLink(s, 'a', { phase: 'track', ceilingBps: 90_000, allowedBps: 400_000 });
+    expect(targetDemand(s)!.ceilingsBps).toEqual([400_000]);
+  });
+
+  // A 20 kbps target beside fast ones got 384 px clips, 6.4 s each on its
+  // link, and never reached a cut (2026-12-07).
+  test('a target whose first clip crossed slowly counts from its first report', () => {
+    let s = recordClipSent(syncTargets(emptyTargets(), ['a', 'slow']), ['slow'], 0, CLIP, 0);
+    s = withLink(s, 'a', { allowedBps: 1_200_000 });
+    s = applyReport(s, 'slow', { ...R(0, 19_000), windowMs: 1050 }, 3710, MAX).state;
+    const demand = targetDemand(s)!;
+    expect(demand.ceilingsBps).toHaveLength(1);
+    expect(demand.ceilingsBps[0]).toBeCloseTo((2 * CLIP * 8000) / 2660, 3);
+  });
+
+  test('a target in search counts in no clip-block rule', () => {
+    let s = syncTargets(emptyTargets(), ['a', 'b']);
+    s = withLink(s, 'a', { allowedBps: 1_200_000 });
+    s = withLink(s, 'b', { allowedBps: 40_000 });
+    expect(targetDemand(s)).toEqual({ bps: 1_200_000, searching: true, ceilingsBps: [] });
   });
 });
 
@@ -373,15 +408,15 @@ describe('shouldLogTargetChange', () => {
     peer: 'a',
     fromBps: 1_000_000,
     toBps: 1_000_000,
-    phase: 'hold',
-    fromPhase: 'hold',
-    reason: 'hold',
+    phase: 'track',
+    fromPhase: 'track',
+    reason: 'raise-far',
     ceilingBps: 1_100_000,
     ...more,
   });
 
   test('phase change, or 15% from the last logged rate', () => {
-    expect(shouldLogTargetChange(1_000_000, change({ phase: 'episode' }))).toBe(true);
+    expect(shouldLogTargetChange(1_000_000, change({ fromPhase: 'search' }))).toBe(true);
     expect(shouldLogTargetChange(1_000_000, change({ toBps: 1_150_000 }))).toBe(true);
     expect(shouldLogTargetChange(1_000_000, change({ toBps: 850_000 }))).toBe(true);
     expect(shouldLogTargetChange(1_000_000, change({ toBps: 1_140_000 }))).toBe(false);

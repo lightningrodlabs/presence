@@ -118,7 +118,7 @@ A refinement of A made while writing this design: no fixed groups. Each target h
 
 ### 7.2 D1: fast start
 
-Status (2026-12-03): landed with amendment. Before its first report a target has one clip in flight, and the first report gives a first rate sample (the `first-ack` event). The class of a window in which the sender sent under 80% of the allowance applies in `search` and `hold` only. See 8.1.
+Status (2026-12-03): landed with amendment. Before its first report a target has one clip in flight, and the first report gives a first rate sample (the `first-ack` event). The class of a window in which the sender sent under 80% of the allowance applies in `search` and `hold` only. See 8.1. Amended 2026-12-07 (8.3): that class is deleted, a raise is capped at twice the received rate instead, and a slow first clip also sets `ceilingBps`.
 
 A target with no ceiling is in phase `search`.
 It starts at the rate of `FILMSTRIP_START` (6 fps at 192 px, about 300 kbps).
@@ -135,7 +135,7 @@ The search ends at the first congestion (D3) or at the maximum level.
 
 ### 7.3 D2: the ceiling memory
 
-Status (2026-12-03): landed with amendment. A sample at or above the rate from before the episode is discarded. A tried rate is stored after the cap at the maximum level.
+Status: Superseded 2026-12-07 by section 8.3: the text below records the first cut, which was replaced before any publish. Status of the first cut (2026-12-03): landed with amendment. A sample at or above the rate from before the episode is discarded. A tried rate is stored after the cap at the maximum level.
 
 Each target's state holds `ceilingBps`, or null.
 A congestion episode (D3) gives one sample.
@@ -158,7 +158,7 @@ If the target leaves the target set, the memory is dropped with the target's led
 
 ### 7.4 D3: congestion, the cut, and the episode
 
-Status (2026-12-03): landed with amendment. A cut never raises the rate. A silence event also counts from the send of the oldest unacknowledged clip. A gap in our sending longer than the receiver's window limit is not clean time. The bounds of S3 are not met (8.1).
+Status: Superseded 2026-12-07 by section 8.3: the text below records the first cut, which was replaced before any publish. Status of the first cut (2026-12-03): landed with amendment. A cut never raises the rate. A silence event also counts from the send of the oldest unacknowledged clip. A gap in our sending longer than the receiver's window limit is not clean time. The bounds of S3 are not met (8.1).
 
 A congested report meets one of these conditions:
 
@@ -274,16 +274,16 @@ camera off:  [ avatar                       ]
 
 ### 7.10 Forensics
 
-Status (2026-12-03): landed with amendment. The `vtx` part is `vtx unacked=<bytes>/<window> allow= ceil= phase=`: with a separate `window=` field the record of a four-peer room exceeded the export budget pinned in `ui/src/__tests__/carrier-stats-log.test.ts`. `FilmstripRateChange` lost its `held=` field.
+Status (2026-12-03): landed with amendment. The `vtx` part is `vtx unacked=<bytes>/<window> allow= ceil= phase=`: with a separate `window=` field the record of a four-peer room exceeded the export budget pinned in `ui/src/__tests__/carrier-stats-log.test.ts`. `FilmstripRateChange` lost its `held=` field. Amended 2026-12-07 (8.3): the field is `ph=`, the phases are `search` and `track`, and the window is printed as whole bytes.
 
-- `FilmstripRateChange` stays for the encode level. A new custom line `FilmstripTarget [peer] from=<bps> to=<bps> phase=<search|hold|episode> reason=<...> ceil=<bps|->` is logged on each change of a target's allowed rate of 15% or more, and on each phase change.
+- `FilmstripRateChange` stays for the encode level. A new custom line `FilmstripTarget [peer] from=<bps> to=<bps> phase=<search|track> reason=<...> ceil=<bps|->` is logged on each change of a target's allowed rate of 15% or more, and on each phase change.
 - The `vtx` part of the `CarrierStats` record (`ui/src/carrier-stats-log.ts`) gains `allow=`, `ceil=` and `phase=` for the target. The `vrx` part loses `loss=`.
 
 ## 8. Replace or declare
 
 | New | Replaces |
 |---|---|
-| Target link policy (D1 to D3) | The receiver-feedback half of `decideFilmstripRate`, `combineFeedback`, the probe ladder and its constants |
+| Target link policy (D1 to D3, as replaced by 8.3) | The receiver-feedback half of `decideFilmstripRate`, `combineFeedback`, the probe ladder and its constants |
 | Window from rate and time (D4) | The doubling window and `FILMSTRIP_MAX_QUEUE_MS` in `recordReport` |
 | Per-target admission (D5) | The all-targets rule of `decideClipAdmission` |
 | `filmstripShown` for the tile background (D8) | `filmstripLive` in that one place |
@@ -309,6 +309,8 @@ New thresholds and the predicate each serves. None is a liveness predicate.
 | `FILMSTRIP_MIN_CLIP_INTERVAL_MS` | 1 s | filmstrip send pacing (the one clip per second of 7.6) |
 | `FILMSTRIP_SIZE_DOWN_FPS`, `_UP_FPS`, `FILMSTRIP_SIZE_CHANGE_MIN_MS` | 4, 8, 10 s | encode level choice |
 | `FILMSTRIP_HELD_NOTICE_MS` | 10 s | paint (tile copy and dim) |
+
+The rows named `FILMSTRIP_CEILING_*` and `FILMSTRIP_SENDER_LIMITED_FRACTION` were deleted on 2026-12-07. Section 8.3 has the table for the policy that replaced them.
 
 All values are starting points. The simulations in section 9 decide the final ones. A changed value is recorded in this document.
 
@@ -408,6 +410,72 @@ Still open:
 - A variation of the new constant: with three queued reports for a sample the field replay's queue passes 1 s. One report is the behavior of 2026-12-04.
 - A sender with these changes and a receiver without the first one (a 0.2.x receiver, which reports the median) was not measured.
 
+### 8.3 The plain controller (2026-12-07, after the review)
+
+Two sessions that did not write the branch reviewed it on 2026-12-07. Their main finding was about the state machine of D2 and D3, not about a constant. It had states that a wrong reading put it in and that it did not leave. After a drop by 8 the ceiling stayed above the link, and the video was over 1 s behind for 473 of 481 s. Under jitter the tests asserted the share of the link only, so a run that kept its share with a standing queue passed.
+
+The room owner chose to replace the state machine and keep the rest. Kept: per-target pacing (D5), the window (D4), the encode level choice (D6), the held frame (D7), the tile (D8), and the fastest-clip report of 8.2. Replaced: the ceiling memory of 7.3 and the episode of 7.4, with every constant named `FILMSTRIP_CEILING_*` and `FILMSTRIP_SENDER_LIMITED_FRACTION`. The three fixes of 8.2 that changed `decideTargetLink` went with it.
+
+The policy (`decideTargetLink`, `packages/signals-media/src/filmstrip-target-link.ts`, table in `filmstrip-target-link.test.ts`):
+
+- The state is the phase (`search` or `track`), the allowed rate, `ceilingBps` and `congestedRxBps`.
+- A report has one of four classes. Congested: a delay rise of 400 ms or more, or a rise of 150 ms or more with a received rate under 90% of the sent rate. Uneasy: a rise of 150 ms or more with no shortfall. Draining: a shortfall or a queue on the ledger, with no rise. Clean: the rest.
+- One congested report lowers the rate by 3% and stores its received rate. In `track` that rate is also the new `ceilingBps`.
+- A second congested report in a row cuts the rate to 0.85 times the mean received rate of the two. That mean is `ceilingBps`, and the phase is `track`. A cut never raises the rate.
+- Any other report between two congested ones clears the stored rate. One late report cannot cut.
+- An uneasy report lowers the rate by 3%. A draining report changes nothing.
+- A clean report doubles the rate in `search`. In `track` it raises the rate by 8%, or by 1.5% while the rate is between 0.9 and 1.2 times `ceilingBps`. Every raise is capped at twice the received rate.
+- The first acknowledgement: if the first clip's crossing time shows under half the start rate, the rate and `ceilingBps` become twice what it shows. The phase stays `search`.
+- Silence (`tickTargets`, `filmstrip-targets.ts`): every silence gives up the unacknowledged clips. The first silence after a report does no more. A second one with no report between halves the rate.
+
+`ceilingBps` is no longer a ceiling. It is the rate the target is known to take. It picks the size of the raise, and it feeds the clip-block rule of 7.7 as the larger of itself and the allowed rate.
+
+Other changes of the same day, each with a test that was red first:
+
+- `applyReport` ignores a report from a target that was sent no clip in this capture.
+- The size hold of 7.7 applies to a top target in `search` once it is at the maximum rate.
+- In fixed mode the carrier measures its clip size, so the targets' maximum rate fits the clips it sends.
+- The `vtx` part of the `CarrierStats` record prints the window as whole bytes and names the phase `ph=`.
+
+Constants. All serve filmstrip send pacing. None is a liveness predicate.
+
+| Constant | Value |
+|---|---|
+| `FILMSTRIP_CUT_FRACTION` | 0.85 |
+| `FILMSTRIP_EASE_FRACTION` | 0.03 |
+| `FILMSTRIP_RAISE_FAR_FRACTION` | 0.08 |
+| `FILMSTRIP_RAISE_NEAR_FRACTION` | 0.015 |
+| `FILMSTRIP_NEAR_LOW_FRACTION`, `FILMSTRIP_NEAR_HIGH_FRACTION` | 0.9, 1.2 |
+| `FILMSTRIP_RX_CAP_FACTOR` | 2 |
+| `FILMSTRIP_RX_CLEAN_RATIO` | 0.9 |
+| `FILMSTRIP_MIN_TARGET_BPS` | 30 kbps |
+
+The two raise rates were measured, not assumed. One rate gave either 45% of the seconds over 400 ms behind or a recovery of 90 s. Each of the constants was moved alone to both ends of its range, and every variation keeps the bounds of the suite.
+
+Measurements. `filmstrip-target-link-sim.test.ts` holds the clean link and `filmstrip-target-link-robustness.test.ts` holds noise with 20 seeds per case. Both use `sim-metrics.ts`, which measures the share of the link and the time the video was behind. A bound that is wanted and not met is a `test.fails` case beside the measured value. The noise models are still not validated against a field log.
+
+- Steady link, field jitter (mean 115 ms): the median run uses 96% to 98% of the link and the worst uses 93%. The video is over 1 s behind in 1% of the seconds at most. At 250 ms: 85% to 91%, the worst 77%.
+- S1, the field replay: the slow target gets 97% of its free capacity, with a peak queue of 853 ms. It is over 400 ms behind in 26% of the seconds. The bound of 400 ms is not met.
+- S3, the halving: peak 2.1 s, under 1 s again within 4 s. The bound of 1.5 s is not met.
+- A drop by 4: peak 5.2 s. A drop by 8: peak 11 s, under 1 s again within 15 s. Before: over 1 s behind for 473 of 481 s.
+- S4, a receiver stall of 2 to 5 s: the rate stays at 83% or more. A stall of 8 s halves it once, and it is back within 10 s.
+- S5, the link doubles: 1.28 Mbps after 13 s.
+- A dip to 300 kbps for 20 s: back within 29 s (1 Mbps) and 45 s (5 Mbps), at any time in a call. With field jitter: 44 s and 63 s.
+- A 20 kbps target beside fast ones: peak queue 1.8 s. A 264 kbps target beside fast ones: one size change in the run.
+- 30 minutes at 1 Mbps: 99% of the link, peak 590 ms. No drift.
+
+Declared limits, not fixed:
+
+- The policy finds the limit by passing it. On links of 300 kbps to 1 Mbps a clip is over 400 ms behind in 26% to 45% of the seconds.
+- The queue after a drop is in proportion to the drop.
+- A link that alternates between 1 Mbps and 2 Mbps every 10 s gets 62% to 69% of what it could carry.
+- Clumps with a mean gap of 250 ms: 75% to 81% of the link.
+- Lost reports: the receiver sends no report while no clip arrives. With 10% lost the median run uses 84% to 90% of the link, with 20% lost 75% to 80%. No field log shows a lost signal.
+- At 30 kbps and under, the video is often over 1 s behind.
+- The first clip rule of 7.6 (one clip in a silent target's first 10 s) holds for clips of 2 KB or more. Smaller clips fit the initial window more than once.
+- A held frame that is dimmed stays dimmed for up to 5 s after the peer's `cameraOn` goes false with no stop message.
+- A held frame is not dimmed while an audio status line shows on the tile.
+
 ## 9. Testing
 
 - Table tests, no mocks, for the target link policy, the pacer and window, and the reduced encode level policy. Both new policy files join the package's `no-ambient-clock.test.ts`.
@@ -430,7 +498,7 @@ Still open:
 
 ## 11. Release
 
-Status (2026-12-03): the package is at 0.3.0 on the branch. It is not published and the branch is not merged. Both wait for the review by another session and for the field check of section 9.
+Status (2026-12-07): the package is at 0.3.0 on the branch. It is not published and the branch is not merged. The first cut was reviewed by two other sessions on 2026-12-07. The policy of section 8.3 replaced it after that review and is not reviewed. Publish and merge wait for that review and for the field check of section 9.
 
 `signals-media` 0.3.0 (new optional host member, deleted exports, behavior changes listed in its CHANGELOG), then a Presence point release. No happ change.
 
@@ -454,7 +522,7 @@ Not planned, with triggers:
 
 - Per-target allowances instead of two fixed groups (section 6).
 - A very slow target (a ceiling under about 0.5 Mbps) still lowers the clip size for everyone, through the 250 ms rule of 7.7. Above that, a slow target's voice can be up to 250 ms late behind one clip.
-- A try above the ceiling comes at most every 30 s, in steps of 15%. A link that improved is followed within about 3 minutes (S5).
+- Superseded 2026-12-07 (8.3): no tries. In `track` each clean report raises the rate by 8%, or by 1.5% near the last congested rate. A link that doubled is followed within 13 s (S5).
 - The held frame stays as long as the peer is present with its camera on, dimmed after 10 s.
 - The receiver's lost-clip counter is deleted.
 

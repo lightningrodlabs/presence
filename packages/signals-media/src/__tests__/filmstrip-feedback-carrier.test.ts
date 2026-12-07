@@ -43,6 +43,11 @@ async function congestA() {
   await sendClip();
   clock.advance(500);
   feedback(A, report(20_000, 1200, 1));
+  // Two congested reports in a row cut.
+  clock.advance(500);
+  await sendClip();
+  clock.advance(500);
+  feedback(A, report(20_000, 1200, 2));
 }
 const targetLines = () => fake.logs.filter(l => l.startsWith('FilmstripTarget'));
 
@@ -86,13 +91,19 @@ describe('receiver feedback wiring', () => {
     expect(ctl._targets.has(B)).toBe(false);
   });
 
-  test('a target that reported, then went silent with a clip unacknowledged, gets a silence cut', async () => {
+  test('a target that reported, then stayed silent through two stale bounds with a clip unacknowledged, gets a silence cut', async () => {
     await sendClip();
     feedback(A, report(5e6, 0, 0));
     await sendClip();
     clock.advance(3001);
     ctl._onStatsWindow(1000);
-    expect(carrier.getAckState(A)).toMatchObject({ phase: 'episode', allowedBps: FILMSTRIP_START_BPS / 2 });
+    // The first silence only gives up the clip (a lost report looks the same).
+    expect(carrier.getAckState(A)).toMatchObject({ phase: 'search', allowedBps: FILMSTRIP_START_BPS, unackedBytes: 0 });
+    expect(targetLines()).toEqual([]);
+    await sendClip();
+    clock.advance(3001);
+    ctl._onStatsWindow(1000);
+    expect(carrier.getAckState(A)).toMatchObject({ phase: 'search', allowedBps: FILMSTRIP_START_BPS / 2 });
     expect(targetLines()).toHaveLength(1);
     expect(targetLines()[0]).toMatch(/reason=silence-cut/);
   });
@@ -111,7 +122,7 @@ describe('receiver feedback wiring', () => {
     fake.setTargets([A, B]);
     clock.advance(1000);
     await sendClip();
-    expect(ctl._targets.get(A).link.phase).toBe('episode');
+    expect(ctl._targets.get(A).link.phase).toBe('track');
     expect(ctl._targets.get(B).link).toEqual(initialTargetLink());
   });
 
@@ -129,7 +140,7 @@ describe('receiver feedback wiring', () => {
   // Review Focus 3.
   test('a peer that leaves the targets and returns starts again in search at the start rate', async () => {
     await congestA();
-    expect(ctl._targets.get(A).link.phase).toBe('episode');
+    expect(ctl._targets.get(A).link.phase).toBe('track');
     fake.setTargets([B]);
     ctl._onStatsWindow(1000);
     expect(ctl._targets.has(A)).toBe(false);
