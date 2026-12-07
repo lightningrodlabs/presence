@@ -18,6 +18,7 @@ import '../room/transcripts/transcripts-button';
 import { consume } from '@lit/context';
 import { sharedStyles } from '../sharedStyles';
 import { clientContext } from '../contexts';
+import { presenceHostContext, type PresenceHost } from '../host/host';
 import { RoomClient } from '../room/room-client';
 import { RoomInfo, weaveClientContext } from '../types';
 import { getCellTypes, groupRoomNetworkSeed } from '../utils';
@@ -34,6 +35,10 @@ export class SharedRoomCard extends LitElement {
   @consume({ context: clientContext })
   @state()
   client!: AppClient;
+
+  @consume({ context: presenceHostContext })
+  @state()
+  _host!: PresenceHost;
 
   @consume({ context: weaveClientContext })
   @state()
@@ -133,7 +138,7 @@ export class SharedRoomCard extends LitElement {
       console.log('Installing cell.');
       // network seed must be defined at this point
       if (!this._networkSeed) throw new Error('Network seed undefined.');
-      this._myCell = await this._weaveClient.createCloneCell(
+      this._myCell = await this._host.createCloneCell(
         {
           role_name: 'presence',
           modifiers: {
