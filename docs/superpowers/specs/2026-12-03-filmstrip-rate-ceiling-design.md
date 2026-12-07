@@ -144,8 +144,9 @@ The first sample sets the ceiling. A later sample moves it by a weight of 0.3 (`
 With a ceiling, the phase is `hold`:
 
 - The allowed rate is 0.9 × the ceiling (`FILMSTRIP_CEILING_HOLD_FRACTION`).
-- After `FILMSTRIP_CEILING_PROBE_WAIT_MS` (30 s) of clean reports, the policy tries the ceiling × 1.15 (`FILMSTRIP_CEILING_PROBE_STEP`).
-- The try runs until `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS` (8) clean reports in a row arrive. Then it survived.
+- After `FILMSTRIP_CEILING_PROBE_WAIT_MS` (30 s) with no congested report, the policy tries the ceiling × 1.15 (`FILMSTRIP_CEILING_PROBE_STEP`).
+- The try runs until `FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS` (8) clean reports arrive with no congested report among them. Then it survived.
+- Amended 2026-12-07 (section 8.2): a neutral report changes nothing. Before, it restarted the wait and the watch, and under jitter the wait never ended.
 - An episode (D3) that starts during the try fails the try. An episode that starts within one base wait (30 s) after the try survived fails it too. In the second case the ceiling goes back to its value from before the try, and then takes the episode's sample.
 - An episode that starts later than that is a plain episode. It updates the ceiling and restarts the wait at its current length.
 - A failed try doubles the wait, up to 8 minutes (`FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS`). The episode's sample updates the ceiling as usual.
@@ -174,7 +175,7 @@ On the first congested report, an episode starts for that target:
 - The ceiling sample is the highest `rxBps` among the episode's reports at which a queue existed. That is the delivery rate while the link was the limit. If no report of the episode had a queue, the episode gives no sample. After a bandwidth drop it is the new capacity. After a processing backlog the catch-up burst is fast, so the sample is not low (G4).
 - After the episode the allowed rate is 0.9 × the updated ceiling, and not above the allowed rate from before the episode. An episode with no sample and no ceiling resumes `search` from 0.85 × the rate from before the episode.
 
-Known limit, declared: the receiver's delay baseline is the lowest median transit of the last 60 s (`FILMSTRIP_DELAY_BASELINE_MS`). A queue that stands for more than 60 s becomes the baseline. The queue test on the ledger does not drift, which is why the drain test uses both.
+Known limit, declared: the receiver's delay baseline is the lowest window transit of the last 60 s (`FILMSTRIP_DELAY_BASELINE_MS`). Since 2026-12-07 a window's transit is that of its fastest clip, not its median (section 8.2). A queue that stands for more than 60 s becomes the baseline. The queue test on the ledger does not drift, which is why the drain test uses both.
 
 Correction (final review, 2026-12-03): the queue test drifts too. `ackLagMs` is the smallest of the last 10 samples, so a queue that stands for about 10 reports is taken into the lag, and the test then reads no queue.
 
@@ -294,6 +295,7 @@ New thresholds and the predicate each serves. None is a liveness predicate.
 |---|---|---|
 | `FILMSTRIP_CUT_FRACTION` | 0.85 | filmstrip send pacing |
 | `FILMSTRIP_CEILING_SAMPLE_WEIGHT` | 0.3 | filmstrip send pacing |
+| `FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS` (2026-12-07) | 2 | filmstrip send pacing |
 | `FILMSTRIP_CEILING_HOLD_FRACTION` | 0.9 | filmstrip send pacing |
 | `FILMSTRIP_CEILING_PROBE_STEP` | 1.15 | filmstrip send pacing |
 | `FILMSTRIP_CEILING_PROBE_WAIT_MS`, `_MAX_MS` | 30 s, 8 min | filmstrip send pacing, on the report clock |
@@ -326,12 +328,12 @@ Measured results, from `filmstrip-target-link-sim.test.ts`:
 
 | Case | Bound in section 9 | Measured |
 |---|---|---|
-| S1 slow target, queue | 400 ms | 490 ms for about 2 s at each try above the ceiling, 4 tries in 10 minutes. Under 400 ms at all other times |
+| S1 slow target, queue | 400 ms | 490 ms for about 2 s at each try above the ceiling, 4 tries in 10 minutes. Under 400 ms at all other times. Since 2026-12-07: 590 ms for about 3 s at each try |
 | S1 slow target, rate | 70% to 95% of the free 1 Mbps | 90% |
 | S2 start | 1.6 Mbps in 5 s | met |
-| S3 peak queue | 1.5 s | 1.17 s to 1.72 s, by where the drop falls in the report window |
+| S3 peak queue | 1.5 s | 1.17 s to 1.72 s, by where the drop falls in the report window. Since 2026-12-07: 1.35 s to 1.96 s |
 | S3 drain | under 400 ms in 4 s | in 5 s |
-| S4 stall of 2 s | 80% of the rate by 72 s | 100%, at every phase of the report window |
+| S4 stall of 2 s | 80% of the rate by 72 s | 100%, at every phase of the report window. Since 2026-12-07 also for stalls of 3, 5 and 8 s |
 | S5 link improves | 1.28 Mbps by 300 s | met, at about 281 s |
 | Slow links, 20 to 600 kbps | settled queue under 2 s | 0.8 s to 1.5 s |
 
@@ -339,7 +341,7 @@ Three bounds are not met: the S1 queue, the S3 peak and the S3 drain. The test f
 
 Two more findings, not fixed:
 
-- A receiver stall of 3 s or more is read as a slower link. The silence rule halves the rate. The reports of the catch-up then show a queue at that cut rate, and the ceiling takes it as a sample. Measured: the ceiling falls from 1000 to 724 kbps. The tries above the ceiling repair it, 15% per try. The S4 case holds this as its negative control.
+- Fixed 2026-12-07 (section 8.2, the rule of two queued reports). A receiver stall of 3 s or more is read as a slower link. The silence rule halves the rate. The reports of the catch-up then show a queue at that cut rate, and the ceiling takes it as a sample. Measured: the ceiling falls from 1000 to 724 kbps. The tries above the ceiling repair it, 15% per try. The S4 case holds this as its negative control, now with `ceilingSampleMinReports: 1`.
 - The ceiling sample reads up to one clip high, because the receiver's window closes on an arrival. On a 264 kbps link the sample was 293 kbps. The target then holds at the link's full rate with a standing queue of about 1 s, and stays in the episode phase for long spans. The 100 kbps link shows the same.
 
 Final review (2026-12-03), three fixes, each with a test that failed first:
@@ -348,7 +350,7 @@ Final review (2026-12-03), three fixes, each with a test that failed first:
 - A pause in our sending counted toward the wait before a try when the first report after it acknowledged one clip (`sendingGapMs` in `filmstrip-targets.ts`).
 - A ceiling sample is never under `FILMSTRIP_MIN_TARGET_BPS` (`endEpisode`).
 
-### 8.2 Robustness (2026-12-04, before the review)
+### 8.2 Robustness (2026-12-04, before the review; fixes 2026-12-07)
 
 The room owner asked how brittle the design is: it has many constants, and its simulations had no noise. `src/__tests__/filmstrip-target-link-robustness.test.ts` answers with three measurements. `link-sim.ts` gained optional noise for them: each clip and each report is late by an independent exponential time, from a seeded generator. A mean of 115 ms gives a median of 80 ms, the figure of the 2026-11-24 field logs for voice. The model is not validated against a field log, and it has no clumps.
 
@@ -360,7 +362,51 @@ The room owner asked how brittle the design is: it has many constants, and its s
    - Recovery after a real dip (5 Mbps, 20 s at a lower rate): 63 to 86 s with no jitter. With the field jitter the median is 320 s after a dip to 100 kbps and 751 s after a dip to 300 kbps. After a dip to 1 Mbps most runs do not recover in 15 minutes.
 3. The size of a drop. The queue after a sudden drop is in proportion to the drop. From 2 Mbps: 1.7 s (by 2), 4.6 s (by 4), 10.3 s (by 8), 22 s (by 16). The sender holds about one report interval of data at the old rate, and that data crosses at the new rate. No constant changes this. The report interval and the rate before the drop set it.
 
-None of this is fixed. The unmet bounds are `test.fails` cases. Open for the room owner and the review: whether the ceiling memory stays as it is, given finding 2. Levers, none tried: a congestion signal that needs two reports in a row, a baseline that is not the lowest of 60 window medians, a ceiling that ages, a try that does not double its wait after a failure.
+On 2026-12-04 none of this was fixed. The figures of finding 2 above are the record of that day.
+
+**Fixes, 2026-12-07.** The room owner asked for the four levers to be tried: a congestion signal that needs two reports in a row, another delay baseline, a ceiling that ages, and a try that does not double its wait. Each was measured alone and in combination with the tests of this section, 20 to 40 seeds per case. A second noise model was added for the trials: delivery in clumps (`SimNoise.clumpGapMeanMs`), where what is ready waits for the next release instant and arrives together.
+
+What the trials showed:
+
+| Lever | Result |
+|---|---|
+| Two congested reports in a row | Helps a steady link. Costs 400 ms of queue on a clean halving and on the field replay. Not needed once the three changes below are in. Not landed |
+| No doubling of the wait | No effect at all. The wait was never the blocker. A neutral report restarted the wait, jitter makes neutral reports, and the wait never ended. Not landed |
+| A ceiling that ages (120 s) | Fixes the recovery. Puts a link that has a true ceiling into a sawtooth again (1.8 s of queue on the field replay). Not landed |
+| Another baseline (20th percentile of the window medians) | Helps in part. The window's fastest clip does more. Not landed |
+
+Three changes landed. Each went red first.
+
+1. The receiver reports the transit of a window's fastest clip, not the window's median (`windowReport`, `filmstrip-feedback-policy.ts`). A queue makes every clip late. Jitter and clumps make some clips late and leave the fastest one near the link's own transit.
+2. A neutral report changes nothing (`decideTargetLink`). The wait before a try and the watch of a try end on a congested report only.
+3. An episode gives a ceiling sample only if two of its reports showed a queue (`FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS`, `endEpisode`). One late report or one stalled window shows a queue once.
+
+Measured after, default constants, 40 seeds per case, share of the link used after the first 30 s:
+
+| Case | 0.3 Mbps | 1 Mbps | 5 Mbps |
+|---|---|---|---|
+| Jitter at the field figure (115 ms mean): median, worst | 95%, 82% | 95%, 87% | 98%, 97% |
+| Jitter at 1.5 times: median, worst | 91%, 84% | 91%, 79% | 95%, 94% |
+| Jitter at about twice (250 ms): median, worst | 85%, 74% | 84%, 67% | 91%, 68% |
+| Jitter at about three times (350 ms): median, worst | 76%, 63% | 72%, 3% | 86%, 2% |
+| Clumps, mean gap 115 ms: median, worst | 93%, 83% | 92%, 84% | 94%, 93% |
+| Clumps, mean gap 250 ms: median, worst | 75%, 67% | 75%, 53% | 80%, 46% |
+| Clumps, mean gap 500 ms: median | 50% | 44% | 41% |
+| Field jitter and 5% of reports lost: median, worst | 89%, 80% | 86%, 72% | 93%, 82% |
+
+Recovery after a dip of 20 s from 5 Mbps, with the field jitter, 10 seeds: 60 to 73 s (dip to 1 Mbps), 89 to 93 s (300 kbps), 93 to 113 s (100 kbps). That is the time of the run with no jitter.
+
+A receiver stall of 3, 5 or 8 s no longer lowers the ceiling (finding of section 8.1).
+
+Cost, on a clean link. The fastest clip shows a growing queue a part of a window later than the median did. The field replay's queue at a try is 590 ms (was 490 ms) and lasts about 3 s (was 2 s). The halving's peak is 1.35 to 1.96 s (was 1.17 to 1.72 s). A 300 kbps link's peak is 2.0 s (was 1.3 s), because tries are no longer put off by neutral reports. With jitter the median peak queue of a 0.3 to 1 Mbps link over 5 minutes is 0.7 to 0.95 s (was 0.3 to 0.5 s) for the same reason.
+
+Still open:
+
+- The margin ends at about twice the field figure. At three times, some runs collapse (worst 2% to 3% of a 1 or 5 Mbps link). The noise models are not validated against a field log. A `CarrierStats` export of a call would place the field on this scale.
+- Clumps with a mean gap of 250 ms or more cost a quarter of the link or more. The reports arrive late in clumps too, and the window of unacknowledged bytes fills while they wait. This is the window (7.5), not the rate policy, and it was not changed. The test holds the bound as a `test.fails` case.
+- Finding 3 (the queue in proportion to the drop) is unchanged: 1.9 s (by 2), 5.0 s (by 4), 10.7 s (by 8), 22 s (by 16).
+- A variation of the new constant: with three queued reports for a sample the field replay's queue passes 1 s. One report is the behavior of 2026-12-04.
+- A sender with these changes and a receiver without the first one (a 0.2.x receiver, which reports the median) was not measured.
 
 ## 9. Testing
 

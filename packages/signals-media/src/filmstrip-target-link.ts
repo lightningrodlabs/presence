@@ -20,8 +20,18 @@
  * - `episode`: the target is congested. The rate is cut to a fraction of
  *   what arrived and holds until the queue is gone. The highest received
  *   rate seen while a queue existed is the ceiling sample.
- * - `hold`: a ceiling is known. The rate stays under it. After a wait of
- *   clean reports the policy tries a rate above the ceiling.
+ * - `hold`: a ceiling is known. The rate stays under it. After a wait
+ *   with no congested report the policy tries a rate above the ceiling.
+ *
+ * Noise (2026-12-07, spec section 8.2). Holochain direct signals deliver
+ * clips and reports late by a random time, and that makes reports that
+ * look congested or neutral on a link with no queue. Two rules keep one
+ * such report from costing minutes. A neutral report changes nothing: it
+ * restarted the wait before a try and the watch of a try until
+ * 2026-12-07, and under jitter the wait then never ended. And an episode
+ * gives a ceiling sample only if `ceilingSampleMinReports` of its reports
+ * showed a queue: one late report or one stalled window is not a limit
+ * of the link.
  *
  * Every constant here is a send-pacing control for the filmstrip, on the
  * report clock, declared NOT liveness (working agreement 2). They decide
@@ -50,11 +60,13 @@ export const FILMSTRIP_CEILING_SAMPLE_WEIGHT = 0.3;
 export const FILMSTRIP_CEILING_HOLD_FRACTION = 0.9;
 /** A try runs at the ceiling times this. Serves filmstrip send pacing; NOT liveness. */
 export const FILMSTRIP_CEILING_PROBE_STEP = 1.15;
-/** Clean time before a try above the ceiling, on the report clock. Serves filmstrip send pacing; NOT liveness. */
+/** Reports with a queue that an episode needs before its sample counts for the ceiling. Serves filmstrip send pacing; NOT liveness. */
+export const FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS = 2;
+/** Time with no congested report before a try above the ceiling, on the report clock. Serves filmstrip send pacing; NOT liveness. */
 export const FILMSTRIP_CEILING_PROBE_WAIT_MS = 30_000;
 /** The longest wait before a try, after repeated failed tries. Serves filmstrip send pacing; NOT liveness. */
 export const FILMSTRIP_CEILING_PROBE_WAIT_MAX_MS = 480_000;
-/** Clean reports in a row after which a try survived. Serves filmstrip send pacing; NOT liveness. */
+/** Clean reports, with no congested report among them, after which a try survived. Serves filmstrip send pacing; NOT liveness. */
 export const FILMSTRIP_CEILING_PROBE_WATCH_WINDOWS = 8;
 /** The lowest allowed rate: about one 128 px clip per second. Serves filmstrip send pacing; NOT liveness. */
 export const FILMSTRIP_MIN_TARGET_BPS = 30_000;
@@ -74,6 +86,7 @@ export type TargetLinkParams = {
   /** False only in negative controls: an episode then stores no ceiling. */
   ceilingMemory: boolean;
   ceilingSampleWeight: number;
+  ceilingSampleMinReports: number;
   ceilingHoldFraction: number;
   ceilingProbeStep: number;
   ceilingProbeWaitMs: number;
@@ -92,6 +105,7 @@ export const DEFAULT_TARGET_LINK_PARAMS: TargetLinkParams = {
   delayCongestedMs: FILMSTRIP_DELAY_RISE_CONGESTED_MS,
   ceilingMemory: true,
   ceilingSampleWeight: FILMSTRIP_CEILING_SAMPLE_WEIGHT,
+  ceilingSampleMinReports: FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS,
   ceilingHoldFraction: FILMSTRIP_CEILING_HOLD_FRACTION,
   ceilingProbeStep: FILMSTRIP_CEILING_PROBE_STEP,
   ceilingProbeWaitMs: FILMSTRIP_CEILING_PROBE_WAIT_MS,
@@ -107,8 +121,11 @@ export type TargetLinkState = {
   allowedBps: number;
   /** The remembered rate at which this target congested, or null. */
   ceilingBps: number | null;
-  /** The running episode: the rate before it, and the highest received rate seen while a queue existed. */
-  episode: { preAllowedBps: number; sampleBps: number | null } | null;
+  /**
+   * The running episode: the rate before it, the highest received rate
+   * seen while a queue existed, and how many reports showed a queue.
+   */
+  episode: { preAllowedBps: number; sampleBps: number | null; queuedReports: number } | null;
   /** A try above the ceiling that is still watched. */
   attempt: { triedBps: number; preCeilingBps: number; cleanReports: number } | null;
   /** The last try that survived, until an episode judges it or passes it by. */
@@ -117,7 +134,7 @@ export type TargetLinkState = {
   survivedInRow: number;
   /** The current clean time needed before a try. */
   probeWaitMs: number;
-  /** Start of the current run of clean reports in `hold`. */
+  /** Start of the current time with no congested report in `hold`. */
   cleanSinceMs: number | null;
 };
 
@@ -213,7 +230,7 @@ function startEpisode(
     state: {
       ...state,
       phase: 'episode',
-      episode: { preAllowedBps: state.allowedBps, sampleBps },
+      episode: { preAllowedBps: state.allowedBps, sampleBps, queuedReports: sampleBps === null ? 0 : 1 },
       ceilingBps: failed !== null ? failed.preCeilingBps : state.ceilingBps,
       probeWaitMs:
         failed !== null
@@ -238,7 +255,10 @@ function endEpisode(
   // limit of the link: it is the catch-up burst after the receiver
   // stalled (G4). It teaches nothing about the ceiling.
   const limited = ep.sampleBps !== null && ep.sampleBps < ep.preAllowedBps;
-  if (ep.sampleBps !== null && limited && p.ceilingMemory) {
+  // One report with a queue is not enough: a report that came late, or a
+  // window in which delivery stalled, shows a queue once and a low rate.
+  const seen = ep.queuedReports >= p.ceilingSampleMinReports;
+  if (ep.sampleBps !== null && limited && seen && p.ceilingMemory) {
     // Never under the minimum rate: a stall window with one clip reports
     // a tiny rate, and the clip-block rule reads the ceiling.
     const sample = Math.max(p.minBps, ep.sampleBps);
@@ -313,9 +333,13 @@ export function decideTargetLink(input: {
   const phase = state.phase;
   switch (phase) {
     case 'episode': {
-      const before = state.episode ?? { preAllowedBps: state.allowedBps, sampleBps: null };
+      const before = state.episode ?? { preAllowedBps: state.allowedBps, sampleBps: null, queuedReports: 0 };
       const ep = event.queued
-        ? { ...before, sampleBps: Math.max(before.sampleBps ?? 0, event.rxBps) }
+        ? {
+            ...before,
+            sampleBps: Math.max(before.sampleBps ?? 0, event.rxBps),
+            queuedReports: before.queuedReports + 1,
+          }
         : before;
       if (event.delayRiseMs < p.delayCleanMs && !event.queued) {
         return { reason: 'episode-end', state: endEpisode(state, ep, event.nowMs, p) };
@@ -336,16 +360,9 @@ export function decideTargetLink(input: {
         };
       }
       if (kind === 'sender-limited') return { reason: 'sender-limited', state };
-      if (kind === 'neutral') {
-        return {
-          reason: 'neutral',
-          state: {
-            ...state,
-            cleanSinceMs: event.nowMs,
-            attempt: state.attempt === null ? null : { ...state.attempt, cleanReports: 0 },
-          },
-        };
-      }
+      // No raise, and nothing else: the wait before a try and the watch
+      // of a try end on a congested report only (header, "Noise").
+      if (kind === 'neutral') return { reason: 'neutral', state };
       if (phase === 'search') {
         return { reason: 'search-up', state: { ...state, allowedBps: raiseTo(state.allowedBps * 2) } };
       }

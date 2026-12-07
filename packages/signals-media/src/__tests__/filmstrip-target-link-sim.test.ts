@@ -35,15 +35,18 @@ describe('S1 field replay: 3 targets, one with 1.5 Mbps and 0.5 Mbps of cross lo
   // ceiling queues for about two report intervals before the reports
   // show it, and a 384 px clip takes 128 ms of the free 1 Mbps on its
   // own. No value of the queue budget (150 to 300 ms) or of the try
-  // step (1.07 to 1.15) meets 400 ms. Measured: 490 ms.
+  // step (1.07 to 1.15) meets 400 ms. Measured: 490 ms, and 590 ms
+  // since 2026-12-07, when the receiver began to report the transit of
+  // a window's fastest clip (spec 8.2): that clip shows a growing queue
+  // a part of a window later than the median did.
   test.fails('no video queue over 400 ms at the slow target', () => {
     expect(peak(after, 'slow')).toBeLessThanOrEqual(400);
   });
 
-  test('the queue at the slow target stays under 500 ms, and passes 400 ms only during a try', () => {
-    expect(peak(after, 'slow')).toBeLessThanOrEqual(500);
-    // Four tries in ten minutes (the wait doubles after each failure), two samples each.
-    expect(after.filter(s => s.perTarget.slow.queueMs > 400).length).toBeLessThanOrEqual(8);
+  test('the queue at the slow target stays under 600 ms, and passes 400 ms only during a try', () => {
+    expect(peak(after, 'slow')).toBeLessThanOrEqual(600);
+    // Four tries in ten minutes (the wait doubles after each failure), up to three samples each.
+    expect(after.filter(s => s.perTarget.slow.queueMs > 400).length).toBeLessThanOrEqual(12);
   });
 
   test('the slow target runs at 70% to 95% of its free 1 Mbps', () => {
@@ -94,7 +97,8 @@ describe('S3 sudden halving: 2 Mbps, then 1 Mbps from 60 s', () => {
   // FINDING (spec section 12): the plan's two bounds. The sender learns
   // of the drop from a report, up to 1 s plus the way back after it, and
   // sends 0.92 s of queue per second until then. Measured: a peak of
-  // 1718 ms, and under 400 ms from the fifth second. The peak depends on
+  // 1718 ms (1963 ms since the fastest-clip report of 2026-12-07), and
+  // under 400 ms from the fifth second. The peak depends on
   // where the drop falls in the report window (1168 ms was measured with
   // another phase). No constant changes that: the cut fraction was tried
   // from 0.7 to 0.85.
@@ -149,18 +153,32 @@ describe('S4 processing backlog: a 1 Mbps link, the receiver stalled from 60 s t
     }
   });
 
-  // FINDING (spec section 12), and this case's negative control: the
-  // bound can fail. A stall of 3 s passes the silence bound. The rate is
-  // halved once or more, and the reports of the catch-up then show a
-  // queue at that cut rate, which the ceiling takes as a sample of the
-  // link. Measured: the ceiling falls from 1000 to 724 kbps and the rate
-  // to 72%. The tries above the ceiling repair it, 15% per try.
-  test('negative control: a 3 s stall is read as a slower link', () => {
-    const long = simulateFilmstrip({
-      targets: { a: { capacityBps: () => 1_000_000, stalled: (t: number) => t >= 60_000 && t < 63_000 } },
-      durationMs: 80_000,
+  // Until 2026-12-07 a stall of 3 s or more was read as a slower link
+  // (spec section 12): it passes the silence bound, the rate is halved,
+  // and the one report of the catch-up that showed a queue gave a
+  // ceiling sample at the cut rate. An episode now needs two reports
+  // with a queue before its sample counts (`ceilingSampleMinReports`).
+  const stall = (lengthMs: number, off: number, params = D): SimSample[] =>
+    simulateFilmstrip({
+      targets: {
+        a: { capacityBps: () => 1_000_000, stalled: (t: number) => t >= 60_000 + off && t < 60_000 + off + lengthMs },
+      },
+      durationMs: 100_000,
+      params,
     });
-    expect(at(long, 72_000).perTarget.a.allowedBps).toBeLessThan(0.8 * at(long, 59_000).perTarget.a.allowedBps);
+
+  test.each([3000, 5000, 8000])('a stall of %i ms leaves the ceiling and the rate, wherever it falls', lengthMs => {
+    for (let off = 0; off < 1000; off += 100) {
+      const run = stall(lengthMs, off);
+      const before = at(run, 59_000).perTarget.a;
+      const after = at(run, 60_000 + lengthMs + 10_000).perTarget.a;
+      expect([off, after.ceilingBps, after.allowedBps]).toEqual([off, before.ceilingBps, before.allowedBps]);
+    }
+  });
+
+  test('negative control: with a sample from one queued report, a 3 s stall is read as a slower link', () => {
+    const long = stall(3000, 0, { ...D, ceilingSampleMinReports: 1 });
+    expect(at(long, 73_000).perTarget.a.allowedBps).toBeLessThan(0.8 * at(long, 59_000).perTarget.a.allowedBps);
   });
 });
 

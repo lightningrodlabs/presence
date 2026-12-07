@@ -53,12 +53,34 @@ describe('recordClipArrival', () => {
     expect(reports[reports.length - 1].delayRiseMs).toBe(500);
   });
 
-  test('the baseline forgets medians older than 60 s', () => {
+  test('the rise is that of the fastest clip of the window: clips that are late beside a prompt one are jitter, not a queue', () => {
+    const { reports } = feed([
+      { nowMs: 0, bytes: 100, transitMs: 50 },
+      { nowMs: 1000, bytes: 100, transitMs: 400 },
+      { nowMs: 1300, bytes: 100, transitMs: 50 },
+      { nowMs: 1600, bytes: 100, transitMs: 400 },
+      { nowMs: 2000, bytes: 100, transitMs: 50 },
+    ]);
+    expect(reports.map(r => r.delayRiseMs)).toEqual([0, 0]);
+  });
+
+  test('a window in which every clip is late reports the rise of the least late one', () => {
+    const { reports } = feed([
+      { nowMs: 0, bytes: 100, transitMs: 50 },
+      { nowMs: 1000, bytes: 100, transitMs: 700 },
+      { nowMs: 1300, bytes: 100, transitMs: 450 },
+      { nowMs: 1600, bytes: 100, transitMs: 600 },
+      { nowMs: 2000, bytes: 100, transitMs: 50 },
+    ]);
+    expect(reports.map(r => r.delayRiseMs)).toEqual([0, 400]);
+  });
+
+  test('the baseline forgets windows older than 60 s', () => {
     const arrivals = [{ nowMs: 0, bytes: 100, transitMs: 10 }, { nowMs: 1000, bytes: 100, transitMs: 300 }];
     for (let t = 2000; t <= 65_000; t += 1000) arrivals.push({ nowMs: t, bytes: 100, transitMs: 300 });
     const { reports } = feed(arrivals);
     expect(reports[0].delayRiseMs).toBe(0); // window [0, 1000) had transit 10
-    expect(reports[reports.length - 1].delayRiseMs).toBe(0); // the 10 ms median aged out
+    expect(reports[reports.length - 1].delayRiseMs).toBe(0); // the 10 ms window aged out
   });
 
   test('a window left open across a gap is dropped, not reported (second review F6)', () => {

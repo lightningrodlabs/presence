@@ -203,7 +203,11 @@ describe('applyReport', () => {
     // 1600) is older than lag + 300 ms.
     const s = applyReport(started(), 'a', R(0, 50_000), 1100, MAX).state;
     const d = applyReport(s, 'a', R(5, 200_000, 600), 3600, MAX);
-    expect(d.state.get('a')!.link.episode).toEqual({ preAllowedBps: FILMSTRIP_START_BPS, sampleBps: 200_000 });
+    expect(d.state.get('a')!.link.episode).toEqual({
+      preAllowedBps: FILMSTRIP_START_BPS,
+      sampleBps: 200_000,
+      queuedReports: 1,
+    });
   });
 
   test('the first report of a slow link lowers the rate before more is sent', () => {

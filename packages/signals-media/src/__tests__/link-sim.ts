@@ -21,7 +21,9 @@
  * an exponentially distributed time (which also reorders them, as
  * Holochain direct signals are reordered in the field), and a report is
  * lost with a given probability. A mean of 115 ms gives a median of
- * 80 ms, the field figure of 2026-11-24.
+ * 80 ms, the field figure of 2026-11-24. `clumpGapMeanMs` models
+ * delivery in clumps instead: what is ready waits for the next release
+ * instant and arrives together.
  *
  * Not modelled: the sender's own upload limit (`decideFilmstripRate`'s
  * send-await half), voice.
@@ -60,6 +62,12 @@ export type SimNoise = {
   reportJitterMeanMs?: number;
   /** Probability that a report never arrives. */
   reportLossRate?: number;
+  /**
+   * Clumped delivery: a clip or a report that is ready waits for the next
+   * release instant, and everything that waits is delivered together.
+   * The gaps between release instants are exponential with this mean.
+   */
+  clumpGapMeanMs?: number;
 };
 
 /** mulberry32: a small seeded generator, so that a noisy run repeats. */
@@ -157,6 +165,15 @@ export function simulateFilmstrip(input: {
 }): SimSample[] {
   const random = seededRandom(input.seed ?? 1);
   const late = (meanMs: number | undefined): number => (meanMs ? -Math.log(1 - random()) * meanMs : 0);
+  const releases = new Map<string, number>();
+  /** The next release instant of one direction of one target at or after `tMs`. */
+  const released = (key: string, tMs: number, gapMeanMs: number | undefined): number => {
+    if (!gapMeanMs) return tMs;
+    let r = releases.get(key) ?? 0;
+    while (r < tMs) r += late(gapMeanMs);
+    releases.set(key, r);
+    return r;
+  };
   const params = input.params ?? DEFAULT_TARGET_LINK_PARAMS;
   const maxFps = input.maxFps ?? 15;
   const maxSide = input.maxSide ?? 384;
@@ -203,7 +220,12 @@ export function simulateFilmstrip(input: {
     const noise = input.targets[peer].noise;
     if (noise?.reportLossRate && random() < noise.reportLossRate) return;
     const delay = (input.targets[peer].reverseDelayMs ?? 100) + late(noise?.reportJitterMeanMs);
-    queue.push({ atMs: atMs + delay, type: 'report', peer, report });
+    queue.push({
+      atMs: released(`report:${peer}`, atMs + delay, noise?.clumpGapMeanMs),
+      type: 'report',
+      peer,
+      report,
+    });
   };
 
   for (;;) {
@@ -227,7 +249,11 @@ export function simulateFilmstrip(input: {
             l.sentBytes += bytes;
             l.queueMs = Math.max(l.queueMs, l.freeAtMs - now);
             queue.push({
-              atMs: stalledUntil(peer, l.freeAtMs) + late(model.noise?.clipJitterMeanMs),
+              atMs: released(
+                `clip:${peer}`,
+                stalledUntil(peer, l.freeAtMs) + late(model.noise?.clipJitterMeanMs),
+                model.noise?.clumpGapMeanMs,
+              ),
               type: 'arrive',
               peer,
               seq,

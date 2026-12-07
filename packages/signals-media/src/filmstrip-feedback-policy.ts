@@ -12,7 +12,15 @@
  *
  * Transit is `receivedAt - payload.ts`, across two clocks. The offset
  * between the clocks is constant, so the rise above the lowest recent
- * window median is valid while the absolute value is not.
+ * window is valid while the absolute value is not.
+ *
+ * A window's transit is that of its FASTEST clip. A queue makes every
+ * clip late, the fastest one too. Delivery jitter (Holochain direct
+ * signals deliver late by a random time, and in clumps) makes some clips
+ * late and leaves the fastest one near the link's own transit. Until
+ * 2026-12-07 the window's transit was its median, which jitter moves:
+ * the rate policy read it as congestion and lost up to half of a free
+ * link at twice the field's jitter (rate ceiling spec, section 8.2).
  *
  * Every constant is a send-pacing control on the filmstrip clock,
  * declared NOT liveness (working agreement 2). This file reads no time:
@@ -27,7 +35,7 @@ export const FILMSTRIP_FEEDBACK_WINDOW_MS = 1000;
  * describe the gap, not the link (second review F6).
  */
 export const FILMSTRIP_FEEDBACK_WINDOW_MAX_MS = 2 * FILMSTRIP_FEEDBACK_WINDOW_MS;
-/** Window medians older than this leave the delay baseline. */
+/** Windows older than this leave the delay baseline. */
 export const FILMSTRIP_DELAY_BASELINE_MS = 60_000;
 
 /**
@@ -47,13 +55,14 @@ export type RxWindowState = {
   windowStartMs: number | null;
   bytes: number;
   transits: number[];
-  medians: Array<{ atMs: number; medianMs: number }>;
+  /** The fastest transit of each closed window inside the delay baseline. */
+  floors: Array<{ atMs: number; transitMs: number }>;
   /** Highest clip seq received; survives window closes (D7). */
   highestSeq?: number;
 };
 
 export function initialRxWindow(): RxWindowState {
-  return { windowStartMs: null, bytes: 0, transits: [], medians: [] };
+  return { windowStartMs: null, bytes: 0, transits: [], floors: [] };
 }
 
 /**
@@ -67,7 +76,7 @@ export const FILMSTRIP_STALE_DISPLAY_MS = 2000;
 /** Transit of a clip above the lowest transit in the delay baseline and
  *  the open window. Call after recording the clip; 0 with no history. */
 export function clipStaleMs(s: RxWindowState, transitMs: number): number {
-  const all = [...s.medians.map(m => m.medianMs), ...s.transits];
+  const all = [...s.floors.map(f => f.transitMs), ...s.transits];
   if (all.length === 0) return 0;
   return Math.max(0, transitMs - Math.min(...all));
 }
@@ -77,17 +86,17 @@ function withSeq(report: Omit<RxReport, 'seq'>, seq: number | undefined): RxRepo
 }
 
 function windowReport(s: RxWindowState, nowMs: number, elapsed: number) {
-  const windowMedian = median(s.transits);
-  const medians = [...s.medians, { atMs: nowMs, medianMs: windowMedian }].filter(
-    m => m.atMs >= nowMs - FILMSTRIP_DELAY_BASELINE_MS,
+  const windowFloor = Math.min(...s.transits);
+  const floors = [...s.floors, { atMs: nowMs, transitMs: windowFloor }].filter(
+    f => f.atMs >= nowMs - FILMSTRIP_DELAY_BASELINE_MS,
   );
-  const baseline = Math.min(...medians.map(m => m.medianMs));
+  const baseline = Math.min(...floors.map(f => f.transitMs));
   return {
-    medians,
+    floors,
     report: {
       v: 1 as const,
       rxBps: (s.bytes * 8 * 1000) / elapsed,
-      delayRiseMs: windowMedian - baseline,
+      delayRiseMs: windowFloor - baseline,
       windowMs: elapsed,
     },
   };
@@ -106,17 +115,11 @@ export function closeIdleWindow(
   if (s.windowStartMs === null) return { state: s, report: null };
   const elapsed = nowMs - s.windowStartMs;
   if (elapsed < FILMSTRIP_FEEDBACK_WINDOW_MS) return { state: s, report: null };
-  const { medians, report } = windowReport(s, nowMs, elapsed);
+  const { floors, report } = windowReport(s, nowMs, elapsed);
   return {
-    state: { ...s, windowStartMs: null, bytes: 0, transits: [], medians },
+    state: { ...s, windowStartMs: null, bytes: 0, transits: [], floors },
     report: withSeq(report, s.highestSeq),
   };
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 export function recordClipArrival(
@@ -148,9 +151,9 @@ export function recordClipArrival(
       report: null,
     };
   }
-  const { medians, report } = windowReport(s, nowMs, elapsed);
+  const { floors, report } = windowReport(s, nowMs, elapsed);
   return {
-    state: { ...seqField, windowStartMs: nowMs, bytes, transits: [transitMs], medians },
+    state: { ...seqField, windowStartMs: nowMs, bytes, transits: [transitMs], floors },
     report: withSeq(report, highestSeq),
   };
 }

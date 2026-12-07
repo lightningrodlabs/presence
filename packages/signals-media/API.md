@@ -2472,6 +2472,14 @@ const FILMSTRIP_CEILING_SAMPLE_WEIGHT
 
 See the source docblock in `src/filmstrip-target-link.ts`.
 
+### `FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS`
+
+```ts
+const FILMSTRIP_CEILING_SAMPLE_MIN_REPORTS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
 ### `FILMSTRIP_CEILING_HOLD_FRACTION`
 
 ```ts

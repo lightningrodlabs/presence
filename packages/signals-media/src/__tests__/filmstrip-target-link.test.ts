@@ -52,10 +52,18 @@ const hold = (ceilingBps: number, more: Partial<TargetLinkState> = {}): TargetLi
 });
 const episode = (
   allowedBps: number,
-  ep: { preAllowedBps: number; sampleBps: number | null },
+  ep: { preAllowedBps: number; sampleBps: number | null; queuedReports?: number },
   ceilingBps: number | null,
   more: Partial<TargetLinkState> = {},
-): TargetLinkState => ({ ...S, phase: 'episode', allowedBps, episode: ep, ceilingBps, ...more });
+): TargetLinkState => ({
+  ...S,
+  phase: 'episode',
+  allowedBps,
+  // A sample in these rows stands for two queued reports, unless the row says otherwise.
+  episode: { queuedReports: ep.sampleBps === null ? 0 : 2, ...ep },
+  ceilingBps,
+  ...more,
+});
 
 const near = (n: number) => expect.closeTo(n, 3);
 const NO_MEMORY: TargetLinkParams = { ...DEFAULT_TARGET_LINK_PARAMS, ceilingMemory: false };
@@ -171,13 +179,13 @@ const ROWS: Row[] = [
     'rise 150 with rx at 95% is neutral',
     hold(1_000_000, { cleanSinceMs: 1000 }),
     rep({ rx: 855_000, sent: 900_000, rise: 150, now: 5000 }),
-    { phase: 'hold', allowedBps: 900_000, episode: null, cleanSinceMs: 5000, reason: 'neutral' },
+    { phase: 'hold', allowedBps: 900_000, episode: null, cleanSinceMs: 1000, reason: 'neutral' },
   ],
   [
     'rise 20 with rx under 90% is neutral',
     { ...S, allowedBps: 800_000 },
     rep({ rx: 600_000, sent: 800_000, rise: 20, now: 5000 }),
-    { phase: 'search', allowedBps: 800_000, cleanSinceMs: 5000, reason: 'neutral' },
+    { phase: 'search', allowedBps: 800_000, cleanSinceMs: null, reason: 'neutral' },
   ],
   [
     'a congested report in search starts an episode',
@@ -187,9 +195,27 @@ const ROWS: Row[] = [
       phase: 'episode',
       allowedBps: 850_000,
       ceilingBps: null,
-      episode: { preAllowedBps: 1_228_800, sampleBps: 1_000_000 },
+      episode: { preAllowedBps: 1_228_800, sampleBps: 1_000_000, queuedReports: 1 },
       reason: 'episode-start',
     },
+  ],
+  [
+    'a second queued report is counted',
+    episode(680_000, { preAllowedBps: 900_000, sampleBps: 500_000, queuedReports: 1 }, null),
+    rep({ rx: 600_000, sent: 680_000, rise: 300, queued: true }),
+    { episode: { preAllowedBps: 900_000, sampleBps: 600_000, queuedReports: 2 }, reason: 'episode-hold' },
+  ],
+  [
+    'a sample from one queued report sets no ceiling: one late report or one stalled window is not a limit of the link',
+    episode(425_000, { preAllowedBps: 600_000, sampleBps: 500_000, queuedReports: 1 }, null),
+    rep({ rx: 425_000, sent: 425_000 }),
+    { phase: 'search', ceilingBps: null, allowedBps: 510_000, reason: 'episode-end' },
+  ],
+  [
+    'a sample from one queued report does not move a ceiling',
+    episode(680_000, { preAllowedBps: 900_000, sampleBps: 800_000, queuedReports: 1 }, 1_000_000),
+    rep({ rx: 680_000, sent: 680_000 }),
+    { phase: 'hold', ceilingBps: 1_000_000, allowedBps: 900_000, reason: 'episode-end' },
   ],
   [
     'a further report under half the allowed rate cuts again',
@@ -366,10 +392,10 @@ const ROWS: Row[] = [
     { allowedBps: MAX, attempt: { triedBps: MAX, preCeilingBps: 2_000_000, cleanReports: 0 }, reason: 'try-start' },
   ],
   [
-    'a neutral report restarts the wait',
+    'a neutral report does not restart the wait (jitter makes neutral reports, and the wait then never ended)',
     hold(1_000_000, { cleanSinceMs: 10_000 }),
     rep({ rx: 855_000, sent: 900_000, rise: 150, now: 39_000 }),
-    { cleanSinceMs: 39_000, attempt: null, reason: 'neutral' },
+    { cleanSinceMs: 10_000, attempt: null, reason: 'neutral' },
   ],
   [
     'a clean report during a try counts toward the watch',
@@ -385,13 +411,13 @@ const ROWS: Row[] = [
     },
   ],
   [
-    'a neutral report during a try restarts the watch count',
+    'a neutral report during a try leaves the watch count',
     hold(1_000_000, {
       allowedBps: 1_150_000,
       attempt: { triedBps: 1_150_000, preCeilingBps: 1_000_000, cleanReports: 5 },
     }),
     rep({ rx: 1_090_000, sent: 1_150_000, rise: 200 }),
-    { attempt: { triedBps: 1_150_000, preCeilingBps: 1_000_000, cleanReports: 0 }, reason: 'neutral' },
+    { attempt: { triedBps: 1_150_000, preCeilingBps: 1_000_000, cleanReports: 5 }, reason: 'neutral' },
   ],
   [
     'a try survives at 8 clean reports and raises the ceiling',

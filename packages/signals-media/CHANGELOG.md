@@ -93,7 +93,10 @@ each failed step up. A clip also waited until every target had room for it.
 
 ### Interop
 
-- A 0.2.x receiver's reports drive a 0.3.0 sender in full.
+- A 0.2.x receiver's reports drive a 0.3.0 sender. A 0.2.x receiver reports
+  the median transit of a window, and a 0.3.0 receiver the transit of the
+  window's fastest clip. The median moves with delivery jitter, so toward a
+  0.2.x receiver the sender reads more jitter as congestion. Not measured.
 - A 0.2.x receiver that gets fewer clips shows them as `lossPercent` in its
   video statistics. No behavior reads that number.
 - A 0.2.x sender into a 0.3.0 receiver behaves as before. The held frame
@@ -106,20 +109,21 @@ each unmet bound as a `test.fails` case.
 
 - Reports arrive once per second, so the sender learns of a queue one to two
   reports after it starts. A link that halves queues 1.2 to 1.7 s of video
-  before the cut lands, and drains in about 5 s. A try above the ceiling
-  queues up to 490 ms for about 2 s.
-- A receiver that stalls for 3 s or more is read as a slower link. The ceiling
-  fell from 1000 to 724 kbps in the simulation. The tries repair it, 15% per
-  try.
-- Late clips and late reports (jitter) are read as congestion. Measured in
-  `src/__tests__/filmstrip-target-link-robustness.test.ts`, with a noise model
-  that no field log validated. At the jitter of the 2026-11-24 field logs a
-  steady link keeps 89% to 98% of its rate in the median run. At 1.5 times
-  that, up to 16 of 40 runs use under 70%. At twice, the rate collapses. After
-  a real dip of 20 s, recovery takes 60 to 90 s with no jitter and a median of
-  5 to 12 minutes with the field jitter.
-- The queue after a sudden drop is in proportion to the drop: 1.7 s for a
-  halving from 2 Mbps, 10 s for a drop by 8, 22 s for a drop by 16.
+  before the cut lands (1.35 to 1.96 s), and drains in about 5 s. A try
+  above the ceiling queues up to 590 ms for about 3 s.
+- Delivery jitter. Clips and reports that arrive late by a random time look
+  like congestion. Three rules limit the cost: the receiver reports the
+  transit of a window's fastest clip, a neutral report changes nothing, and a
+  ceiling sample needs two reports that showed a queue. Measured in
+  `src/__tests__/filmstrip-target-link-robustness.test.ts`, with two noise
+  models that no field log validated. At the jitter of the 2026-11-24 field
+  logs a steady link keeps 95% to 98% of its rate in the median run, and at
+  about twice that 84% to 91%, with no run of 40 under 67%. At about three
+  times that, some runs collapse. With delivery in clumps at a mean gap of
+  250 ms the median run uses 75% to 80% of the link. After a real dip of 20 s,
+  recovery takes 60 to 113 s with or without the field jitter.
+- The queue after a sudden drop is in proportion to the drop: 1.9 s for a
+  halving from 2 Mbps, 10.7 s for a drop by 8, 22 s for a drop by 16.
 - The ceiling sample reads up to one clip high. On links of 100 to 300 kbps
   the target then holds at the link's full rate with a standing queue of about
   1 s.

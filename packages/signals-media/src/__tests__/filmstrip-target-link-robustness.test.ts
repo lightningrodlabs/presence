@@ -9,9 +9,11 @@
  *  1. Does one constant, moved inside its valid range, break a bound on
  *     a clean link? (No.)
  *  2. Do the bounds hold when clips and reports are late by a random
- *     time, as Holochain direct signals are in the field? (At the field's
- *     figure, yes for a steady link. With little margin above it, and not
- *     for the recovery after a dip.)
+ *     time, or in clumps, as Holochain direct signals are in the field?
+ *     (On 2026-12-04: at the field's figure only, and not for the
+ *     recovery after a dip. Since the three rules of 2026-12-07: up to
+ *     about twice the field's figure, and the recovery too. Clumps with
+ *     a mean gap of 250 ms still cost a quarter of the link.)
  *  3. How does the queue after a drop grow with the size of the drop?
  *     (In proportion.)
  *
@@ -24,8 +26,8 @@
  * each report is late by an independent exponential time. A mean of
  * 115 ms gives the median of 80 ms that the 2026-11-24 logs show for
  * voice. Its 99th percentile (530 ms) is above the field's (220 to
- * 450 ms). Field lateness comes in clumps, which this model does not
- * have.
+ * 450 ms). Field lateness comes in clumps. The second model
+ * (`clumpGapMeanMs`) has clumps and is not validated either.
  */
 import { describe, expect, test } from 'vitest';
 import { maxLevelBps } from '../filmstrip-rate-policy.js';
@@ -71,19 +73,16 @@ describe('a steady link with late clips and late reports', () => {
       expect(Math.min(...shares)).toBeGreaterThanOrEqual(0.6);
     });
 
-    // FINDING (spec 8.2): no margin above the field figure. The noise
-    // makes a window's delay rise pass 150 ms and its received rate read
-    // low, the policy starts an episode, and an episode that the ledger
-    // calls queued stores a ceiling far under the link. Measured at
-    // 170 ms: 4, 16 and 9 of 40 runs under 70% (0.3, 1 and 5 Mbps).
-    test.fails('at 1.5 times the field jitter no run uses under 60%', () => {
+    // Until 2026-12-07 these two failed (spec 8.2): 4, 16 and 9 of 40
+    // runs used under 70% at 170 ms, and the median run used under half
+    // of the link at 250 ms.
+    test('at 1.5 times the field jitter no run uses under 60%', () => {
       expect(Math.min(...steadyShares(capBps, 1.5 * FIELD_JITTER_MS))).toBeGreaterThanOrEqual(0.6);
     });
-    test.fails('at about twice the field jitter the median run uses 70%', () => {
-      expect(percentile(steadyShares(capBps, 250), 0.5)).toBeGreaterThanOrEqual(0.7);
-    });
-    test('measured: at about twice the field jitter the median run uses under half of the link', () => {
-      expect(percentile(steadyShares(capBps, 250), 0.5)).toBeLessThan(0.5);
+    test('at about twice the field jitter the median run uses 70% and no run uses under 60%', () => {
+      const shares = steadyShares(capBps, 250);
+      expect(percentile(shares, 0.5)).toBeGreaterThanOrEqual(0.7);
+      expect(Math.min(...shares)).toBeGreaterThanOrEqual(0.6);
     });
   });
 });
@@ -105,23 +104,50 @@ describe('recovery after a dip: 5 Mbps, 20 s at a lower rate from 60 s', () => {
     expect(secondsToRecover(lowBps, 0, 1)).toBeLessThanOrEqual(90);
   });
 
-  // FINDING (spec 8.2): with the field jitter the tries above the
-  // ceiling fail on noise, each failure doubles the wait, and the
-  // ceiling of the dip stays. Measured: a median of 320 s (100 kbps),
-  // 751 s (300 kbps), and over 820 s (1 Mbps: most runs do not recover
-  // in the 15 minutes simulated).
-  test.fails.each([1_000_000, 300_000, 100_000])(
-    'with the field jitter, the median recovery from a dip to %i bps is under 180 s',
+  // Until 2026-12-07 this failed (spec 8.2): a median of 320 s
+  // (100 kbps), 751 s (300 kbps), and no recovery in 15 minutes for most
+  // runs (1 Mbps), because a neutral report restarted the wait before a
+  // try and jitter makes neutral reports.
+  test.each([1_000_000, 300_000, 100_000])(
+    'with the field jitter, every recovery from a dip to %i bps is under 180 s',
     lowBps => {
       const times = seeds.map(seed => secondsToRecover(lowBps, FIELD_JITTER_MS, seed));
-      expect(percentile(times, 0.5)).toBeLessThanOrEqual(180);
+      expect(Math.max(...times)).toBeLessThanOrEqual(180);
     },
   );
-  test('measured: with the field jitter, half of the runs take over 5 minutes', () => {
-    for (const lowBps of [1_000_000, 300_000, 100_000]) {
-      const times = seeds.map(seed => secondsToRecover(lowBps, FIELD_JITTER_MS, seed));
-      expect([lowBps, percentile(times, 0.5) > 300]).toEqual([lowBps, true]);
+});
+
+describe('a steady link with clumped delivery', () => {
+  /** The used share of a steady link over 300 s, for seeds 1 to 40. */
+  const clumpShares = (capBps: number, gapMeanMs: number): number[] => {
+    const out: number[] = [];
+    for (let seed = 1; seed <= 40; seed++) {
+      const run = simulateFilmstrip({
+        targets: { a: { capacityBps: () => capBps, noise: { clumpGapMeanMs: gapMeanMs } } },
+        durationMs: 300_000,
+        seed,
+      });
+      out.push(usedShare(run, 'a', () => capBps));
     }
+    return out;
+  };
+
+  describe.each([300_000, 1_000_000, 5_000_000])('%i bps', capBps => {
+    test('with a mean gap of the field jitter the median run uses 85% of the link and no run uses under 60%', () => {
+      const shares = clumpShares(capBps, FIELD_JITTER_MS);
+      expect(percentile(shares, 0.5)).toBeGreaterThanOrEqual(0.85);
+      expect(Math.min(...shares)).toBeGreaterThanOrEqual(0.6);
+    });
+    // FINDING (spec 8.2): at about twice that gap the link is not used in
+    // full. Reports that arrive in clumps are late, the window of
+    // unacknowledged bytes fills while they wait, and a long gap still
+    // reads as a queue.
+    test.fails('with a mean gap of 250 ms the median run uses 85% of the link', () => {
+      expect(percentile(clumpShares(capBps, 250), 0.5)).toBeGreaterThanOrEqual(0.85);
+    });
+    test('measured: with a mean gap of 250 ms the median run uses 70% of the link', () => {
+      expect(percentile(clumpShares(capBps, 250), 0.5)).toBeGreaterThanOrEqual(0.7);
+    });
   });
 });
 
@@ -140,14 +166,14 @@ describe('the queue after a sudden drop grows with the size of the drop (no nois
   // FINDING (spec 8.2): the sender holds about one report interval of
   // data at the old rate when the drop comes, and that data crosses at
   // the new rate. No constant changes it: the report interval and the
-  // rate before the drop set it. Measured from 2 Mbps: 1.7 s (by 2),
-  // 4.6 s (by 4), 10.3 s (by 8), 22 s (by 16).
+  // rate before the drop set it. Measured from 2 Mbps: 1.9 s (by 2),
+  // 5.0 s (by 4), 10.7 s (by 8), 22 s (by 16).
   test.fails('a drop from 2 Mbps by 8 queues under 3 s', () => {
     expect(worstPeak(2_000_000, 8)).toBeLessThanOrEqual(3000);
   });
   test.each([
     [2, 2000],
-    [4, 5000],
+    [4, 5500],
     [8, 11_000],
     [16, 23_000],
   ])('measured: a drop from 2 Mbps by %i queues under %i ms', (factor, boundMs) => {
@@ -187,6 +213,7 @@ describe('one constant at a time, inside its valid range, on a clean link', () =
     ['ceilingProbeWaitMaxMs', 960_000],
     ['ceilingProbeWatchWindows', 4],
     ['ceilingProbeWatchWindows', 12],
+    ['ceilingSampleMinReports', 1],
   ];
   const fast: SimTarget = { capacityBps: () => 5_000_000 };
   const halving = (t: number): number => (t < 60_000 ? 2_000_000 : 1_000_000);
@@ -208,7 +235,19 @@ describe('one constant at a time, inside its valid range, on a clean link', () =
     expect(usedShare(slow, 'a', () => 300_000)).toBeGreaterThanOrEqual(0.9);
   });
 
-  // FINDING (spec 8.2): the one variation that breaks a bound. A start
+  // FINDING (spec 8.2): a ceiling sample that needs three queued reports
+  // misses the short episodes of a link with cross load, the ceiling is
+  // then found late, and the queue of the field replay passes 1 s.
+  test('measured: three queued reports for a ceiling sample put the field replay over 1 s behind', () => {
+    const run = simulateFilmstrip({
+      targets: { slow: { capacityBps: () => 1_500_000, crossLoadBps: () => 500_000 }, a: fast, b: fast },
+      durationMs: 330_000,
+      params: { ...D, ceilingSampleMinReports: 3 },
+    });
+    expect(peakQueue(run, 'slow')).toBeGreaterThan(1000);
+  });
+
+  // FINDING (spec 8.2): the other variation that breaks a bound. A start
   // rate of twice the default puts a 300 kbps link 3.5 s behind, and it
   // stays there (the standing queue of spec 8.1).
   test('measured: a start rate of twice the default leaves a 300 kbps link over 3 s behind', () => {
