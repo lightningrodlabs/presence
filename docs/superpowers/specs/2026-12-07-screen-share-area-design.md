@@ -31,13 +31,14 @@ A sharer can send part of the screen instead of the whole screen or window, as i
 
 ## Design
 
-- `ui/src/screen-share-crop.ts` holds the pure part: `normalizeCropRect` turns a rectangle selected in display coordinates into an even-aligned rectangle in video pixels, clamped to the frame, or `null` for "whole capture". Table-tested.
-- The same file holds `ScreenShareCropper`, the one owner of the crop pipeline: it takes the raw capture track and gives an output track. `setRect(rect | null)` changes the crop and keeps the same output track. `stop()` ends both. The rectangle is clamped again per frame against the frame's own size, because a window capture can change size.
+- `ui/src/screen-share-crop.ts` holds the pure part. The area is stored as fractions of the frame (`ShareArea`, each value 0 to 1), so a window capture that changes size keeps the same area. `selectionToArea` turns a drag in overlay pixels into a `ShareArea`, or `null` for a drag too small to use. `cropRectForFrame` turns a `ShareArea` into an even-aligned pixel rectangle inside a frame's visible rectangle. Both are table-tested.
+- The same file holds `ScreenShareCropper`, the one owner of the crop pipeline: it takes the raw capture track and gives an output track. `setRect(rect | null)` changes the crop and keeps the same output track. `stop()` ends both. `cropRectForFrame` runs per frame against that frame's own size.
 - `StreamsStore.screenShareOn` sends the cropper's output track, not the raw capture. `StreamsStore.screenShareStream` holds the output stream, so every existing reader (transports, own tile, annotations) keeps working unchanged. The raw track stays with the cropper, and its `ended` event still ends the share.
 - `StreamsStore.setScreenShareArea(rect | null)` is the gesture entry point. It calls `setRect` and then `clearShareAnnotations('screen-share')`, because strokes drawn on the old area point at the wrong place on the new one.
-- `StreamsStore.screenShareRawFrame()` gives the selection overlay a still frame of the full capture.
-- The own share tile (`ui/src/room/modules/screen-share.ts`, self side) gets a "Select area" button. It opens `<screen-area-select>` over the tile: the still frame, a drag rectangle, and the buttons "Share area", "Whole screen" and "Cancel".
-- Where `MediaStreamTrackProcessor` or `MediaStreamTrackGenerator` is missing, the store sends the raw track as before and the button does not render.
+- `StreamsStore.screenShareRawStream` gives the selection overlay a live view of the full capture.
+- The browser APIs enter through an optional `screenCrop` member of `StreamsStoreDeps` (`ui/src/store-deps.ts`), set by `static connect` from `browserScreenCropDeps()`. The test fakes omit it, so node tests run the uncropped path unless a test injects fakes.
+- The own share tile (`ui/src/room/modules/screen-share.ts`, self side) gets a "Select area" button. It opens `<screen-area-select>` over the tile: a live view of the full capture, a drag rectangle, and the buttons "Share area", "Whole screen" and "Cancel".
+- Where `MediaStreamTrackProcessor`, `MediaStreamTrackGenerator` or `VideoFrame` is missing, `browserScreenCropDeps()` returns `null`, the store sends the raw track as before and the button does not render.
 
 ## Left to the builder
 
