@@ -61,6 +61,11 @@ const ROWS: Array<[name: string, renderInfo: RenderInfo, expected: unknown]> = [
     } as unknown as RenderInfo,
     NOT_IMPLEMENTED,
   ],
+  [
+    'applet-view of a type outside the union',
+    appletView({ type: 'future-view' }),
+    NOT_IMPLEMENTED,
+  ],
 ];
 
 describe('mossHostView', () => {

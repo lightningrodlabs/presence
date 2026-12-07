@@ -48,6 +48,7 @@ export function mossHostView(
         autoEnter: renderInfo.renderLocation === 'window',
       };
     case 'creatable':
+    default:
       return { error: NOT_IMPLEMENTED_VIEW };
   }
 }
