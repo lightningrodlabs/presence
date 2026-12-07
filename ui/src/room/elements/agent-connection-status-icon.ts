@@ -15,10 +15,9 @@ import { mdiMicrophone, mdiVideo } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 
 import {
-  profilesStoreContext,
-  ProfilesStore,
   Profile,
 } from '@holochain-open-dev/profiles';
+import { profilesViewContext, type ProfilesView } from '../../host/host';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import { AudioLinkState, ConnectionStatus, LastSeenBucket } from '../../types';
 import {
@@ -108,9 +107,9 @@ export class AgentConnectionStatusIcon extends LitElement {
   /**
    * Profiles store for this element, not required if you embed this element inside a <profiles-context>
    */
-  @consume({ context: profilesStoreContext, subscribe: true })
+  @consume({ context: profilesViewContext, subscribe: true })
   @property()
-  store!: ProfilesStore;
+  store!: ProfilesView;
 
   /**
    * @internal

@@ -35,10 +35,6 @@ import {
   isWeaveContext,
 } from '@theweave/api';
 import { generateSillyPassword } from 'silly-password-generator';
-import {
-  ProfilesStore,
-  profilesStoreContext,
-} from '@holochain-open-dev/profiles';
 import { msg } from '@lit/localize';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
@@ -57,7 +53,11 @@ import '@shoelace-style/shoelace/dist/components/icon/icon';
 import './shared/wal-to-pocket-btn';
 
 import { clientContext } from './contexts';
-import { presenceHostContext } from './host/host';
+import {
+  presenceHostContext,
+  profilesViewContext,
+  type ProfilesView,
+} from './host/host';
 import { connectMossHost, type MossPresenceHost } from './host/moss-host';
 
 import './room/room-container';
@@ -123,9 +123,9 @@ export class PresenceApp extends LitElement {
   @property({ type: Object })
   _weaveClient!: WeaveClient;
 
-  @provide({ context: profilesStoreContext })
+  @provide({ context: profilesViewContext })
   @property({ type: Object })
-  _profilesStore!: ProfilesStore;
+  _profilesStore!: ProfilesView;
 
   @state()
   _pageView: PageView = PageView.Loading;

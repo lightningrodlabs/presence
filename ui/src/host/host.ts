@@ -23,6 +23,7 @@ import type {
 } from '@theweave/api';
 import type {
   ProfilesClient,
+  ProfilesConfig,
   ProfilesStore,
 } from '@holochain-open-dev/profiles';
 import type { CaptureAudioSourcesFn } from '../streams-store';
@@ -66,7 +67,11 @@ export interface HostAssets {
   groupProfile(groupHash: DnaHash): Promise<GroupProfile | undefined>;
 }
 
-export type ProfilesView = Pick<ProfilesStore, 'profiles' | 'myProfile'> & {
+export type ProfilesView = Pick<
+  ProfilesStore,
+  'profiles' | 'myProfile' | 'agentsProfiles'
+> & {
+  config: Pick<ProfilesConfig, 'avatarMode'>;
   client: Pick<ProfilesClient, 'getAgentProfile'>;
 };
 

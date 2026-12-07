@@ -127,10 +127,7 @@ import {
   STREAM_EVENT_DOM_SETTLE_MS,
 } from './video-bind';
 import { applyAudioSink } from '../audio-sink';
-import {
-  profilesStoreContext,
-  type ProfilesStore,
-} from '@holochain-open-dev/profiles';
+import { profilesViewContext, type ProfilesView } from '../host/host';
 
 declare const __APP_VERSION__: string;
 
@@ -174,9 +171,9 @@ export class RoomView extends LitElement {
 
   /** Profiles store, used to resolve nicknames for the transcript
    *  export (and anywhere else we want a display name for a pubkey). */
-  @consume({ context: profilesStoreContext, subscribe: true })
+  @consume({ context: profilesViewContext, subscribe: true })
   @state()
-  private _profilesStore: ProfilesStore | undefined;
+  private _profilesStore: ProfilesView | undefined;
 
   @property()
   wal!: WAL;

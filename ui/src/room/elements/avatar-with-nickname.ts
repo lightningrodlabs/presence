@@ -12,10 +12,9 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import {
-  profilesStoreContext,
-  ProfilesStore,
   Profile,
 } from '@holochain-open-dev/profiles';
+import { profilesViewContext, type ProfilesView } from '../../host/host';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import '../../shared/holo-identicon';
 
@@ -47,9 +46,9 @@ export class AvatarWithNickname extends LitElement {
   /**
    * Profiles store for this element, not required if you embed this element inside a <profiles-context>
    */
-  @consume({ context: profilesStoreContext, subscribe: true })
+  @consume({ context: profilesViewContext, subscribe: true })
   @property()
-  store!: ProfilesStore;
+  store!: ProfilesView;
 
   /**
    * @internal

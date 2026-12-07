@@ -15,13 +15,10 @@ import type { HostAssets, HostView, PresenceHost } from './host';
 /**
  * Transitional: `weaveClient` is for the consumers not yet on the seam
  * (`weaveClientContext` readers, `room-container`'s `StreamsStore.connect`
- * arguments). Task 4 of the stand-alone plan deletes it. `profiles` is
- * narrowed to the library store because `presence-app` still provides
- * `profilesStoreContext` until profile readers move to `ProfilesView`.
+ * arguments). Task 4 of the stand-alone plan deletes it.
  */
 export type MossPresenceHost = PresenceHost & {
   readonly weaveClient: WeaveClient;
-  readonly profiles: ProfilesStore;
 };
 
 const NOT_IMPLEMENTED_VIEW =
