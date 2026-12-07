@@ -54,10 +54,10 @@ describe('the transcription header entry', () => {
     expect(renderEntry(el)).not.toBeNull();
   });
 
-  it('the ASR probe reads the store seam, not the weave client', async () => {
+  it('the ASR probe reads the store seam, not the host', async () => {
     const el = makeRoomView(asrHost(true), undefined);
-    // A weave client that disagrees: the probe must not consult it.
-    Object.defineProperty(el, '_weaveClient', { value: { localModels: undefined }, configurable: true });
+    // A host that disagrees: the probe must not consult it.
+    Object.defineProperty(el, '_host', { value: { localModels: undefined }, configurable: true });
     await el._probeAsrAvailability();
     expect(el._asrAvailable).toBe(true);
   });

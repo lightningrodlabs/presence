@@ -8,18 +8,25 @@ import {
   MossAccountability,
   RenderInfo,
   WeaveClient,
+  isWeaveContext,
 } from '@theweave/api';
 import { ProfilesStore } from '@holochain-open-dev/profiles';
 import type { HostAssets, HostView, PresenceHost } from './host';
 
 /**
- * Transitional: `weaveClient` is for the consumers not yet on the seam
- * (`weaveClientContext` readers, `room-container`'s `StreamsStore.connect`
- * arguments). Task 4 of the stand-alone plan deletes it.
+ * Transitional: `weaveClient` is for `room-container`'s
+ * `StreamsStore.connect` arguments, not yet on the seam. Task 4 of the
+ * stand-alone plan deletes it.
  */
 export type MossPresenceHost = PresenceHost & {
   readonly weaveClient: WeaveClient;
 };
+
+/** Whether Presence is running inside Moss (`@theweave/api`'s
+ *  `isWeaveContext`). */
+export function inMossContext(): boolean {
+  return isWeaveContext();
+}
 
 const NOT_IMPLEMENTED_VIEW =
   'This Applet only implements the applet main and asset views.';

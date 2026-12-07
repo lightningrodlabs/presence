@@ -3,7 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { AppClient, RoleName, encodeHashToBase64 } from '@holochain/client';
 import { localized } from '@lit/localize';
 import { consume, provide } from '@lit/context';
-import { WAL, WeaveClient } from '@theweave/api';
+import { WAL } from '@theweave/api';
 
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
@@ -18,7 +18,8 @@ import {
 import { RoomClient } from './room-client';
 import { sharedStyles } from '../sharedStyles';
 import { getCellTypes } from '../utils';
-import { weaveClientContext } from '../types';
+import { presenceHostContext, type PresenceHost } from '../host/host';
+import type { MossPresenceHost } from '../host/moss-host';
 import { StreamsStore } from '../streams-store';
 import { PresenceLogger } from '../logging';
 import { roomTranscriptKey } from './transcripts/store';
@@ -38,9 +39,9 @@ export class RoomContainer extends LitElement {
   @state()
   client!: AppClient;
 
-  @consume({ context: weaveClientContext })
+  @consume({ context: presenceHostContext })
   @state()
-  weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
   @state()
   @property()
@@ -86,14 +87,18 @@ export class RoomContainer extends LitElement {
     const roomKey = roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), this.roleName);
 
     this._presenceLogger = new PresenceLogger(roomKey);
+    // Transitional (Task 4 of the stand-alone plan): `connect` still takes
+    // the raw Moss client, read through the host until its signature moves
+    // onto the seam.
+    const weaveClient = (this._host as MossPresenceHost).weaveClient;
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
-      () => this.weaveClient.userSelectScreen(),
+      () => weaveClient.userSelectScreen(),
       this._presenceLogger,
-      this.weaveClient.captureAudioSources
-        ? opts => this.weaveClient.captureAudioSources!(opts)
+      weaveClient.captureAudioSources
+        ? opts => weaveClient.captureAudioSources!(opts)
         : undefined,
-      this.weaveClient,
+      weaveClient,
       roomKey
     );
 

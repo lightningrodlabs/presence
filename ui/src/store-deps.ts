@@ -93,7 +93,7 @@ export type StreamsStoreDeps = {
   bus: SignalBus;
   transportFactory: TransportFactory;
   mediaDevices: MediaDevicesDep;
-  /** The host's local-model surface (`WeaveClient.localModels`), when the
+  /** The host's local-model surface (`PresenceHost.localModels`), when the
    *  host provides one. Consumed only by the transcription controller. */
   localModels?: LocalModelsApi;
   /** Where this room's transcripts are kept and the key they are filed

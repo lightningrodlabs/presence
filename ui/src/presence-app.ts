@@ -30,9 +30,7 @@ import {
   GroupProfile,
   NULL_HASH,
   WAL,
-  WeaveClient,
   initializeHotReload,
-  isWeaveContext,
 } from '@theweave/api';
 import { generateSillyPassword } from 'silly-password-generator';
 import { msg } from '@lit/localize';
@@ -58,7 +56,11 @@ import {
   profilesViewContext,
   type ProfilesView,
 } from './host/host';
-import { connectMossHost, type MossPresenceHost } from './host/moss-host';
+import {
+  connectMossHost,
+  inMossContext,
+  type MossPresenceHost,
+} from './host/moss-host';
 
 import './room/room-container';
 import './room/elements/toggle-switch';
@@ -72,7 +74,7 @@ import { RoomClient } from './room/room-client';
 import { exportLogs, clearAllLogs } from './logging';
 import { downloadJson, formattedDate } from './utils';
 import { fetchCloudflareTurnCredentials } from './cloudflare-turn';
-import { DescendentRoom, weaveClientContext } from './types';
+import { DescendentRoom } from './types';
 import { systemClock } from './clock';
 import {
   RoomOwnership,
@@ -116,12 +118,6 @@ export class PresenceApp extends LitElement {
   @provide({ context: presenceHostContext })
   @property({ type: Object })
   _host!: MossPresenceHost;
-
-  /** Provision only: the consumers of `weaveClientContext` not yet on the
-   *  host seam. Set from `_host.weaveClient`; nothing here calls it. */
-  @provide({ context: weaveClientContext })
-  @property({ type: Object })
-  _weaveClient!: WeaveClient;
 
   @provide({ context: profilesViewContext })
   @property({ type: Object })
@@ -445,7 +441,7 @@ export class PresenceApp extends LitElement {
         );
       }
     }
-    if (isWeaveContext()) {
+    if (inMossContext()) {
       const appletServices: AppletServices = {
         creatables: {},
         getAssetInfo: async (appletClient, wal, _recordInfo) => {
@@ -496,7 +492,6 @@ export class PresenceApp extends LitElement {
       };
       const host = await connectMossHost(appletServices);
       this._host = host;
-      this._weaveClient = host.weaveClient;
       this.client = host.appClient;
       this._profilesStore = host.profiles;
     }

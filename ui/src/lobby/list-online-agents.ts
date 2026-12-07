@@ -24,7 +24,7 @@ import './agent-avatar.js';
 @customElement('list-online-agents')
 export class ListOnlineAgents extends LitElement {
   /**
-   * Profiles store for this element, not required if you embed this element inside a <profiles-context>
+   * Profiles store for this element, from `profilesViewContext` (provided by presence-app).
    */
   @consume({ context: profilesViewContext, subscribe: true })
   @property()

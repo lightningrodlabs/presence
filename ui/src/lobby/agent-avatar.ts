@@ -39,7 +39,7 @@ export class AgentAvatar extends LitElement {
   /** Dependencies */
 
   /**
-   * Profiles store for this element, not required if you embed this element inside a <profiles-context>
+   * Profiles store for this element, from `profilesViewContext` (provided by presence-app).
    */
   @consume({ context: profilesViewContext, subscribe: true })
   @property()
