@@ -42,7 +42,8 @@ function txLog(event: string, fields: Record<string, unknown> = {}): void {
 
 /**
  * Transcription module — self-transcription via Moss's local ASR
- * pipeline (`weaveClient.localModels.asr`).
+ * pipeline (the host seam `PresenceHost.localModels.asr`, reached through
+ * `StreamsStoreDeps.localModels`).
  *
  * Each speaker transcribes their own microphone stream locally and
  * broadcasts committed utterance finals to peers over the existing
@@ -683,7 +684,7 @@ class TranscriptionController {
     // investigate.
     const localModels = this.store.localModels;
     if (!localModels) {
-      console.warn('transcription: weaveClient.localModels not available');
+      console.warn('transcription: host localModels seam not available (StreamsStoreDeps.localModels)');
       this.lastError.set(
         'Transcription is not enabled in Moss. Open Moss settings → Services → Transcription to enable it.',
       );

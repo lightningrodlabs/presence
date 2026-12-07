@@ -692,10 +692,6 @@ describe('screen-share track-ended watch (Task 2): the display-capture gesture-e
 
   const flush = () => new Promise<void>(r => setTimeout(r, 0));
 
-  afterEach(() => {
-    delete (globalThis as any).navigator;
-  });
-
   it('ending the display track tears the share down and clears screenShare intent', async () => {
     const track = new FakeScreenTrack();
     const { store, events } = makeStarted(fakes => {
@@ -737,6 +733,10 @@ describe('screen acquisition through deps.acquireScreen (the host seam)', () => 
       getVideoTracks: () => [track],
       getAudioTracks: () => [],
     }) as unknown as MediaStream;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it('screenShareOn awaits deps.acquireScreen and shares the stream it returns', async () => {
     const track = new FakeScreenTrack();
@@ -804,7 +804,6 @@ describe('screen acquisition through deps.acquireScreen (the host seam)', () => 
         error: 'Failed to get media devices (screen share): Error: NotAllowedError',
       },
     ]);
-    vi.restoreAllMocks();
   });
 });
 

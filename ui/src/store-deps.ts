@@ -1,6 +1,14 @@
-import type { LocalModelsApi } from '@theweave/api';
+import type {
+  AudioSourceCapture,
+  CaptureAudioSourcesOptions,
+  LocalModelsApi,
+} from '@theweave/api';
 import type { TranscriptStore } from './room/transcripts/store';
-import type { CaptureAudioSourcesFn } from './streams-store';
+
+/** The host seam for system audio (spec Section 4): `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
+export type CaptureAudioSourcesFn = (
+  opts: CaptureAudioSourcesOptions,
+) => Promise<AudioSourceCapture | null>;
 /**
  * StreamsStoreDeps — the ambient world `StreamsStore` runs against, as one
  * injected record (Phase 6 item 1).

@@ -26,7 +26,7 @@ import type {
   ProfilesConfig,
   ProfilesStore,
 } from '@holochain-open-dev/profiles';
-import type { CaptureAudioSourcesFn } from '../streams-store';
+import type { CaptureAudioSourcesFn } from '../store-deps';
 
 /** What the host asked Presence to show at load. */
 export type HostView =

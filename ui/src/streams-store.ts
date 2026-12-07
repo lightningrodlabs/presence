@@ -88,7 +88,7 @@ import {
   isSignalMsgType,
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
-import type { StreamsStoreDeps } from './store-deps';
+import type { CaptureAudioSourcesFn, StreamsStoreDeps } from './store-deps';
 import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -122,14 +122,10 @@ import { applyIntentGesture, initialLocalIntent } from './intent';
 import type { IntentGesture, LocalIntent } from './intent';
 import { describeIntentDiffs } from './intent-diff-policy';
 import type { IntentDiff } from './intent-diff-policy';
-import type { AudioSourceCapture, CaptureAudioSourcesOptions } from '@theweave/api';
+import type { AudioSourceCapture } from '@theweave/api';
 
 declare const __APP_VERSION__: string;
 
-/** The host seam for system audio (spec Section 4): `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
-export type CaptureAudioSourcesFn = (
-  opts: CaptureAudioSourcesOptions,
-) => Promise<AudioSourceCapture | null>;
 export type SystemAudioState = { label: string; canExcludeSelf: boolean };
 
 /**
