@@ -13,7 +13,20 @@
 
   outputs = inputs@{ flake-parts, ... }: flake-parts.lib.mkFlake { inherit inputs; } {
     systems = builtins.attrNames inputs.holonix.devShells;
-    perSystem = { inputs', self', pkgs, ... }: {
+    perSystem = { inputs', self', pkgs, system, ... }:
+    let
+      # The nixpkgs the runtime's webkit links against: GStreamer plugins must
+      # come from the same GStreamer build.
+      rpkgs = inputs.runtime-tauri.inputs.nixpkgs.legacyPackages.${system};
+      # tauriDev's hook lists only base and good. WebKitGTK 2.52 also needs bad
+      # (camera frames are blank without autovideoflip), libav and pipewire's
+      # source (packages/signals-media/testbed/README.md, "GStreamer plugins").
+      gstExtraPluginPath = rpkgs.lib.concatMapStringsSep ":" (p: "${p}/lib/gstreamer-1.0") [
+        rpkgs.gst_all_1.gst-plugins-bad
+        rpkgs.gst_all_1.gst-libav
+        rpkgs.pipewire
+      ];
+    in {
       formatter = pkgs.nixpkgs-fmt;
 
       # The stand-alone app (apps/standalone): the runtime's Tauri desktop shell
@@ -21,6 +34,9 @@
       # the Android SDK/NDK, JDK and cargo-ndk.
       devShells.tauri = pkgs.mkShell {
         inputsFrom = [ inputs'.runtime-tauri.devShells.tauriDev self'.devShells.default ];
+        shellHook = ''
+          export GST_PLUGIN_PATH_1_0=''${GST_PLUGIN_PATH_1_0:+$GST_PLUGIN_PATH_1_0:}${gstExtraPluginPath}
+        '';
       };
 
       devShells.tauriAndroid = pkgs.mkShell {

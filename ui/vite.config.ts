@@ -29,6 +29,15 @@ export default defineConfig({
       ]
     })
   ],
+  build: {
+    // Emit every asset as a file, never a data: URL. Under the default
+    // limit (4096 bytes) Vite inlined the signals-media voice worklet as a
+    // data:application/javascript URL, which a CSP with script-src 'self'
+    // (the stand-alone app, apps/standalone/src-tauri/tauri.conf.json)
+    // refuses to load. The only other assets this turned into files are
+    // three small woff2 font subsets. Checked by scripts/check-ui-bundle.mjs.
+    assetsInlineLimit: 0,
+  },
   define: {
     '__APP_VERSION__': JSON.stringify(process.env.npm_package_version),
 }

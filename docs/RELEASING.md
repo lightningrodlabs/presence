@@ -55,6 +55,9 @@ release notes.
    has passed, from the same `workdir/presence.happ`, so the app carries
    the released happ: `nix develop .#tauri -c npm run build:standalone`.
    This script does not rebuild the happ. `start:standalone` does.
+   The build stops if `scripts/check-ui-bundle.mjs` fails: the app's CSP
+   refuses a script inlined as a `data:` URL, and the voice worklet must
+   be its own file in `ui/dist/assets/`.
 6. The hash triple. `npm run hash` (needs `ELECTRON_RUN_AS_NODE` unset —
    the weave CLI is Electron and that variable makes it run as plain node;
    if Electron aborts on `chrome-sandbox is not configured correctly`,
