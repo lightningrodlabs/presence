@@ -640,11 +640,23 @@ export class RoomView extends LitElement {
     if (outcome === 'timeout') {
       console.warn(`transcription: finalization on quit exceeded ${QUIT_FINALIZE_MAX_MS}ms; leaving anyway`);
     }
-    this.streamsStore.disconnect('quitRoom-button');
+    const leaveSent = this.streamsStore.disconnect('quitRoom-button');
     this.streamsStore.logger.endSession();
     this.dispatchEvent(
       new CustomEvent('quit-room', { bubbles: true, composed: true })
     );
+    // The view has already left the room. What remains is for a caller
+    // that rebinds the window next (`PresenceRoot.switchSpace`): it must
+    // not do so before the conductor has taken our LeaveUi, so this
+    // promise resolves only once that send settled, bounded by one more
+    // QUIT_FINALIZE_MAX_MS on the store's clock (a send that never settles
+    // must not hold the switch).
+    let sendTimer: number | undefined;
+    const sendBudget = new Promise<void>(resolve => {
+      sendTimer = clock.setTimeout(() => resolve(), QUIT_FINALIZE_MAX_MS);
+    });
+    await Promise.race([leaveSent, sendBudget]);
+    clock.clearTimeout(sendTimer);
   }
 
   /**

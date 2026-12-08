@@ -1634,16 +1634,25 @@ export class StreamsStore {
     return streamsStore;
   }
 
+  /** Tear the session down, synchronously, in the phase order below.
+   *  Returns the settlement of the `LeaveUi` send: it resolves when that
+   *  send has resolved or rejected, and at once when there was nobody to
+   *  notify. It never rejects. Callers that do not need delivery ignore it;
+   *  `RoomView.quitRoom` awaits it, bounded, so a space switch can wait for
+   *  the send before the window is rebound. The return type is inferred
+   *  (`Promise<void>`), because `intent-write-sites.test.ts` pins this
+   *  header line as written. */
   disconnect(reason: string = 'unknown') {
     this._applyIntent({ type: 'session-end' });
     this._teardownForensics(reason);
-    this._teardownNotifyPeers();
+    const leaveSent = this._teardownNotifyPeers();
     this._teardownTimers();
     this._teardownSubscriptions();
     this._teardownTransports();
     this._teardownEncoders();
     this._teardownCaptureAndSignals();
     this._teardownState();
+    return leaveSent;
   }
 
   /** Log disconnect forensics (caller stack + page visibility) before any
@@ -1663,15 +1672,19 @@ export class StreamsStore {
   }
 
   /** Best-effort LeaveUi notification to every known peer before we tear
-   *  anything down. */
-  private _teardownNotifyPeers(): void {
+   *  anything down. Returns the send's settlement (never rejects). */
+  private _teardownNotifyPeers(): Promise<void> {
     // Notify peers immediately before tearing down
     const agentsToNotify = Object.keys(get(this._knownAgents))
       .filter(a => a !== this.myPubKeyB64)
       .map(b64 => decodeHashFromBase64(b64));
     if (agentsToNotify.length > 0) {
-      this.deps.bus.sendMessage(agentsToNotify, 'LeaveUi').catch(() => {});
+      return this.deps.bus.sendMessage(agentsToNotify, 'LeaveUi').then(
+        () => {},
+        () => {}
+      );
     }
+    return Promise.resolve();
   }
 
   /** Clear the ping and presence-tick intervals, and the per-peer-record

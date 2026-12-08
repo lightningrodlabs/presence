@@ -125,12 +125,31 @@ export class PresenceRoot extends LitElement {
   /**
    * The page's ONE path to `open_space`: bind the window to `appId`, or to
    * no space (`null`, the home screen). An open room is left first, by
-   * the Leave path, awaited, so its `LeaveUi` goes out while the window is
-   * still bound to the room's app. The host's `leaveSpace` and the home
+   * the Leave path, awaited until the conductor took its `LeaveUi` send
+   * (or the send's `QUIT_FINALIZE_MAX_MS` budget ran out), while the
+   * window is still bound to the room's app. The host's `leaveSpace` and the home
    * screen both call this.
    */
-  async switchSpace(appId: string | null): Promise<void> {
+  switchSpace(appId: string | null): Promise<void> {
+    // One switch at a time. A second call while one runs gets the first
+    // call's promise, and its own appId is ignored. So no `open_space`
+    // goes out before the first call's leave settled (a second `quitRoom`
+    // returns at once on its `_quitting` guard, without the send).
+    if (this._switching) return this._switching;
+    const run = this._runSwitch(appId).finally(() => {
+      if (this._switching === run) this._switching = undefined;
+    });
+    this._switching = run;
+    return run;
+  }
+
+  /** The switch in flight, if any (`switchSpace`). */
+  private _switching: Promise<void> | undefined;
+
+  private async _runSwitch(appId: string | null): Promise<void> {
     const app = this.renderRoot?.querySelector('presence-app') as PresenceApp | null | undefined;
+    // Resolves once the room's LeaveUi send has settled, or its budget
+    // ran out (`RoomView.quitRoom`).
     if (app) await app.leaveCurrentRoom();
     const bridge = tauriBridge();
     if (!bridge) throw new Error('The Presence app bridge is missing.');

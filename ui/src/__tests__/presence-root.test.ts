@@ -223,6 +223,20 @@ describe('presence-root', () => {
     expect(trail).toEqual(['leave-start', 'leave-done', 'open_space:presence-b']);
   });
 
+  it('a second switchSpace while one runs gets the first promise and opens nothing more', async () => {
+    bind('presence-a');
+    const root = (await mount()) as any;
+    await vi.waitFor(() => expect(q(root, 'presence-app')).not.toBeNull());
+    const first = root.switchSpace('presence-b');
+    const second = root.switchSpace('presence-c');
+    expect(second).toBe(first);
+    await first;
+    expect(trail).toEqual(['leave-start', 'leave-done', 'open_space:presence-b']);
+    // Once it settled, a new call runs again.
+    await root.switchSpace('presence-c');
+    expect(trail.slice(3)).toEqual(['leave-start', 'leave-done', 'open_space:presence-c']);
+  });
+
   it("the host's leaveSpace is switchSpace(null)", async () => {
     bind('presence-a');
     const root = await mount();
