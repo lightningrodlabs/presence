@@ -52,8 +52,6 @@ export function parseJoinError(raw: unknown): JoinFailure {
   return { reason: 'Install', detail: typeof raw === 'string' ? raw : JSON.stringify(raw) };
 }
 
-type NetworkConfig = { bootstrapUrl?: string | null; relayUrl?: string | null } | null;
-
 /** The space commands and the plugin's network settings, over a bridge. */
 export function spacesApi(bridge: StandaloneBridge) {
   return {
@@ -82,18 +80,16 @@ export function spacesApi(bridge: StandaloneBridge) {
       await bridge.invoke('remove_space', { appId });
     },
     /**
-     * The bootstrap and relay URLs the app was started with as far as the
-     * plugin reports them: the saved settings, else Holochain's defaults.
-     * In a dev build (`tauri dev`) the app runs a local dev network the
-     * plugin does not report here, so these are not its URLs.
+     * The bootstrap and relay URLs the conductor was started with
+     * (`network_in_use`, `apps/standalone/src-tauri/src/network.rs`): the
+     * dev network in `tauri dev`, else the saved settings over the defaults.
      */
     async networkUrls(): Promise<{ bootstrapUrl: string; relayUrl: string }> {
-      const saved = (await bridge.invoke('plugin:holochain|get_user_network_config')) as NetworkConfig;
-      const defaults = (await bridge.invoke('plugin:holochain|default_user_network_config')) as NetworkConfig;
-      return {
-        bootstrapUrl: saved?.bootstrapUrl ?? defaults?.bootstrapUrl ?? '',
-        relayUrl: saved?.relayUrl ?? defaults?.relayUrl ?? '',
+      const inUse = (await bridge.invoke('network_in_use')) as {
+        bootstrap_url: string;
+        relay_url: string;
       };
+      return { bootstrapUrl: inUse.bootstrap_url, relayUrl: inUse.relay_url };
     },
   };
 }
@@ -156,8 +152,12 @@ export async function connectStandaloneHost(args: {
   bridge: StandaloneBridge;
   storage: Storage;
   mediaDevices: MediaDevices;
+  /** The page's one way to bind the window to another space, or to none
+   *  (`PresenceRoot.switchSpace`): it leaves the call first. Without it
+   *  the host has no `leaveSpace`. */
+  switchSpace?: (appId: string | null) => Promise<void>;
 }): Promise<PresenceHost> {
-  const { bridge, storage, mediaDevices } = args;
+  const { bridge, storage, mediaDevices, switchSpace } = args;
   const api = spacesApi(bridge);
   const appClient = await AppWebsocket.connect();
   const myPubKey = appClient.myPubKey;
@@ -188,9 +188,20 @@ export async function connectStandaloneHost(args: {
     async bootstrapUrl() {
       return (await api.networkUrls()).bootstrapUrl || undefined;
     },
-    leaveSpace: () => api.openSpace(null),
+    leaveSpace: switchSpace ? () => switchSpace(null) : undefined,
+    // Stops the client's signal subscription (the plugin's
+    // `holochain://signal` listener). The window's signals follow the
+    // window's binding, so without this a dropped client keeps receiving
+    // the next space's signals. `AppWebsocket` has no close of its own;
+    // its transport here is `TauriAppTransport`, whose `close()` is that
+    // unsubscribe.
+    dispose: () => {
+      (appClient.client as { close?: () => void }).close?.();
+    },
+    // `navigator.mediaDevices` is undefined outside a secure context (and
+    // under jsdom), so it is read with `?.`.
     acquireScreen:
-      typeof mediaDevices.getDisplayMedia === 'function'
+      typeof mediaDevices?.getDisplayMedia === 'function'
         ? () => mediaDevices.getDisplayMedia({ video: true })
         : undefined,
   };

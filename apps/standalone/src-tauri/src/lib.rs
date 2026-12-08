@@ -3,6 +3,7 @@
 //! and the window is bound to none (the home screen); the space commands in
 //! `spaces.rs` install a space and bind the window to it.
 
+mod network;
 mod spaces;
 
 use tauri::Listener;
@@ -25,6 +26,7 @@ pub fn run() {
         NetworkConfig::default()
     };
     UserNetworkConfig::apply_saved(&paths.user_network_config, &mut network);
+    let network_in_use = network::NetworkInUse::of(&network);
 
     tauri::Builder::default()
         .plugin(
@@ -35,6 +37,7 @@ pub fn run() {
         )
         .manage(UserNetworkConfigPath(paths.user_network_config.clone()))
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
+        .manage(network_in_use)
         .plugin(tauri_plugin_holochain::init(
             vec_to_locked(vec![]),
             HolochainPluginConfig::new(paths.holochain_dir.clone(), network),
@@ -44,6 +47,7 @@ pub fn run() {
             spaces::join_space,
             spaces::open_space,
             spaces::remove_space,
+            network::network_in_use,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {

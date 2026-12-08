@@ -8,6 +8,7 @@ import { WAL } from '@theweave/api';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import './room-view';
+import type { RoomView } from './room-view';
 
 import { RoomStore } from './room-store';
 import {
@@ -109,6 +110,14 @@ export class RoomContainer extends LitElement {
   }
 
   private _presenceLogger: PresenceLogger | undefined;
+
+  /** Leave the room by its Leave path (`RoomView.quitRoom`, with its
+   *  finalize budget and its second-click guard). Resolves at once while
+   *  the room view is not rendered yet (the store is still connecting). */
+  async leave(): Promise<void> {
+    const view = this.renderRoot?.querySelector('room-view') as RoomView | null | undefined;
+    await view?.quitRoom();
+  }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();

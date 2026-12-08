@@ -1,9 +1,11 @@
 /**
  * The stand-alone app's home screen, shown while the window is bound to no
  * space: the user's name, the installed spaces, joining by share code and
- * creating a space. Every app call goes through the bridge
- * (`spacesApi`, `ui/src/host/standalone-host.ts`); opening a space binds
- * the window, after which `<presence-root>` replaces this element.
+ * creating a space. App calls go through the bridge (`spacesApi`,
+ * `ui/src/host/standalone-host.ts`), except opening a space, which goes
+ * through `switchSpace` (`PresenceRoot.switchSpace`, the page's one path to
+ * `open_space`). Opening binds the window, after which `<presence-root>`
+ * replaces this element.
  *
  * Joining is, in this order: `decodeShareCode` (a refusal calls nothing),
  * `spaceAppId(seed)`, `decideJoin` against this app's network and its
@@ -50,6 +52,8 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export class StandaloneHome extends LitElement {
   @property({ attribute: false }) bridge!: StandaloneBridge;
   @property({ attribute: false }) storage!: Storage;
+  /** The page's one path to `open_space` (`PresenceRoot.switchSpace`). */
+  @property({ attribute: false }) switchSpace!: (appId: string | null) => Promise<void>;
 
   @state() _loaded = false;
   @state() _spaces: Space[] = [];
@@ -123,7 +127,22 @@ export class StandaloneHome extends LitElement {
   }
 
   private _open(appId: string): Promise<void> {
-    return this._run(() => this._api.openSpace(appId));
+    return this._run(() => this.switchSpace(appId));
+  }
+
+  /** Open a space this screen just installed. If the open fails, the list
+   *  is read again, so the new space shows, and the failure is shown. */
+  private async _openJoined(appId: string): Promise<void> {
+    try {
+      await this.switchSpace(appId);
+    } catch (e) {
+      try {
+        this._spaces = await this._api.listSpaces();
+      } catch {
+        // The open's failure is the one to show.
+      }
+      throw e;
+    }
   }
 
   private _join(): Promise<void> {
@@ -149,7 +168,7 @@ export class StandaloneHome extends LitElement {
           this._message = describeJoinRefusal(decision.reason);
           return;
         case 'open':
-          await this._api.openSpace(decision.appId);
+          await this.switchSpace(decision.appId);
           return;
         case 'install': {
           const joined = await this._api.joinSpace(
@@ -162,7 +181,7 @@ export class StandaloneHome extends LitElement {
             this._message = describeJoinFailure(joined.error);
             return;
           }
-          await this._api.openSpace(decision.appId);
+          await this._openJoined(decision.appId);
           return;
         }
         default: {
@@ -185,7 +204,7 @@ export class StandaloneHome extends LitElement {
         this._message = describeJoinFailure(joined.error);
         return;
       }
-      await this._api.openSpace(appId);
+      await this._openJoined(appId);
     });
   }
 

@@ -34,6 +34,7 @@ import { decideHostKind } from './host/host-kind';
 import { connectMossHost, inMossContext } from './host/moss-host';
 import {
   connectStandaloneHost,
+  spacesApi,
   tauriBridge,
   type StandaloneBridge,
 } from './host/standalone-host';
@@ -45,7 +46,7 @@ type RootView =
   | { kind: 'app'; key: string; host: PresenceHost }
   | { kind: 'home'; bridge: StandaloneBridge }
   | { kind: 'unsupported' }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; canGoHome: boolean };
 
 /**
  * What Moss asks Presence about its assets. `groupRooms` is the lobby's
@@ -75,7 +76,7 @@ function mossAppletServices(groupRooms: () => GroupRoomInfo[]): AppletServices {
         cell => encodeHashToBase64(cell.cell_id[0]) === dnaHashB64
       );
       if (maybeClonedCell) {
-        const roomClient = new RoomClient(appletClient as any, maybeClonedCell.clone_id);
+        const roomClient = new RoomClient(appletClient, maybeClonedCell.clone_id);
         const roomInfo = await roomClient.getRoomInfo();
         if (roomInfo) return { name: roomInfo.name, icon_src: wrapPathInSvg(mdiDoor) };
       }
@@ -93,6 +94,17 @@ export class PresenceRoot extends LitElement {
    *  resolves after a newer decision is dropped. */
   private _generation = 0;
 
+  /**
+   * A rebind the page did not start (one the app's Rust side made) lands
+   * here. Declared gap: the plugin's `rebind_window` (runtime-tauri
+   * `crates/tauri-plugin-holochain/src/lib.rs:402-439`, at the pinned rev)
+   * moves the window's routing first and emits `holochain://rebound` only
+   * after, so by this event the old room's `LeaveUi` can no longer be sent
+   * (a direct signal for a dna the window's app no longer has). The keyed
+   * swap below still ends the call locally (store, timers, logger); peers
+   * drop us when our presence times out. A page-started switch goes
+   * through `switchSpace`, which leaves first.
+   */
   private _onRebound = () => {
     void this._decide();
   };
@@ -106,7 +118,33 @@ export class PresenceRoot extends LitElement {
   disconnectedCallback(): void {
     window.removeEventListener('holochain-rebound', this._onRebound);
     this._generation += 1;
+    this._setView({ kind: 'loading' });
     super.disconnectedCallback();
+  }
+
+  /**
+   * The page's ONE path to `open_space`: bind the window to `appId`, or to
+   * no space (`null`, the home screen). An open room is left first, by
+   * the Leave path, awaited, so its `LeaveUi` goes out while the window is
+   * still bound to the room's app. The host's `leaveSpace` and the home
+   * screen both call this.
+   */
+  async switchSpace(appId: string | null): Promise<void> {
+    const app = this.renderRoot?.querySelector('presence-app') as PresenceApp | null | undefined;
+    if (app) await app.leaveCurrentRoom();
+    const bridge = tauriBridge();
+    if (!bridge) throw new Error('The Presence app bridge is missing.');
+    await spacesApi(bridge).openSpace(appId);
+  }
+
+  /** Every view change goes here, so a host that leaves the view is
+   *  disposed exactly once. */
+  private _setView(next: RootView): void {
+    const prev = this._view;
+    if (prev.kind === 'app' && !(next.kind === 'app' && next.host === prev.host)) {
+      prev.host.dispose?.();
+    }
+    this._view = next;
   }
 
   /** The ONE read of what the page finds about its host. The plugin
@@ -120,6 +158,11 @@ export class PresenceRoot extends LitElement {
     const generation = ++this._generation;
     const current = () => generation === this._generation;
     const decision = decideHostKind(this._gatherEnv());
+    /** Show a connected host, or dispose it if a newer decision won. */
+    const showHost = (key: string, host: PresenceHost) => {
+      if (current()) this._setView({ kind: 'app', key, host });
+      else host.dispose?.();
+    };
     try {
       switch (decision.kind) {
         case 'moss': {
@@ -138,13 +181,13 @@ export class PresenceRoot extends LitElement {
                 (this.renderRoot.querySelector('presence-app') as PresenceApp | null)?._groupRooms ?? []
             )
           );
-          if (current()) this._view = { kind: 'app', key: 'moss', host };
+          showHost('moss', host);
           return;
         }
         case 'standalone-home': {
           const bridge = tauriBridge();
           if (!bridge) throw new Error('The Presence app bridge is missing.');
-          this._view = { kind: 'home', bridge };
+          this._setView({ kind: 'home', bridge });
           return;
         }
         case 'standalone-space': {
@@ -153,17 +196,18 @@ export class PresenceRoot extends LitElement {
           // Already showing this space: nothing to replace.
           if (this._view.kind === 'app' && this._view.key === decision.appId) return;
           // The previous space's element goes now, before the connect.
-          this._view = { kind: 'loading' };
+          this._setView({ kind: 'loading' });
           const host = await connectStandaloneHost({
             bridge,
             storage: window.localStorage,
             mediaDevices: navigator.mediaDevices,
+            switchSpace: appId => this.switchSpace(appId),
           });
-          if (current()) this._view = { kind: 'app', key: decision.appId, host };
+          showHost(decision.appId, host);
           return;
         }
         case 'unsupported':
-          this._view = { kind: 'unsupported' };
+          this._setView({ kind: 'unsupported' });
           return;
         default: {
           const unreachable: never = decision;
@@ -173,8 +217,20 @@ export class PresenceRoot extends LitElement {
     } catch (e) {
       console.error('Presence could not connect to its host', e);
       if (current()) {
-        this._view = { kind: 'error', message: e instanceof Error ? e.message : String(e) };
+        this._setView({
+          kind: 'error',
+          message: e instanceof Error ? e.message : String(e),
+          canGoHome: decision.kind !== 'moss' && tauriBridge() !== undefined,
+        });
       }
+    }
+  }
+
+  private async _goHome(): Promise<void> {
+    try {
+      await this.switchSpace(null);
+    } catch (e) {
+      console.error('Could not go back to the spaces', e);
     }
   }
 
@@ -189,13 +245,21 @@ export class PresenceRoot extends LitElement {
         return html`<standalone-home
           .bridge=${view.bridge}
           .storage=${window.localStorage}
+          .switchSpace=${(appId: string | null) => this.switchSpace(appId)}
         ></standalone-home>`;
       case 'unsupported':
         return html`<div class="notice unsupported">
           Presence needs Moss or the Presence app.
         </div>`;
       case 'error':
-        return html`<div class="notice error">${view.message}</div>`;
+        return html`<div class="notice error">
+          <div class="error-message">${view.message}</div>
+          ${view.canGoHome
+            ? html`<button class="home-btn" @click=${() => this._goHome()}>
+                Back to your spaces
+              </button>`
+            : ''}
+        </div>`;
       default: {
         const unreachable: never = view;
         return unreachable;
@@ -210,6 +274,16 @@ export class PresenceRoot extends LitElement {
       width: 100%;
       min-height: 100vh;
       background: #2b304a;
+    }
+    .home-btn {
+      margin-top: 16px;
+      background: linear-gradient(#2a4a8f, #1a3060);
+      color: #ffffff;
+      border: none;
+      border-radius: 20px;
+      padding: 8px 16px;
+      font-size: 16px;
+      cursor: pointer;
     }
     .notice {
       margin: auto;

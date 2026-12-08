@@ -62,6 +62,9 @@ export interface PresenceHost {
    *  its own group navigation; the lobby renders its back control iff
    *  this is present. */
   leaveSpace?(): Promise<void>;
+  /** Release what the host holds once its page tree is gone. Called once,
+   *  by `<presence-root>`, when it drops the host. */
+  dispose?(): void;
   assets?: HostAssets;
   acquireScreen?(): Promise<MediaStream>;
   captureAudioSources?: CaptureAudioSourcesFn;

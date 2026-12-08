@@ -27,12 +27,11 @@ const RELAY = 'https://relay.example';
 type Space = { app_id: string; name: string; dna_hash: string; seed: string };
 type Call = { cmd: string; args?: any };
 
-const NETWORK_CMDS = [
-  'plugin:holochain|get_user_network_config',
-  'plugin:holochain|default_user_network_config',
-];
+const NETWORK_CMDS = ['network_in_use'];
 
-function fakeBridge(opts: { spaces?: Space[]; join?: (args: any) => unknown } = {}) {
+function fakeBridge(
+  opts: { spaces?: Space[]; join?: (args: any) => unknown; open?: (args: any) => unknown } = {}
+) {
   const calls: Call[] = [];
   let spaces = [...(opts.spaces ?? [])];
   const bridge: StandaloneBridge = {
@@ -41,10 +40,10 @@ function fakeBridge(opts: { spaces?: Space[]; join?: (args: any) => unknown } = 
       switch (cmd) {
         case 'list_spaces':
           return spaces;
-        case 'plugin:holochain|get_user_network_config':
-          return null;
-        case 'plugin:holochain|default_user_network_config':
-          return { bootstrapUrl: BOOTSTRAP, relayUrl: RELAY };
+        case 'network_in_use':
+          return { bootstrap_url: BOOTSTRAP, relay_url: RELAY };
+        case 'open_space':
+          return opts.open ? opts.open(args) : null;
         case 'join_space': {
           if (opts.join) return opts.join(args);
           const space = { app_id: args.appId, name: args.name, dna_hash: 'uhC0kNEW', seed: args.seed };
@@ -74,6 +73,9 @@ async function mount(bridge: StandaloneBridge, store: Storage): Promise<Standalo
   const el = document.createElement('standalone-home') as StandaloneHome;
   el.bridge = bridge;
   el.storage = store;
+  // What presence-root passes: its switchSpace, which (with no call to
+  // leave on this screen) is the open_space invoke.
+  el.switchSpace = appId => bridge.invoke('open_space', { appId }).then(() => {});
   document.body.appendChild(el);
   await vi.waitFor(() => expect((el as any)._loaded).toBe(true));
   await el.updateComplete;
@@ -257,6 +259,16 @@ describe('standalone-home', () => {
     $(el, '.confirm-remove-btn')!.click();
     await vi.waitFor(() => expect(f.actions()).toEqual([{ cmd: 'remove_space', args: { appId: 'presence-1' } }]));
     await vi.waitFor(() => expect($$(el, '.space-row')).toHaveLength(0));
+    el.remove();
+  });
+
+  it('a join whose open fails reads the list again and shows the failure', async () => {
+    const f = fakeBridge({ open: () => Promise.reject(new Error('could not bind the window')) });
+    const el = await mount(f.bridge, storage());
+    type(el, '#code-input', encodeShareCode(CODE));
+    $(el, '#join-btn')!.click();
+    await vi.waitFor(() => expect(message(el)).toBe('could not bind the window'));
+    expect($$(el, '.space-row').map(r => r.querySelector('.space-name')!.textContent!.trim())).toEqual(['Team']);
     el.remove();
   });
 });

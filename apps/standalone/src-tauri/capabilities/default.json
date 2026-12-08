@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: the conductor's app API and the four space commands, nothing broader.",
+  "description": "The main window: the conductor's app API and the four space commands and network_in_use; nothing broader.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,6 +9,7 @@
     "allow-list-spaces",
     "allow-join-space",
     "allow-open-space",
-    "allow-remove-space"
+    "allow-remove-space",
+    "allow-network-in-use"
   ]
 }

@@ -53,6 +53,7 @@ import {
 } from './host/host';
 
 import './room/room-container';
+import type { RoomContainer } from './room/room-container';
 import './room/elements/toggle-switch';
 import './lobby/private-room-card';
 import './lobby/shared-room-card';
@@ -437,6 +438,7 @@ export class PresenceApp extends LitElement {
     if (view.type === 'room') {
       this.externalWindow = true;
       const appInfo = await this.client.appInfo();
+      if (!this.isConnected) return;
       if (!appInfo) throw new Error('AppInfo is null');
 
       const cellTypes = getCellTypes(appInfo);
@@ -458,6 +460,7 @@ export class PresenceApp extends LitElement {
       }
       this._currentRoomDnaB64 = dnaHashB64;
       this._currentRoomName = await this._roomNameForRole(this._selectedRoleName);
+      if (!this.isConnected) return;
 
       // Auto-enter only when the host says so (Moss: the asset is in its own
       // window; see mossHostView). Otherwise show the enter pane, so a room
@@ -475,6 +478,10 @@ export class PresenceApp extends LitElement {
     );
 
     const cellTypes = await this.updateRoomLists();
+    // Removed while loading (the stand-alone app rebound the window, or
+    // Moss closed the view): disconnectedCallback has already run, so
+    // nothing below may arm a timer or take a subscription.
+    if (!this.isConnected) return;
 
     this._provisionedCell = cellTypes.provisioned;
 
@@ -547,6 +554,18 @@ export class PresenceApp extends LitElement {
     this._pageView = PageView.Room;
   }
 
+  /**
+   * Leave the open room the way the Leave button does (`RoomView.quitRoom`
+   * through `RoomContainer.leave`), awaited. Resolves at once when no room
+   * is open. `<presence-root>` awaits this before it rebinds the window,
+   * because after a rebind the old room's `LeaveUi` cannot be sent.
+   */
+  async leaveCurrentRoom(): Promise<void> {
+    if (this._pageView !== PageView.Room) return;
+    const container = this.renderRoot?.querySelector('room-container') as RoomContainer | null | undefined;
+    await container?.leave();
+  }
+
   /** Back to the host's list of spaces (`PresenceHost.leaveSpace`). The
    *  host then replaces this element. */
   private async _leaveSpace(): Promise<void> {
@@ -597,6 +616,10 @@ export class PresenceApp extends LitElement {
     if (!appInfo) throw new Error('AppInfo is null');
 
     const cellTypes = getCellTypes(appInfo);
+    // Removed meanwhile: a call by role name would now resolve against
+    // whatever app the client's cached app info names (after a rebind, the
+    // next space's), so stop here.
+    if (!this.isConnected) return cellTypes;
 
     this._personalRooms = cellTypes.cloned.filter(cell =>
       cell.dna_modifiers.network_seed.startsWith('privateRoom#')
@@ -634,6 +657,8 @@ export class PresenceApp extends LitElement {
         },
         false // This is a private clone
       );
+      // Removed while the clone was made: do nothing further here.
+      if (!this.isConnected) return;
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
       await this.client.appInfo();
@@ -687,6 +712,8 @@ export class PresenceApp extends LitElement {
         },
         true // This is a public clone
       );
+      // Removed while the clone was made: do nothing further here.
+      if (!this.isConnected) return;
 
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
@@ -745,6 +772,8 @@ export class PresenceApp extends LitElement {
       },
       false // This is a private clone
     );
+    // Removed while the clone was made: do nothing further here.
+    if (!this.isConnected) return;
     // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
     // a workaround in Moss or in the js-client)
     await this.client.appInfo();

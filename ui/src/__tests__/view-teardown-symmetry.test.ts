@@ -228,12 +228,15 @@ describe('PresenceApp.disconnectedCallback (leak 3, second copy)', () => {
   });
 });
 
-describe('PresenceApp removed during a call (a space switch in the stand-alone app)', () => {
-  it('ends the call as Leave does: LeaveUi sent, logger ended and destroyed, no timer armed', async () => {
+describe('PresenceApp removed during a call (a rebind the page did not start)', () => {
+  it('tears the call down locally: store disconnected, logger ended and destroyed, no timer armed', async () => {
     // presence-root keys <presence-app> on the app id, so a rebind removes
     // the element mid-call. The removal reaches room-container's
     // disconnectedCallback through the shadow tree; this drives the REAL
-    // element tree with a started store on the fake clock.
+    // element tree with a started store on the fake clock. The fake bus
+    // accepts the LeaveUi the disconnect sends, which the real conductor
+    // refuses once the window is rebound: delivery is NOT claimed here.
+    // A page-started switch leaves first (space-switch-leave.test.ts).
     const { makeFakeDeps, FakeLogger } = await import('../store-deps.testing');
     const { ManualClock } = await import('../clock.testing');
     const { PageView } = await import('../presence-app');
@@ -270,10 +273,96 @@ describe('PresenceApp removed during a call (a space switch in the stand-alone a
 
     el.remove();
 
+    // disconnect() ran (it is what sends LeaveUi).
     expect(fakes.bus.sentOfType('LeaveUi')).toHaveLength(1);
     expect(clock.pendingTimerCount).toBe(0);
     expect(logger.endSession).toHaveBeenCalledTimes(1);
     expect(logger.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PresenceApp removed while its lobby loads', () => {
+  // After a rebind the old client's calls by role name would resolve
+  // against the next space's app, and anything armed after
+  // disconnectedCallback is never released. firstUpdated stops at the
+  // first await that resolves after removal.
+  async function mountLoading(appClient: Record<string, unknown>) {
+    const { ManualClock } = await import('../clock.testing');
+    const { PassivePresenceTracker } = await import('../passive-presence');
+    const clock = new ManualClock(1_000_000);
+    const el = document.createElement('presence-app') as any;
+    el._mainRoomPresence = new PassivePresenceTracker(() => {}, clock);
+    el.host = { kind: 'standalone', view: { type: 'main' }, appClient, profiles: {} };
+    document.body.appendChild(el);
+    await el.updateComplete;
+    return { el, clock };
+  }
+
+  const appInfo = async () => {
+    const { CellType } = await import('@holochain/client');
+    return {
+      installed_app_id: 'presence-a',
+      cell_info: {
+        presence: [
+          {
+            type: CellType.Provisioned,
+            value: { cell_id: [new Uint8Array(39).fill(9), new Uint8Array(39).fill(1)] },
+          },
+        ],
+      },
+    };
+  };
+
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>(r => (resolve = r));
+    return { promise, resolve };
+  }
+
+  it('removed while appInfo is pending: no zome call, no tracker, no signal subscription', async () => {
+    const info = deferred<unknown>();
+    const client = {
+      appInfo: vi.fn(() => info.promise),
+      callZome: vi.fn(async () => []),
+      on: vi.fn(() => () => {}),
+    };
+    const { el, clock } = await mountLoading(client);
+    expect(client.appInfo).toHaveBeenCalled();
+    el.remove();
+    info.resolve(await appInfo());
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(client.callZome).not.toHaveBeenCalled();
+    expect(client.on).not.toHaveBeenCalled();
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  it('removed while the room list is pending: no tracker, no signal subscription', async () => {
+    const rooms = deferred<unknown>();
+    const client = {
+      appInfo: vi.fn(appInfo),
+      callZome: vi.fn(() => rooms.promise),
+      on: vi.fn(() => () => {}),
+    };
+    const { el, clock } = await mountLoading(client);
+    await vi.waitFor(() => expect(client.callZome).toHaveBeenCalled());
+    el.remove();
+    rooms.resolve([]);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(client.on).not.toHaveBeenCalled();
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+
+  it('negative control: left in the page, the same load arms the tracker and subscribes', async () => {
+    const client = {
+      appInfo: vi.fn(appInfo),
+      callZome: vi.fn(async () => []),
+      on: vi.fn(() => () => {}),
+    };
+    const { el, clock } = await mountLoading(client);
+    await vi.waitFor(() => expect(client.on).toHaveBeenCalled());
+    expect(clock.pendingTimerCount).toBeGreaterThan(0);
+    el.remove();
+    expect(clock.pendingTimerCount).toBe(0);
   });
 });
 

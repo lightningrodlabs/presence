@@ -156,27 +156,43 @@ describe('connectStandaloneHost', () => {
     expect(await host.spaceName()).toBe('Team');
   });
 
-  it('bootstrapUrl is the saved one, else the default', async () => {
-    const saved = fakeBridge({
-      'plugin:holochain|get_user_network_config': () => ({ bootstrapUrl: 'https://saved', relayUrl: 'https://relay' }),
-      'plugin:holochain|default_user_network_config': () => ({ bootstrapUrl: 'https://default', relayUrl: 'https://drelay' }),
+  it('bootstrapUrl is the one the conductor runs with (network_in_use)', async () => {
+    const { bridge, calls } = fakeBridge({
+      network_in_use: () => ({ bootstrap_url: 'http://192.168.1.5:8888', relay_url: 'http://192.168.1.5:8888' }),
     });
-    const a = await connectStandaloneHost({ bridge: saved.bridge, storage: storageWithProfile(), mediaDevices: noScreen });
-    expect(await a.bootstrapUrl()).toBe('https://saved');
-
-    const unsaved = fakeBridge({
-      'plugin:holochain|get_user_network_config': () => null,
-      'plugin:holochain|default_user_network_config': () => ({ bootstrapUrl: 'https://default', relayUrl: 'https://drelay' }),
-    });
-    const b = await connectStandaloneHost({ bridge: unsaved.bridge, storage: storageWithProfile(), mediaDevices: noScreen });
-    expect(await b.bootstrapUrl()).toBe('https://default');
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await host.bootstrapUrl()).toBe('http://192.168.1.5:8888');
+    expect(calls.map(c => c.cmd)).toEqual(['network_in_use']);
   });
 
-  it('leaveSpace unbinds the window (open_space with a null id)', async () => {
+  it('leaveSpace goes through the switchSpace it was given, with a null id', async () => {
     const { bridge, calls } = fakeBridge();
-    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    const switchSpace = vi.fn(async (_id: string | null) => {});
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen, switchSpace });
     await host.leaveSpace!();
-    expect(calls).toContainEqual({ cmd: 'open_space', args: { appId: null } });
+    expect(switchSpace).toHaveBeenCalledWith(null);
+    // The host itself never binds the window.
+    expect(calls.filter(c => c.cmd === 'open_space')).toEqual([]);
+  });
+
+  it('without a switchSpace there is no leaveSpace', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(host.leaveSpace).toBeUndefined();
+  });
+
+  it("dispose closes the client's transport (its signal subscription)", async () => {
+    const { bridge } = fakeBridge();
+    const close = vi.fn();
+    (fakeAppClient as any).client = { close };
+    try {
+      const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+      expect(close).not.toHaveBeenCalled();
+      host.dispose!();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (fakeAppClient as any).client;
+    }
   });
 });
 
@@ -208,6 +224,14 @@ describe('standaloneOwnProfile', () => {
 });
 
 describe('spacesApi', () => {
+  it('networkUrls reads network_in_use only', async () => {
+    const { bridge, calls } = fakeBridge({
+      network_in_use: () => ({ bootstrap_url: 'https://b', relay_url: 'https://r' }),
+    });
+    expect(await spacesApi(bridge).networkUrls()).toEqual({ bootstrapUrl: 'https://b', relayUrl: 'https://r' });
+    expect(calls).toEqual([{ cmd: 'network_in_use', args: undefined }]);
+  });
+
   it('passes the camelCase argument names Tauri maps to the Rust parameters', async () => {
     const { bridge, calls } = fakeBridge({
       join_space: () => ({ app_id: 'presence-1', name: 'N', dna_hash: 'uhC0k', seed: 's' }),
