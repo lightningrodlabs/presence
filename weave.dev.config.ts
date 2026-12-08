@@ -104,7 +104,7 @@ export default defineConfig({
       },
       source: {
         type: 'https',
-        url: 'https://github.com/holochain-apps/kando/releases/download/v0.16.2/kando.webhapp',
+        url: 'https://github.com/holochain-apps/kando/releases/download/v0.19.0/kando.webhapp',
       },
     },
     // {
