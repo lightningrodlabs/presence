@@ -31,6 +31,7 @@ function fullRecord(): PeerRecord {
     deadTrackEscalations: 16,
     profileSentAt: 24,
     profileAskedAt: 25,
+    profileStoredAt: 26,
     connectionEpoch: 14,
   };
 }
@@ -70,6 +71,7 @@ describe('resetPeerRecord', () => {
       deadTrackEscalations: undefined,
       profileSentAt: undefined,
       profileAskedAt: undefined,
+      profileStoredAt: undefined,
       // iceDisconnectedAt survives this row alone — the nested close row
       // (media-close-full, applied first by the executor) did the rest.
     });

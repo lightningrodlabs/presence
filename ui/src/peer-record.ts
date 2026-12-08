@@ -175,6 +175,13 @@ export type PeerRecord = {
    * NOT liveness. Reset on peer-leave.
    */
   profileAskedAt?: number;
+  /**
+   * Store-clock time we last stored a profile this peer sent
+   * (`ProfileExchange.onData`). Input to `decideProfileStore`: one
+   * accepted write per peer per `PING_INTERVAL`, bounding what one peer
+   * can make us write. NOT liveness. Reset on peer-leave.
+   */
+  profileStoredAt?: number;
   // — session survivor: never reset
   /**
    * Monotonic per-peer connection generation ("epoch"). Allocated by the
@@ -237,6 +244,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         deadTrackEscalations: undefined,
         profileSentAt: undefined,
         profileAskedAt: undefined,
+        profileStoredAt: undefined,
       };
     case 'screen-out-close':
       return { ...r, screenShareIceDisconnectedAt: undefined };

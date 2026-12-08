@@ -394,10 +394,15 @@ export class PresenceLoop {
       return knownAgents;
     });
 
-    // After the roster merge, so nothing the profile exchange does can
-    // keep the merge from applying (it never throws; its ask is
-    // fire-and-forget).
-    this.bindings.onPongProfileHash(pubkeyB64, metaData.data.profileHash);
+    // After the roster merge, and guarded: a throw here must not skip
+    // the rest of the pong pipeline (`handlePongUi` runs the module sweep
+    // after this method, inside the same `try`). Its ask is
+    // fire-and-forget.
+    try {
+      this.bindings.onPongProfileHash(pubkeyB64, metaData.data.profileHash);
+    } catch (e) {
+      console.warn(`Profile hook failed for ${pubkeyB64.slice(0, 8)}:`, e);
+    }
   }
 
   /**

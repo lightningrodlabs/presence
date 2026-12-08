@@ -140,6 +140,32 @@ export function decideProfileAsk(s: {
 }
 
 /**
+ * Whether to store a received profile. Answers arrive unasked too, so this
+ * caps them: at most one accepted write per peer per `minIntervalMs`
+ * (`PING_INTERVAL` at the call site). It bounds what one peer can make us
+ * write (a full `localStorage` rewrite and a view notify per accept),
+ * reuses the ping clock, and is NOT liveness. A dropped profile needs no
+ * repair of its own: the next pong's hash still differs, so we ask again.
+ * A negative `lastStoredAgoMs` (our clock stepped back) does not hold.
+ */
+export function decideProfileStore(s: {
+  heldHash: number | undefined;
+  messageHash: number;
+  lastStoredAgoMs: number | undefined;
+  minIntervalMs: number;
+}): { action: 'store' } | { action: 'hold'; reason: 'held-is-current' | 'stored-this-interval' } {
+  if (s.heldHash === s.messageHash) return { action: 'hold', reason: 'held-is-current' };
+  if (
+    s.lastStoredAgoMs !== undefined &&
+    s.lastStoredAgoMs >= 0 &&
+    s.lastStoredAgoMs < s.minIntervalMs
+  ) {
+    return { action: 'hold', reason: 'stored-this-interval' };
+  }
+  return { action: 'store' };
+}
+
+/**
  * Whether to answer an ask. At most one answer per peer per
  * `minIntervalMs` (`PING_INTERVAL` at the call site): this bounds what one
  * peer can make us send, and is NOT liveness. A negative `lastSentAgoMs`

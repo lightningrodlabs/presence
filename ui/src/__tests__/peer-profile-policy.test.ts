@@ -4,6 +4,7 @@ import {
   PROFILE_NICKNAME_MAX_CHARS,
   decideProfileAnswer,
   decideProfileAsk,
+  decideProfileStore,
   parsePeerProfile,
   parseProfileMessage,
   profileHash,
@@ -150,6 +151,22 @@ describe('decideProfileAsk', () => {
   ];
   for (const [input, expected] of rows) {
     it(`${JSON.stringify(input)} → ${expected.action}/${expected.reason}`, () => expect(decideProfileAsk(input)).toEqual(expected));
+  }
+});
+
+describe('decideProfileStore', () => {
+  const rows: Array<[string, Parameters<typeof decideProfileStore>[0], ReturnType<typeof decideProfileStore>]> = [
+    ['nothing held, never stored', { heldHash: undefined, messageHash: 4, lastStoredAgoMs: undefined, minIntervalMs: 2000 }, { action: 'store' }],
+    ['a new hash, never stored', { heldHash: 3, messageHash: 4, lastStoredAgoMs: undefined, minIntervalMs: 2000 }, { action: 'store' }],
+    ['the held hash', { heldHash: 4, messageHash: 4, lastStoredAgoMs: undefined, minIntervalMs: 2000 }, { action: 'hold', reason: 'held-is-current' }],
+    ['the held hash beats stored-this-interval', { heldHash: 4, messageHash: 4, lastStoredAgoMs: 10, minIntervalMs: 2000 }, { action: 'hold', reason: 'held-is-current' }],
+    ['stored this interval', { heldHash: 3, messageHash: 4, lastStoredAgoMs: 1999, minIntervalMs: 2000 }, { action: 'hold', reason: 'stored-this-interval' }],
+    ['stored just now', { heldHash: 3, messageHash: 4, lastStoredAgoMs: 0, minIntervalMs: 2000 }, { action: 'hold', reason: 'stored-this-interval' }],
+    ['stored exactly one interval ago', { heldHash: 3, messageHash: 4, lastStoredAgoMs: 2000, minIntervalMs: 2000 }, { action: 'store' }],
+    ['clock stepped back', { heldHash: 3, messageHash: 4, lastStoredAgoMs: -5000, minIntervalMs: 2000 }, { action: 'store' }],
+  ];
+  for (const [name, input, expected] of rows) {
+    it(name, () => expect(decideProfileStore(input)).toEqual(expected));
   }
 });
 

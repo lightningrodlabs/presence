@@ -13,9 +13,10 @@
  * ignores them.
  *
  * Rates: the ask has no timer; it is only sent when a pong arrives with a
- * hash we do not hold. Asks and answers are each limited to one per peer
- * per `PING_INTERVAL` on the store clock (`PeerRecord.profileAskedAt` /
- * `profileSentAt`, both wiped on peer leave). The limit bounds what one
+ * hash we do not hold. Asks, answers and accepted profile writes are each
+ * limited to one per peer per `PING_INTERVAL` on the store clock
+ * (`PeerRecord.profileAskedAt` / `profileSentAt` / `profileStoredAt`, all
+ * wiped on peer leave). The limit bounds what one
  * peer can make us send and reuses the ping clock; it is NOT liveness. A
  * lost message is repaired by a later pong, because the hash still
  * differs.
@@ -32,6 +33,7 @@ import { PING_INTERVAL } from './presence-policy';
 import {
   decideProfileAnswer,
   decideProfileAsk,
+  decideProfileStore,
   isProfileHash,
   parsePeerProfile,
   parseProfileMessage,
@@ -93,9 +95,20 @@ export class ProfileExchange {
         this._send(peer, { t: 'profile', h: profileHash(own), profile: own });
         return;
       }
-      case 'profile':
+      case 'profile': {
+        const now = this.bindings.clock.now();
+        const storedAt = this.bindings.peerRecord(peer)?.profileStoredAt;
+        const decision = decideProfileStore({
+          heldHash: this.bindings.peerProfiles.get(peer)?.hash,
+          messageHash: msg.h,
+          lastStoredAgoMs: storedAt === undefined ? undefined : now - storedAt,
+          minIntervalMs: PING_INTERVAL,
+        });
+        if (decision.action !== 'store') return;
+        this.bindings.ensurePeerRecord(peer).profileStoredAt = now;
         this.bindings.peerProfiles.set(peer, msg.profile, msg.h);
         return;
+      }
       default: {
         const exhaustive: never = msg;
         return exhaustive;

@@ -5239,26 +5239,39 @@ describe('profile exchange', () => {
     expect(JSON.parse(JSON.parse(sent[0].payload!).chunk)).toEqual({ t: 'profile', h: profileHash({ nickname: 'Ana' }), profile: { nickname: 'Ana' } });
   });
 
-  it('a pong with a hash still applies its roster merge when the ask\'s send rejects', async () => {
+  it('a profile hook that throws synchronously skips neither the roster merge nor the module sweep', async () => {
     const clock = new ManualClock(1_000_000);
     const seat = makeSeat(clock, myPubKey, { nickname: 'Ana' });
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const send = seat.bus.sendMessage.bind(seat.bus);
-    seat.bus.sendMessage = async (to, type, payload) => {
-      await send(to, type, payload);
-      if (type === 'ModuleData') throw new Error('conductor refused');
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const exchange = seat.store.profileExchange!;
+    const hookCalls: unknown[] = [];
+    exchange.onPong = (peer, hash) => {
+      hookCalls.push([peer, hash]);
+      throw new Error('hook threw');
     };
     clock.advance(500);
+    const envelope = { moduleId: 'raise-hand', active: true, payload: '{}', updatedAt: clock.now() };
     await seat.bus.deliver(
-      message(peerAKey, 'PongUi', JSON.stringify({ formatVersion: 1, data: { connectionStatuses: {}, moduleStatesAt: clock.now(), profileHash: 42 } })),
+      message(peerAKey, 'PongUi', JSON.stringify({
+        formatVersion: 1,
+        data: {
+          connectionStatuses: {},
+          pingT0: clock.now() - 20,
+          moduleStates: { 'raise-hand': envelope },
+          moduleStatesAt: clock.now(),
+          profileHash: 42,
+        },
+      })),
     );
-    await Promise.resolve();
-    // The ask was attempted…
-    expect(profileData(seat)).toHaveLength(1);
-    // …and the roster merge applied.
+    // The hook ran and threw…
+    expect(hookCalls).toEqual([[peerA, 42]]);
+    // …and the roster merge applied…
     expect(get(seat.store._knownAgents)[peerA]).toMatchObject({ pubkey: peerA, lastSeen: clock.now() });
     expect(get(seat.store._othersConnectionStatuses)[peerA]?.lastUpdated).toBe(clock.now());
-    errors.mockRestore();
+    // …and so did the module sweep that runs after it.
+    expect(get(seat.store._peerModuleStates)[peerA]?.['raise-hand']).toMatchObject({ active: true });
+    expect(warns.mock.calls.some(c => String(c[0]).startsWith('Profile hook failed'))).toBe(true);
+    warns.mockRestore();
   });
 
   it('peer leave wipes profileSentAt, so a rejoining peer\'s ask is answered at once', async () => {

@@ -12,7 +12,14 @@ const A = 'uhCAkAAAA';
 
 function setup(opts: { own?: PeerProfileV1 | undefined; sendRejects?: boolean } = {}) {
   const clock = new ManualClock(1_000_000);
-  const cache = new PeerProfiles(new FakeKeyValueStore(), SELF);
+  const storage = new FakeKeyValueStore();
+  const writes = { count: 0 };
+  const setItem = storage.setItem.bind(storage);
+  storage.setItem = (k, v) => {
+    writes.count++;
+    setItem(k, v);
+  };
+  const cache = new PeerProfiles(storage, SELF);
   const records = new Map<string, PeerRecord>();
   const sent: Array<{ peer: string; chunk: string }> = [];
   let own: PeerProfileV1 | undefined = 'own' in opts ? opts.own : { nickname: 'Me', avatar: 'data:image/jpeg;base64,AA' };
@@ -32,6 +39,7 @@ function setup(opts: { own?: PeerProfileV1 | undefined; sendRejects?: boolean } 
     },
   });
   return {
+    writes,
     clock,
     cache,
     records,
@@ -209,6 +217,53 @@ describe('ProfileExchange.onData', () => {
     const avatar = 'data:image/png;base64,' + 'A'.repeat(1_000_000);
     exchange.onData(A, JSON.stringify({ t: 'profile', h: 7, profile: { nickname: 'Ana', avatar } }));
     expect(cache.get(A)).toEqual({ profile: { nickname: 'Ana' }, hash: 7 });
+  });
+
+  // Hostile peer: unasked profiles with an alternating h. Each accepted one
+  // rewrites the whole cache and re-renders the views, so accepts are
+  // capped at one per peer per PING_INTERVAL.
+  it('N alternating-h profiles from one peer inside one interval give one write and one notify', () => {
+    const { exchange, cache, writes, clock } = setup();
+    const notified: unknown[] = [];
+    cache.subscribe(A, p => notified.push(p));
+    for (let i = 0; i < 40; i++) {
+      exchange.onData(A, JSON.stringify({ t: 'profile', h: i % 2, profile: { nickname: `n${i}` } }));
+      clock.advance(PING_INTERVAL / 40 - 1);
+    }
+    expect(writes.count).toBe(1);
+    expect(notified).toEqual([{ nickname: 'n0' }]);
+  });
+
+  it('after the interval, the next profile is accepted', () => {
+    const { exchange, cache, writes, clock, records } = setup();
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 1, profile: { nickname: 'one' } }));
+    expect(records.get(A)?.profileStoredAt).toBe(clock.now());
+    clock.advance(PING_INTERVAL - 1);
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 2, profile: { nickname: 'two' } }));
+    expect(cache.get(A)?.hash).toBe(1);
+    clock.advance(1);
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 2, profile: { nickname: 'two' } }));
+    expect(cache.get(A)).toEqual({ profile: { nickname: 'two' }, hash: 2 });
+    expect(writes.count).toBe(2);
+  });
+
+  it('a second peer is not affected by the first peer\'s limit', () => {
+    const { exchange, cache } = setup();
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 1, profile: { nickname: 'one' } }));
+    exchange.onData('uhCAkBBBB', JSON.stringify({ t: 'profile', h: 5, profile: { nickname: 'Bo' } }));
+    expect(cache.get('uhCAkBBBB')?.hash).toBe(5);
+  });
+
+  it('a dropped profile is repaired: the next pong with the newer hash asks again', () => {
+    const { exchange, cache, sent, clock } = setup();
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 1, profile: { nickname: 'one' } }));
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 2, profile: { nickname: 'two' } })); // dropped
+    expect(cache.get(A)?.hash).toBe(1);
+    clock.advance(PING_INTERVAL);
+    exchange.onPong(A, 2);
+    expect(sent.map(m => JSON.parse(m.chunk))).toEqual([{ t: 'ask' }]);
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 2, profile: { nickname: 'two' } }));
+    expect(cache.get(A)?.hash).toBe(2);
   });
 
   it('a cut profile stored under its h is not asked for again', () => {
