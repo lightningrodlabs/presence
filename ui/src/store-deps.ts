@@ -1,5 +1,6 @@
 import type { LocalModelsApi } from '@theweave/api';
 import type { TranscriptStore } from './room/transcripts/store';
+import type { ScreenCropDeps } from './screen-share-crop';
 /**
  * StreamsStoreDeps — the ambient world `StreamsStore` runs against, as one
  * injected record (Phase 6 item 1).
@@ -99,4 +100,10 @@ export type StreamsStoreDeps = {
   /** Where this room's transcripts are kept and the key they are filed
    *  under. Absent in tests that do not exercise transcripts. */
   transcripts?: { store: TranscriptStore; roomKey: string };
+  /** The browser crop seam for "share a selected area"
+   *  (`browserScreenCropDeps()`, `screen-share-crop.ts`). Null or absent
+   *  means send the raw capture and offer no area selection; the test
+   *  fakes omit it, so node tests run the uncropped path unless a test
+   *  injects fakes. */
+  screenCrop?: ScreenCropDeps | null;
 };
