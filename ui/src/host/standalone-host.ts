@@ -188,6 +188,9 @@ export async function connectStandaloneHost(args: {
     async bootstrapUrl() {
       return (await api.networkUrls()).bootstrapUrl || undefined;
     },
+    async relayUrl() {
+      return (await api.networkUrls()).relayUrl || undefined;
+    },
     leaveSpace: switchSpace ? () => switchSpace(null) : undefined,
     // Stops the client's signal subscription (the plugin's
     // `holochain://signal` listener). The window's signals follow the

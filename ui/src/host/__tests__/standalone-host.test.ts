@@ -165,6 +165,17 @@ describe('connectStandaloneHost', () => {
     expect(calls.map(c => c.cmd)).toEqual(['network_in_use']);
   });
 
+  it.each([
+    ['the relay url the conductor runs with', 'http://r:3340', 'http://r:3340'],
+    ['undefined when it is empty', '', undefined],
+  ])('relayUrl is %s (network_in_use)', async (_n, relay, expected) => {
+    const { bridge } = fakeBridge({
+      network_in_use: () => ({ bootstrap_url: 'http://b', relay_url: relay }),
+    });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await host.relayUrl!()).toBe(expected);
+  });
+
   it('leaveSpace goes through the switchSpace it was given, with a null id', async () => {
     const { bridge, calls } = fakeBridge();
     const switchSpace = vi.fn(async (_id: string | null) => {});

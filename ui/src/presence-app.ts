@@ -17,6 +17,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   AppClient,
+  AppInfo,
   ClonedCell,
   RoleName,
   encodeHashToBase64,
@@ -33,6 +34,7 @@ import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import {
   mdiAccountGroup,
   mdiArrowLeft,
+  mdiQrcode,
   mdiClose,
   mdiCog,
   mdiLock,
@@ -59,6 +61,7 @@ import './lobby/private-room-card';
 import './lobby/shared-room-card';
 import './lobby/list-online-agents';
 import './lobby/room-online-agents';
+import './lobby/share-code-dialog';
 import './room/transcripts/transcripts-button';
 import { sharedStyles } from './sharedStyles';
 import { RoomClient } from './room/room-client';
@@ -118,6 +121,9 @@ export class PresenceApp extends LitElement {
 
   @state()
   _pageView: PageView = PageView.Loading;
+
+  @state()
+  _shareInfo: { appInfo: AppInfo | null } | undefined;
 
   @state()
   _personalRooms: ClonedCell[] = [];
@@ -564,6 +570,18 @@ export class PresenceApp extends LitElement {
     if (this._pageView !== PageView.Room) return;
     const container = this.renderRoot?.querySelector('room-container') as RoomContainer | null | undefined;
     await container?.leave();
+  }
+
+  /** Opens the share code dialog. `presence-app` is the one reader of
+   *  `PresenceHost.appClient`, so it hands the dialog the app info. */
+  private async _openShareCode(): Promise<void> {
+    let appInfo: AppInfo | null = null;
+    try {
+      appInfo = await this.client.appInfo();
+    } catch (e) {
+      console.error('share code: appInfo failed', e);
+    }
+    this._shareInfo = { appInfo };
   }
 
   /** Back to the host's list of spaces (`PresenceHost.leaveSpace`). The
@@ -1361,11 +1379,28 @@ export class PresenceApp extends LitElement {
                 <img src="icon.png" alt="presence logo" class="header-logo" />
                 <span class="header-title">presence</span>
               </div>
-              <sl-icon
-                .src=${wrapPathInSvg(mdiCog)}
-                class="header-cog"
-                @click=${() => { this._showSettings = true; }}
-              ></sl-icon>
+              <div class="row" style="align-items: center; gap: 12px;">
+                <button
+                  class="invite-btn"
+                  title=${msg('Invite to the stand-alone app')}
+                  aria-label=${msg('Invite to the stand-alone app')}
+                  @click=${() => this._openShareCode()}
+                >
+                  <sl-icon .src=${wrapPathInSvg(mdiQrcode)}></sl-icon>
+                </button>
+                <sl-icon
+                  .src=${wrapPathInSvg(mdiCog)}
+                  class="header-cog"
+                  @click=${() => { this._showSettings = true; }}
+                ></sl-icon>
+              </div>
+              ${this._shareInfo
+                ? html`<share-code-dialog
+                    .host=${this.host}
+                    .appInfo=${this._shareInfo.appInfo}
+                    @share-code-close=${() => { this._shareInfo = undefined; }}
+                  ></share-code-dialog>`
+                : ''}
               ${this._showSettings ? this.renderSettingsPanel() : ''}
             </div>
             <div class="column bottom-panel">
@@ -1661,7 +1696,8 @@ export class PresenceApp extends LitElement {
         box-shadow: 0 0 30px 6px #1e2137;
       }
 
-      .back-to-spaces {
+      .back-to-spaces,
+      .invite-btn {
         display: flex;
         align-items: center;
         justify-content: center;

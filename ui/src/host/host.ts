@@ -56,6 +56,9 @@ export interface PresenceHost {
   /** Group name in Moss, the stored space name in the stand-alone app. */
   spaceName(): Promise<string | undefined>;
   bootstrapUrl(): Promise<string | undefined>;
+  /** The relay URL of the network, for the share code. Only the stand-alone
+   *  host knows it; absent in Moss. */
+  relayUrl?(): Promise<string | undefined>;
   requestClose?(): Promise<void>;
   /** Leave the space this window shows, back to the host's list of
    *  spaces. Stand-alone: unbinds the window. Absent in Moss, which has
