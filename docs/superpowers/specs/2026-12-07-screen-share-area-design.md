@@ -43,3 +43,7 @@ A sharer can send part of the screen instead of the whole screen or window, as i
 ## Left to the builder
 
 The look of the overlay, the minimum area size, and how the store exposes "area is cropped" to the tile.
+
+## Status
+
+Every item under Design landed on 2026-12-08 on branch `feat/screen-share-area`, with one amendment: a frame that cannot be cropped while an area is set is dropped (fail closed) instead of passed through whole. The controller ruled this in the Task 2 review, because passing the whole frame would send pixels the sharer chose not to share. Not merged and not field-verified at this writing.
