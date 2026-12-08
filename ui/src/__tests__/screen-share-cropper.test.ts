@@ -21,7 +21,7 @@ const frame = (w = 1000, h = 500): FakeFrame => ({
 });
 
 let good = false;
-function setup(opts: { throwOnCrop?: boolean; onFail?: (r: string) => void } = {}) {
+function setup(opts: { throwOnCrop?: boolean; onFail?: (r: string) => void; rawHint?: string } = {}) {
   let push!: (f: FakeFrame) => void;
   let end!: () => void;
   const readable = new ReadableStream<CropFrame>({
@@ -36,8 +36,8 @@ function setup(opts: { throwOnCrop?: boolean; onFail?: (r: string) => void } = {
       written.push(f as FakeFrame);
     },
   });
-  const genTrack = { stop: vi.fn() } as unknown as MediaStreamTrack;
-  const raw = { stop: vi.fn() } as unknown as MediaStreamTrack;
+  const genTrack = { stop: vi.fn(), contentHint: '' } as unknown as MediaStreamTrack;
+  const raw = { stop: vi.fn(), contentHint: opts.rawHint ?? '' } as unknown as MediaStreamTrack;
   const stream = {} as MediaStream;
   const createStream = vi.fn((_t: MediaStreamTrack[]) => stream);
   const deps: ScreenCropDeps = {
@@ -75,6 +75,16 @@ describe('ScreenShareCropper', () => {
     expect(s.written).toHaveLength(1);
     expect(s.written[0].visibleRect).toEqual({ x: 0, y: 0, width: 500, height: 250 });
     expect(f.closed).toBe(true);
+  });
+
+  it('the generator track asks for screen-content encoding when the capture has no hint', () => {
+    const s = setup({ rawHint: '' });
+    expect(s.genTrack.contentHint).toBe('detail');
+  });
+
+  it('the generator track keeps the capture\'s own hint', () => {
+    const s = setup({ rawHint: 'text' });
+    expect(s.genTrack.contentHint).toBe('text');
   });
 
   it('setArea(null) returns to pass-through', async () => {

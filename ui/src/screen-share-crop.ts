@@ -57,6 +57,12 @@ export function selectionToArea(
   };
 }
 
+/** True when both areas are null, or both select the same fractions. */
+export function sameShareArea(a: ShareArea | null, b: ShareArea | null): boolean {
+  if (!a || !b) return a === b;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
 /** Grow `[start, start+size)` to at least `min` around its centre, then
  *  shift it back inside `[lo, lo+limit)`. */
 function growWithin(start: number, size: number, min: number, lo: number, limit: number) {
@@ -68,9 +74,11 @@ function growWithin(start: number, size: number, min: number, lo: number, limit:
 
 /**
  * The pixel rectangle of `frame` that `area` selects. Null for a null
- * area, or when the frame is smaller than `MIN_SHARE_AREA_PX` on a side:
- * pass the whole frame through. The result is even-aligned, at least the
- * minimum on each side, and inside the frame.
+ * area means pass the whole frame through. Null for a non-null area (the
+ * frame is smaller than `MIN_SHARE_AREA_PX` on a side, or no rect of the
+ * minimum fits) means the frame cannot be cropped, and the cropper drops
+ * it. The result is even-aligned, at least the minimum on each side, and
+ * inside the frame.
  */
 export function cropRectForFrame(
   area: ShareArea | null,
@@ -166,6 +174,10 @@ export class ScreenShareCropper {
     const { readable } = deps.createProcessor(rawTrack);
     const gen = deps.createGenerator();
     this._generatorTrack = gen.track;
+    // The generator's track is encoded as generic video unless told
+    // otherwise, and under pressure that lowers resolution and blurs text.
+    // Keep the capture's own hint, or ask for screen-content encoding.
+    gen.track.contentHint = rawTrack.contentHint || 'detail';
     this.stream = deps.createStream([gen.track]);
     const transform = new TransformStream<CropFrame, CropFrame>({
       transform: (frame, controller) => {

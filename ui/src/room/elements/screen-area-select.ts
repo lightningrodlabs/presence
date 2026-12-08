@@ -98,6 +98,7 @@ export class ScreenAreaSelect extends LitElement {
         @pointerdown=${this._down}
         @pointermove=${this._move}
         @pointerup=${this._up}
+        @dblclick=${(e: Event) => e.stopPropagation()}
       >
         <video muted class="raw"></video>
         ${d

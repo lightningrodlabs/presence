@@ -5109,6 +5109,28 @@ describe('screen share area (the crop seam, spec "Design")', () => {
     expect(after).toBeGreaterThan(before);
   });
 
+  it('setScreenShareArea with the area already set clears nothing', async () => {
+    const raw = new FakeScreenTrack();
+    installCapture(raw);
+    const crop = fakeCrop();
+    const { store, clock } = makeStarted(f => {
+      f.deps.screenCrop = crop.deps;
+    });
+    await store.screenShareOn();
+    const payload0 = get(store._myModuleStates)['screen-share'].payload;
+    clock.advance(1000);
+    // "Whole screen" with no area set.
+    await store.setScreenShareArea(null);
+    expect(get(store._myModuleStates)['screen-share'].payload).toBe(payload0);
+    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
+    const payload1 = get(store._myModuleStates)['screen-share'].payload;
+    // Negative control: a changed area does restamp.
+    expect(payload1).not.toBe(payload0);
+    clock.advance(1000);
+    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
+    expect(get(store._myModuleStates)['screen-share'].payload).toBe(payload1);
+  });
+
   it('setScreenShareArea without a cropper does nothing', async () => {
     const raw = new FakeScreenTrack();
     installCapture(raw);

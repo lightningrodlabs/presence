@@ -89,7 +89,7 @@ import {
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
-import { ScreenShareCropper, browserScreenCropDeps } from './screen-share-crop';
+import { ScreenShareCropper, browserScreenCropDeps, sameShareArea } from './screen-share-crop';
 import type { ShareArea } from './screen-share-crop';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -2347,6 +2347,9 @@ export class StreamsStore {
   async setScreenShareArea(area: ShareArea | null): Promise<void> {
     const cropper = this._screenShareCropper;
     if (!cropper) return;
+    // An unchanged area clears nothing (a "Whole screen" with no area set
+    // would otherwise restamp the annotations epoch and drop strokes).
+    if (sameShareArea(cropper.area, area)) return;
     cropper.setArea(area);
     this.screenShareArea.set(area);
     await this.clearShareAnnotations('screen-share');

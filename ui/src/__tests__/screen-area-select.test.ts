@@ -119,6 +119,28 @@ describe('screen-area-select', () => {
     expect(store.setScreenShareArea).not.toHaveBeenCalled();
   });
 
+  it('a dblclick on the surface does not reach the share frame', async () => {
+    const store = makeStore();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    mounted.push(parent);
+    const el = document.createElement('screen-area-select') as ScreenAreaSelect;
+    el.store = store as any;
+    parent.appendChild(el);
+    await el.updateComplete;
+    btn(el, 'Select area').click();
+    await el.updateComplete;
+    const onDbl = vi.fn();
+    parent.addEventListener('dblclick', onDbl);
+    q(el, '.surface')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    expect(onDbl).not.toHaveBeenCalled();
+    // Negative control: the same event from the parent's own child reaches it.
+    const sibling = document.createElement('span');
+    parent.appendChild(sibling);
+    sibling.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    expect(onDbl).toHaveBeenCalledTimes(1);
+  });
+
   it('closes when the share stops', async () => {
     const store = makeStore();
     const el = await open(store);
