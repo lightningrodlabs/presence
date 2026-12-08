@@ -145,19 +145,23 @@ export function browserScreenCropDeps(): ScreenCropDeps | null {
 /**
  * Crops a screen-capture track to a `ShareArea` and exposes the result as a
  * stream holding only the generated track. The area can change at any time;
- * with no area, frames pass through untouched.
+ * with no area, frames pass through untouched. With an area set, a frame
+ * that cannot be cropped is dropped, never sent whole (privacy).
  */
 export class ScreenShareCropper {
   /** The cropped stream; holds the generator track only. */
   readonly stream: MediaStream;
   private _area: ShareArea | null = null;
   private _stopped = false;
+  private _failureReported = false;
   private readonly _generatorTrack: MediaStreamTrack;
 
   constructor(
     /** The capture track this cropper reads. */
     readonly rawTrack: MediaStreamTrack,
     deps: ScreenCropDeps,
+    /** Forensic hook: called at most once per area when a frame is dropped uncropped. */
+    private readonly onCropFailure?: (reason: string) => void,
   ) {
     const { readable } = deps.createProcessor(rawTrack);
     const gen = deps.createGenerator();
@@ -169,17 +173,26 @@ export class ScreenShareCropper {
           frame.close();
           return;
         }
-        const rect = this._cropRect(frame);
-        if (!rect) {
+        const v = frame.visibleRect;
+        if (!this._area) {
           controller.enqueue(frame);
+          return;
+        }
+        // Fail closed: with an area set, an uncroppable frame is never sent whole.
+        const rect = v
+          ? cropRectForFrame(this._area, { x: v.x, y: v.y, width: v.width, height: v.height })
+          : null;
+        if (!rect) {
+          frame.close();
+          this._failed(v ? `frame-too-small ${v.width}x${v.height}` : 'no-visible-rect');
           return;
         }
         let cropped: CropFrame;
         try {
           cropped = deps.cropFrame(frame, rect);
-        } catch {
-          // A crop that cannot be built must not stop the share: pass whole.
-          controller.enqueue(frame);
+        } catch (e) {
+          frame.close();
+          this._failed(`crop-threw: ${e instanceof Error ? e.message : String(e)}`);
           return;
         }
         frame.close();
@@ -195,15 +208,10 @@ export class ScreenShareCropper {
       });
   }
 
-  private _cropRect(frame: CropFrame): PixelRect | null {
-    const v = frame.visibleRect;
-    if (!this._area || !v) return null;
-    return cropRectForFrame(this._area, {
-      x: v.x,
-      y: v.y,
-      width: v.width,
-      height: v.height,
-    });
+  private _failed(reason: string): void {
+    if (this._failureReported) return;
+    this._failureReported = true;
+    this.onCropFailure?.(reason);
   }
 
   /** The area now cropped to, or null for the whole frame. */
@@ -214,6 +222,7 @@ export class ScreenShareCropper {
   /** Change the cropped area; applies from the next frame. Null shows it all. */
   setArea(area: ShareArea | null): void {
     this._area = area;
+    this._failureReported = false;
   }
 
   /** Stop the capture and generated tracks; later frames are closed, not written. */

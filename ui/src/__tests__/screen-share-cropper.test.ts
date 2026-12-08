@@ -20,7 +20,8 @@ const frame = (w = 1000, h = 500): FakeFrame => ({
   },
 });
 
-function setup(opts: { throwOnCrop?: boolean } = {}) {
+let good = false;
+function setup(opts: { throwOnCrop?: boolean; onFail?: (r: string) => void } = {}) {
   let push!: (f: FakeFrame) => void;
   let end!: () => void;
   const readable = new ReadableStream<CropFrame>({
@@ -43,12 +44,13 @@ function setup(opts: { throwOnCrop?: boolean } = {}) {
     createProcessor: () => ({ readable }),
     createGenerator: () => ({ track: genTrack, writable }),
     cropFrame: (_f, rect) => {
-      if (opts.throwOnCrop) throw new Error('boom');
+      if (opts.throwOnCrop && !good) throw new Error('boom');
       return { ...frame(), visibleRect: rect, cropped: rect } as FakeFrame;
     },
     createStream,
   };
-  const cropper = new ScreenShareCropper(raw, deps);
+  const cropper = new ScreenShareCropper(raw, deps, opts.onFail);
+  good = false;
   const settle = () => new Promise((r) => setTimeout(r, 0));
   return { cropper, push, end, written, genTrack, raw, createStream, stream, settle };
 }
@@ -108,16 +110,39 @@ describe('ScreenShareCropper', () => {
     expect(f.closed).toBe(true);
   });
 
-  it('a cropFrame that throws passes the frame through', async () => {
-    const s = setup({ throwOnCrop: true });
+  it('a cropFrame that throws drops the frame while an area is set', async () => {
+    const onFail = vi.fn();
+    const s = setup({ throwOnCrop: true, onFail });
     s.cropper.setArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
     const a = frame();
     const b = frame();
     s.push(a);
     s.push(b);
     await s.settle();
-    expect(s.written).toEqual([a, b]);
-    expect(a.closed).toBe(false);
+    expect(s.written).toHaveLength(0);
+    expect(a.closed).toBe(true);
+    expect(b.closed).toBe(true);
+    expect(onFail).toHaveBeenCalledTimes(1);
+    expect(onFail.mock.calls[0][0]).toMatch(/^crop-threw: boom/);
+    good = true;
+    const c = frame();
+    s.push(c);
+    await s.settle();
+    expect(s.written).toHaveLength(1);
+    expect(s.written[0]).not.toBe(c);
+    expect(c.closed).toBe(true);
+  });
+
+  it('a frame too small to crop is dropped, not sent whole', async () => {
+    const onFail = vi.fn();
+    const s = setup({ onFail });
+    s.cropper.setArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
+    const f = frame(20, 20);
+    s.push(f);
+    await s.settle();
+    expect(s.written).toHaveLength(0);
+    expect(f.closed).toBe(true);
+    expect(onFail).toHaveBeenCalledWith('frame-too-small 20x20');
   });
 });
 
