@@ -1,0 +1,40 @@
+[package]
+name = "presence-standalone"
+version = "0.0.0"
+description = "Presence as a stand-alone app on an in-process Holochain conductor"
+authors = ["Lightningrod Labs"]
+edition = "2021"
+license = "CAL-1.0"
+publish = false
+
+# Its own workspace root: the repository's top-level Cargo.toml is the zome
+# workspace (wasm32, pinned hdi/hdk) and excludes this crate.
+[workspace]
+
+# A library so that Android can link it (`tauri android build` loads the
+# cdylib); `src/main.rs` is the desktop shim over the same `run()`.
+[lib]
+name = "presence_standalone_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.2.0", default-features = false , features = [] }
+
+[dependencies]
+tauri = { version = "2.11", features = [] }
+# Pinned to the runtime-tauri commit flake.lock pins (Holochain 0.7.2).
+tauri-plugin-holochain = { git = "https://github.com/holochain/runtime-tauri", rev = "aa3964a30f38da345e26afd548933a2ed15902e4" }
+tauri-plugin-log = "2"
+# default-features = false as in runtime-tauri: the wasm backend is chosen per
+# target by the runtime crate; `encryption` and `schema` are what it re-adds.
+holochain = { version = "0.7.2", default-features = false, features = ["encryption", "schema"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+# From the tauri-plugin-holochain README: without it the conductor, wasmer and
+# lair run unoptimized in dev builds (a new cell's first zome call ~30 s instead
+# of ~3 s). This crate itself stays unoptimized, so its rebuilds stay fast.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

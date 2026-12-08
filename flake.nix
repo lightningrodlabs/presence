@@ -3,6 +3,9 @@
 
   inputs = {
     holonix.url = "github:holochain/holonix?ref=main-0.7";
+    # The in-process conductor and Tauri dev shells for the stand-alone app
+    # (apps/standalone). flake.lock pins the commit; Cargo.toml pins the same.
+    runtime-tauri.url = "github:holochain/runtime-tauri";
 
     nixpkgs.follows = "holonix/nixpkgs";
     flake-parts.follows = "holonix/flake-parts";
@@ -10,8 +13,19 @@
 
   outputs = inputs@{ flake-parts, ... }: flake-parts.lib.mkFlake { inherit inputs; } {
     systems = builtins.attrNames inputs.holonix.devShells;
-    perSystem = { inputs', pkgs, ... }: {
+    perSystem = { inputs', self', pkgs, ... }: {
       formatter = pkgs.nixpkgs-fmt;
+
+      # The stand-alone app (apps/standalone): the runtime's Tauri desktop shell
+      # plus this repo's default shell (Node, hc for the happ). tauriAndroid adds
+      # the Android SDK/NDK, JDK and cargo-ndk.
+      devShells.tauri = pkgs.mkShell {
+        inputsFrom = [ inputs'.runtime-tauri.devShells.tauriDev self'.devShells.default ];
+      };
+
+      devShells.tauriAndroid = pkgs.mkShell {
+        inputsFrom = [ inputs'.runtime-tauri.devShells.tauriAndroidDev self'.devShells.default ];
+      };
 
       devShells.default = pkgs.mkShell {
         inputsFrom = [ inputs'.holonix.devShells ];

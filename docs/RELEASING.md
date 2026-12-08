@@ -49,6 +49,12 @@ release notes.
    `HAPP_CHANGE=1` + `npm run package` (declared happ change).
 5. **`npm run release:check`** — the artifact gate (see above). It compares
    `workdir/presence.happ` against `fixtures/releases.json`.
+
+   The stand-alone app (`apps/standalone`) bundles `workdir/presence.happ`
+   into its binary at compile time. Build it only after `release:check`
+   has passed, from the same `workdir/presence.happ`, so the app carries
+   the released happ: `nix develop .#tauri -c npm run build:standalone`.
+   This script does not rebuild the happ. `start:standalone` does.
 6. The hash triple. `npm run hash` (needs `ELECTRON_RUN_AS_NODE` unset —
    the weave CLI is Electron and that variable makes it run as plain node;
    if Electron aborts on `chrome-sandbox is not configured correctly`,

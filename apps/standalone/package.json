@@ -1,0 +1,12 @@
+{
+  "name": "presence-standalone",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Presence as a stand-alone Tauri app on an in-process Holochain conductor (tauri-plugin-holochain).",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4"
+  }
+}

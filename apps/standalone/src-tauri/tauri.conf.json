@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Presence",
+  "version": "../../../ui/package.json",
+  "identifier": "org.lightningrodlabs.presence",
+  "build": {
+    "frontendDist": "../../../ui/dist",
+    "devUrl": "http://localhost:8888",
+    "beforeDevCommand": "UI_PORT=8888 npm start -w ui",
+    "beforeBuildCommand": "npm run build -w ui"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://rtc.live.cloudflare.com; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    },
+    "windows": []
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

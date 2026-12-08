@@ -6,6 +6,8 @@ opt-level = "z"
 
 [workspace]
 members = ["dnas/*/zomes/coordinator/*", "dnas/*/zomes/integrity/*"]
+# The stand-alone Tauri app is its own workspace root, with its own Cargo.lock.
+exclude = ["apps/standalone/src-tauri"]
 
 [workspace.dependencies]
 hdi = { version = "=0.8.1" }
