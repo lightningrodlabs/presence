@@ -103,3 +103,123 @@ export function cropRectForFrame(
   if (w < MIN_SHARE_AREA_PX || h < MIN_SHARE_AREA_PX) return null;
   return { x, y, width: w, height: h };
 }
+
+/** The part of a `VideoFrame` the cropper reads. */
+export interface CropFrame {
+  visibleRect: PixelRect | null;
+  close(): void;
+}
+
+/** The browser seams the cropper needs; injected so node tests can fake them. */
+export interface ScreenCropDeps {
+  /** Readable stream of the track's frames. */
+  createProcessor(track: MediaStreamTrack): { readable: ReadableStream<CropFrame> };
+  /** A track and the writable that feeds it; the generator closes written frames. */
+  createGenerator(): { track: MediaStreamTrack; writable: WritableStream<CropFrame> };
+  /** A new frame showing `rect` of `frame`. Does not close `frame`. */
+  cropFrame(frame: CropFrame, rect: PixelRect): CropFrame;
+  /** A stream holding `tracks`. */
+  createStream(tracks: MediaStreamTrack[]): MediaStream;
+}
+
+/**
+ * The production deps, or null where insertable streams or `VideoFrame`
+ * are missing. Reads `globalThis` at call time, never at import.
+ */
+export function browserScreenCropDeps(): ScreenCropDeps | null {
+  const g = globalThis as any;
+  if (!g.MediaStreamTrackProcessor || !g.MediaStreamTrackGenerator || !g.VideoFrame) {
+    return null;
+  }
+  return {
+    createProcessor: (track) => new g.MediaStreamTrackProcessor({ track }),
+    createGenerator: () => {
+      const generator = new g.MediaStreamTrackGenerator({ kind: 'video' });
+      return { track: generator, writable: generator.writable };
+    },
+    cropFrame: (frame, rect) => new g.VideoFrame(frame, { visibleRect: rect }),
+    createStream: (tracks) => new g.MediaStream(tracks),
+  };
+}
+
+/**
+ * Crops a screen-capture track to a `ShareArea` and exposes the result as a
+ * stream holding only the generated track. The area can change at any time;
+ * with no area, frames pass through untouched.
+ */
+export class ScreenShareCropper {
+  /** The cropped stream; holds the generator track only. */
+  readonly stream: MediaStream;
+  private _area: ShareArea | null = null;
+  private _stopped = false;
+  private readonly _generatorTrack: MediaStreamTrack;
+
+  constructor(
+    /** The capture track this cropper reads. */
+    readonly rawTrack: MediaStreamTrack,
+    deps: ScreenCropDeps,
+  ) {
+    const { readable } = deps.createProcessor(rawTrack);
+    const gen = deps.createGenerator();
+    this._generatorTrack = gen.track;
+    this.stream = deps.createStream([gen.track]);
+    const transform = new TransformStream<CropFrame, CropFrame>({
+      transform: (frame, controller) => {
+        if (this._stopped) {
+          frame.close();
+          return;
+        }
+        const rect = this._cropRect(frame);
+        if (!rect) {
+          controller.enqueue(frame);
+          return;
+        }
+        let cropped: CropFrame;
+        try {
+          cropped = deps.cropFrame(frame, rect);
+        } catch {
+          // A crop that cannot be built must not stop the share: pass whole.
+          controller.enqueue(frame);
+          return;
+        }
+        frame.close();
+        controller.enqueue(cropped);
+      },
+    });
+    readable
+      .pipeThrough(transform)
+      .pipeTo(gen.writable)
+      .catch(() => {
+        // After stop() the tracks end and the pipe rejects; that is expected.
+        // Before stop() the share is already dead; nothing to recover here.
+      });
+  }
+
+  private _cropRect(frame: CropFrame): PixelRect | null {
+    const v = frame.visibleRect;
+    if (!this._area || !v) return null;
+    return cropRectForFrame(this._area, {
+      x: v.x,
+      y: v.y,
+      width: v.width,
+      height: v.height,
+    });
+  }
+
+  /** The area now cropped to, or null for the whole frame. */
+  get area(): ShareArea | null {
+    return this._area;
+  }
+
+  /** Change the cropped area; applies from the next frame. Null shows it all. */
+  setArea(area: ShareArea | null): void {
+    this._area = area;
+  }
+
+  /** Stop the capture and generated tracks; later frames are closed, not written. */
+  stop(): void {
+    this._stopped = true;
+    this.rawTrack.stop();
+    this._generatorTrack.stop();
+  }
+}
