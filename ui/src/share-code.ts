@@ -145,6 +145,28 @@ export function decideJoin(
   return { action: 'install', appId };
 }
 
+/** Why the stand-alone app's `join_space` failed, as its Rust `JoinError`
+ *  serializes (`apps/standalone/src-tauri/src/spaces.rs`). */
+export type JoinFailure =
+  | { reason: 'HappMismatch'; installed: string; expected: string }
+  | { reason: 'Install'; detail: string };
+
+/** The ONE home of the copy for a join the app tried and could not do.
+ *  A `HappMismatch` is a group on another Presence version: the same seed
+ *  gave this app's happ another DNA hash than the code names. */
+export function describeJoinFailure(failure: JoinFailure): string {
+  switch (failure.reason) {
+    case 'HappMismatch':
+      return 'This group runs a different version of Presence than this app. Both need the same version to meet.';
+    case 'Install':
+      return `Could not join the space: ${failure.detail}`;
+    default: {
+      const unreachable: never = failure;
+      return unreachable;
+    }
+  }
+}
+
 /** The ONE home of the copy for a refused code. */
 export function describeJoinRefusal(reason: JoinRefusalReason): string {
   switch (reason) {

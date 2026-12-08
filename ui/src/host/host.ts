@@ -57,6 +57,11 @@ export interface PresenceHost {
   spaceName(): Promise<string | undefined>;
   bootstrapUrl(): Promise<string | undefined>;
   requestClose?(): Promise<void>;
+  /** Leave the space this window shows, back to the host's list of
+   *  spaces. Stand-alone: unbinds the window. Absent in Moss, which has
+   *  its own group navigation; the lobby renders its back control iff
+   *  this is present. */
+  leaveSpace?(): Promise<void>;
   assets?: HostAssets;
   acquireScreen?(): Promise<MediaStream>;
   captureAudioSources?: CaptureAudioSourcesFn;

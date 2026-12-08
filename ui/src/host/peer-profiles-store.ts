@@ -4,7 +4,7 @@
  * and the profiles peers told us (`PeerProfiles`). For each agent the
  * group's profile wins when it has one; otherwise the cached one shows.
  * With no group store (the stand-alone app), our own profile is
- * `ownProfile()`.
+ * `ownProfile()`, followed through `onOwnProfileChange`.
  *
  * A cached profile is presented in the library's record shape,
  * `{ entry: { nickname, fields: { avatar } } }`, which is all the views
@@ -43,8 +43,12 @@ export function peerProfilesStore(args: {
   cache: PeerProfiles;
   myPubKey: AgentPubKey;
   ownProfile: () => PeerProfileV1 | undefined;
+  /** Called by the host after each change of `ownProfile()`. Without it,
+   *  our own readable reads `ownProfile()` at subscribe time only (Moss:
+   *  the group store's own profile wins over it anyway). */
+  onOwnProfileChange?: (fn: () => void) => () => void;
 }): ProfilesView {
-  const { group, cache, ownProfile } = args;
+  const { group, cache, ownProfile, onOwnProfileChange } = args;
   const myB64 = encodeHashToBase64(args.myPubKey);
 
   /** What we hold for `agentB64` outside the group store. */
@@ -59,6 +63,11 @@ export function peerProfilesStore(args: {
       { status: 'pending' },
       set => {
         set({ status: 'complete', value: asRecord(localProfile(agentB64)) });
+        if (agentB64 === myB64) {
+          return onOwnProfileChange?.(() =>
+            set({ status: 'complete', value: asRecord(ownProfile()) })
+          );
+        }
         return cache.subscribe(agentB64, p =>
           set({ status: 'complete', value: asRecord(p) })
         );

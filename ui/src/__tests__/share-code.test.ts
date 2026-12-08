@@ -5,6 +5,7 @@ import {
   SHARE_CODE_PREFIX,
   decideJoin,
   decodeShareCode,
+  describeJoinFailure,
   describeJoinRefusal,
   encodeShareCode,
   spaceAppId,
@@ -183,5 +184,20 @@ describe('describeJoinRefusal', () => {
   });
   it('says other-bootstrap is another network', () => {
     expect(describeJoinRefusal('other-bootstrap')).toMatch(/network/);
+  });
+});
+
+describe('describeJoinFailure', () => {
+  it('says a HappMismatch is another Presence version', () => {
+    expect(
+      describeJoinFailure({ reason: 'HappMismatch', installed: 'uhC0kA', expected: 'uhC0kB' })
+    ).toBe(
+      'This group runs a different version of Presence than this app. Both need the same version to meet.'
+    );
+  });
+  it('passes an install failure on with its detail', () => {
+    expect(describeJoinFailure({ reason: 'Install', detail: 'disk full' })).toBe(
+      'Could not join the space: disk full'
+    );
   });
 });

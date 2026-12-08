@@ -1,0 +1,245 @@
+/**
+ * The stand-alone host (`ui/src/host/standalone-host.ts`) over a fake
+ * bridge (the Tauri `invoke`) and a fake `AppClient`. `AppWebsocket.connect`
+ * is the one thing mocked: in the app it reads the plugin's injected
+ * environment and reaches the conductor over Tauri IPC, which the node
+ * suite does not have.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { encodeHashToBase64 } from '@holochain/client';
+import type { AgentPubKey } from '@holochain/client';
+import { ManualClock } from '../../clock.testing';
+import { FakeKeyValueStore } from '../../store-deps.testing';
+import { ProfileExchange } from '../../profile-exchange';
+import { PeerProfiles } from '../peer-profiles';
+import { profileHash, PROFILE_NICKNAME_MAX_CHARS } from '../../peer-profile-policy';
+
+const myPubKey = new Uint8Array(39).fill(7) as AgentPubKey;
+const fakeAppClient = {
+  myPubKey,
+  installedAppId: 'presence-0011223344556677',
+  createCloneCell: vi.fn(async (_req: unknown) => ({ clone_id: 'presence.0' })),
+};
+
+vi.mock('@holochain/client', async importOriginal => {
+  const actual = await importOriginal<typeof import('@holochain/client')>();
+  return {
+    ...actual,
+    AppWebsocket: { connect: vi.fn(async () => fakeAppClient) },
+  };
+});
+
+import {
+  connectStandaloneHost,
+  OWN_PROFILE_KEY,
+  parseJoinError,
+  spacesApi,
+  standaloneOwnProfile,
+  type StandaloneBridge,
+} from '../standalone-host';
+
+type Call = { cmd: string; args?: unknown };
+
+function fakeBridge(answers: Record<string, (args: unknown) => unknown> = {}) {
+  const calls: Call[] = [];
+  const bridge: StandaloneBridge = {
+    async invoke(cmd, args) {
+      calls.push({ cmd, args });
+      const answer = answers[cmd];
+      return answer ? answer(args) : undefined;
+    },
+  };
+  return { bridge, calls };
+}
+
+const asStorage = (s: FakeKeyValueStore) => s as unknown as Storage;
+
+function storageWithProfile(nickname?: string): Storage {
+  const s = new FakeKeyValueStore();
+  if (nickname !== undefined) s.setItem(OWN_PROFILE_KEY, JSON.stringify({ nickname }));
+  return asStorage(s);
+}
+
+const noScreen = {} as MediaDevices;
+
+function latest<T>(store: { subscribe(fn: (v: T) => void): () => void }) {
+  let v!: T;
+  const unsub = store.subscribe(x => (v = x));
+  return { value: () => v, unsub };
+}
+
+afterEach(() => {
+  fakeAppClient.createCloneCell.mockClear();
+});
+
+describe('connectStandaloneHost', () => {
+  it('is the stand-alone kind with the main view and no Moss-only seams', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(host.kind).toBe('standalone');
+    expect(host.view).toEqual({ type: 'main' });
+    expect(host.appClient).toBe(fakeAppClient);
+    expect(host.assets).toBeUndefined();
+    expect(host.requestClose).toBeUndefined();
+    expect(host.captureAudioSources).toBeUndefined();
+    expect(host.localModels).toBeUndefined();
+    expect(await host.canCreateSharedRooms()).toBe(true);
+  });
+
+  it('createCloneCell calls appClient.createCloneCell once with the request, whatever the flag', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    const req = { role_name: 'presence', modifiers: { network_seed: 's' }, name: 'r' } as any;
+    await host.createCloneCell(req, true);
+    expect(fakeAppClient.createCloneCell).toHaveBeenCalledTimes(1);
+    expect(fakeAppClient.createCloneCell).toHaveBeenCalledWith(req);
+    await host.createCloneCell(req, false);
+    expect(fakeAppClient.createCloneCell).toHaveBeenCalledTimes(2);
+  });
+
+  it('acquireScreen exists only when getDisplayMedia is a function, and asks for video', async () => {
+    const { bridge } = fakeBridge();
+    const none = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(none.acquireScreen).toBeUndefined();
+
+    const stream = { id: 'screen' } as unknown as MediaStream;
+    const getDisplayMedia = vi.fn(async (_c: unknown) => stream);
+    const withScreen = await connectStandaloneHost({
+      bridge,
+      storage: storageWithProfile(),
+      mediaDevices: { getDisplayMedia } as unknown as MediaDevices,
+    });
+    expect(await withScreen.acquireScreen!()).toBe(stream);
+    expect(getDisplayMedia).toHaveBeenCalledWith({ video: true });
+  });
+
+  it('profiles.myProfile yields the stored own profile', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile('Ana'), mediaDevices: noScreen });
+    const mine = latest(host.profiles.myProfile);
+    expect(mine.value()).toEqual({ status: 'complete', value: { entry: { nickname: 'Ana', fields: {} } } });
+    expect(host.ownProfile!()).toEqual({ nickname: 'Ana' });
+    mine.unsub();
+  });
+
+  it('after a name edit, myProfile subscribers and the pong profile hash both follow', async () => {
+    const { bridge } = fakeBridge();
+    const storage = storageWithProfile('Ana');
+    const host = await connectStandaloneHost({ bridge, storage, mediaDevices: noScreen });
+    const mine = latest(host.profiles.myProfile);
+    const exchange = new ProfileExchange({
+      clock: new ManualClock(0),
+      ownProfile: host.ownProfile!,
+      peerProfiles: new PeerProfiles(new FakeKeyValueStore(), encodeHashToBase64(myPubKey)),
+      send: async () => {},
+      peerRecord: () => undefined,
+      ensurePeerRecord: () => ({}) as any,
+    });
+    expect(exchange.ownHash()).toBe(profileHash({ nickname: 'Ana' }));
+
+    expect(standaloneOwnProfile(storage).setNickname('Bea')).toEqual({ nickname: 'Bea' });
+
+    expect(mine.value()).toEqual({ status: 'complete', value: { entry: { nickname: 'Bea', fields: {} } } });
+    expect(exchange.ownHash()).toBe(profileHash({ nickname: 'Bea' }));
+    expect(JSON.parse(storage.getItem(OWN_PROFILE_KEY)!)).toEqual({ nickname: 'Bea' });
+    mine.unsub();
+  });
+
+  it('spaceName is the listed name of the bound space', async () => {
+    const { bridge } = fakeBridge({
+      list_spaces: () => [
+        { app_id: 'presence-ffff', name: 'Other', dna_hash: 'uhC0k1', seed: 'a' },
+        { app_id: fakeAppClient.installedAppId, name: 'Team', dna_hash: 'uhC0k2', seed: 'b' },
+      ],
+    });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await host.spaceName()).toBe('Team');
+  });
+
+  it('bootstrapUrl is the saved one, else the default', async () => {
+    const saved = fakeBridge({
+      'plugin:holochain|get_user_network_config': () => ({ bootstrapUrl: 'https://saved', relayUrl: 'https://relay' }),
+      'plugin:holochain|default_user_network_config': () => ({ bootstrapUrl: 'https://default', relayUrl: 'https://drelay' }),
+    });
+    const a = await connectStandaloneHost({ bridge: saved.bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await a.bootstrapUrl()).toBe('https://saved');
+
+    const unsaved = fakeBridge({
+      'plugin:holochain|get_user_network_config': () => null,
+      'plugin:holochain|default_user_network_config': () => ({ bootstrapUrl: 'https://default', relayUrl: 'https://drelay' }),
+    });
+    const b = await connectStandaloneHost({ bridge: unsaved.bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await b.bootstrapUrl()).toBe('https://default');
+  });
+
+  it('leaveSpace unbinds the window (open_space with a null id)', async () => {
+    const { bridge, calls } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    await host.leaveSpace!();
+    expect(calls).toContainEqual({ cmd: 'open_space', args: { appId: null } });
+  });
+});
+
+describe('standaloneOwnProfile', () => {
+  it('is one instance per storage', () => {
+    const s = storageWithProfile();
+    expect(standaloneOwnProfile(s)).toBe(standaloneOwnProfile(s));
+    expect(standaloneOwnProfile(s)).not.toBe(standaloneOwnProfile(storageWithProfile()));
+  });
+
+  it('refuses an empty name and stores nothing', () => {
+    const s = storageWithProfile();
+    expect(standaloneOwnProfile(s).setNickname('   ')).toBeUndefined();
+    expect(s.getItem(OWN_PROFILE_KEY)).toBeNull();
+    expect(standaloneOwnProfile(s).get()).toBeUndefined();
+  });
+
+  it(`cuts a name to ${PROFILE_NICKNAME_MAX_CHARS} characters, as peers would`, () => {
+    const s = storageWithProfile();
+    const long = 'x'.repeat(PROFILE_NICKNAME_MAX_CHARS + 10);
+    expect(standaloneOwnProfile(s).setNickname(long)).toEqual({ nickname: 'x'.repeat(PROFILE_NICKNAME_MAX_CHARS) });
+  });
+
+  it('a stored value that does not parse reads as no profile', () => {
+    const s = new FakeKeyValueStore();
+    s.setItem(OWN_PROFILE_KEY, '{not json');
+    expect(standaloneOwnProfile(asStorage(s)).get()).toBeUndefined();
+  });
+});
+
+describe('spacesApi', () => {
+  it('passes the camelCase argument names Tauri maps to the Rust parameters', async () => {
+    const { bridge, calls } = fakeBridge({
+      join_space: () => ({ app_id: 'presence-1', name: 'N', dna_hash: 'uhC0k', seed: 's' }),
+    });
+    const api = spacesApi(bridge);
+    expect(await api.joinSpace('presence-1', 's', 'uhC0k', 'N')).toEqual({
+      ok: true,
+      space: { app_id: 'presence-1', name: 'N', dna_hash: 'uhC0k', seed: 's' },
+    });
+    await api.openSpace('presence-1');
+    await api.removeSpace('presence-1');
+    expect(calls).toEqual([
+      { cmd: 'join_space', args: { appId: 'presence-1', seed: 's', expectedDnaHash: 'uhC0k', name: 'N' } },
+      { cmd: 'open_space', args: { appId: 'presence-1' } },
+      { cmd: 'remove_space', args: { appId: 'presence-1' } },
+    ]);
+  });
+
+  it('a rejected join returns the JoinError', async () => {
+    const mismatch = { reason: 'HappMismatch', installed: 'uhC0kA', expected: 'uhC0kB' };
+    const bridge: StandaloneBridge = { invoke: async () => Promise.reject(mismatch) };
+    expect(await spacesApi(bridge).joinSpace('presence-1', 's', 'uhC0kB', 'N')).toEqual({ ok: false, error: mismatch });
+  });
+});
+
+describe('parseJoinError', () => {
+  it.each([
+    [{ reason: 'HappMismatch', installed: 'a', expected: 'b' }, { reason: 'HappMismatch', installed: 'a', expected: 'b' }],
+    [{ reason: 'Install', detail: 'disk full' }, { reason: 'Install', detail: 'disk full' }],
+    ['plain text', { reason: 'Install', detail: 'plain text' }],
+    [{ reason: 'HappMismatch' }, { reason: 'Install', detail: '{"reason":"HappMismatch"}' }],
+  ])('%j', (raw, expected) => {
+    expect(parseJoinError(raw)).toEqual(expected);
+  });
+});
