@@ -101,8 +101,7 @@ export class RoomContainer extends LitElement {
       } catch (e) {
         console.warn('streamsStore.disconnect failed', e);
       }
-      this._presenceLogger?.destroy();
-      this._presenceLogger = undefined;
+      this._endLogger();
       return;
     }
 
@@ -118,6 +117,16 @@ export class RoomContainer extends LitElement {
     } catch (e) {
       console.warn('streamsStore.disconnect failed', e);
     }
+    this._endLogger();
+  }
+
+  /** End the logger's session and destroy it. A removal (a room switch,
+   *  a takeover, the stand-alone app rebinding the window to another
+   *  space) ends the call as Leave does (`RoomView.quitRoom`), which marks
+   *  the session ended before the element goes; a second `endSession`
+   *  after Leave only restamps the end. */
+  private _endLogger(): void {
+    this._presenceLogger?.endSession();
     this._presenceLogger?.destroy();
     this._presenceLogger = undefined;
   }

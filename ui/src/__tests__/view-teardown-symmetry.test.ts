@@ -228,6 +228,55 @@ describe('PresenceApp.disconnectedCallback (leak 3, second copy)', () => {
   });
 });
 
+describe('PresenceApp removed during a call (a space switch in the stand-alone app)', () => {
+  it('ends the call as Leave does: LeaveUi sent, logger ended and destroyed, no timer armed', async () => {
+    // presence-root keys <presence-app> on the app id, so a rebind removes
+    // the element mid-call. The removal reaches room-container's
+    // disconnectedCallback through the shadow tree; this drives the REAL
+    // element tree with a started store on the fake clock.
+    const { makeFakeDeps, FakeLogger } = await import('../store-deps.testing');
+    const { ManualClock } = await import('../clock.testing');
+    const { PageView } = await import('../presence-app');
+    const { encodeHashToBase64 } = await import('@holochain/client');
+    const clock = new ManualClock(1_000_000);
+    const fakes = makeFakeDeps({ clock });
+    const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+    store.start();
+    const peer = encodeHashToBase64(new Uint8Array(39).fill(2));
+    store._knownAgents.set({
+      [peer]: { pubkey: peer, type: 'known', lastSeen: clock.now(), appVersion: undefined },
+    } as any);
+    expect(clock.pendingTimerCount).toBeGreaterThan(0);
+
+    const el = document.createElement('presence-app') as any;
+    el.host = {
+      kind: 'standalone',
+      view: { type: 'main' },
+      // room-container's own connect awaits appInfo; it never resolves
+      // here, and the started store above is handed in instead.
+      appClient: { appInfo: () => new Promise(() => {}) },
+      profiles: {},
+    };
+    el.firstUpdated = () => {}; // the lobby load is not under test
+    el._pageView = PageView.Room;
+    el._selectedRoleName = 'presence';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    const container = el.shadowRoot.querySelector('room-container') as any;
+    expect(container).not.toBeNull();
+    container.streamsStore = store;
+    const logger = { endSession: vi.fn(), destroy: vi.fn() };
+    container._presenceLogger = logger;
+
+    el.remove();
+
+    expect(fakes.bus.sentOfType('LeaveUi')).toHaveLength(1);
+    expect(clock.pendingTimerCount).toBe(0);
+    expect(logger.endSession).toHaveBeenCalledTimes(1);
+    expect(logger.destroy).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('RoomView split-drag listeners (Round 3 item 4b(2))', () => {
   it('a teardown mid-drag releases the document-level drag listeners', () => {
     const el = makeRoomView();
