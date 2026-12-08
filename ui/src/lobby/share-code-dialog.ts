@@ -12,7 +12,14 @@ import { buildShareCode } from '../build-share-code';
 
 type LoadState =
   | { kind: 'loading' }
-  | { kind: 'refused'; reason: 'no-bootstrap-url' | 'no-provisioned-cell' }
+  | {
+      kind: 'refused';
+      reason:
+        | 'no-bootstrap-url'
+        | 'no-provisioned-cell'
+        | 'code-too-long'
+        | 'load-failed';
+    }
   | { kind: 'ready'; text: string; qrSvg: string | null };
 
 type CopyState = 'idle' | 'copied' | 'failed';
@@ -36,6 +43,11 @@ export class ShareCodeDialog extends LitElement {
   @property({ attribute: false })
   writeText: (text: string) => Promise<void> = text =>
     navigator.clipboard.writeText(text);
+
+  /** The QR seam. */
+  @property({ attribute: false })
+  makeQr: (text: string) => Promise<string> = text =>
+    QRCode.toString(text, { type: 'svg', errorCorrectionLevel: 'M', margin: 2 });
 
   @state() private _state: LoadState = { kind: 'loading' };
   @state() private _copy: CopyState = 'idle';
@@ -72,19 +84,17 @@ export class ShareCodeDialog extends LitElement {
       } else {
         let qrSvg: string | null = null;
         try {
-          qrSvg = await QRCode.toString(built.text, {
-            type: 'svg',
-            errorCorrectionLevel: 'M',
-            margin: 2,
-          });
+          qrSvg = await this.makeQr(built.text);
         } catch {
-          // Too long for a QR: the text and the copy button remain.
+          // The text and the copy button remain. Today unreachable for
+          // length: the code is at most SHARE_CODE_MAX_CHARS (2048) bytes,
+          // under QR version 40's level-M capacity (about 2331).
         }
         next = { kind: 'ready', text: built.text, qrSvg };
       }
     } catch (e) {
       console.error('share code: load failed', e);
-      next = { kind: 'refused', reason: 'no-bootstrap-url' };
+      next = { kind: 'refused', reason: 'load-failed' };
     }
     if (!this._connected) return;
     this._state = next;
@@ -108,7 +118,11 @@ export class ShareCodeDialog extends LitElement {
         return html`<p class="refusal">
           ${s.reason === 'no-bootstrap-url'
             ? msg('This host does not report its network address')
-            : msg('There is no space to share here')}
+            : s.reason === 'code-too-long'
+              ? msg("This space's network address is too long for a share code")
+              : s.reason === 'load-failed'
+                ? msg('Could not load the share code')
+                : msg('There is no space to share here')}
         </p>`;
       case 'ready':
         return html`

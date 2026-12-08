@@ -7,6 +7,7 @@
 import { CellType, encodeHashToBase64, type AppInfo } from '@holochain/client';
 import {
   encodeShareCode,
+  SHARE_CODE_MAX_CHARS,
   SHARE_CODE_NAME_MAX_CHARS,
   type ShareCodeV1,
 } from './share-code';
@@ -20,7 +21,7 @@ export type BuildShareCodeInput = {
 
 export type BuildShareCodeResult =
   | { ok: true; code: ShareCodeV1; text: string }
-  | { ok: false; reason: 'no-bootstrap-url' | 'no-provisioned-cell' };
+  | { ok: false; reason: 'no-bootstrap-url' | 'no-provisioned-cell' | 'code-too-long' };
 
 /** The decoder counts UTF-16 units, so cut by units and drop a split pair. */
 function cutName(name: string): string {
@@ -46,5 +47,8 @@ export function buildShareCode(input: BuildShareCodeInput): BuildShareCodeResult
     bootstrapUrl: input.bootstrapUrl,
     ...(input.relayUrl ? { relayUrl: input.relayUrl } : {}),
   };
-  return { ok: true, code, text: encodeShareCode(code) };
+  const text = encodeShareCode(code);
+  // `decodeShareCode` refuses longer text: never show a code it rejects.
+  if (text.length > SHARE_CODE_MAX_CHARS) return { ok: false, reason: 'code-too-long' };
+  return { ok: true, code, text };
 }

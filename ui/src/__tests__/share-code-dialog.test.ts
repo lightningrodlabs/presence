@@ -104,11 +104,41 @@ describe('share-code-dialog', () => {
     expect(q(el, '.copy-btn')!.textContent).toContain('Could not copy');
   });
 
-  it('a code too long for a QR shows the text and the copy button without one', async () => {
-    const el = await mount({ ...goodHost, spaceName: async () => 'x'.repeat(80), bootstrapUrl: async () => 'https://' + 'a'.repeat(3500) });
+  it('a code the decoder would refuse shows one sentence and no code, QR or copy button', async () => {
+    const el = await mount({ ...goodHost, bootstrapUrl: async () => 'https://' + 'a'.repeat(3500) });
+    expect(el.shadowRoot!.textContent).toContain("This space's network address is too long for a share code");
+    expect(q(el, '.code-text')).toBeNull();
+    expect(q(el, '.qr')).toBeNull();
+    expect(q(el, '.copy-btn')).toBeNull();
+  });
+
+  it('a QR library that throws leaves the text and the copy button', async () => {
+    const el = document.createElement('share-code-dialog') as ShareCodeDialog;
+    el.host = goodHost;
+    el.appInfo = appInfo;
+    el.makeQr = async () => {
+      throw new Error('too big');
+    };
+    document.body.appendChild(el);
+    await settle(el);
     expect(codeText(el).startsWith('presence:')).toBe(true);
-    expect(q(el, '.qr svg')).toBeNull();
+    expect(q(el, '.qr')).toBeNull();
     expect(q(el, '.copy-btn')).not.toBeNull();
+  });
+
+  it('a host that throws shows "Could not load the share code", not the address copy', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const el = await mount({
+      ...goodHost,
+      spaceName: async () => {
+        throw new Error('boom');
+      },
+    });
+    const text = el.shadowRoot!.textContent!;
+    expect(text).toContain('Could not load the share code');
+    expect(text).not.toContain('does not report');
+    expect(q(el, '.code-text')).toBeNull();
+    spy.mockRestore();
   });
 
   it('an app with no provisioned cell shows the refusal copy', async () => {
