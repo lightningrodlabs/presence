@@ -12,12 +12,13 @@
  * type and no capability: an older build registers no such module and
  * ignores them.
  *
- * Rates: the ask has no timer; it is sent when a pong arrives with a hash
- * we do not hold, so its rate is that peer's pong rate. The answer is
- * limited to one per peer per `PING_INTERVAL` on the store clock
- * (`PeerRecord.profileSentAt`, wiped on peer leave), which bounds what one
- * peer can make us send. NOT liveness. A lost message is repaired by the
- * next pong, because the hash still differs.
+ * Rates: the ask has no timer; it is only sent when a pong arrives with a
+ * hash we do not hold. Asks and answers are each limited to one per peer
+ * per `PING_INTERVAL` on the store clock (`PeerRecord.profileAskedAt` /
+ * `profileSentAt`, both wiped on peer leave). The limit bounds what one
+ * peer can make us send and reuses the ping clock; it is NOT liveness. A
+ * lost message is repaired by a later pong, because the hash still
+ * differs.
  *
  * The own profile is passed through `parsePeerProfile` before it is hashed
  * or sent, so the pong's hash is the hash of exactly the profile an answer
@@ -61,11 +62,16 @@ export class ProfileExchange {
   }
 
   onPong(peer: AgentPubKeyB64, pongHash: number | undefined): void {
+    const now = this.bindings.clock.now();
+    const askedAt = this.bindings.peerRecord(peer)?.profileAskedAt;
     const decision = decideProfileAsk({
       pongHash: isProfileHash(pongHash) ? pongHash : undefined,
       heldHash: this.bindings.peerProfiles.get(peer)?.hash,
+      lastAskedAgoMs: askedAt === undefined ? undefined : now - askedAt,
+      minIntervalMs: PING_INTERVAL,
     });
     if (decision.action !== 'ask') return;
+    this.bindings.ensurePeerRecord(peer).profileAskedAt = now;
     this._send(peer, { t: 'ask' });
   }
 

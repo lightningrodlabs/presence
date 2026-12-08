@@ -84,22 +84,42 @@ describe('ProfileExchange.onPong', () => {
     expect(sent).toHaveLength(1);
   });
 
-  // Hostile peer: a hash that changes on every pong. The ask has no timer
-  // (brief), so its rate is the pong rate — never more than one ask per pong.
-  it('N pongs with N different hashes give exactly N asks, one per pong', () => {
-    const { exchange, sent } = setup();
-    for (let i = 0; i < 50; i++) exchange.onPong(A, i);
-    expect(sent).toHaveLength(50);
+  // Hostile peer: a hash that changes on every pong. Asks stay at one per
+  // peer per PING_INTERVAL, whatever the hashes (plan Review Focus).
+  it('inside one interval, at most one ask per peer whatever the hashes', () => {
+    const { exchange, sent, clock } = setup();
+    for (let i = 0; i < 50; i++) {
+      exchange.onPong(A, i);
+      clock.advance(PING_INTERVAL / 50 - 1);
+    }
+    expect(sent).toHaveLength(1);
+    exchange.onPong('uhCAkBBBB', 7);
+    expect(sent.map(s => s.peer)).toEqual([A, 'uhCAkBBBB']);
   });
 
-  // Two pongs with the same unheld hash before any answer: the ask has no
-  // timer and no "asked already" memory, so each pong asks. Pinned so a
-  // change to this rule is deliberate.
-  it('two pongs with the same unheld hash before any answer give two asks', () => {
-    const { exchange, sent } = setup();
-    exchange.onPong(A, 42);
+  it('after the interval, the next differing pong asks again', () => {
+    const { exchange, sent, clock, records } = setup();
+    exchange.onPong(A, 1);
+    expect(records.get(A)?.profileAskedAt).toBe(clock.now());
+    clock.advance(PING_INTERVAL - 1);
+    exchange.onPong(A, 2);
+    expect(sent).toHaveLength(1);
+    clock.advance(1);
+    exchange.onPong(A, 3);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('a lost answer is repaired on a later pong', () => {
+    const { exchange, sent, clock, cache } = setup();
+    exchange.onPong(A, 42); // the answer to this ask is lost
+    clock.advance(PING_INTERVAL);
     exchange.onPong(A, 42);
     expect(sent).toHaveLength(2);
+    exchange.onData(A, JSON.stringify({ t: 'profile', h: 42, profile: { nickname: 'Ana' } }));
+    clock.advance(PING_INTERVAL);
+    exchange.onPong(A, 42);
+    expect(sent).toHaveLength(2);
+    expect(cache.get(A)?.hash).toBe(42);
   });
 });
 

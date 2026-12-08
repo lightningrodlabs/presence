@@ -110,19 +110,32 @@ export function parseProfileMessage(chunk: string): ProfileMessage | undefined {
 }
 
 /**
- * Whether a pong's profile hash calls for an ask. No timer: the ask is sent
- * when a pong arrives with a hash we do not hold, so its rate is the pong
- * rate.
+ * Whether a pong's profile hash calls for an ask. No timer: an ask is only
+ * ever sent when a pong arrives with a hash we do not hold. At most one ask
+ * per peer per `minIntervalMs` (`PING_INTERVAL` at the call site): this
+ * bounds what one peer can make us send, reuses the ping clock, and is NOT
+ * liveness. A negative `lastAskedAgoMs` (our clock stepped back) does not
+ * hold. A lost answer is repaired by a later pong, since the hash still
+ * differs.
  */
 export function decideProfileAsk(s: {
   pongHash: number | undefined;
   heldHash: number | undefined;
+  lastAskedAgoMs: number | undefined;
+  minIntervalMs: number;
 }):
   | { action: 'ask'; reason: 'none-held' | 'hash-differs' }
-  | { action: 'hold'; reason: 'no-hash-in-pong' | 'held-is-current' } {
+  | { action: 'hold'; reason: 'no-hash-in-pong' | 'held-is-current' | 'asked-this-interval' } {
   if (s.pongHash === undefined) return { action: 'hold', reason: 'no-hash-in-pong' };
-  if (s.heldHash === undefined) return { action: 'ask', reason: 'none-held' };
   if (s.heldHash === s.pongHash) return { action: 'hold', reason: 'held-is-current' };
+  if (
+    s.lastAskedAgoMs !== undefined &&
+    s.lastAskedAgoMs >= 0 &&
+    s.lastAskedAgoMs < s.minIntervalMs
+  ) {
+    return { action: 'hold', reason: 'asked-this-interval' };
+  }
+  if (s.heldHash === undefined) return { action: 'ask', reason: 'none-held' };
   return { action: 'ask', reason: 'hash-differs' };
 }
 

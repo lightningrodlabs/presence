@@ -168,6 +168,13 @@ export type PeerRecord = {
    * peer-leave.
    */
   profileSentAt?: number;
+  /**
+   * Store-clock time we last asked this peer for its profile
+   * (`ProfileExchange.onPong`). Input to `decideProfileAsk`: one ask per
+   * peer per `PING_INTERVAL`, bounding what one peer can make us send.
+   * NOT liveness. Reset on peer-leave.
+   */
+  profileAskedAt?: number;
   // — session survivor: never reset
   /**
    * Monotonic per-peer connection generation ("epoch"). Allocated by the
@@ -229,6 +236,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         audioSilentSince: undefined, videoSilentSince: undefined,
         deadTrackEscalations: undefined,
         profileSentAt: undefined,
+        profileAskedAt: undefined,
       };
     case 'screen-out-close':
       return { ...r, screenShareIceDisconnectedAt: undefined };

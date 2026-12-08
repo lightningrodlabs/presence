@@ -135,15 +135,21 @@ describe('parseProfileMessage', () => {
 
 describe('decideProfileAsk', () => {
   const rows: Array<[Parameters<typeof decideProfileAsk>[0], ReturnType<typeof decideProfileAsk>]> = [
-    [{ pongHash: undefined, heldHash: undefined }, { action: 'hold', reason: 'no-hash-in-pong' }],
-    [{ pongHash: undefined, heldHash: 4 }, { action: 'hold', reason: 'no-hash-in-pong' }],
-    [{ pongHash: 4, heldHash: undefined }, { action: 'ask', reason: 'none-held' }],
-    [{ pongHash: 4, heldHash: 4 }, { action: 'hold', reason: 'held-is-current' }],
-    [{ pongHash: 4, heldHash: 5 }, { action: 'ask', reason: 'hash-differs' }],
-    [{ pongHash: 0, heldHash: undefined }, { action: 'ask', reason: 'none-held' }],
+    [{ pongHash: undefined, heldHash: undefined, lastAskedAgoMs: undefined, minIntervalMs: 2000 }, { action: 'hold', reason: 'no-hash-in-pong' }],
+    [{ pongHash: undefined, heldHash: 4, lastAskedAgoMs: 10, minIntervalMs: 2000 }, { action: 'hold', reason: 'no-hash-in-pong' }],
+    [{ pongHash: 4, heldHash: undefined, lastAskedAgoMs: undefined, minIntervalMs: 2000 }, { action: 'ask', reason: 'none-held' }],
+    [{ pongHash: 4, heldHash: 4, lastAskedAgoMs: undefined, minIntervalMs: 2000 }, { action: 'hold', reason: 'held-is-current' }],
+    // held-is-current beats asked-this-interval
+    [{ pongHash: 4, heldHash: 4, lastAskedAgoMs: 10, minIntervalMs: 2000 }, { action: 'hold', reason: 'held-is-current' }],
+    [{ pongHash: 4, heldHash: 5, lastAskedAgoMs: undefined, minIntervalMs: 2000 }, { action: 'ask', reason: 'hash-differs' }],
+    [{ pongHash: 0, heldHash: undefined, lastAskedAgoMs: undefined, minIntervalMs: 2000 }, { action: 'ask', reason: 'none-held' }],
+    [{ pongHash: 4, heldHash: undefined, lastAskedAgoMs: 1999, minIntervalMs: 2000 }, { action: 'hold', reason: 'asked-this-interval' }],
+    [{ pongHash: 4, heldHash: 5, lastAskedAgoMs: 0, minIntervalMs: 2000 }, { action: 'hold', reason: 'asked-this-interval' }],
+    [{ pongHash: 4, heldHash: 5, lastAskedAgoMs: 2000, minIntervalMs: 2000 }, { action: 'ask', reason: 'hash-differs' }],
+    [{ pongHash: 4, heldHash: undefined, lastAskedAgoMs: -5000, minIntervalMs: 2000 }, { action: 'ask', reason: 'none-held' }],
   ];
   for (const [input, expected] of rows) {
-    it(`${JSON.stringify(input)} → ${expected.reason}`, () => expect(decideProfileAsk(input)).toEqual(expected));
+    it(`${JSON.stringify(input)} → ${expected.action}/${expected.reason}`, () => expect(decideProfileAsk(input)).toEqual(expected));
   }
 });
 
