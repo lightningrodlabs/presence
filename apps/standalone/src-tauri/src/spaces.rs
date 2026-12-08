@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use holochain::conductor::api::{AppInfo, CellInfo, ProvisionedCell};
-use holochain::prelude::{AppBundleSource, DnaHashB64, InstallAppPayload};
+use holochain::prelude::{AppBundleSource, AppStatus, DnaHashB64, InstallAppPayload};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_holochain::{HolochainExt, Runtime};
@@ -60,6 +60,39 @@ pub fn join_outcome(installed_dna_hash: &str, expected: &str) -> Result<(), Join
             installed: installed_dna_hash.to_string(),
             expected: expected.to_string(),
         })
+    }
+}
+
+/// What the conductor already holds under a space's app id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InstalledSpace<'a> {
+    pub dna_hash: &'a str,
+    pub enabled: bool,
+}
+
+/// What `join_space` does with the app id it was given.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JoinPlan {
+    /// Nothing is installed under the id: install, compare, enable.
+    Install,
+    /// An install with another DNA hash holds the id. This call did not make
+    /// it, so it is kept.
+    Refuse(JoinError),
+    /// The matching install is not enabled, as when the app stopped between
+    /// an earlier join's install and enable.
+    Enable,
+    /// The matching install is enabled: the join is already done.
+    UseExisting,
+}
+
+pub fn plan_join(existing: Option<InstalledSpace>, expected: &str) -> JoinPlan {
+    match existing {
+        None => JoinPlan::Install,
+        Some(installed) => match join_outcome(installed.dna_hash, expected) {
+            Err(mismatch) => JoinPlan::Refuse(mismatch),
+            Ok(()) if installed.enabled => JoinPlan::UseExisting,
+            Ok(()) => JoinPlan::Enable,
+        },
     }
 }
 
@@ -199,33 +232,37 @@ pub async fn join_space(
         )));
     }
     let runtime = runtime_of(&app).map_err(install_error)?;
-    let info = runtime
-        .install_app(InstallAppPayload {
-            source: AppBundleSource::Bytes(HAPP_BUNDLE.to_vec().into()),
-            agent_key: None,
-            installed_app_id: Some(app_id.clone()),
-            network_seed: Some(seed),
-            roles_settings: None,
-            ignore_genesis_failure: false,
-            restore_from_dht: false,
-        })
+    let existing = runtime
+        .list_apps()
         .await
-        .map_err(install_error)?;
+        .map_err(install_error)?
+        .into_iter()
+        .find(|info| info.installed_app_id == app_id);
 
-    // Compared before the app is enabled, so a mismatched install never joins
-    // the network.
-    let Some(mut space) = space_of(&info, &SpaceNames::new()) else {
-        discard_install(&runtime, &app_id).await;
-        return Err(install_error("the installed app has no provisioned cell"));
+    let mut space = match existing {
+        None => install_space(&runtime, &app_id, seed, &expected_dna_hash).await?,
+        Some(info) => {
+            let Some(space) = space_of(&info, &SpaceNames::new()) else {
+                return Err(install_error(format!("{app_id} has no provisioned cell")));
+            };
+            let installed = InstalledSpace {
+                dna_hash: &space.dna_hash,
+                enabled: matches!(info.status, AppStatus::Enabled),
+            };
+            match plan_join(Some(installed), &expected_dna_hash) {
+                JoinPlan::Refuse(mismatch) => return Err(mismatch),
+                JoinPlan::Enable => {
+                    runtime
+                        .enable_app(app_id.clone())
+                        .await
+                        .map_err(install_error)?;
+                }
+                JoinPlan::UseExisting => {}
+                JoinPlan::Install => unreachable!("plan_join installs only when nothing is installed"),
+            }
+            space
+        }
     };
-    if let Err(mismatch) = join_outcome(&space.dna_hash, &expected_dna_hash) {
-        discard_install(&runtime, &app_id).await;
-        return Err(mismatch);
-    }
-    if let Err(e) = runtime.enable_app(app_id.clone()).await {
-        discard_install(&runtime, &app_id).await;
-        return Err(install_error(e));
-    }
 
     // The space exists from here on: a name that cannot be stored shows as
     // the app id, which is not a reason to fail the join.
@@ -239,9 +276,52 @@ pub async fn join_space(
     Ok(space)
 }
 
+/// Install a new space, keeping the install only if it matches `expected`
+/// and enables.
+async fn install_space(
+    runtime: &Runtime,
+    app_id: &str,
+    seed: String,
+    expected: &str,
+) -> Result<Space, JoinError> {
+    let info = runtime
+        .install_app(InstallAppPayload {
+            source: AppBundleSource::Bytes(HAPP_BUNDLE.to_vec().into()),
+            agent_key: None,
+            installed_app_id: Some(app_id.to_string()),
+            network_seed: Some(seed),
+            roles_settings: None,
+            ignore_genesis_failure: false,
+            restore_from_dht: false,
+        })
+        .await
+        .map_err(install_error)?;
+
+    // Compared before the app is enabled, so a mismatched install never joins
+    // the network.
+    let Some(space) = space_of(&info, &SpaceNames::new()) else {
+        discard_install(runtime, app_id).await;
+        return Err(install_error("the installed app has no provisioned cell"));
+    };
+    if let Err(mismatch) = join_outcome(&space.dna_hash, expected) {
+        discard_install(runtime, app_id).await;
+        return Err(mismatch);
+    }
+    if let Err(e) = runtime.enable_app(app_id.to_string()).await {
+        discard_install(runtime, app_id).await;
+        return Err(install_error(e));
+    }
+    Ok(space)
+}
+
 /// Bind the main window to a space, or with `None` unbind it (the home screen).
 #[tauri::command]
 pub async fn open_space(app: AppHandle, app_id: Option<String>) -> Result<(), String> {
+    if let Some(id) = &app_id {
+        if !is_space_app_id(id) {
+            return Err(format!("not a space: {id}"));
+        }
+    }
     let plugin = app.holochain().map_err(|e| e.to_string())?;
     plugin
         .rebind_window(MAIN_WINDOW, app_id)
@@ -299,6 +379,31 @@ mod tests {
         ];
         for (installed, expected, want) in rows {
             assert_eq!(join_outcome(installed, expected), want, "{installed} vs {expected:?}");
+        }
+    }
+
+    #[test]
+    fn plan_join_table() {
+        let enabled = |dna_hash| Some(InstalledSpace { dna_hash, enabled: true });
+        let disabled = |dna_hash| Some(InstalledSpace { dna_hash, enabled: false });
+        let mismatch = JoinPlan::Refuse(JoinError::HappMismatch {
+            installed: "uhC0kA".into(),
+            expected: "uhC0kB".into(),
+        });
+        let rows: Vec<(Option<InstalledSpace>, &str, JoinPlan)> = vec![
+            (None, "uhC0kA", JoinPlan::Install),
+            (None, "", JoinPlan::Install),
+            (enabled("uhC0kA"), "uhC0kA", JoinPlan::UseExisting),
+            (disabled("uhC0kA"), "uhC0kA", JoinPlan::Enable),
+            (enabled("uhC0kA"), "uhC0kB", mismatch.clone()),
+            // A mismatch is refused whether or not the install is enabled.
+            (disabled("uhC0kA"), "uhC0kB", mismatch),
+            // Creating a space under an id already installed reuses it.
+            (enabled("uhC0kA"), "", JoinPlan::UseExisting),
+            (disabled("uhC0kA"), "", JoinPlan::Enable),
+        ];
+        for (existing, expected, want) in rows {
+            assert_eq!(plan_join(existing, expected), want, "{existing:?} vs {expected:?}");
         }
     }
 
