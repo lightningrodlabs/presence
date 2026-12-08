@@ -203,6 +203,15 @@ export type PongMetaDataV1 = {
    * predate it.
    */
   moduleStatesAt?: number;
+  /**
+   * FNV-1a 32-bit hash of the sender's profile (`profileHash`,
+   * `peer-profile-policy.ts`), and nothing else about it. A receiver that
+   * holds another hash, or none, asks the sender over the `profile`
+   * module (`profile-exchange.ts`). Absent from a sender with no profile
+   * exchange and from builds that predate it. Untrusted on receipt:
+   * `ProfileExchange.onPong` reads a non-hash as absent.
+   */
+  profileHash?: number;
 };
 
 /**

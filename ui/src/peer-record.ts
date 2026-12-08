@@ -160,6 +160,14 @@ export type PeerRecord = {
    * it must outlive the close it triggers. Reset on peer-leave only.
    */
   deadTrackEscalations?: number;
+  /**
+   * Store-clock time we last answered this peer's profile ask
+   * (`ProfileExchange`, `profile-exchange.ts`). Input to
+   * `decideProfileAnswer`: one answer per peer per `PING_INTERVAL`,
+   * bounding what one peer can make us send. NOT liveness. Reset on
+   * peer-leave.
+   */
+  profileSentAt?: number;
   // — session survivor: never reset
   /**
    * Monotonic per-peer connection generation ("epoch"). Allocated by the
@@ -220,6 +228,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         lastHeardMs: undefined,
         audioSilentSince: undefined, videoSilentSince: undefined,
         deadTrackEscalations: undefined,
+        profileSentAt: undefined,
       };
     case 'screen-out-close':
       return { ...r, screenShareIceDisconnectedAt: undefined };

@@ -13,3 +13,4 @@ import './voice';
 import './video-filmstrip';
 import './transcription';
 import './annotations';
+import './profile';

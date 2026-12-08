@@ -168,6 +168,10 @@ export type PresenceLoopBindings = {
   /** StreamsStore.mainStream, late-bound — read for the per-cycle
    *  `logMyStreamInfo` diagnostic line. */
   mainStream: () => MediaStream | undefined | null;
+  /** StreamsStore.profileExchange?.onPong, late-bound — called with each
+   *  pong's `profileHash` after the roster merge (`profile-exchange.ts`).
+   *  Never throws; its ask is fire-and-forget. */
+  onPongProfileHash: (peerB64: AgentPubKeyB64, hash: number | undefined) => void;
 };
 
 export class PresenceLoop {
@@ -389,6 +393,11 @@ export class PresenceLoop {
       }
       return knownAgents;
     });
+
+    // After the roster merge, so nothing the profile exchange does can
+    // keep the merge from applying (it never throws; its ask is
+    // fire-and-forget).
+    this.bindings.onPongProfileHash(pubkeyB64, metaData.data.profileHash);
   }
 
   /**

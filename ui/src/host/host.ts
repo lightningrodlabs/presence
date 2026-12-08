@@ -28,6 +28,8 @@ import type {
   ProfilesConfig,
   ProfilesStore,
 } from '@holochain-open-dev/profiles';
+import type { PeerProfileV1 } from '../peer-profile-policy';
+import type { PeerProfiles } from './peer-profiles';
 
 /** The host seam for system audio (spec Section 4):
  *  `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
@@ -59,6 +61,11 @@ export interface PresenceHost {
   acquireScreen?(): Promise<MediaStream>;
   captureAudioSources?: CaptureAudioSourcesFn;
   localModels?: LocalModelsApi;
+  /** Our own profile as peers should see it, for the profile exchange
+   *  (`profile-exchange.ts`). Absent on a host that does not take part. */
+  ownProfile?: () => PeerProfileV1 | undefined;
+  /** The profiles peers told us. Absent with `ownProfile`. */
+  peerProfiles?: PeerProfiles;
 }
 
 /** Asset services. Absent on a host with no asset system. */

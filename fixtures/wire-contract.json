@@ -88,5 +88,19 @@
       "signalsOnlyWith",
       "fsmWith"
     ]
-  }
+  },
+  "pongMeta": [
+    "connectionStatuses",
+    "screenShareConnectionStatuses",
+    "knownAgents",
+    "peerLinks",
+    "appVersion",
+    "pingT0",
+    "streamInfo",
+    "audio",
+    "video",
+    "moduleStates",
+    "moduleStatesAt",
+    "profileHash"
+  ]
 }
