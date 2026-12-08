@@ -4,8 +4,15 @@
  * `acquireScreen` is the screen acquisition `StreamsStore.screenShareOn`
  * ran before it, moved here whole. `StreamsStore.connect` takes this host
  * and copies its media seams into the store's deps record.
+ *
+ * Profiles: the view is `peerProfilesStore` over the group's
+ * `ProfilesStore` and the profiles peers told us (`PeerProfiles`, kept in
+ * `localStorage`); a profile from the group wins. `ownProfile` is the
+ * group's `myProfile` with the avatar shrunk to a small JPEG
+ * (`own-profile.ts`). The shrink is browser-only and not covered by the
+ * node suite; where it cannot run, peers get the nickname alone.
  */
-import { encodeHashToBase64 } from '@holochain/client';
+import { encodeHashToBase64, type AgentPubKey } from '@holochain/client';
 import {
   AppletServices,
   MossAccountability,
@@ -15,6 +22,9 @@ import {
 } from '@theweave/api';
 import { ProfilesStore } from '@holochain-open-dev/profiles';
 import type { HostAssets, HostView, PresenceHost } from './host';
+import { PeerProfiles } from './peer-profiles';
+import { peerProfilesStore } from './peer-profiles-store';
+import { followOwnProfile } from './own-profile';
 
 /** Whether Presence is running inside Moss (`@theweave/api`'s
  *  `isWeaveContext`). */
@@ -86,11 +96,19 @@ export async function connectMossHost(
   const captureAudioSources = weaveClient.captureAudioSources;
   const localModels = weaveClient.localModels;
 
+  // The same key the group store reads its own profile with.
+  const group = new ProfilesStore(renderInfo.profilesClient as any);
+  const myPubKey: AgentPubKey = group.client.client.myPubKey;
+  const peerProfiles = new PeerProfiles(window.localStorage, encodeHashToBase64(myPubKey));
+  const ownProfile = followOwnProfile(group.myProfile);
+
   return {
     kind: 'moss',
     appClient: renderInfo.appletClient as any,
     view,
-    profiles: new ProfilesStore(renderInfo.profilesClient as any),
+    profiles: peerProfilesStore({ group, cache: peerProfiles, myPubKey, ownProfile }),
+    ownProfile,
+    peerProfiles,
     createCloneCell: (req, publicToGroup) =>
       weaveClient.createCloneCell(req, publicToGroup),
     async canCreateSharedRooms() {

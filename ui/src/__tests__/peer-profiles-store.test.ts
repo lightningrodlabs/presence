@@ -138,6 +138,18 @@ describe('peerProfilesStore', () => {
     expect(await view.client.getAgentProfile(me)).toBeUndefined();
   });
 
+  it('reads nothing before a subscribe: building the view does not call ownProfile', () => {
+    let calls = 0;
+    const cache = new PeerProfiles(new FakeKeyValueStore(), meB64);
+    const view = peerProfilesStore({ cache, myPubKey: me, ownProfile: () => (calls++, { nickname: 'Me' }) });
+    view.profiles.get(me);
+    expect(calls).toBe(0);
+    const sub = latest(view.myProfile);
+    expect(calls).toBe(1);
+    expect(sub.value()).toEqual({ status: 'complete', value: cached('Me') });
+    sub.unsub();
+  });
+
   it('with a group store, myProfile is the group\'s', async () => {
     const cache = new PeerProfiles(new FakeKeyValueStore(), meB64);
     const view = peerProfilesStore({ group: fakeGroup({ [meB64]: record('group me') }), cache, myPubKey: me, ownProfile: () => ({ nickname: 'shrunk me' }) });

@@ -52,10 +52,12 @@ export function peerProfilesStore(args: {
     agentB64 === myB64 ? ownProfile() : cache.get(agentB64)?.profile;
 
   const localReadable = (agentB64: string): AsyncReadable<ProfileRecord | undefined> =>
+    // The start function sets the value before the first subscriber is
+    // called, so the placeholder is never seen. Nothing is read before a
+    // subscribe: `ownProfile()` may subscribe to a host store.
     readable<AsyncStatus<ProfileRecord | undefined>>(
-      { status: 'complete', value: asRecord(localProfile(agentB64)) },
+      { status: 'pending' },
       set => {
-        // Re-read at subscribe: the cache may have changed since creation.
         set({ status: 'complete', value: asRecord(localProfile(agentB64)) });
         return cache.subscribe(agentB64, p =>
           set({ status: 'complete', value: asRecord(p) })
