@@ -1,4 +1,5 @@
 import type { LocalModelsApi } from '@theweave/api';
+import type { CaptureAudioSourcesFn } from './host/host';
 import type { TranscriptStore } from './room/transcripts/store';
 /**
  * StreamsStoreDeps — the ambient world `StreamsStore` runs against, as one
@@ -29,10 +30,15 @@ import type { TranscriptStore } from './room/transcripts/store';
  *    fake that can do the nasty things (vanish with no event, replace an
  *    FSM in place, emit duplicate `closed`).
  *  - `mediaDevices` exists so `start()` does not throw on `navigator`;
- *    near-zero assertion value. `MicSource`/`CameraSource` and the
- *    screen-capture acquisition keep their own ambient media-API reads —
- *    they need a real browser and are covered by the harness, not by
- *    node wiring tests (declared out of Phase 6's scope).
+ *    near-zero assertion value. `MicSource`/`CameraSource` keep their own
+ *    ambient media-API reads — they need a real browser and are covered by
+ *    the harness, not by node wiring tests (declared out of Phase 6's
+ *    scope).
+ *  - `acquireScreen`, `captureAudioSources` and `localModels` are the host
+ *    seams (`PresenceHost`, `host/host.ts`), copied in by `static connect`.
+ *    Each is absent on a host without the feature. Screen acquisition is
+ *    the host's: the Moss host's `getUserMedia` call lives in
+ *    `host/moss-host.ts`.
  */
 import type { AgentPubKey } from '@holochain/client';
 import type { Clock } from './clock';
@@ -93,7 +99,15 @@ export type StreamsStoreDeps = {
   bus: SignalBus;
   transportFactory: TransportFactory;
   mediaDevices: MediaDevicesDep;
-  /** The host's local-model surface (`WeaveClient.localModels`), when the
+  /** The host's screen acquisition (`PresenceHost.acquireScreen`): the
+   *  host's picker, then the capture of the chosen source. Absent on a host
+   *  that cannot share a screen; `StreamsStore.canShareScreen` reads it. */
+  acquireScreen?: () => Promise<MediaStream>;
+  /** The host's system-audio capture (`PresenceHost.captureAudioSources`,
+   *  spec Section 4). Absent on a host without the feature;
+   *  `StreamsStore.canCaptureAudioSources` reads it. */
+  captureAudioSources?: CaptureAudioSourcesFn;
+  /** The host's local-model surface (`PresenceHost.localModels`), when the
    *  host provides one. Consumed only by the transcription controller. */
   localModels?: LocalModelsApi;
   /** Where this room's transcripts are kept and the key they are filed

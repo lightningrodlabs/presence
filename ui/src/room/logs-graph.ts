@@ -8,7 +8,6 @@ import {
 } from '@holochain/client';
 import { localized, msg } from '@lit/localize';
 import { consume } from '@lit/context';
-import { WeaveClient } from '@theweave/api';
 import Plotly, {
   Dash,
   Data,
@@ -30,7 +29,6 @@ import {
   streamsStoreContext,
 } from '../contexts';
 import { plotlyStyles, sharedStyles } from '../sharedStyles';
-import { weaveClientContext } from '../types';
 import { StreamsStore } from '../streams-store';
 import { SimpleEventType, StreamInfoLog } from '../logging';
 import './elements/avatar-with-nickname';
@@ -65,10 +63,6 @@ export class LogsGraph extends LitElement {
   @consume({ context: clientContext })
   @state()
   client!: AppClient;
-
-  @consume({ context: weaveClientContext })
-  @state()
-  weaveClient!: WeaveClient;
 
   @property()
   agent!: AgentPubKeyB64;
@@ -135,7 +129,7 @@ export class LogsGraph extends LitElement {
   disconnectedCallback(): void {
     this.eventUnsubscribers.forEach(unsubscribe => unsubscribe());
     // Without the super call Lit never runs hostDisconnected, so the
-    // four @consume controllers on this element outlive it — the retro's
+    // @consume controllers on this element outlive it — the retro's
     // leak #3 verbatim (Round 3 item 4b). Pinned in
     // logs-graph-teardown.test.ts, which mocks plotly (not this file) so
     // the pin cannot be hidden by the view-teardown suite's module mock.

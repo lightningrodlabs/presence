@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Round 3 item 4b(1) — logs-graph's missing super.disconnectedCallback,
- * the retro's leak #3 verbatim, in a component with four @consume
+ * the retro's leak #3 verbatim, in a component with three @consume
  * controllers. It escaped the view-teardown suite because that suite
  * mocks the whole module away (`vi.mock('../room/logs-graph')` — plotly
  * does not survive jsdom import). This file mocks PLOTLY instead and

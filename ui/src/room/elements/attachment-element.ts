@@ -9,21 +9,20 @@ import {
   AppletInfo,
   AssetLocationAndInfo,
   WalRelationAndTags,
-  WeaveClient,
 } from '@theweave/api';
 import { mdiTrashCan } from '@mdi/js';
 
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { sharedStyles } from '../../sharedStyles';
 import './avatar-with-nickname';
-import { weaveClientContext } from '../../types';
+import { presenceHostContext, type PresenceHost } from '../../host/host';
 
 @localized()
 @customElement('attachment-element')
 export class AttachmentElement extends LitElement {
-  @consume({ context: weaveClientContext })
+  @consume({ context: presenceHostContext })
   @state()
-  _weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
   @property()
   walRelationAndTags!: WalRelationAndTags;
@@ -38,7 +37,7 @@ export class AttachmentElement extends LitElement {
   _assetAppletInfo: AppletInfo | undefined;
 
   async updateAssetInfo() {
-    this._assetInfo = await this._weaveClient.assets.assetInfo(this.walRelationAndTags.wal);
+    this._assetInfo = await this._host.assets?.assetInfo(this.walRelationAndTags.wal);
   }
 
   async firstUpdated() {
@@ -54,11 +53,11 @@ export class AttachmentElement extends LitElement {
   }
 
   async openAsset() {
-    await this._weaveClient.openAsset(this.walRelationAndTags.wal);
+    await this._host.assets?.openAsset(this.walRelationAndTags.wal);
   }
 
   async removeAttachment() {
-    await this._weaveClient.assets.removeAssetRelation(this.walRelationAndTags.relationHash);
+    await this._host.assets?.removeAssetRelation(this.walRelationAndTags.relationHash);
   }
 
   render() {

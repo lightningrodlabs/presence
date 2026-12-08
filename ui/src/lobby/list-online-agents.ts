@@ -8,10 +8,9 @@ import { localized } from '@lit/localize';
 import '@holochain-open-dev/elements/dist/elements/display-error.js';
 
 import {
-  ProfilesStore,
-  profilesStoreContext,
   Profile,
 } from '@holochain-open-dev/profiles';
+import { profilesViewContext, type ProfilesView } from '../host/host';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import { sharedStyles } from '../sharedStyles.js';
 
@@ -25,11 +24,11 @@ import './agent-avatar.js';
 @customElement('list-online-agents')
 export class ListOnlineAgents extends LitElement {
   /**
-   * Profiles store for this element, not required if you embed this element inside a <profiles-context>
+   * Profiles store for this element, from `profilesViewContext` (provided by presence-app).
    */
-  @consume({ context: profilesStoreContext, subscribe: true })
+  @consume({ context: profilesViewContext, subscribe: true })
   @property()
-  store!: ProfilesStore;
+  store!: ProfilesView;
 
   @property()
   agents!: AgentPubKey[];

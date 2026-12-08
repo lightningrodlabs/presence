@@ -1,6 +1,7 @@
 import { LitElement, css, html } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
-import { WAL, WeaveClient } from '@theweave/api';
+import type { WAL } from '@theweave/api';
+import type { HostAssets } from '../host/host';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { mdiNotePlusOutline } from '@mdi/js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -11,14 +12,16 @@ export class WalToPocketBtn extends LitElement {
   @property()
   wal!: WAL;
 
+  /** The host's asset services; the caller renders this button only when
+   *  the host has them. */
   @property({ attribute: false })
-  weaveClient!: WeaveClient;
+  assets!: HostAssets;
 
   @property()
   label = 'Add to pocket';
 
   private async addToPocket() {
-    await this.weaveClient.assets.assetToPocket(this.wal);
+    await this.assets.assetToPocket(this.wal);
   }
 
   render() {

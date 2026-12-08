@@ -3,7 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { AppClient, RoleName, encodeHashToBase64 } from '@holochain/client';
 import { localized } from '@lit/localize';
 import { consume, provide } from '@lit/context';
-import { WAL, WeaveClient } from '@theweave/api';
+import { WAL } from '@theweave/api';
 
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
@@ -18,7 +18,7 @@ import {
 import { RoomClient } from './room-client';
 import { sharedStyles } from '../sharedStyles';
 import { getCellTypes } from '../utils';
-import { weaveClientContext } from '../types';
+import { presenceHostContext, type PresenceHost } from '../host/host';
 import { StreamsStore } from '../streams-store';
 import { PresenceLogger } from '../logging';
 import { roomTranscriptKey } from './transcripts/store';
@@ -38,9 +38,9 @@ export class RoomContainer extends LitElement {
   @state()
   client!: AppClient;
 
-  @consume({ context: weaveClientContext })
+  @consume({ context: presenceHostContext })
   @state()
-  weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
   @state()
   @property()
@@ -88,12 +88,8 @@ export class RoomContainer extends LitElement {
     this._presenceLogger = new PresenceLogger(roomKey);
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
-      () => this.weaveClient.userSelectScreen(),
       this._presenceLogger,
-      this.weaveClient.captureAudioSources
-        ? opts => this.weaveClient.captureAudioSources!(opts)
-        : undefined,
-      this.weaveClient,
+      this._host,
       roomKey
     );
 

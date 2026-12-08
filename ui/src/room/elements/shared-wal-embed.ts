@@ -9,7 +9,6 @@ import {
   GroupProfile,
   stringifyHrl,
   WAL,
-  WeaveClient,
   weaveUrlToLocation,
 } from '@theweave/api';
 import { DnaHash, encodeHashToBase64 } from '@holochain/client';
@@ -20,7 +19,7 @@ import { mdiClose, mdiOpenInNew } from '@mdi/js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
-import { weaveClientContext } from '../../types';
+import { presenceHostContext, type PresenceHost } from '../../host/host';
 
 type AssetStatus =
   | { type: 'loading' }
@@ -31,9 +30,9 @@ type AssetStatus =
 @localized()
 @customElement('shared-wal-embed')
 export class SharedWalEmbed extends LitElement {
-  @consume({ context: weaveClientContext })
+  @consume({ context: presenceHostContext })
   @state()
-  _weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
   @property()
   src!: string;
@@ -87,20 +86,27 @@ export class SharedWalEmbed extends LitElement {
 
     this.wal = weaveLocation.wal;
 
+    // A host with no asset system resolves no asset (render() shows nothing).
+    const assets = this._host.assets;
+    if (!assets) {
+      this.assetStatus = { type: 'not found' };
+      return;
+    }
+
     try {
-      const assetInfo = await this._weaveClient.assets.assetInfo(weaveLocation.wal);
+      const assetInfo = await assets.assetInfo(weaveLocation.wal);
       this.assetStatus = assetInfo
         ? { type: 'success', assetInfo }
         : { type: 'not found' };
 
       if (assetInfo) {
         try {
-          const appletInfo = await (this._weaveClient as any).appletInfo(assetInfo.appletHash);
+          const appletInfo = await assets.appletInfo(assetInfo.appletHash);
           this.appletInfo = appletInfo ?? undefined;
           if (appletInfo) {
             const profiles = new Map<DnaHash, GroupProfile>();
             for (const groupHash of appletInfo.groupsHashes) {
-              const profile = await (this._weaveClient as any).groupProfile(groupHash);
+              const profile = await assets.groupProfile(groupHash);
               if (profile) profiles.set(groupHash, profile);
             }
             this.groupProfiles = profiles;
@@ -116,7 +122,7 @@ export class SharedWalEmbed extends LitElement {
   }
 
   async openInSidebar() {
-    if (this.wal) await this._weaveClient.openAsset(this.wal, 'side');
+    if (this.wal) await this._host.assets?.openAsset(this.wal, 'side');
   }
 
   emitClose() {
@@ -216,6 +222,7 @@ export class SharedWalEmbed extends LitElement {
   }
 
   render() {
+    if (!this._host.assets) return html``;
     return html`
       <div class="container">
         ${this.renderHeader()}

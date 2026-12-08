@@ -8,7 +8,7 @@ import {
   encodeHashToBase64,
 } from '@holochain/client';
 import { localized, msg } from '@lit/localize';
-import { NULL_HASH, WeaveClient } from '@theweave/api';
+import { NULL_HASH } from '@theweave/api';
 
 import '@shoelace-style/shoelace/dist/components/input/input';
 import '@shoelace-style/shoelace/dist/components/icon/icon';
@@ -18,8 +18,9 @@ import '../room/transcripts/transcripts-button';
 import { consume } from '@lit/context';
 import { sharedStyles } from '../sharedStyles';
 import { clientContext } from '../contexts';
+import { presenceHostContext, type PresenceHost } from '../host/host';
 import { RoomClient } from '../room/room-client';
-import { RoomInfo, weaveClientContext } from '../types';
+import { RoomInfo } from '../types';
 import { getCellTypes, groupRoomNetworkSeed } from '../utils';
 import { GroupRoomInfo } from '../presence-app';
 import { roomTranscriptKey } from '../room/transcripts/store';
@@ -35,9 +36,9 @@ export class SharedRoomCard extends LitElement {
   @state()
   client!: AppClient;
 
-  @consume({ context: weaveClientContext })
+  @consume({ context: presenceHostContext })
   @state()
-  _weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
   @property()
   groupRoomInfo!: GroupRoomInfo;
@@ -133,7 +134,7 @@ export class SharedRoomCard extends LitElement {
       console.log('Installing cell.');
       // network seed must be defined at this point
       if (!this._networkSeed) throw new Error('Network seed undefined.');
-      this._myCell = await this._weaveClient.createCloneCell(
+      this._myCell = await this._host.createCloneCell(
         {
           role_name: 'presence',
           modifiers: {
@@ -207,11 +208,14 @@ export class SharedRoomCard extends LitElement {
   renderPocketButton() {
     const cell = this.roomCell();
     if (!cell) return '';
-    return html`<wal-to-pocket-btn
-      class="pocket-btn"
-      .wal=${{ hrl: [cell.dna, NULL_HASH] }}
-      .weaveClient=${this._weaveClient}
-    ></wal-to-pocket-btn>`;
+    const assets = this._host.assets;
+    return assets
+      ? html`<wal-to-pocket-btn
+          class="pocket-btn"
+          .wal=${{ hrl: [cell.dna, NULL_HASH] }}
+          .assets=${assets}
+        ></wal-to-pocket-btn>`
+      : '';
   }
 
   renderTranscriptsButton() {

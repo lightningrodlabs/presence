@@ -1,5 +1,5 @@
 import { decodeHashFromBase64, type AgentPubKeyB64 } from '@holochain/client';
-import type { ProfilesStore } from '@holochain-open-dev/profiles';
+import type { ProfilesView } from '../../host/host';
 
 /** Looks up one agent's display name; undefined when it has none. */
 export type SpeakerLabelFetcher = (pk: AgentPubKeyB64) => Promise<string | undefined>;
@@ -66,7 +66,7 @@ export class SpeakerLabels {
  * else subscribes can return a pending value. The direct call always
  * returns the current DHT value.
  */
-export function profileNicknameFetcher(profilesStore: ProfilesStore): SpeakerLabelFetcher {
+export function profileNicknameFetcher(profilesStore: ProfilesView): SpeakerLabelFetcher {
   return async (pk) => {
     const record = await profilesStore.client.getAgentProfile(decodeHashFromBase64(pk));
     return record?.entry?.nickname;

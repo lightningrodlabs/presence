@@ -24,7 +24,7 @@ const peerA = encodeHashToBase64(new Uint8Array(39).fill(2));
 
 function makeUnstartedStore(): StreamsStore {
   const { deps } = makeFakeDeps({ myPubKey });
-  return new StreamsStore(deps, async () => '', {} as PresenceLogger);
+  return new StreamsStore(deps, {} as PresenceLogger);
 }
 
 describe('carrierMode — the one carrier axis', () => {

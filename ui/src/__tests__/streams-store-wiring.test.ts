@@ -47,8 +47,9 @@ import { filmstripController, filmstripHostFor } from '../room/modules/video-fil
 import { MODULE_ID_BY_KIND, signalsSendTimings } from '../room/modules/signals-media-host';
 import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
-import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
+import type { AudioSourceCapture, LocalModelsApi } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
+import type { PresenceHost } from '../host/host';
 // Registry side effects: the share-annotations block reads module types from it
 // (reactions is not imported: emoji-picker-element needs requestAnimationFrame).
 import '../room/modules/wal';
@@ -104,7 +105,7 @@ function makeStarted(
   const fakes = makeFakeDeps({ clock, myPubKey });
   prepare?.(fakes);
   const logger = new FakeLogger();
-  const store = new StreamsStore(fakes.deps, async () => '', logger.asPresenceLogger());
+  const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
   const events: StoreEventPayload[] = [];
   store.start();
   live.push(store);
@@ -691,25 +692,12 @@ describe('screen-share track-ended watch (Task 2): the display-capture gesture-e
 
   const flush = () => new Promise<void>(r => setTimeout(r, 0));
 
-  afterEach(() => {
-    delete (globalThis as any).navigator;
-  });
-
   it('ending the display track tears the share down and clears screenShare intent', async () => {
     const track = new FakeScreenTrack();
-    // node 22 (0.7 devshell) makes `navigator` a getter-only global — a
-    // plain assignment throws; defineProperty replaces it and the
-    // afterEach `delete` still works (configurable).
-    Object.defineProperty(globalThis, 'navigator', {
-      value: {
-        mediaDevices: {
-          getUserMedia: async () => new FakeScreenStream([track]),
-        },
-      },
-      configurable: true,
-      writable: true,
+    const { store, events } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = async () =>
+        new FakeScreenStream([track]) as unknown as MediaStream;
     });
-    const { store, events } = makeStarted();
 
     await store.screenShareOn();
 
@@ -725,6 +713,97 @@ describe('screen-share track-ended watch (Task 2): the display-capture gesture-e
     expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
     expect(get(store.localIntent).screenShare.wanted).toBe(false);
     expect(events.some(e => e.type === 'my-screen-share-off')).toBe(true);
+  });
+});
+
+describe('screen acquisition through deps.acquireScreen (the host seam)', () => {
+  class FakeScreenTrack {
+    readyState: 'live' | 'ended' = 'live';
+
+    onended: (() => void) | null = null;
+
+    stop(): void {
+      this.readyState = 'ended';
+    }
+  }
+
+  const screenStream = (track: FakeScreenTrack) =>
+    ({
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => [],
+    }) as unknown as MediaStream;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('screenShareOn awaits deps.acquireScreen and shares the stream it returns', async () => {
+    const track = new FakeScreenTrack();
+    const stream = screenStream(track);
+    let resolveAcquire: ((s: MediaStream) => void) | undefined;
+    const acquireScreen = vi.fn(
+      () => new Promise<MediaStream>(r => { resolveAcquire = r; })
+    );
+    const { store, transports } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = acquireScreen;
+    });
+    expect(store.canShareScreen).toBe(true);
+
+    const on = store.screenShareOn();
+    // Nothing is shared or declared while the host's picker is open.
+    await Promise.resolve();
+    expect(acquireScreen).toHaveBeenCalledTimes(1);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(transports['screen-share-out']!.addTrackCalls).toHaveLength(0);
+
+    resolveAcquire!(stream);
+    await on;
+
+    expect(store.screenShareStream).toBe(stream);
+    expect(transports['screen-share-out']!.addTrackCalls).toEqual([track]);
+    expect(get(store.localIntent).screenShare.wanted).toBe(true);
+    expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
+  });
+
+  it('without the seam, canShareScreen is false and screenShareOn writes no intent', async () => {
+    const { store, events, transports } = makeStarted();
+    expect(store.canShareScreen).toBe(false);
+    await store.screenShareOn();
+    expect(store.screenShareStream).toBeFalsy();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(transports['screen-share-out']!.addTrackCalls).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('a canceled picker writes no intent and raises no error event', async () => {
+    const { store, events } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = async () => {
+        throw new Error('Selection canceled by user');
+      };
+    });
+    await store.screenShareOn();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(events.filter(e => e.type === 'error')).toEqual([]);
+  });
+
+  it('negative control: a failed acquisition writes no intent but raises the error event', async () => {
+    const { store, events } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = async () => {
+        throw new Error('NotAllowedError');
+      };
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await store.screenShareOn();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(events.filter(e => e.type === 'error')).toEqual([
+      {
+        type: 'error',
+        error: 'Failed to get media devices (screen share): Error: NotAllowedError',
+      },
+    ]);
   });
 });
 
@@ -2973,12 +3052,11 @@ describe('system audio (spec Section 4): the capture seam, the mixin swap, and e
     const fakes = makeFakeDeps({ clock, myPubKey });
     const logger = new FakeLogger();
     const calls: unknown[] = [];
-    const store = new StreamsStore(
-      fakes.deps,
-      async () => '',
-      logger.asPresenceLogger(),
-      async opts => { calls.push(opts); return (await capture()) as unknown as AudioSourceCapture | null; },
-    );
+    fakes.deps.captureAudioSources = async opts => {
+      calls.push(opts);
+      return (await capture()) as unknown as AudioSourceCapture | null;
+    };
+    const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
     const events: StoreEventPayload[] = [];
     store.start();
     live.push(store);
@@ -3930,8 +4008,8 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     vi.unstubAllGlobals();
   });
 
-  it('connect(…, captureAudioSources, weaveClient, roomKey) exposes both seams on the store', async () => {
-    const roomStore = {
+  function fakeRoomStore(): RoomStore {
+    return {
       client: {
         client: { myPubKey },
         onSignal: () => () => {},
@@ -3944,32 +4022,34 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
         },
       },
     } as unknown as RoomStore;
+  }
+
+  it('connect(roomStore, logger, host, roomKey) exposes every host seam on the store', async () => {
     const fakeCaptureAudioSources = async () => null;
+    const fakeAcquireScreen = async () => ({}) as MediaStream;
     const fakeLocalModels = {
       asr: { warmUp: async () => {} },
     } as unknown as LocalModelsApi;
-    const fakeWeaveClient = { localModels: fakeLocalModels } as Pick<WeaveClient, 'localModels'>;
+    const host: Pick<PresenceHost, 'acquireScreen' | 'captureAudioSources' | 'localModels'> = {
+      acquireScreen: fakeAcquireScreen,
+      captureAudioSources: fakeCaptureAudioSources,
+      localModels: fakeLocalModels,
+    };
 
     const store = await StreamsStore.connect(
-      roomStore,
-      async () => '',
+      fakeRoomStore(),
       new FakeLogger().asPresenceLogger(),
-      fakeCaptureAudioSources,
-      fakeWeaveClient,
+      host,
       'room-key'
     );
 
     try {
-      // Which assertion catches which dropped argument (all three are
-      // required parameters, so tsc rejects each drop first; these are
-      // the runtime backstop, checked by hand as negative controls):
-      //   - captureAudioSources dropped: weaveClient shifts into the
-      //     capture slot, so canCaptureAudioSources STILL reads true —
-      //     the localModels assertion is the one that fails.
-      //   - weaveClient dropped: 'room-key' shifts into its slot —
-      //     localModels fails (and transcripts.roomKey too).
-      //   - roomKey dropped: transcripts.roomKey fails.
-      //   - capture seam passed as undefined: canCaptureAudioSources fails.
+      // Each assertion catches one seam connect fails to carry from the
+      // host into the deps record (checked by hand as negative controls:
+      // dropping a member from connect's deps record fails exactly its
+      // line). The without-seams case below is the other half: a seam
+      // the host lacks reads as absent, not as a default.
+      expect(store.canShareScreen).toBe(true);
       expect(store.canCaptureAudioSources).toBe(true);
       expect(store.localModels).toBe(fakeLocalModels);
       expect(store.transcripts?.roomKey).toBe('room-key');
@@ -3978,6 +4058,50 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       // not left to the suite's afterEach, whose order against this
       // describe's unstub hook would otherwise decide what disconnect sees.
       store.disconnect('wiring-test-connect-seams');
+    }
+  });
+
+  it('a method-style host keeps its `this` through the captureAudioSources seam', async () => {
+    // A host class whose seam reads instance state, as a second host
+    // implementation may. connect wraps the seam, so the store's bare call
+    // (`seam(opts)` in systemAudioOn) still reaches the method on its host.
+    class MethodHost {
+      readonly calls: unknown[] = [];
+      async captureAudioSources(opts: unknown): Promise<null> {
+        this.calls.push(opts);
+        return null; // a canceled picker
+      }
+    }
+    const host = new MethodHost();
+    const store = await StreamsStore.connect(
+      fakeRoomStore(),
+      new FakeLogger().asPresenceLogger(),
+      host as unknown as Pick<PresenceHost, 'captureAudioSources'>,
+      'room-key'
+    );
+    try {
+      expect(store.canCaptureAudioSources).toBe(true);
+      await store.systemAudioOn();
+      expect(host.calls).toHaveLength(1);
+    } finally {
+      store.disconnect('wiring-test-connect-method-host');
+    }
+  });
+
+  it('a host without the optional seams yields none of them', async () => {
+    const store = await StreamsStore.connect(
+      fakeRoomStore(),
+      new FakeLogger().asPresenceLogger(),
+      {},
+      'room-key'
+    );
+    try {
+      expect(store.canShareScreen).toBe(false);
+      expect(store.canCaptureAudioSources).toBe(false);
+      expect(store.localModels).toBeUndefined();
+      expect(store.transcripts?.roomKey).toBe('room-key');
+    } finally {
+      store.disconnect('wiring-test-connect-no-seams');
     }
   });
 });
@@ -4266,7 +4390,7 @@ describe('share annotations: the wire round trip (spec "Approaches considered", 
   function makePeerStore(clock: ManualClock, key: AgentPubKey) {
     const fakes = makeFakeDeps({ clock, myPubKey: key });
     const logger = new FakeLogger();
-    const store = new StreamsStore(fakes.deps, async () => '', logger.asPresenceLogger());
+    const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
     store.start();
     live.push(store);
     return { ...fakes, store };
