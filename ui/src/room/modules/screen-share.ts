@@ -1,8 +1,9 @@
-import { html } from 'lit';
+import { html, nothing } from 'lit';
 import { get } from '@holochain-open-dev/stores';
 import { decodeHashFromBase64 } from '@holochain/client';
 import { mdiMonitorScreenshot, mdiPhoneRefresh } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
+import '../elements/screen-area-select';
 import { registerModule } from './registry';
 import type { ModuleDefinition, ModuleRenderContext, ModuleStateEnvelope } from './types';
 
@@ -44,6 +45,9 @@ const screenShareModule: ModuleDefinition = {
           id="${MY_OWN_SCREEN_VIDEO_ID}"
           class="video-el"
         ></video>
+        ${store.canSelectScreenShareArea
+          ? html`<screen-area-select .store=${store}></screen-area-select>`
+          : nothing}
         <div
           style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
         >
