@@ -269,7 +269,7 @@ This fires the trigger in `CLAUDE.md` (transcription round, "Seam styles, declar
 
 - [ ] **Step 1:** Add a "Host abstraction" bullet to `CLAUDE.md` that names `ui/src/host/host.ts`, `moss-host.ts` and `host-seam.test.ts`. Correct the transcription bullet's "Seam styles" text and the Phase 6 bullet's constructor-argument text in place.
 - [ ] **Step 2:** Request the adversarial review. The claim to attack: no behavior change in Moss.
-- [ ] **Step 3:** Run Presence in Moss with two agents (`npm run applet-dev`). Check: join, screen share, system audio, an attachment, a shared room created by a Steward and refused for a non-Steward.
+- [ ] **Step 3:** Run Presence in Moss with two agents (`npm run start:moss`, which is `applet-dev` until branch `chore/start-moss-scripts` is merged). Check: join, screen share, system audio, an attachment, a shared room created by a Steward and refused for a non-Steward.
 
 ---
 
