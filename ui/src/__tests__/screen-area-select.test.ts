@@ -8,14 +8,19 @@ import type { ScreenAreaSelect } from '../room/elements/screen-area-select';
 import { selectionToArea } from '../screen-share-crop';
 import { containedVideoBox } from '../room/annotation-geometry';
 
-const rect = { left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0, toJSON() {} };
+const OFF = { x: 50, y: 20 };
+const rect = { left: OFF.x, top: OFF.y, width: 400, height: 300, right: OFF.x + 400, bottom: OFF.y + 300, x: OFF.x, y: OFF.y, toJSON() {} };
+let videoW = 1600;
 HTMLElement.prototype.getBoundingClientRect = () => rect as DOMRect;
-Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { value: 800, configurable: true });
+Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { get: () => videoW, configurable: true });
 Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { value: 600, configurable: true });
 (HTMLVideoElement.prototype as any).play = () => Promise.resolve();
 
 const mounted: HTMLElement[] = [];
-afterEach(() => mounted.splice(0).forEach(m => m.remove()));
+afterEach(() => {
+  mounted.splice(0).forEach(m => m.remove());
+  videoW = 1600;
+});
 
 function makeStore() {
   return {
@@ -69,16 +74,31 @@ describe('screen-area-select', () => {
     const onClose = vi.fn();
     el.addEventListener('close', onClose);
     expect(btn(el, 'Share area').hasAttribute('disabled')).toBe(true);
-    ptr(el, 'pointerdown', 100, 75);
-    ptr(el, 'pointermove', 300, 225);
-    ptr(el, 'pointerup', 300, 225);
+    ptr(el, 'pointerdown', OFF.x + 100, OFF.y + 75);
+    ptr(el, 'pointermove', OFF.x + 300, OFF.y + 225);
+    ptr(el, 'pointerup', OFF.x + 300, OFF.y + 225);
     await el.updateComplete;
-    const expected = selectionToArea(containedVideoBox(400, 300, 800, 600)!, 100, 75, 300, 225);
+    const box = containedVideoBox(400, 300, 1600, 600)!;
+    expect(box.top).toBeGreaterThan(0);
+    const expected = selectionToArea(box, 100, 75, 300, 225);
     expect(expected).not.toBeNull();
     btn(el, 'Share area').click();
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(store.setScreenShareArea).toHaveBeenCalledTimes(1);
     expect(store.setScreenShareArea).toHaveBeenCalledWith(expected);
+  });
+
+  it('a video with no size gives no area', async () => {
+    videoW = 0;
+    const store = makeStore();
+    const el = await open(store);
+    ptr(el, 'pointerdown', OFF.x + 100, OFF.y + 75);
+    ptr(el, 'pointermove', OFF.x + 300, OFF.y + 225);
+    ptr(el, 'pointerup', OFF.x + 300, OFF.y + 225);
+    await el.updateComplete;
+    expect(btn(el, 'Share area').hasAttribute('disabled')).toBe(true);
+    btn(el, 'Share area').click();
+    expect(store.setScreenShareArea).not.toHaveBeenCalled();
   });
 
   it('"Whole screen" sets null', async () => {
