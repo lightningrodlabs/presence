@@ -23,6 +23,8 @@ export type OpenConnectionInfo = {
   audio: boolean;
   connected: boolean;
   relayed?: boolean; // true if the ICE candidate pair uses a TURN relay
+  relayLocal?: boolean; // true if OUR end of that pair is the relay
+  relayForced?: boolean; // true if this connection was built with force TURN (relay-only candidates)
   videoMuted?: boolean; // true when a video track arrived but is still muted (waiting for unmute)
   direction: 'outgoing' | 'incoming' | 'duplex'; // In which direction streams are expected
 };
@@ -120,6 +122,18 @@ export type PeerLinkSnapshot = {
   audio: 'live' | 'stale' | 'muted' | 'off';
   video: 'live' | 'muted' | 'off';
   lastSeen: LastSeenBucket;
+  /**
+   * The observer's own answer for whether its WebRTC link to this peer
+   * goes through a TURN relay (`decideRelayed`). The three relay fields
+   * are sent together, only for a connected relayed link, and are absent
+   * from earlier builds. `decidePairRelay` (`peer-link-policy.ts`) joins
+   * both sides' reports.
+   */
+  relayed?: boolean;
+  /** The observer's own end of the selected pair is a TURN relay. */
+  relayOwnEnd?: boolean;
+  /** The observer's connection to this peer was built with force TURN. */
+  forcedTurn?: boolean;
 };
 
 /**

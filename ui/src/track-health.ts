@@ -30,6 +30,7 @@ import {
   windowLossPercent,
   decideTrackRefresh,
   deadTrackRefreshBudget,
+  decideRelayed,
   STALE_CYCLES_REFRESH_THRESHOLD,
 } from './transport/track-health-policy';
 import type { RtcStatsReportLike } from './transport/track-health-policy';
@@ -69,6 +70,15 @@ export type TrackHealthBindings = {
   webrtcStats: Map<AgentPubKeyB64, CarrierStats>;
   /** StreamsStore.webrtcSendStats, direct reference like webrtcStats. */
   webrtcSendStats: Map<AgentPubKeyB64, WebrtcSendStats>;
+  /** Writes `OpenConnectionInfo.relayed`/`relayLocal`/`relayForced` on
+   *  the peer's slot when one changes, and only while the slot is still the
+   *  connected `connectionId` the stats were read from; returns true when
+   *  it wrote. */
+  setRelayed: (
+    pubKeyB64: AgentPubKeyB64,
+    connectionId: string,
+    relay: { relayed: boolean; relayLocal: boolean; relayForced: boolean },
+  ) => boolean;
   logger: PresenceLogger;
   now: () => number;
 };
@@ -99,6 +109,22 @@ export class TrackHealthMonitor {
         const reports: RtcStatsReportLike[] = [];
         stats.raw.forEach((report: RtcStatsReportLike) => reports.push(report));
         const summary = summarizeRtcStats(reports);
+
+        // Relay: re-read every poll (decideRelayed is the one authority;
+        // unknown keeps the previous answer).
+        const relay = decideRelayed(reports);
+        if (
+          relay.relayed !== null &&
+          this.bindings.setRelayed(pubKeyB64, connInfo.connectionId, {
+            relayed: relay.relayed,
+            relayLocal: relay.local === 'relay',
+            relayForced: relay.forced,
+          })
+        ) {
+          this.bindings.logger.logCustomMessage(
+            `Connection [${pubKeyB64.slice(0, 8)}]: ${relay.relayed ? 'relayed via TURN' : 'direct'} (local=${relay.local} remote=${relay.remote} forced=${relay.forced} ${relay.basis})`
+          );
+        }
 
         // The tile's loss is what happened since the previous poll, not
         // since the call began (`windowLossPercent`). The quality bucket
