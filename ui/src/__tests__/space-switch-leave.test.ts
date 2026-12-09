@@ -151,7 +151,7 @@ async function callInProgress(opts: { hang?: boolean } = {}) {
   // Sends refused after the rebind are logged by the store; expected here.
   vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  return { trail, clock, logger, app };
+  return { trail, clock, logger, app, container, view };
 }
 
 describe('a space switch from the page during a call', () => {
@@ -203,6 +203,55 @@ describe('a space switch from the page during a call', () => {
     expect(trail).not.toContain('open_space');
 
     clock.advance(1);
+    await switching;
+    expect(trail).toContain('open_space');
+    expect(clock.pendingTimerCount).toBe(0);
+  });
+});
+
+/**
+ * The flow a user can reach: Leave (plain, the button's `quitRoom`), then
+ * the lobby's back control. The view here is unmounted (see the header),
+ * so its `quit-room` event is forwarded to the `<room-container>`, where
+ * `<presence-app>` listens for it in the real tree.
+ */
+describe('a space switch right after a plain Leave', () => {
+  async function leftByButton(opts: { hang?: boolean } = {}) {
+    const call = await callInProgress(opts);
+    call.view.addEventListener('quit-room', (e: CustomEvent) =>
+      call.container.dispatchEvent(
+        new CustomEvent('quit-room', { detail: e.detail, bubbles: true, composed: true })
+      )
+    );
+    // The Leave button: not awaited by anyone.
+    void call.view.quitRoom();
+    // Microtasks only: a task turn would let the send settle first.
+    for (let i = 0; i < 100 && call.app._pageView !== PageView.Home; i++) await Promise.resolve();
+    expect(call.app._pageView).toBe(PageView.Home);
+    return call;
+  }
+
+  it('waits until that Leave\'s LeaveUi was delivered before open_space rebinds the window', async () => {
+    const { trail, app } = await leftByButton();
+    // Negative control: the send has not settled when the switch starts.
+    expect(trail).not.toContain('delivered:LeaveUi');
+
+    await app.host.leaveSpace();
+    await vi.waitFor(() => expect(trail).toContain('open_space'));
+
+    expect(trail.indexOf('delivered:LeaveUi')).toBeGreaterThanOrEqual(0);
+    expect(trail.indexOf('delivered:LeaveUi')).toBeLessThan(trail.indexOf('open_space'));
+    expect(trail).not.toContain('rejected:LeaveUi');
+  });
+
+  it('a LeaveUi send that never settles holds that switch for the same budget, then open_space goes out', async () => {
+    const { trail, clock, app } = await leftByButton({ hang: true });
+
+    const switching = app.host.leaveSpace();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(trail).not.toContain('open_space');
+
+    clock.advance(QUIT_FINALIZE_MAX_MS);
     await switching;
     expect(trail).toContain('open_space');
     expect(clock.pendingTimerCount).toBe(0);

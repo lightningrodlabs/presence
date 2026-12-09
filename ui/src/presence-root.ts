@@ -127,7 +127,9 @@ export class PresenceRoot extends LitElement {
    * no space (`null`, the home screen). An open room is left first, by
    * the Leave path, awaited until the conductor took its `LeaveUi` send
    * (or the send's `QUIT_FINALIZE_MAX_MS` budget ran out), while the
-   * window is still bound to the room's app. The host's `leaveSpace` and the home
+   * window is still bound to the room's app. After a plain Leave the
+   * switch waits the same way for that Leave's send
+   * (`PresenceApp.leaveCurrentRoom`). The host's `leaveSpace` and the home
    * screen both call this.
    */
   switchSpace(appId: string | null): Promise<void> {

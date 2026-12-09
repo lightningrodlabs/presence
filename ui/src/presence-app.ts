@@ -562,14 +562,35 @@ export class PresenceApp extends LitElement {
 
   /**
    * Leave the open room the way the Leave button does (`RoomView.quitRoom`
-   * through `RoomContainer.leave`), awaited. Resolves at once when no room
-   * is open. `<presence-root>` awaits this before it rebinds the window,
+   * through `RoomContainer.leave`), awaited. With no room open it waits
+   * only for the LeaveUi send of a Leave just before (`_leaveInFlight`). `<presence-root>` awaits this before it rebinds the window,
    * because after a rebind the old room's `LeaveUi` cannot be sent.
    */
   async leaveCurrentRoom(): Promise<void> {
-    if (this._pageView !== PageView.Room) return;
+    if (this._pageView !== PageView.Room) {
+      // A plain Leave just before (the button): wait for its LeaveUi too.
+      await this._leaveInFlight;
+      return;
+    }
     const container = this.renderRoot?.querySelector('room-container') as RoomContainer | null | undefined;
     await container?.leave();
+  }
+
+  /**
+   * The last Leave's LeaveUi send, until it settles: `RoomView.quitRoom`'s
+   * `leaveSettled`, already bounded by its `QUIT_FINALIZE_MAX_MS`, handed
+   * over by the `quit-room` event. `leaveCurrentRoom` awaits it, so a
+   * switch started right after a Leave click does not rebind the window
+   * before the conductor took that send.
+   */
+  private _leaveInFlight: Promise<void> | undefined;
+
+  private _holdLeave(settled: Promise<void> | undefined): void {
+    if (!settled) return;
+    this._leaveInFlight = settled;
+    void settled.finally(() => {
+      if (this._leaveInFlight === settled) this._leaveInFlight = undefined;
+    });
   }
 
   /** Opens the share code dialog. `presence-app` is the one reader of
@@ -1557,7 +1578,8 @@ export class PresenceApp extends LitElement {
             class="room-container"
             .roleName=${this._selectedRoleName}
             .wal=${this._selectedWal}
-            @quit-room=${async () => {
+            @quit-room=${async (e: CustomEvent<{ leaveSettled?: Promise<void> }>) => {
+              this._holdLeave(e.detail?.leaveSettled);
               this._releaseRoomLock();
               if (this.externalWindow) {
                 console.log('Closing window.');

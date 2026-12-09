@@ -642,21 +642,25 @@ export class RoomView extends LitElement {
     }
     const leaveSent = this.streamsStore.disconnect('quitRoom-button');
     this.streamsStore.logger.endSession();
-    this.dispatchEvent(
-      new CustomEvent('quit-room', { bubbles: true, composed: true })
-    );
-    // The view has already left the room. What remains is for a caller
-    // that rebinds the window next (`PresenceRoot.switchSpace`): it must
-    // not do so before the conductor has taken our LeaveUi, so this
-    // promise resolves only once that send settled, bounded by one more
-    // QUIT_FINALIZE_MAX_MS on the store's clock (a send that never settles
-    // must not hold the switch).
+    // The view leaves the room at the event below. What remains is for a
+    // caller that rebinds the window next (`PresenceRoot.switchSpace`): it
+    // must not do so before the conductor has taken our LeaveUi, so
+    // `leaveSettled` resolves only once that send settled, bounded by one
+    // more QUIT_FINALIZE_MAX_MS on the store's clock (a send that never
+    // settles must not hold the switch). This method returns it, and the
+    // `quit-room` event carries it (`detail.leaveSettled`) for a Leave
+    // click, which nobody awaits.
     let sendTimer: number | undefined;
     const sendBudget = new Promise<void>(resolve => {
       sendTimer = clock.setTimeout(() => resolve(), QUIT_FINALIZE_MAX_MS);
     });
-    await Promise.race([leaveSent, sendBudget]);
-    clock.clearTimeout(sendTimer);
+    const leaveSettled: Promise<void> = Promise.race([leaveSent, sendBudget]).then(() => {
+      clock.clearTimeout(sendTimer);
+    });
+    this.dispatchEvent(
+      new CustomEvent('quit-room', { bubbles: true, composed: true, detail: { leaveSettled } })
+    );
+    await leaveSettled;
   }
 
   /**
