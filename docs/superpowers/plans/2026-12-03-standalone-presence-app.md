@@ -298,7 +298,8 @@ export function encodeShareCode(code: ShareCodeV1): string; // prefix + base64ur
 export function decodeShareCode(text: string):
   | { ok: true; code: ShareCodeV1 }
   | { ok: false; reason: 'empty' | 'too-long' | 'not-a-presence-code' | 'unreadable' | 'wrong-shape' | 'unsupported-version' };
-export function decideJoin(code: ShareCodeV1, app: { bootstrapUrl: string; relayUrl: string; spaces: string[] }):
+// Amended in execution, 2026-12-08: appId is a third parameter (await spaceAppId(code.seed) at the call site), so decideJoin stays synchronous and pure.
+export function decideJoin(code: ShareCodeV1, app: { bootstrapUrl: string; relayUrl: string; spaces: string[] }, appId: string):
   | { action: 'install'; appId: string }
   | { action: 'open'; appId: string; reason: 'already-joined' }
   | { action: 'refuse'; reason: 'other-bootstrap' | 'other-relay' };
@@ -308,11 +309,11 @@ export function describeJoinRefusal(reason: string): string; // the ONE home of 
 
 `SHARE_CODE_MAX_CHARS` bounds user input. It is NOT liveness.
 
-- [ ] **Step 1: Write the failing table tests.** Round trip of a full code. `decodeShareCode` trims whitespace and line breaks. One row per `reason`: `''`, 2049 characters, `'vines:AAAA'`, `'presence:!!!'`, a msgpack array, a map with `v: 2`, a map with `seed: 5`, a name of 81 characters (`wrong-shape`). `decideJoin`: a different bootstrap URL refuses, a trailing-slash difference does not, an absent `relayUrl` never refuses, a known `appId` opens. `spaceAppId('a')` is stable and matches `/^presence-[0-9a-f]{16}$/`.
-- [ ] **Step 2: Run.** Expected: FAIL, module not found.
-- [ ] **Step 3: Implement.** Use `@msgpack/msgpack` and `crypto.subtle`.
-- [ ] **Step 4: Run.** Expected: PASS.
-- [ ] **Step 5: Commit** `feat(share-code): encode, decode and the join decision`.
+- [x] **Step 1: Write the failing table tests.** Round trip of a full code. `decodeShareCode` trims whitespace and line breaks. One row per `reason`: `''`, 2049 characters, `'vines:AAAA'`, `'presence:!!!'`, a msgpack array, a map with `v: 2`, a map with `seed: 5`, a name of 81 characters (`wrong-shape`). `decideJoin`: a different bootstrap URL refuses, a trailing-slash difference does not, an absent `relayUrl` never refuses, a known `appId` opens. `spaceAppId('a')` is stable and matches `/^presence-[0-9a-f]{16}$/`.
+- [x] **Step 2: Run.** Expected: FAIL, module not found.
+- [x] **Step 3: Implement.** Use `@msgpack/msgpack` and `crypto.subtle`.
+- [x] **Step 4: Run.** Expected: PASS.
+- [x] **Step 5: Commit** `feat(share-code): encode, decode and the join decision`.
 
 ### Task 7: profile exchange
 
@@ -337,9 +338,14 @@ export type ProfileMessage =
   | { t: 'ask' }
   | { t: 'profile'; h: number; profile: PeerProfileV1 };
 export function parseProfileMessage(chunk: string): ProfileMessage | undefined;
-export function decideProfileAsk(s: { pongHash: number | undefined; heldHash: number | undefined }):
+// Amended in execution, 2026-12-08: lastAskedAgoMs, minIntervalMs and the hold reason 'asked-this-interval' were added.
+export function decideProfileAsk(s: { pongHash: number | undefined; heldHash: number | undefined; lastAskedAgoMs: number | undefined; minIntervalMs: number }):
   | { action: 'ask'; reason: 'none-held' | 'hash-differs' }
-  | { action: 'hold'; reason: 'no-hash-in-pong' | 'held-is-current' };
+  | { action: 'hold'; reason: 'no-hash-in-pong' | 'held-is-current' | 'asked-this-interval' };
+// Added in execution, 2026-12-08: one accepted profile write per peer per minIntervalMs.
+export function decideProfileStore(s: { heldHash: number | undefined; messageHash: number; lastStoredAgoMs: number | undefined; minIntervalMs: number }):
+  | { action: 'store' }
+  | { action: 'hold'; reason: 'held-is-current' | 'stored-this-interval' };
 export function decideProfileAnswer(s: { own: PeerProfileV1 | undefined; lastSentAgoMs: number | undefined; minIntervalMs: number }):
   | { action: 'send' }
   | { action: 'hold'; reason: 'no-own-profile' | 'sent-this-interval' };
@@ -375,32 +381,34 @@ export function peerProfilesStore(args: {
   cache: PeerProfiles;
   myPubKey: AgentPubKey;
   ownProfile: () => PeerProfileV1 | undefined; // stand-alone: the stored one
+  onOwnProfileChange?: (fn: () => void) => () => void; // added in Task 9 (amended in execution, 2026-12-08)
 }): ProfilesView;
 ```
 
 - `StreamsStoreDeps` gains `ownProfile?: () => PeerProfileV1 | undefined` and `peerProfiles?: PeerProfiles`. With either absent, the store builds no `ProfileExchange`.
 - `PongMetaDataV1` gains `profileHash?: number` (additive).
-- `PeerRecord` gains `profileSentAt: number | undefined`, wiped by the `media-leave-residue` arm.
+- `PeerRecord` gains `profileSentAt`, `profileAskedAt` and `profileStoredAt`, each `number | undefined`, all wiped by the `media-leave-residue` arm (amended in execution, 2026-12-08).
 - The messages ride the existing `ModuleData` signal type with module id `profile`. No new signal type and no capability. An older build registers no such module and ignores them.
 
 Rules:
 
 - The receiver stores a profile under the `h` that came with it and does not compute the hash again. A receiver that cuts a long profile then does not ask forever.
-- The ask has no timer. It is sent when a pong arrives with a hash that differs, so its rate is the pong rate.
+- The ask has no timer. A pong with a hash that differs causes it. The limit is one ask per peer per `PING_INTERVAL` (`decideProfileAsk`, `profileAskedAt`) (amended in execution, 2026-12-08).
 - The answer is limited to one per peer per `PING_INTERVAL` on the store clock (`decideProfileAnswer`, `minIntervalMs = PING_INTERVAL`). It reuses the ping clock and is NOT liveness: it bounds what one peer can make us send.
+- An accepted profile write is limited to one per peer per `PING_INTERVAL` (`decideProfileStore`, `profileStoredAt`), because answers also arrive unasked. NOT liveness (amended in execution, 2026-12-08).
 - The two length limits bound one message and the stored cache. They are NOT liveness. `PEER_PROFILES_MAX_ENTRIES` bounds `localStorage` use, oldest write dropped first.
 - A 32-bit hash is enough. It only tells one peer's old profile from the same peer's new one.
 
-- [ ] **Step 1: Write the failing policy tables.** `parsePeerProfile`: a valid profile passes. A nickname of 51 characters is cut to 50. A nickname that is empty after trim gives `undefined`. A nickname with `<script>` stays plain text (Lit escapes it, and the test asserts that the string is unchanged). An avatar of 4097 characters is dropped and the nickname is kept. An avatar that does not start with `data:image/` is dropped. `null`, a number and an array give `undefined`. Keys `__proto__` and `constructor` on the raw object are ignored. `profileHash`: equal profiles give equal numbers, a changed nickname or avatar gives another number, the result is an integer from 0 to 2^32 - 1, and `{nickname:'ab'}` differs from `{nickname:'a', avatar:'b'}`. `parseProfileMessage`: both shapes pass, a `profile` message with a bad profile or a non-integer `h` gives `undefined`, and text that is not JSON gives `undefined`. `decideProfileAsk` and `decideProfileAnswer`: one row per reason.
-- [ ] **Step 2: Write the failing `PeerProfiles` test.** `set` then `get`. A subscriber fires on a new hash and not on an equal one. A new instance over the same storage reads the old entries. Entry 201 drops the oldest. A storage that throws on `setItem` does not throw out of `set`.
-- [ ] **Step 3: Write the failing `peerProfilesStore` test.** With a group store that has a profile for A, `profiles.get(A)` yields the group's and ignores the cache. With no group profile, it yields the cached one as `{ entry: { nickname, fields: { avatar } } }`. A cache write after the first read reaches the subscriber. This is the negative control for the library store, which sets a peer's profile one time and never again (`node_modules/@holochain-open-dev/profiles/dist/profiles-store.js`, the `profiles` map). `client.getAgentProfile` follows the same order. `agentsProfiles([A, B])` yields the same two entries that `profiles.get` yields (build it with `sliceAndJoin` over `profiles`, as the library does). `config.avatarMode` is the group store's value, or `'avatar-optional'` with no group store.
-- [ ] **Step 4: Write the failing `ProfileExchange` test** with a fake clock and a recording `send`: `onPong` with an unknown hash sends one `ask`. With the held hash it sends nothing. With no hash it sends nothing. `onData` with `ask` sends the own profile with `h = ownHash()`. A second `ask` inside `PING_INTERVAL` sends nothing, and one after it sends again. `onData` with `profile` writes the cache under the message's `h`. A `profile` message with a 1 MB avatar writes the nickname only, under the message's `h`. A bad chunk does nothing and does not throw.
-- [ ] **Step 5: Write the failing wiring tests** in `streams-store-wiring.test.ts`, block `profile exchange`: a pong built by the store carries `profileHash` equal to `profileHash(deps.ownProfile())` and no other profile field. Two stores on one bus: after one ping round each holds the other's profile, and a later round sends no `profile` module data. A changed own profile changes the next pong's hash and the peer fetches it again. With no `ownProfile` dep, the pong has no `profileHash` key, and an `ask` gets no answer. A pong with a hash still applies its roster merge when the ask's `send` rejects.
-- [ ] **Step 6: Run all five.** Expected: FAIL.
-- [ ] **Step 7: Implement.** Stamp `profileHash` at both pong-meta build sites. Call `ProfileExchange.onPong` from `PresenceLoop._applyPongRoster` through a new binding. `ui/src/room/modules/profile.ts` registers the module `profile` with an `onData` hook only, the way `voice-rx` is registered in `ui/src/room/modules/voice.ts`, and routes to `ProfileExchange.onData`. Add `profileSentAt` to `PeerRecord` and to the full-record pins in `peer-record.test.ts`. Declare the pong field in `wire-contract.ts` and regenerate `fixtures/wire-contract.json` the way its test names. Add `profile-exchange.ts` and `peer-profile-policy.ts` to `no-ambient-clock.test.ts`.
-- [ ] **Step 8: Moss host.** `profiles` becomes `peerProfilesStore({ group: new ProfilesStore(...), cache, ... })`. `ownProfile` reads the group's `myProfile` and shrinks the avatar one time per change with a canvas to 64 px JPEG. The shrink is browser-only and not covered by the node suite. Declare that in the file header.
-- [ ] **Step 9: Run** `nix develop -c npm run verify`. Expected: PASS.
-- [ ] **Step 10: Commit** `feat(profile): peers fetch name and avatar by a hash in pong data`.
+- [x] **Step 1: Write the failing policy tables.** `parsePeerProfile`: a valid profile passes. A nickname of 51 characters is cut to 50. A nickname that is empty after trim gives `undefined`. A nickname with `<script>` stays plain text (Lit escapes it, and the test asserts that the string is unchanged). An avatar of 4097 characters is dropped and the nickname is kept. An avatar that does not start with `data:image/` is dropped. `null`, a number and an array give `undefined`. Keys `__proto__` and `constructor` on the raw object are ignored. `profileHash`: equal profiles give equal numbers, a changed nickname or avatar gives another number, the result is an integer from 0 to 2^32 - 1, and `{nickname:'ab'}` differs from `{nickname:'a', avatar:'b'}`. `parseProfileMessage`: both shapes pass, a `profile` message with a bad profile or a non-integer `h` gives `undefined`, and text that is not JSON gives `undefined`. `decideProfileAsk` and `decideProfileAnswer`: one row per reason.
+- [x] **Step 2: Write the failing `PeerProfiles` test.** `set` then `get`. A subscriber fires on a new hash and not on an equal one. A new instance over the same storage reads the old entries. Entry 201 drops the oldest. A storage that throws on `setItem` does not throw out of `set`.
+- [x] **Step 3: Write the failing `peerProfilesStore` test.** With a group store that has a profile for A, `profiles.get(A)` yields the group's and ignores the cache. With no group profile, it yields the cached one as `{ entry: { nickname, fields: { avatar } } }`. A cache write after the first read reaches the subscriber. This is the negative control for the library store, which sets a peer's profile one time and never again (`node_modules/@holochain-open-dev/profiles/dist/profiles-store.js`, the `profiles` map). `client.getAgentProfile` follows the same order. `agentsProfiles([A, B])` yields the same two entries that `profiles.get` yields (build it with `sliceAndJoin` over `profiles`, as the library does). `config.avatarMode` is the group store's value, or `'avatar-optional'` with no group store.
+- [x] **Step 4: Write the failing `ProfileExchange` test** with a fake clock and a recording `send`: `onPong` with an unknown hash sends one `ask`. With the held hash it sends nothing. With no hash it sends nothing. `onData` with `ask` sends the own profile with `h = ownHash()`. A second `ask` inside `PING_INTERVAL` sends nothing, and one after it sends again. `onData` with `profile` writes the cache under the message's `h`. A `profile` message with a 1 MB avatar writes the nickname only, under the message's `h`. A bad chunk does nothing and does not throw.
+- [x] **Step 5: Write the failing wiring tests** in `streams-store-wiring.test.ts`, block `profile exchange`: a pong built by the store carries `profileHash` equal to `profileHash(deps.ownProfile())` and no other profile field. Two stores on one bus: after one ping round each holds the other's profile, and a later round sends no `profile` module data. A changed own profile changes the next pong's hash and the peer fetches it again. With no `ownProfile` dep, the pong has no `profileHash` key, and an `ask` gets no answer. A pong with a hash still applies its roster merge when the ask's `send` rejects.
+- [x] **Step 6: Run all five.** Expected: FAIL.
+- [x] **Step 7: Implement.** Stamp `profileHash` at both pong-meta build sites. Call `ProfileExchange.onPong` from `PresenceLoop._applyPongRoster` through a new binding. `ui/src/room/modules/profile.ts` registers the module `profile` with an `onData` hook only, the way `voice-rx` is registered in `ui/src/room/modules/voice.ts`, and routes to `ProfileExchange.onData` through a new third argument `store` of `ModuleDefinition.onData` (amended in execution, 2026-12-08). Add `profileSentAt` to `PeerRecord` and to the full-record pins in `peer-record.test.ts`. Declare the pong field in `wire-contract.ts` and regenerate `fixtures/wire-contract.json` the way its test names. Add `profile-exchange.ts` and `peer-profile-policy.ts` to `no-ambient-clock.test.ts`.
+- [x] **Step 8: Moss host.** `profiles` becomes `peerProfilesStore({ group: new ProfilesStore(...), cache, ... })`. `ownProfile` reads the group's `myProfile` and shrinks the avatar one time per change with a canvas to 64 px JPEG (`ui/src/host/own-profile.ts`, subscribed on first read) (amended in execution, 2026-12-08). The shrink is browser-only and not covered by the node suite. Declare that in the file header.
+- [x] **Step 9: Run** `nix develop -c npm run verify`. Expected: PASS.
+- [x] **Step 10: Commit** `feat(profile): peers fetch name and avatar by a hash in pong data`.
 
 ### Task 8: the Tauri workspace and space commands
 
@@ -423,17 +431,17 @@ Rules:
 
 - Produces the pure `fn join_outcome(installed_dna_hash: &str, expected: &str) -> Result<(), JoinError>` in `spaces.rs`.
 
-- [ ] **Step 1:** Read the commit to pin: `git ls-remote https://github.com/holochain/runtime-tauri main`. Make sure that the Holochain 0.7.2 upgrade is an ancestor of it (`git -C ../runtime-tauri merge-base --is-ancestor e241736 <commit>` after a fetch). If it is not, stop and tell the owner. A path dependency on `../runtime-tauri` is not committed.
-- [ ] **Step 2:** `flake.nix`: add the input `runtime-tauri.url = "github:holochain/runtime-tauri"`. `flake.lock` pins it to the commit that Step 1 printed (`nix flake update runtime-tauri`). Add the shells `tauri` and `tauriAndroid` with `inputsFrom` of that flake's `tauriDev` and `tauriAndroidDev` plus the default shell. The pattern is in the runtime's `flake.nix` near line 154.
-- [ ] **Step 3:** `Cargo.toml`: `tauri-plugin-holochain` as a git dependency pinned by `rev` to the commit that Step 1 printed, and the `[profile.dev.package."*"]` block from the plugin README. `tauri.conf.json`: identifier `org.lightningrodlabs.presence`, `frontendDist: "../../../ui/dist"`, `beforeBuildCommand: "npm run build -w ui"`, `devUrl` on port 8888, and the CSP from the runtime example with `connect-src` extended by the TURN credential host that `ui/src/cloudflare-turn.ts` fetches from.
-- [ ] **Step 4: Write the failing Rust test** for `join_outcome`: equal hashes give `Ok`, different hashes give `HappMismatch` with both values.
-- [ ] **Step 5: Run** `nix develop .#tauri -c cargo test --manifest-path apps/standalone/src-tauri/Cargo.toml`. Expected: FAIL to compile.
-- [ ] **Step 6: Implement `lib.rs`** on the README's startup helpers: `app_paths`, `UserNetworkConfigPath`, `init`, `on_ready`. On ready, open the window `main` with `main_window_builder("main", None, ..)`. No app is installed at startup. The dev build uses `dev_network_config`.
-- [ ] **Step 7: Implement `spaces.rs`.** `HAPP_BUNDLE` is `include_bytes!("../../../../workdir/presence.happ")`. `join_space` installs with `installed_app_id: app_id`, `network_seed: Some(seed)`, enables the app, reads the provisioned cell's DNA hash from the returned `AppInfo`, and runs `join_outcome`. On `HappMismatch` it uninstalls before it returns. The space name is kept in a JSON file beside the user network configuration file. `open_space` calls `rebind_window("main", app_id)`.
-- [ ] **Step 8:** Capability file: `core:default`, `holochain:default`, and the four commands.
-- [ ] **Step 9: Run** the cargo test and `nix develop .#tauri -c npm run tauri build -w apps/standalone -- --debug`. Expected: tests pass and a binary is built.
-- [ ] **Step 10:** Root `package.json`: add the workspace and the scripts `start:standalone` (`npm run build:happ && npm run tauri dev -w apps/standalone`) and `build:standalone`. Add a step to `docs/RELEASING.md`: build the stand-alone app only after `npm run release:check` passes, so the bundled happ is the released one.
-- [ ] **Step 11: Commit** `feat(standalone): Tauri workspace with space install and window binding`.
+- [x] **Step 1:** Read the commit to pin: `git ls-remote https://github.com/holochain/runtime-tauri main`. Make sure that the Holochain 0.7.2 upgrade is an ancestor of it (`git -C ../runtime-tauri merge-base --is-ancestor e241736 <commit>` after a fetch). If it is not, stop and tell the owner. A path dependency on `../runtime-tauri` is not committed.
+- [x] **Step 2:** `flake.nix`: add the input `runtime-tauri.url = "github:holochain/runtime-tauri"`. `flake.lock` pins it to the commit that Step 1 printed (`nix flake update runtime-tauri`). Add the shells `tauri` and `tauriAndroid` with `inputsFrom` of that flake's `tauriDev` and `tauriAndroidDev` plus the default shell. The `tauri` shell also puts the GStreamer bad, libav and pipewire plugins on `GST_PLUGIN_PATH_1_0` (amended in execution, 2026-12-08). The pattern is in the runtime's `flake.nix` near line 154.
+- [x] **Step 3:** `Cargo.toml`: `tauri-plugin-holochain` as a git dependency pinned by `rev` to the commit that Step 1 printed, and the `[profile.dev.package."*"]` block from the plugin README. `tauri.conf.json`: identifier `org.lightningrodlabs.presence`, `frontendDist: "../../../ui/dist"`, `beforeBuildCommand: "npm run ui:build -w presence-standalone"` (amended in execution, 2026-12-08), `devUrl` on port 1420 (amended in execution, 2026-12-08), and the CSP from the runtime example with `connect-src` extended by the TURN credential host that `ui/src/cloudflare-turn.ts` fetches from. The `ui:build` script builds the packages, then the ui, then runs `scripts/check-ui-bundle.mjs`. The dev port is not 8888, because the plugin's dev bootstrap URL takes that port. The CSP also allows `https://cdn.jsdelivr.net` in `connect-src` for the emoji picker and keeps `style-src` out of the nonce rewrite (amended in execution, 2026-12-08). `ui/vite.config.ts` sets `build.assetsInlineLimit: 0`, so the voice worklet is a file that `script-src 'self'` allows (amended in execution, 2026-12-08).
+- [x] **Step 4: Write the failing Rust test** for `join_outcome`: equal hashes give `Ok`, different hashes give `HappMismatch` with both values.
+- [x] **Step 5: Run** `nix develop .#tauri -c cargo test --manifest-path apps/standalone/src-tauri/Cargo.toml`. Expected: FAIL to compile.
+- [x] **Step 6: Implement `lib.rs`** on the README's startup helpers: `app_paths`, `UserNetworkConfigPath`, `init`, `on_ready`. On ready, open the window `main` with `main_window_builder("main", None, ..)`. No app is installed at startup. The dev build uses `dev_network_config`.
+- [x] **Step 7: Implement `spaces.rs`.** `HAPP_BUNDLE` is `include_bytes!("../../../../workdir/presence.happ")`. `join_space` refuses an app id without the `presence-` prefix (amended in execution, 2026-12-08). It installs with `installed_app_id: app_id` and `network_seed: Some(seed)`. It reads the provisioned cell's DNA hash from the returned `AppInfo` and runs `join_outcome`. It enables the app only after the hashes matched (amended in execution, 2026-12-08). On `HappMismatch` it uninstalls before it returns. For an id that is already installed, `plan_join` decides: a matching install is used or enabled, and a mismatched one is refused and kept (amended in execution, 2026-12-08). The space name is kept in a JSON file beside the user network configuration file. `open_space` refuses an app id without the `presence-` prefix (amended in execution, 2026-12-08) and calls `rebind_window("main", app_id)`.
+- [x] **Step 8:** Capability file: `core:default`, `holochain:default`, the four commands, and `network_in_use` (amended in execution, 2026-12-08).
+- [x] **Step 9: Run** the cargo test and `nix develop .#tauri -c npm run tauri build -w apps/standalone -- --debug`. Expected: tests pass and a binary is built.
+- [x] **Step 10:** Root `package.json`: add the workspace and the scripts `start:standalone` (`nix develop -c npm run build:happ && npm run tauri dev -w apps/standalone`, because the `tauri` shell cannot build the zomes) (amended in execution, 2026-12-08) and `build:standalone`. Add a step to `docs/RELEASING.md`: build the stand-alone app only after `npm run release:check` passes, so the bundled happ is the released one.
+- [x] **Step 11: Commit** `feat(standalone): Tauri workspace with space install and window binding`.
 
 ### Task 9: stand-alone host, root element and home screen
 
@@ -452,33 +460,34 @@ export function decideHostKind(env: { weaveContext: boolean; tauriEnv: { INSTALL
 
 // standalone-host.ts
 export type StandaloneBridge = { invoke(cmd: string, args?: unknown): Promise<unknown> };
-export function connectStandaloneHost(args: { bridge: StandaloneBridge; storage: Storage; mediaDevices: MediaDevices }): Promise<PresenceHost>;
+// Amended in execution, 2026-12-08: switchSpace (PresenceRoot.switchSpace) gives the host its leaveSpace.
+export function connectStandaloneHost(args: { bridge: StandaloneBridge; storage: Storage; mediaDevices: MediaDevices; switchSpace?: (appId: string | null) => Promise<void> }): Promise<PresenceHost>;
 export const OWN_PROFILE_KEY = 'standaloneProfile';
 ```
 
-- [ ] **Step 1: Write the failing `decideHostKind` table**: weave context wins. A Tauri environment with an empty id is `standalone-home`. With an id it is `standalone-space`. Neither is `unsupported`.
-- [ ] **Step 2: Write the failing `standalone-host` test** with a fake bridge and a fake `AppClient`: `kind` is `'standalone'`. `view` is `{ type: 'main' }`. `assets`, `requestClose`, `captureAudioSources` and `localModels` are undefined. `canCreateSharedRooms()` is true. `createCloneCell(req, anyFlag)` calls `appClient.createCloneCell(req)` one time. `acquireScreen` exists only when `mediaDevices.getDisplayMedia` is a function, and it calls `getDisplayMedia({ video: true })`. `profiles.myProfile` yields the stored own profile.
-- [ ] **Step 3: Write the failing `standalone-home` render test** (jsdom): the spaces from `list_spaces` render as rows. A pasted bad code shows `describeJoinRefusal`'s text for that reason and calls no command. A good code calls `join_space` with `spaceAppId(seed)`, then `open_space`. A `HappMismatch` result shows the version message. "New space" calls `join_space` with a fresh random seed and an empty `expected_dna_hash`. With no stored own profile, the name field shows first and the space rows do not.
-- [ ] **Step 4: Write the failing `presence-root` test**: on the DOM event `holochain-rebound` with a new app id, the old `<presence-app>` is removed and a new one is created (Lit `keyed` on the app id). With a null id the home screen renders. Add to `view-teardown-symmetry.test.ts`: removing a `<presence-app>` that is in a room disconnects its store, and the fake clock's `pendingTimerCount` is zero after it.
-- [ ] **Step 5: Run.** Expected: FAIL.
-- [ ] **Step 6: Implement.** `join_space` with an empty `expected_dna_hash` skips the comparison. Add that row to Task 8's Rust test. `presence-root` builds the host from `decideHostKind` and passes it down. In a space, the lobby header gets a back control that calls `open_space(null)`.
-- [ ] **Step 7: Run** `nix develop -c npm run verify`. Expected: PASS.
-- [ ] **Step 8: Commit** `feat(standalone): host, root element and home screen`.
+- [x] **Step 1: Write the failing `decideHostKind` table**: weave context wins. A Tauri environment with an empty id is `standalone-home`. With an id it is `standalone-space`. Neither is `unsupported`.
+- [x] **Step 2: Write the failing `standalone-host` test** with a fake bridge and a fake `AppClient`: `kind` is `'standalone'`. `view` is `{ type: 'main' }`. `assets`, `requestClose`, `captureAudioSources` and `localModels` are undefined. `canCreateSharedRooms()` is true. `createCloneCell(req, anyFlag)` calls `appClient.createCloneCell(req)` one time. `acquireScreen` exists only when `mediaDevices.getDisplayMedia` is a function, and it calls `getDisplayMedia({ video: true })`. `profiles.myProfile` yields the stored own profile.
+- [x] **Step 3: Write the failing `standalone-home` render test** (jsdom): the spaces from `list_spaces` render as rows. A pasted bad code shows `describeJoinRefusal`'s text for that reason and calls no command. A good code calls `join_space` with `spaceAppId(seed)`, then `open_space`. A `HappMismatch` result shows the version message. "New space" calls `join_space` with a fresh random seed and an empty `expected_dna_hash`. With no stored own profile, the name field shows first and the space rows do not.
+- [x] **Step 4: Write the failing `presence-root` test**: on the DOM event `holochain-rebound` with a new app id, the old `<presence-app>` is removed and a new one is created (Lit `keyed` on the app id). With a null id the home screen renders. Add to `view-teardown-symmetry.test.ts`: removing a `<presence-app>` that is in a room disconnects its store, and the fake clock's `pendingTimerCount` is zero after it.
+- [x] **Step 5: Run.** Expected: FAIL.
+- [x] **Step 6: Implement.** `join_space` with an empty `expected_dna_hash` skips the comparison. Add that row to Task 8's Rust test. `presence-root` builds the host from `decideHostKind` and passes it down. In a space, the lobby header gets a back control that calls `PresenceHost.leaveSpace`, which is `PresenceRoot.switchSpace(null)`. `switchSpace` is the page's one path to `open_space`: it runs the room's Leave first and waits until the `LeaveUi` send settled, bounded by `QUIT_FINALIZE_MAX_MS`, before it rebinds the window. A new Rust command, `network_in_use` (`apps/standalone/src-tauri/src/network.rs`), reports the network URLs the conductor runs with. `decideJoin` and the share code use them, so a dev seat sees the dev network (amended in execution, 2026-12-08).
+- [x] **Step 7: Run** `nix develop -c npm run verify`. Expected: PASS.
+- [x] **Step 8: Commit** `feat(standalone): host, root element and home screen`.
 
 ### Task 10: share code dialog
 
 **Files:**
-- Create: `ui/src/lobby/share-code-dialog.ts`, `ui/src/__tests__/share-code-dialog.test.ts`
+- Create: `ui/src/lobby/share-code-dialog.ts`, `ui/src/__tests__/share-code-dialog.test.ts`, `ui/src/build-share-code.ts`, `ui/src/__tests__/build-share-code.test.ts` (amended in execution, 2026-12-08)
 - Modify: `ui/src/presence-app.ts` (lobby header), `ui/package.json` (add `qrcode`)
 
 **Interfaces:**
 - Consumes: `encodeShareCode`, `PresenceHost.spaceName`, `PresenceHost.bootstrapUrl`, `appClient.appInfo()`.
 
-- [ ] **Step 1: Write the failing test**: with a fake host, the dialog's text decodes with `decodeShareCode` to the provisioned cell's seed and DNA hash, the host's space name and bootstrap URL. With `bootstrapUrl()` undefined, the dialog shows "This host does not report its network address" and no code. The copy button writes the code to the clipboard seam.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** The Moss host's `bootstrapUrl` returns `weaveClient.bootstrapUrls(groupHash)[0]`. The stand-alone host's calls `plugin:holochain|get_user_network_config`, then `default_user_network_config`. The entry in the lobby header is "Invite to the stand-alone app".
-- [ ] **Step 4: Run** `nix develop -c npm run verify`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(lobby): share code and QR for the stand-alone app`.
+- [x] **Step 1: Write the failing test**: with a fake host, the dialog's text decodes with `decodeShareCode` to the provisioned cell's seed and DNA hash, the host's space name and bootstrap URL. With `bootstrapUrl()` undefined, the dialog shows "This host does not report its network address" and no code. The copy button writes the code to the clipboard seam. A code longer than `SHARE_CODE_MAX_CHARS` is not shown: `buildShareCode` refuses it as `code-too-long`, because `decodeShareCode` refuses a code of that length (amended in execution, 2026-12-08).
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** The Moss host's `bootstrapUrl` returns `weaveClient.bootstrapUrls(groupHash)[0]`. The stand-alone host's calls `network_in_use` (amended in execution, 2026-12-08). The entry in the lobby header is "Invite to the stand-alone app".
+- [x] **Step 4: Run** `nix develop -c npm run verify`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(lobby): share code and QR for the stand-alone app`.
 
 ### Task 11 (closes Part B): two-seat run, doc sync, review
 

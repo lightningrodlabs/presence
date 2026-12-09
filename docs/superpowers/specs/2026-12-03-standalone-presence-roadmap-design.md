@@ -124,7 +124,17 @@ Open for its design: how Moss's main process hosts the Rust crate, and how the s
 
 The host abstraction first, as a refactor with no behavior change. Then the app on `runtime-tauri`: share codes, room list, profile exchange, phone layout.
 
-Mobile work:
+Status of these items on 2026-12-08. Part B of the Stage 2 plan landed on branch `feat/standalone-app` off `main-0.7`. It was not merged at this writing. To learn whether it is on a line, run `git merge-base --is-ancestor <branch tip> <line>`. Do not trust this text for it.
+
+- Host abstraction: landed 2026-12-07 (Part A, see "Host abstraction").
+- The app on `runtime-tauri`: landed with amendment. A fifth command, `network_in_use`, reports the network the conductor runs on, and a space switch from the page runs Leave before the window rebinds.
+- Share codes: landed as "Joining by share code" describes, on the desktop app and in Moss.
+- Room list: landed. The stand-alone app shows the same lobby as Moss and creates rooms through the App API, and its home screen lists the spaces.
+- Profile exchange: landed with amendment. Asks, answers and accepted profiles are each limited to one per peer per ping interval.
+- Phone layout: not landed. It waits on the Part C device probe.
+- The two-seat desktop run, the Moss-plus-stand-alone run and the Linux signals call were not run at this writing.
+
+Mobile work (not landed on 2026-12-08, Part C of the plan):
 
 - camera and microphone declarations on Android and iOS
 - WebRTC, `AudioWorklet` and the 48 kHz audio context in both mobile webviews, checked on devices
