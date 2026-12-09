@@ -199,7 +199,7 @@ export class StandaloneHome extends LitElement {
         DEFAULT_SPACE_NAME;
       const seed = newSpaceSeed();
       const appId = await spaceAppId(seed);
-      const joined = await this._api.joinSpace(appId, seed, '', name);
+      const joined = await this._api.joinSpace(appId, seed, null, name);
       if (!joined.ok) {
         this._message = describeJoinFailure(joined.error);
         return;

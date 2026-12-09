@@ -188,7 +188,7 @@ describe('standalone-home', () => {
     el.remove();
   });
 
-  it('New space calls join_space with a fresh random seed and an empty expected hash, then opens it', async () => {
+  it('New space calls join_space with a fresh random seed and no expected hash, then opens it', async () => {
     const f = fakeBridge();
     const el = await mount(f.bridge, storage());
     expect(($(el, '#new-name-input') as HTMLInputElement).value).toBe('My space');
@@ -199,7 +199,7 @@ describe('standalone-home', () => {
     expect(join.cmd).toBe('join_space');
     expect(join.args.seed).toMatch(/^[0-9a-f]{64}$/);
     expect(join.args.appId).toBe(await spaceAppId(join.args.seed));
-    expect(join.args.expectedDnaHash).toBe('');
+    expect(join.args.expectedDnaHash).toBeNull();
     expect(join.args.name).toBe('Book club');
     expect(open).toEqual({ cmd: 'open_space', args: { appId: join.args.appId } });
 

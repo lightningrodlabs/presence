@@ -261,6 +261,16 @@ describe('spacesApi', () => {
     ]);
   });
 
+  it('a new space passes expectedDnaHash null, which Tauri maps to None', async () => {
+    const { bridge, calls } = fakeBridge({
+      join_space: () => ({ app_id: 'presence-1', name: 'N', dna_hash: 'uhC0k', seed: 's' }),
+    });
+    await spacesApi(bridge).joinSpace('presence-1', 's', null, 'N');
+    expect(calls).toEqual([
+      { cmd: 'join_space', args: { appId: 'presence-1', seed: 's', expectedDnaHash: null, name: 'N' } },
+    ]);
+  });
+
   it('a rejected join returns the JoinError', async () => {
     const mismatch = { reason: 'HappMismatch', installed: 'uhC0kA', expected: 'uhC0kB' };
     const bridge: StandaloneBridge = { invoke: async () => Promise.reject(mismatch) };

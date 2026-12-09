@@ -50,16 +50,16 @@ pub enum JoinError {
     Install { detail: String },
 }
 
-/// Whether a join may keep the install it made. An empty `expected` is
-/// "create a new space": there is no hash to compare against.
-pub fn join_outcome(installed_dna_hash: &str, expected: &str) -> Result<(), JoinError> {
-    if expected.is_empty() || installed_dna_hash == expected {
-        Ok(())
-    } else {
-        Err(JoinError::HappMismatch {
+/// Whether a join may keep the install it made. `None` is "create a new
+/// space": there is no hash to compare against.
+pub fn join_outcome(installed_dna_hash: &str, expected: Option<&str>) -> Result<(), JoinError> {
+    match expected {
+        None => Ok(()),
+        Some(expected) if installed_dna_hash == expected => Ok(()),
+        Some(expected) => Err(JoinError::HappMismatch {
             installed: installed_dna_hash.to_string(),
             expected: expected.to_string(),
-        })
+        }),
     }
 }
 
@@ -85,7 +85,7 @@ pub enum JoinPlan {
     UseExisting,
 }
 
-pub fn plan_join(existing: Option<InstalledSpace>, expected: &str) -> JoinPlan {
+pub fn plan_join(existing: Option<InstalledSpace>, expected: Option<&str>) -> JoinPlan {
     match existing {
         None => JoinPlan::Install,
         Some(installed) => match join_outcome(installed.dna_hash, expected) {
@@ -223,7 +223,8 @@ pub async fn join_space(
     app: AppHandle,
     app_id: String,
     seed: String,
-    expected_dna_hash: String,
+    // `None` creates a new space (no comparison).
+    expected_dna_hash: Option<String>,
     name: String,
 ) -> Result<Space, JoinError> {
     if !is_space_app_id(&app_id) {
@@ -240,7 +241,7 @@ pub async fn join_space(
         .find(|info| info.installed_app_id == app_id);
 
     let mut space = match existing {
-        None => install_space(&runtime, &app_id, seed, &expected_dna_hash).await?,
+        None => install_space(&runtime, &app_id, seed, expected_dna_hash.as_deref()).await?,
         Some(info) => {
             let Some(space) = space_of(&info, &SpaceNames::new()) else {
                 return Err(install_error(format!("{app_id} has no provisioned cell")));
@@ -249,7 +250,7 @@ pub async fn join_space(
                 dna_hash: &space.dna_hash,
                 enabled: matches!(info.status, AppStatus::Enabled),
             };
-            match plan_join(Some(installed), &expected_dna_hash) {
+            match plan_join(Some(installed), expected_dna_hash.as_deref()) {
                 JoinPlan::Refuse(mismatch) => return Err(mismatch),
                 JoinPlan::Enable => {
                     runtime
@@ -277,12 +278,12 @@ pub async fn join_space(
 }
 
 /// Install a new space, keeping the install only if it matches `expected`
-/// and enables.
+/// (`None`: a new space, nothing to compare) and enables.
 async fn install_space(
     runtime: &Runtime,
     app_id: &str,
     seed: String,
-    expected: &str,
+    expected: Option<&str>,
 ) -> Result<Space, JoinError> {
     let info = runtime
         .install_app(InstallAppPayload {
@@ -364,18 +365,27 @@ mod tests {
 
     #[test]
     fn join_outcome_table() {
-        let rows: Vec<(&str, &str, Result<(), JoinError>)> = vec![
-            ("uhC0kA", "uhC0kA", Ok(())),
+        let rows: Vec<(&str, Option<&str>, Result<(), JoinError>)> = vec![
+            ("uhC0kA", Some("uhC0kA"), Ok(())),
             (
                 "uhC0kA",
-                "uhC0kB",
+                Some("uhC0kB"),
                 Err(JoinError::HappMismatch {
                     installed: "uhC0kA".into(),
                     expected: "uhC0kB".into(),
                 }),
             ),
-            // An empty expected hash is "create a new space": nothing to compare.
-            ("anything", "", Ok(())),
+            // No expected hash is "create a new space": nothing to compare.
+            ("anything", None, Ok(())),
+            // An empty expected hash is a hash like any other, not "create".
+            (
+                "uhC0kA",
+                Some(""),
+                Err(JoinError::HappMismatch {
+                    installed: "uhC0kA".into(),
+                    expected: "".into(),
+                }),
+            ),
         ];
         for (installed, expected, want) in rows {
             assert_eq!(join_outcome(installed, expected), want, "{installed} vs {expected:?}");
@@ -390,17 +400,17 @@ mod tests {
             installed: "uhC0kA".into(),
             expected: "uhC0kB".into(),
         });
-        let rows: Vec<(Option<InstalledSpace>, &str, JoinPlan)> = vec![
-            (None, "uhC0kA", JoinPlan::Install),
-            (None, "", JoinPlan::Install),
-            (enabled("uhC0kA"), "uhC0kA", JoinPlan::UseExisting),
-            (disabled("uhC0kA"), "uhC0kA", JoinPlan::Enable),
-            (enabled("uhC0kA"), "uhC0kB", mismatch.clone()),
+        let rows: Vec<(Option<InstalledSpace>, Option<&str>, JoinPlan)> = vec![
+            (None, Some("uhC0kA"), JoinPlan::Install),
+            (None, None, JoinPlan::Install),
+            (enabled("uhC0kA"), Some("uhC0kA"), JoinPlan::UseExisting),
+            (disabled("uhC0kA"), Some("uhC0kA"), JoinPlan::Enable),
+            (enabled("uhC0kA"), Some("uhC0kB"), mismatch.clone()),
             // A mismatch is refused whether or not the install is enabled.
-            (disabled("uhC0kA"), "uhC0kB", mismatch),
+            (disabled("uhC0kA"), Some("uhC0kB"), mismatch),
             // Creating a space under an id already installed reuses it.
-            (enabled("uhC0kA"), "", JoinPlan::UseExisting),
-            (disabled("uhC0kA"), "", JoinPlan::Enable),
+            (enabled("uhC0kA"), None, JoinPlan::UseExisting),
+            (disabled("uhC0kA"), None, JoinPlan::Enable),
         ];
         for (existing, expected, want) in rows {
             assert_eq!(plan_join(existing, expected), want, "{existing:?} vs {expected:?}");

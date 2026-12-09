@@ -58,11 +58,12 @@ export function spacesApi(bridge: StandaloneBridge) {
     async listSpaces(): Promise<Space[]> {
       return ((await bridge.invoke('list_spaces')) as Space[] | null) ?? [];
     },
-    /** `expectedDnaHash` empty creates a new space (no comparison). */
+    /** `expectedDnaHash` null creates a new space (no comparison; the
+     *  Rust side's `Option<String>`). */
     async joinSpace(
       appId: string,
       seed: string,
-      expectedDnaHash: string,
+      expectedDnaHash: string | null,
       name: string
     ): Promise<{ ok: true; space: Space } | { ok: false; error: JoinFailure }> {
       try {
