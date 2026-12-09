@@ -8,7 +8,7 @@ mod spaces;
 
 use tauri::Listener;
 use tauri_plugin_holochain::{
-    vec_to_locked, HolochainExt, HolochainPluginConfig, NetworkConfig, UserNetworkConfig,
+    vec_to_locked, HolochainExt, HolochainPluginConfig, UserNetworkConfig,
     UserNetworkConfigPath, WindowOptions, EVENT_SETUP_FAILED,
 };
 
@@ -23,7 +23,7 @@ pub fn run() {
     let mut network = if tauri::is_dev() {
         tauri_plugin_holochain::dev_network_config(&tauri_plugin_holochain::dev_network_url!())
     } else {
-        NetworkConfig::default()
+        network::release_network_config()
     };
     UserNetworkConfig::apply_saved(&paths.user_network_config, &mut network);
     let network_in_use = network::NetworkInUse::of(&network);
