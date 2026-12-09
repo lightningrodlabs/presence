@@ -32,15 +32,6 @@ export const FILMSTRIP_INITIAL_WINDOW_BYTES = 4000;
  *  keeps, which is where the queue stops being ours to bound. */
 export const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000;
 /**
- * A target that has not acknowledged anything this long after our first
- * clip to it is taken as one that sends no reports (a build before the
- * receiver feedback). It then has no window, only its allowance. Until
- * then it has one clip in flight (`decideTargetAdmission`). A receiver
- * of this build reports within about a second of the first clip
- * arriving. Serves filmstrip send pacing; NOT liveness.
- */
-export const FILMSTRIP_ACK_GRACE_MS = 10_000;
-/**
  * A clip unacknowledged this long is given up as lost, so the window
  * reopens (review wave 2026-11-26). A send that failed, or a report that
  * failed, is swallowed, and without this one such clip kept video from
@@ -232,8 +223,8 @@ export type TargetAdmission = {
 /**
  * Does this clip go to this target now (D5)? The window comes first: a
  * target with more unacknowledged than its window gets nothing, whatever
- * its allowance says. A target that sends no reports has no window and
- * is bound by its allowance alone. The caller refills the pacer first.
+ * its allowance says. A target that has acknowledged nothing has one clip
+ * in flight. The caller refills the pacer first.
  */
 export function decideTargetAdmission(input: {
   ledger: AckLedger;
@@ -250,11 +241,13 @@ export function decideTargetAdmission(input: {
     }
   } else if (
     // Before its first acknowledgement nothing is known about the link:
-    // one clip in flight, as the window started before this design. A
-    // target that still sent no report `FILMSTRIP_ACK_GRACE_MS` after its
-    // first clip is taken as one that sends none, and has no window.
-    ledger.firstSentAtMs !== null &&
-    input.nowMs - ledger.firstSentAtMs < FILMSTRIP_ACK_GRACE_MS &&
+    // one clip in flight, however long that lasts. Each clip is given up
+    // after `FILMSTRIP_ACK_STALL_MS`, so a target that sends no report
+    // (its link is blocked, or its build has no receiver feedback) gets
+    // one clip per that interval. Until 2026-12-09 such a target had no
+    // window after 10 s (`FILMSTRIP_ACK_GRACE_MS`, deleted) and was sent
+    // the start rate; in that day's field log a target whose ping was
+    // unanswered for 128 s had 384 KB unacknowledged.
     out > 0 &&
     out + input.clipBytes > FILMSTRIP_INITIAL_WINDOW_BYTES
   ) {

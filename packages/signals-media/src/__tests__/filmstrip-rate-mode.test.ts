@@ -216,7 +216,7 @@ describe('filmstrip rate modes', () => {
   });
 
   // Review Focus 1, at the carrier.
-  test('a host that never routes filmstrip-feedback sends at the start rate and no more', async () => {
+  test('a host that never routes filmstrip-feedback gets one clip per FILMSTRIP_ACK_STALL_MS', async () => {
     // Fast, clean sends for a long run, and no receiver ever reports.
     // The clips are the size of real 192 px clips.
     let wireBytes = 0;
@@ -235,9 +235,11 @@ describe('filmstrip rate modes', () => {
       stats();
     }
     expect(carrier.getAckState(PEER)).toMatchObject({ phase: 'search', allowedBps: FILMSTRIP_START_BPS, acking: false });
-    // One clip in its first 10 s, then the allowance: 38400 bytes per second, plus the pacer's depth.
-    expect(wireBytes).toBeGreaterThan(40 * 38_400);
-    expect(wireBytes).toBeLessThanOrEqual(50 * 38_400 + 20_000);
+    // One clip in flight until a report comes, and each is given up after
+    // 10 s: about 6 clips in the 60 s, where the start rate (38400 bytes
+    // per second) was sent after the first 10 s until 2026-12-09.
+    expect(wireBytes).toBeGreaterThan(0);
+    expect(wireBytes).toBeLessThan(2 * 38_400);
     expect(carrier.getSendingRate().side).toBe(FILMSTRIP_START.side);
   });
 });

@@ -95,13 +95,13 @@ describe('admitClip and recordClipSent', () => {
   });
 
   // Review Focus 1.
-  test('a target that never reports stays at the start rate while another climbs', () => {
+  test('a target that never reports gets one clip per FILMSTRIP_ACK_STALL_MS while another climbs', () => {
     let s = syncTargets(emptyTargets(), ['a', 'silent']);
     let seq = 0;
-    const got = { a: 0, silent: 0, silentInGrace: 0 };
+    const got = { a: 0, silent: [] as number[] };
     let ackedBytes = 0;
     let lastSeqToA = -1;
-    for (let t = 0; t < 15_000; t += 100) {
+    for (let t = 0; t < 35_000; t += 100) {
       const { state, admitted } = admitClip(s, CLIP, t);
       s = state;
       if (admitted.length > 0) {
@@ -111,7 +111,7 @@ describe('admitClip and recordClipSent', () => {
           ackedBytes += CLIP;
           lastSeqToA = seq;
         }
-        if (admitted.includes('silent')) t < 10_000 ? got.silentInGrace++ : got.silent++;
+        if (admitted.includes('silent')) got.silent.push(t);
         seq++;
       }
       if (t % 1000 === 900) {
@@ -122,13 +122,10 @@ describe('admitClip and recordClipSent', () => {
     }
     expect(s.get('a')!.link.allowedBps).toBeGreaterThan(2 * FILMSTRIP_START_BPS);
     expect(s.get('silent')!.link).toEqual(initialTargetLink());
-    // Before any acknowledgement, one clip in flight for the grace
-    // (`decideTargetAdmission`). After it the silent target is bound by
-    // its allowance: 38400 bytes/s is 6 clips per second.
-    expect(got.silentInGrace).toBe(1);
-    expect(got.silent).toBeGreaterThanOrEqual(28);
-    expect(got.silent).toBeLessThanOrEqual(33);
-    expect(got.a).toBeGreaterThan(got.silent);
+    // Before any acknowledgement, one clip in flight
+    // (`decideTargetAdmission`), given up after FILMSTRIP_ACK_STALL_MS.
+    expect(got.silent).toEqual([0, 10_000, 20_000, 30_000]);
+    expect(got.a).toBeGreaterThan(got.silent.length);
   });
 });
 

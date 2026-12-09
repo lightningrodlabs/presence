@@ -3,7 +3,6 @@ import { describe, expect, test } from 'vitest';
 import {
   expireUnacked,
   FILMSTRIP_ACK_STALL_MS,
-  FILMSTRIP_ACK_GRACE_MS,
   FILMSTRIP_INITIAL_WINDOW_BYTES,
   FILMSTRIP_MAX_WINDOW_BYTES,
   initialAckLedger,
@@ -154,15 +153,22 @@ describe('a target before its first acknowledgement', () => {
   const at = (nowMs: number) =>
     decideTargetAdmission({ ledger: l, pacer, allowedBps: 800_000, clipBytes: 3000, nowMs });
 
-  test('has one clip in flight until FILMSTRIP_ACK_GRACE_MS after its first clip', () => {
-    expect(at(FILMSTRIP_ACK_GRACE_MS - 1 - 500)).toEqual({ admit: false, reason: 'window-full' });
+  test('has one clip in flight', () => {
+    expect(at(9_499)).toEqual({ admit: false, reason: 'window-full' });
   });
 
-  test('after that it is taken as a target that sends no reports', () => {
-    const later = recordSent(l, 2, 3000, FILMSTRIP_ACK_GRACE_MS);
+  // Field log 2026-12-09: a target whose ping was unanswered for 128 s had
+  // 384 KB unacknowledged against a 50 KB window, because 10 s without a
+  // report made it "a target that sends no reports" with no window.
+  test('keeps one clip in flight however long it sends no report', () => {
+    const later = recordSent(l, 2, 3000, 60_000);
     expect(
-      decideTargetAdmission({ ledger: later, pacer, allowedBps: 800_000, clipBytes: 3000, nowMs: FILMSTRIP_ACK_GRACE_MS + 100 }),
-    ).toEqual({ admit: true, reason: 'admitted' });
+      decideTargetAdmission({ ledger: later, pacer, allowedBps: 800_000, clipBytes: 3000, nowMs: 60_100 }),
+    ).toEqual({ admit: false, reason: 'window-full' });
+  });
+
+  test('gets the next clip when the one in flight is given up (FILMSTRIP_ACK_STALL_MS)', () => {
+    expect(at(FILMSTRIP_ACK_STALL_MS)).toEqual({ admit: true, reason: 'admitted' });
   });
 });
 
@@ -313,8 +319,7 @@ describe('decideTargetAdmission', () => {
     ['before the first ack, a second clip waits', silent([1, 4000, 9900]), full, 800_000, 5000, { admit: false, reason: 'window-full' }],
     ['before the first ack, the first clip goes', silent(), full, 800_000, 5000, { admit: true, reason: 'admitted' }],
     ['before the first ack, the wait comes before min-rate', silent([1, 4000, 8000]), empty, 800_000, 5000, { admit: false, reason: 'window-full' }],
-    // FILMSTRIP_ACK_GRACE_MS after its first clip, a target with no ack sends no reports: allowance only.
-    ['not acking past the grace skips the window', silent([1, 100, 0], [2, 4000, 9900]), full, 30_000, 5000, { admit: true, reason: 'admitted' }],
+    ['long after its first clip, a target with no ack still has one clip in flight', silent([1, 100, 0], [2, 4000, 9900]), full, 30_000, 5000, { admit: false, reason: 'window-full' }],
     ['nothing outstanding always passes the window', acking(), full, 30_000, 50_000, { admit: true, reason: 'admitted' }],
     ['a clip given up as lost no longer fills the window', acking([1, 4000, NOW - FILMSTRIP_ACK_STALL_MS]), full, 30_000, 5000, { admit: true, reason: 'admitted' }],
   ])('%s', (_name, ledger, pacer, allowedBps, clipBytes, expected) => {

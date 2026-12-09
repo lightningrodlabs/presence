@@ -273,10 +273,9 @@ receiver sends back to the sender. Carry all four. Route a received
 `'voice-ack'` to the sender's `VoiceCarrier.receiveAck` and a received
 `'filmstrip-feedback'` to its `FilmstripCarrier.receiveFeedback`. A host that
 routes only the first two still works, but the sender then has no send window
-and no rate feedback: voice is sent without a window, and video to such a
-target never rises above the start rate (about 300 kbps). A target that never
-sends `'filmstrip-feedback'` gets one clip in its first `FILMSTRIP_ACK_GRACE_MS`
-(10 s). Since 0.3.0 it does not hold back video to the other targets. Do not end your router with a
+and no rate feedback: voice is sent without a window, and a target that never
+sends `'filmstrip-feedback'` gets one clip per `FILMSTRIP_ACK_STALL_MS` (10 s).
+Since 0.3.0 it does not hold back video to the other targets. Do not end your router with a
 catch-all `else filmstrip.receiveFrame(...)`: it sends the new kinds into
 `receiveFrame`, which drops them as invalid geometry.
 

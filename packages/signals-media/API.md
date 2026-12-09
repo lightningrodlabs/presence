@@ -2352,14 +2352,6 @@ const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
 
-### `FILMSTRIP_ACK_GRACE_MS`
-
-```ts
-const FILMSTRIP_ACK_GRACE_MS = 10_000
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
 ### `FILMSTRIP_ACK_STALL_MS`
 
 ```ts

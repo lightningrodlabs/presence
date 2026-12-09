@@ -229,7 +229,6 @@ export type {
 export {
   FILMSTRIP_INITIAL_WINDOW_BYTES,
   FILMSTRIP_MAX_WINDOW_BYTES,
-  FILMSTRIP_ACK_GRACE_MS,
   FILMSTRIP_ACK_STALL_MS,
   initialAckLedger,
   recordSent,

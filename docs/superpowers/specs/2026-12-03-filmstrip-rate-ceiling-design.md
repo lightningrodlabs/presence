@@ -199,7 +199,7 @@ Consequence, declared: with reports once per second, a sudden halving of a link 
 
 ### 7.6 D5: per-target pacing
 
-Status (2026-12-03): landed with amendment. A target that sends no reports gets one clip in its first 10 s and the start rate after that. The sent rate of a report is measured from the ledger (8.1).
+Status (2026-12-03): landed with amendment. A target that sends no reports gets one clip in its first 10 s and the start rate after that. Amended 2026-12-09: such a target keeps one clip in flight and gets one clip per `FILMSTRIP_ACK_STALL_MS` (10 s); `FILMSTRIP_ACK_GRACE_MS` is deleted. In that day's field log a target whose ping was unanswered for 128 s was sent the start rate and had 384 KB unacknowledged. The sent rate of a report is measured from the ledger (8.1).
 
 Admission becomes per target. It replaces the rule that every target must have room before a clip goes out.
 
@@ -215,7 +215,7 @@ Consequences, declared:
 
 - A slow target sees gaps in `seq`. The receiver's count of lost clips from `seq` gaps (`clipsLost`, `filmstrip-carrier.ts`) no longer means loss. It is deleted, with the `loss` field of the receive stats. The count of late clips stays. A 0.2.x receiver shows the gaps as loss in its statistics record. No behavior reads that number.
 - The acknowledgement rules of `filmstrip-ack-window.ts` are per target already and are unchanged. Those rules drop older reports and clamp a report to the highest `seq` sent to that target.
-- The targets a clip waited for under `FILMSTRIP_ACK_GRACE_MS` no longer freeze each other. A target that sends no reports (a build before the receiver feedback) gets the start rate and never more.
+- The targets a clip waited for under `FILMSTRIP_ACK_GRACE_MS` no longer freeze each other. A target that sends no reports (a build before the receiver feedback) gets the start rate and never more. Amended 2026-12-09: such a target keeps one clip in flight and gets one clip per `FILMSTRIP_ACK_STALL_MS` (10 s); `FILMSTRIP_ACK_GRACE_MS` is deleted. In that day's field log a target whose ping was unanswered for 128 s was sent the start rate and had 384 KB unacknowledged.
 
 ### 7.7 D6: the one encode level
 
@@ -322,7 +322,7 @@ No value in the table changed. The simulations added five rules. Each has a row 
 
 - A cut never raises the rate. The cut is the lower of the current rate and 0.85 times the received rate (`decideTargetLink`).
 - A ceiling sample at or above the rate from before the episode is no sample. The link was not the limit in that episode (`endEpisode`).
-- Before its first report, a target has one clip in flight (`decideTargetAdmission`). `FILMSTRIP_INITIAL_WINDOW_BYTES` and `FILMSTRIP_ACK_GRACE_MS` stay for this rule. A target that sends no report for 10 s after its first clip is taken as one that sends none. It then has an allowance and no window. Without this rule a 20 kbps link queued 585 s of video in the simulation, because nothing bounds a target before its first report.
+- Before its first report, a target has one clip in flight (`decideTargetAdmission`). `FILMSTRIP_INITIAL_WINDOW_BYTES` and `FILMSTRIP_ACK_GRACE_MS` stay for this rule. A target that sends no report for 10 s after its first clip is taken as one that sends none. It then has an allowance and no window. Amended 2026-12-09: such a target keeps one clip in flight and gets one clip per `FILMSTRIP_ACK_STALL_MS` (10 s); `FILMSTRIP_ACK_GRACE_MS` is deleted. In that day's field log a target whose ping was unanswered for 128 s was sent the start rate and had 384 KB unacknowledged. Without this rule a 20 kbps link queued 585 s of video in the simulation, because nothing bounds a target before its first report.
 - The first report gives a first rate sample: the one clip's size over its crossing time. The start rate drops to twice that sample and never rises from it (the `first-ack` event of `decideTargetLink`). The wait for the first report is no part of the sent rate (`applyReport`).
 - The sent rate is the bytes a report newly acknowledges over the time in which we sent them (`sentRate` in `filmstrip-targets.ts`). The plan's counter of bytes sent since the last report compared two different time spans.
 
@@ -512,7 +512,7 @@ Minor findings, recorded and not fixed:
 - No wire change. A 0.2.x receiver's reports drive a 0.3.0 sender in full.
 - A 0.2.x receiver that gets fewer clips shows `loss` in its statistics record. In Presence 0.17.3 it falls back to the avatar after 3 s without a clip, as today.
 - A 0.2.x sender into a 0.3.0 receiver behaves as today. The held frame applies to it as well.
-- A target that sends no reports stays at the start rate.
+- A target that sends no reports gets one clip per `FILMSTRIP_ACK_STALL_MS` (amended 2026-12-09; before, the start rate).
 
 ## 11. Release
 

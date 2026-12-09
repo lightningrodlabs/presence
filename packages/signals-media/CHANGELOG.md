@@ -71,9 +71,14 @@ wrong reading can hold for long.
   `RateWindow` has no `feedback` and no `heldBack`, `RateState` carries
   `uploadCap`, `uploadBackoff` and `lastSizeChangeAtMs`, and the call takes
   `demand` and `nowMs`.
-- A target that sends no `'filmstrip-feedback'` gets one clip in its first
-  `FILMSTRIP_ACK_GRACE_MS` (10 s) and the start rate after that. It no longer
-  stops video to the other targets for those 10 s.
+- A target that sends no `'filmstrip-feedback'` has one clip in flight and
+  gets one clip per `FILMSTRIP_ACK_STALL_MS` (10 s). It no longer stops video
+  to the other targets. `FILMSTRIP_ACK_GRACE_MS` is removed: after it, such a
+  target was sent the start rate with no window, also when the reason for
+  its silence was a blocked link (384 KB unacknowledged toward a target whose
+  ping was unanswered for 128 s, field log 2026-12-09). Interop: a 0.1.0
+  receiver, which sends no feedback, now gets one clip per 10 s from this
+  sender.
 - `FilmstripCarrier.getAckState(peer)` also returns `allowedBps`, `ceilingBps`
   and `phase`.
 - The log line `FilmstripRateChange` has no `held=` field. A new line,
