@@ -54,7 +54,7 @@ release notes.
    into its binary at compile time. Build it only after `release:check`
    has passed, from the same `workdir/presence.happ`, so the app carries
    the released happ: `nix develop .#tauri -c npm run build:standalone`.
-   This script does not rebuild the happ. `start:standalone` does.
+   Neither this script nor `start:standalone` rebuilds the happ.
    The build stops if `scripts/check-ui-bundle.mjs` fails: the app's CSP
    refuses a script inlined as a `data:` URL, and the voice worklet must
    be its own file in `ui/dist/assets/`.
