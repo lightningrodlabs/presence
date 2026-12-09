@@ -6,6 +6,8 @@
 mod network;
 mod spaces;
 
+use std::path::{Path, PathBuf};
+
 use tauri::Listener;
 use tauri_plugin_holochain::{
     vec_to_locked, HolochainExt, HolochainPluginConfig, UserNetworkConfig,
@@ -14,6 +16,18 @@ use tauri_plugin_holochain::{
 
 /// Names the data directories (`app_paths`). Changing it orphans existing data.
 const APP_NAME: &str = "presence";
+
+/// The webview data directory of a dev instance: beside its claimed
+/// `holochain-<n>` directory (`app_paths` claims one per running instance),
+/// so two dev instances on one machine keep apart their `localStorage` (the
+/// own name, the profile cache, the logs), which the shared identifier would
+/// otherwise share. Beside, not inside, so the conductor's data root holds
+/// only what the conductor writes. A release build keeps Tauri's default.
+fn dev_webview_data_dir(holochain_dir: &Path) -> PathBuf {
+    let mut name = holochain_dir.file_name().unwrap_or_default().to_os_string();
+    name.push("-webview");
+    holochain_dir.with_file_name(name)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,6 +41,7 @@ pub fn run() {
     };
     UserNetworkConfig::apply_saved(&paths.user_network_config, &mut network);
     let network_in_use = network::NetworkInUse::of(&network);
+    let webview_data_dir = tauri::is_dev().then(|| dev_webview_data_dir(&paths.holochain_dir));
 
     tauri::Builder::default()
         .plugin(
@@ -54,7 +69,7 @@ pub fn run() {
                 log::error!("holochain setup failed: {}", event.payload());
             });
             tauri_plugin_holochain::on_ready(app.handle(), |handle| async move {
-                handle
+                let mut window = handle
                     .holochain()?
                     .main_window_builder(
                         spaces::MAIN_WINDOW,
@@ -64,12 +79,30 @@ pub fn run() {
                             ..Default::default()
                         },
                     )
-                    .await?
-                    .build()?;
+                    .await?;
+                if let Some(dir) = webview_data_dir {
+                    window = window.data_directory(dir);
+                }
+                window.build()?;
                 Ok::<_, tauri_plugin_holochain::Error>(())
             });
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running Presence");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_dev_instance_has_its_own_webview_data_dir_beside_its_holochain_dir() {
+        let root = Path::new("/cache/presence");
+        let a = dev_webview_data_dir(&root.join("holochain-0"));
+        let b = dev_webview_data_dir(&root.join("holochain-1"));
+        assert_eq!(a, root.join("holochain-0-webview"));
+        assert_eq!(b, root.join("holochain-1-webview"));
+        assert_ne!(a, b);
+    }
 }
