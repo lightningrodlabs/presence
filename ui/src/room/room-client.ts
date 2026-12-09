@@ -168,8 +168,10 @@ export class RoomClient extends ZomeClient<RoomSignal> {
    * the `fixtures/wire-contract.json` update ceremony.
    *
    * Resolves once the local conductor accepted the request; delivery is
-   * best effort, as it was over remote signals. Rejects after
-   * `DIRECT_SIGNAL_SEND_TIMEOUT_MS` when the conductor did not answer.
+   * best effort, as it was over remote signals. The request
+   * rejects after `DIRECT_SIGNAL_SEND_TIMEOUT_MS` when the conductor did
+   * not answer. The first call also waits for the cell lookup
+   * (`cellId`), which has the client's default timeout.
    */
   async sendMessage(toAgents: AgentPubKey[], msgType: SignalMsgType, payload: string = ''): Promise<void> {
     if (toAgents.length === 0) return;

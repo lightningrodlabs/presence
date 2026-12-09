@@ -43,12 +43,6 @@ describe('RoomClient.sendMessage', () => {
     expect(decodeDirectSignal(args.signal)).toMatchObject({ ok: true });
   });
 
-  it('the timeout is well under the client default and above a slow accept', () => {
-    // Field: a healthy conductor accepts in a few ms; the stalls held 60 s.
-    expect(DIRECT_SIGNAL_SEND_TIMEOUT_MS).toBeGreaterThanOrEqual(2_000);
-    expect(DIRECT_SIGNAL_SEND_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
-  });
-
   it('sends nothing to an empty recipient list', async () => {
     const { client, sendDirectSignal } = makeClient();
     await new RoomClient(client, 'presence').sendMessage([], 'PingUi');

@@ -1575,11 +1575,7 @@ export class StreamsStore {
     await initialLoad;
 
     // ping all agents that are not already connected to you every PING_INTERVAL milliseconds
-    // A first ping the conductor does not accept must not fail the join:
-    // the interval below sends the next one.
-    await streamsStore.pingAgents().catch(e => {
-      console.error('pingAgents failed:', e);
-    });
+    await streamsStore.pingAgents();
     streamsStore.pingInterval = streamsStore.clock.setInterval(() => {
       streamsStore.pingAgents().catch(e => {
         console.error('pingAgents failed:', e);
@@ -4329,22 +4325,24 @@ export class StreamsStore {
   }
 
   /**
+   * Peers we have a pong reply open to. `handlePingUi` does not wait for
+   * its pong: the reply has no ordering dependency on what follows it,
+   * and a send the conductor holds otherwise holds every signal behind it
+   * in the serial queue (2026-12-09 field log: SDP, ICE candidates and
+   * leaves waited up to 60 s behind one pong). One reply per peer at a
+   * time, so a stalled conductor is not handed one pong per incoming
+   * ping. `_sendImmediatePongToAll` is a second pong sender and does not
+   * read this set. In-flight send state, not per-peer session state, so
+   * it is not a `PeerRecord` field; each entry removes itself when its
+   * send settles.
+   */
+  private _pongInFlight = new Set<AgentPubKeyB64>();
+
+  /**
    * If we get a PingUI we respond with a PongUI containing metadata
    *
    * @param signal
    */
-  /**
-   * Peers we have a pong send open to. The pong is the one send the
-   * serial signal queue does not wait for: it has no ordering dependency
-   * on what follows it, and a send the conductor holds otherwise holds
-   * every signal behind it (2026-12-09 field log: SDP, ICE candidates and
-   * leaves waited up to 60 s behind one pong). The set bounds what a
-   * stalled conductor can be handed to one pong per peer. In-flight send
-   * state, not per-peer session state, so it is not a `PeerRecord` field;
-   * each entry removes itself when its send settles.
-   */
-  private _pongInFlight = new Set<AgentPubKeyB64>();
-
   async handlePingUi(signal: Extract<RoomSignal, { type: 'Message' }>) {
     const pubkeyB64 = encodeHashToBase64(signal.from_agent);
     if (get(this.blockedAgents).includes(pubkeyB64)) return;
@@ -4385,9 +4383,17 @@ export class StreamsStore {
           moduleStatesAt: this.clock.now(),
         },
       };
+      // Build the payload first: nothing that can throw runs between the
+      // add and the promise whose `finally` removes the entry.
+      const pongPayload = JSON.stringify(metaData);
       this._pongInFlight.add(pubkeyB64);
-      this.deps.bus
-        .sendMessage([signal.from_agent], 'PongUi', JSON.stringify(metaData))
+      let pongSend: Promise<void>;
+      try {
+        pongSend = this.deps.bus.sendMessage([signal.from_agent], 'PongUi', pongPayload);
+      } catch (e) {
+        pongSend = Promise.reject(e);
+      }
+      pongSend
         .catch(e => {
           this.logger.logCustomMessage(
             `Pong send failed (${pubkeyB64.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,

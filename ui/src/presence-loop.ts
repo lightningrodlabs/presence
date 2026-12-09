@@ -519,42 +519,7 @@ export class PresenceLoop {
     return 'observer-reported';
   }
 
-  /** True while a ping cycle is running. A cycle waits on the ping send
-   *  and on the stats poll; the interval that calls `pingAgents` does not
-   *  wait for the previous call. */
-  private _pingCycleRunning = false;
-  private _pingTicksSkipped = 0;
-
-  /**
-   * One ping cycle at a time. A tick that fires while the previous cycle
-   * is still running is skipped: the next one pings with a fresh `t0`.
-   * 2026-12-09 field log: a conductor that held `send_direct_signal` for
-   * 60 s stacked 30 cycles behind `_sendPings`; when it let go they ran
-   * `checkTrackHealth` back to back, each run counted the same frozen
-   * byte counters as one more stale poll, and the dead-track rule closed
-   * working links. The guard cannot outlast the send it waits on, which
-   * `DIRECT_SIGNAL_SEND_TIMEOUT_MS` (direct-signal.ts) bounds.
-   */
   async pingAgents() {
-    if (this._pingCycleRunning) {
-      this._pingTicksSkipped += 1;
-      return;
-    }
-    this._pingCycleRunning = true;
-    try {
-      await this._runPingCycle();
-    } finally {
-      this._pingCycleRunning = false;
-      if (this._pingTicksSkipped > 0) {
-        this.bindings.logger.logCustomMessage(
-          `Ping ticks skipped: ${this._pingTicksSkipped} (previous cycle still running)`,
-        );
-        this._pingTicksSkipped = 0;
-      }
-    }
-  }
-
-  private async _runPingCycle() {
     // Forensics FIRST, before the roster-merge write below: the merge
     // only adds unstamped entries (new agents) or upgrades `type` for
     // already-known agents while preserving their `lastSeen` — it never
@@ -573,7 +538,17 @@ export class PresenceLoop {
 
     this._applyPingRosterSweep();
 
-    await this._sendPings();
+    // The cycle does not wait for the ping send. 2026-12-09 field log: a
+    // conductor that held `send_direct_signal` for 60 s stacked 30 cycles
+    // behind this send; when it let go they ran `checkTrackHealth` back
+    // to back, each run counted the same frozen byte counters as one more
+    // stale poll, and the dead-track rule closed working links. A send
+    // that fails is logged. The next tick pings again with a fresh `t0`.
+    this._sendPings().catch(e => {
+      this.bindings.logger.logCustomMessage(
+        `Ping send failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    });
 
     // Log our stream state
     this.bindings.logger.logMyStreamInfo(getStreamInfo(this.bindings.mainStream()));

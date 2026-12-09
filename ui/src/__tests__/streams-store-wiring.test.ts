@@ -5206,38 +5206,64 @@ describe('a stalled conductor send (2026-12-09 five-seat call)', () => {
   /** Lets every promise continuation that is already runnable run. */
   const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-  it('a ping tick that fires while the previous one is still sending is skipped', async () => {
-    const { store, clock, bus } = makeStarted();
-    store._knownAgents.set(knownFresh(clock, peerA));
+  /** A connected media slot to peerA whose getStats the test scripts. */
+  function withConnectedLink() {
+    const started = makeStarted();
+    const media = started.transports.media!;
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    started.store._knownAgents.set(knownFresh(started.clock, peerA));
+    return { ...started, media };
+  }
+
+  it('a ping send the conductor holds stops neither the next ping nor the stats poll', async () => {
+    const { store, bus, media } = withConnectedLink();
+    let polls = 0;
+    media.getStats = async () => {
+      polls += 1;
+      return null;
+    };
     const hold = bus.holdSendsOfType('PingUi');
 
-    const first = store.pingAgents();
-    await settle();
-    expect(bus.sentOfType('PingUi')).toHaveLength(1);
-
-    // Two more interval ticks while the first send is still open.
-    void store.pingAgents();
-    void store.pingAgents();
-    await settle();
-    expect(bus.sentOfType('PingUi')).toHaveLength(1);
+    // Three interval ticks while every ping send is still open. Each
+    // cycle completes, so none is left to run its stats poll later,
+    // back to back with the others (the field defect).
+    await store.pingAgents();
+    await store.pingAgents();
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(3);
+    expect(polls).toBe(3);
 
     hold.release();
-    await first;
-    // The guard is released: the next tick pings again.
+    await settle();
+    expect(polls).toBe(3);
+  });
+
+  it('a ping send that fails is logged and does not reject the cycle', async () => {
+    const { store, bus, logger } = withConnectedLink();
+    const hold = bus.holdSendsOfType('PingUi');
+    await store.pingAgents();
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await settle();
+    expect(logger.customMessages.some(m => m.includes('Ping send failed') && m.includes('timed out'))).toBe(true);
     await store.pingAgents();
     expect(bus.sentOfType('PingUi')).toHaveLength(2);
   });
 
-  it('a ping send that fails releases the guard', async () => {
-    const { store, clock, bus } = makeStarted();
-    store._knownAgents.set(knownFresh(clock, peerA));
-    const hold = bus.holdSendsOfType('PingUi');
-    const first = store.pingAgents();
-    await settle();
-    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
-    await expect(first).rejects.toThrow('timed out');
-    await store.pingAgents();
-    expect(bus.sentOfType('PingUi')).toHaveLength(2);
+  it('a stats poll that never returns stops no ping and is not stacked (review finding 1)', async () => {
+    const { store, bus, media } = withConnectedLink();
+    let polls = 0;
+    media.getStats = () => {
+      polls += 1;
+      return new Promise(() => {});
+    };
+
+    for (let i = 0; i < 5; i += 1) {
+      void store.pingAgents();
+      await settle();
+    }
+    expect(bus.sentOfType('PingUi')).toHaveLength(5);
+    expect(polls).toBe(1);
   });
 
   it('a pong that is still being sent does not hold the signal queue', async () => {
