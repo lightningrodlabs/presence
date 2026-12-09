@@ -3977,6 +3977,83 @@ describe('dead-track escalation (2026-09-24 incident, spec Part 1)', () => {
     await poll(store, 1);
     expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
   });
+
+  // 2026-11-30 field export (0.17.2): the peer turned its camera off on a
+  // WebRTC link, its static canvas keepalive sent no video bytes, and the
+  // slot's `video` flag (set on track arrival, cleared only by the legacy
+  // `video-off` action no build since v0.16.3 sends) kept video expected,
+  // so this seat spent its budget and closed a healthy audio link.
+  describe('a peer that said its camera is off (cameraOn: false)', () => {
+    /** Audio flowing (counter advances every poll), video frozen at
+     *  `videoBytes`; the slot expects both, as after a video track arrived. */
+    function openCameraOffLink(cameraOn: boolean | undefined) {
+      const started = makeStarted();
+      const media = started.transports.media!;
+      const counter = { audio: 1000, video: 50_000 };
+      media.getStats = async () => {
+        counter.audio += 1000;
+        return {
+          raw: new Map([
+            ['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: counter.audio, packetsReceived: 1 }],
+            ['v', { type: 'inbound-rtp', kind: 'video', bytesReceived: counter.video, packetsReceived: 1 }],
+          ]) as unknown as RTCStatsReport,
+        };
+      };
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      const slot = get(started.store._openConnections)[peerA];
+      slot.audio = true;
+      slot.video = true;
+      setCameraOn(started, cameraOn);
+      return { ...started, media, counter };
+    }
+
+    function setCameraOn(started: ReturnType<typeof makeStarted>, cameraOn: boolean | undefined) {
+      const payload: Record<string, unknown> = { micMuted: false, caps: ['sdp-fsm'] };
+      if (cameraOn !== undefined) payload.cameraOn = cameraOn;
+      started.store._peerModuleStates.update(s => ({
+        ...s,
+        [peerA]: {
+          conversation: { moduleId: 'conversation', active: true, payload: JSON.stringify(payload), updatedAt: started.clock.now() },
+        },
+      }));
+    }
+
+    it('(h) frozen video bytes neither request a refresh nor escalate', async () => {
+      const { store, media, logger } = openCameraOffLink(false);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(refreshFramesTo(media, peerA)).toBe(0);
+      expect(media.closeCalls.some(c => c.peer === peerA)).toBe(false);
+      expect(logger.eventsNamed('DeadTrackEscalation')).toHaveLength(0);
+      expect(store._peerRecord(peerA)?.staleCycles).toEqual({ audio: 0, video: 0 });
+    });
+
+    it('(h-control) the same link with cameraOn: true escalates', async () => {
+      const { store, media } = openCameraOffLink(true);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
+    });
+
+    it('(h-unknown) cameraOn absent keeps the pre-fix behavior: escalates', async () => {
+      const { store, media } = openCameraOffLink(undefined);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
+    });
+
+    it('(i) a camera-off clears a stale video count, so a later camera-on starts from zero', async () => {
+      const started = openCameraOffLink(true);
+      const { store, media } = started;
+      await poll(store, 2); // poll 2: video stale 1
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(1);
+      setCameraOn(started, false);
+      await poll(store, 1);
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(0);
+      setCameraOn(started, true);
+      await poll(store, 1); // frozen again: stale 1, not 2
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(1);
+      expect(refreshFramesTo(media, peerA)).toBe(0);
+    });
+  });
 });
 
 describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Focus 3)', () => {
@@ -4058,6 +4135,43 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       // not left to the suite's afterEach, whose order against this
       // describe's unstub hook would otherwise decide what disconnect sees.
       store.disconnect('wiring-test-connect-seams');
+    }
+  });
+
+  it('a first ping the conductor does not accept does not fail the join (2026-12-09)', async () => {
+    // With the send timeout a busy conductor rejects the first ping after
+    // seconds, not a minute. The join goes on and the interval is armed.
+    const roomStore = fakeRoomStore();
+    let pingSends = 0;
+    (roomStore.client as unknown as { sendMessage: unknown }).sendMessage = async (
+      _to: unknown,
+      msgType: string
+    ) => {
+      if (msgType === 'PingUi') {
+        pingSends += 1;
+        throw new Error('Request timed out in 5000 ms: send_direct_signal');
+      }
+    };
+    (roomStore as unknown as { allAgents: unknown }).allAgents = {
+      subscribe(cb: (val: unknown) => void) {
+        cb({ status: 'complete', value: [peerAKey] });
+        return () => {};
+      },
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const store = await StreamsStore.connect(
+      roomStore,
+      new FakeLogger().asPresenceLogger(),
+      {},
+      'room-key'
+    );
+    try {
+      expect(pingSends).toBe(1);
+      expect((store as unknown as { pingInterval: unknown }).pingInterval).toBeDefined();
+    } finally {
+      store.disconnect('wiring-test-connect-first-ping');
+      errors.mockRestore();
     }
   });
 
@@ -5085,5 +5199,111 @@ describe('relay detection (2026-12-03 field log: one side never saw its own TURN
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
     await store.trackHealth.checkTrackHealth();
     expect(store.peerLinkFor(peerA)).toMatchObject({ relayed: true, relayOwnEnd: false });
+  });
+});
+
+describe('a stalled conductor send (2026-12-09 five-seat call)', () => {
+  /** Lets every promise continuation that is already runnable run. */
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  /** A connected media slot to peerA whose getStats the test scripts. */
+  function withConnectedLink() {
+    const started = makeStarted();
+    const media = started.transports.media!;
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    started.store._knownAgents.set(knownFresh(started.clock, peerA));
+    return { ...started, media };
+  }
+
+  it('a ping send the conductor holds stops neither the next ping nor the stats poll', async () => {
+    const { store, bus, media } = withConnectedLink();
+    let polls = 0;
+    media.getStats = async () => {
+      polls += 1;
+      return null;
+    };
+    const hold = bus.holdSendsOfType('PingUi');
+
+    // Three interval ticks while every ping send is still open. Each
+    // cycle completes, so none is left to run its stats poll later,
+    // back to back with the others (the field defect).
+    await store.pingAgents();
+    await store.pingAgents();
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(3);
+    expect(polls).toBe(3);
+
+    hold.release();
+    await settle();
+    expect(polls).toBe(3);
+  });
+
+  it('a ping send that fails is logged and does not reject the cycle', async () => {
+    const { store, bus, logger } = withConnectedLink();
+    const hold = bus.holdSendsOfType('PingUi');
+    await store.pingAgents();
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await settle();
+    expect(logger.customMessages.some(m => m.includes('Ping send failed') && m.includes('timed out'))).toBe(true);
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(2);
+  });
+
+  it('a stats poll that never returns stops no ping and is not stacked (review finding 1)', async () => {
+    const { store, bus, media } = withConnectedLink();
+    let polls = 0;
+    media.getStats = () => {
+      polls += 1;
+      return new Promise(() => {});
+    };
+
+    for (let i = 0; i < 5; i += 1) {
+      void store.pingAgents();
+      await settle();
+    }
+    expect(bus.sentOfType('PingUi')).toHaveLength(5);
+    expect(polls).toBe(1);
+  });
+
+  it('a pong that is still being sent does not hold the signal queue', async () => {
+    const { bus } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    // The next signal in the queue is processed while A's pong is open.
+    await bus.deliver(message(peerBKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    expect(bus.sentOfType('PongUi').map(m => m.to)).toEqual([[peerA], [peerB]]);
+    hold.release();
+  });
+
+  it('one pong in flight per peer: a ping from that peer is not answered until the send settles', async () => {
+    const { bus } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 3 })));
+    expect(bus.sentOfType('PongUi')).toHaveLength(1);
+
+    hold.release();
+    await settle();
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 4 })));
+    const pongs = bus.sentOfType('PongUi');
+    expect(pongs).toHaveLength(2);
+    expect(JSON.parse(pongs[1].payload!).data.pingT0).toBe(4);
+  });
+
+  it('a pong send that fails is logged and frees the peer for the next ping', async () => {
+    const { bus, logger } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await settle();
+    expect(logger.customMessages.some(m => m.includes('Pong send failed') && m.includes('timed out'))).toBe(true);
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    expect(bus.sentOfType('PongUi')).toHaveLength(2);
   });
 });

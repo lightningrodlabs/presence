@@ -873,6 +873,10 @@ export class StreamsStore {
         });
         return true;
       },
+      peerCameraOn: k => {
+        const peerConv = get(this._peerModuleStates)[k]?.['conversation'];
+        return peerConv ? parseConversationPayload(peerConv)?.cameraOn : undefined;
+      },
       logger: this.logger,
       now: () => this.clock.now(),
     });
@@ -4321,6 +4325,20 @@ export class StreamsStore {
   }
 
   /**
+   * Peers we have a pong reply open to. `handlePingUi` does not wait for
+   * its pong: the reply has no ordering dependency on what follows it,
+   * and a send the conductor holds otherwise holds every signal behind it
+   * in the serial queue (2026-12-09 field log: SDP, ICE candidates and
+   * leaves waited up to 60 s behind one pong). One reply per peer at a
+   * time, so a stalled conductor is not handed one pong per incoming
+   * ping. `_sendImmediatePongToAll` is a second pong sender and does not
+   * read this set. In-flight send state, not per-peer session state, so
+   * it is not a `PeerRecord` field; each entry removes itself when its
+   * send settles.
+   */
+  private _pongInFlight = new Set<AgentPubKeyB64>();
+
+  /**
    * If we get a PingUI we respond with a PongUI containing metadata
    *
    * @param signal
@@ -4342,7 +4360,10 @@ export class StreamsStore {
       } catch {}
     }
 
-    if (pubkeyB64 !== this.myPubKeyB64) {
+    // One pong in flight per peer, and the queue does not wait for it: see
+    // `_pongInFlight`. A ping that finds the peer's pong still open is not
+    // answered; the peer pings again one PING_INTERVAL later.
+    if (pubkeyB64 !== this.myPubKeyB64 && !this._pongInFlight.has(pubkeyB64)) {
       const metaData: PongMetaData<PongMetaDataV1> = {
         formatVersion: 1,
         data: {
@@ -4362,12 +4383,28 @@ export class StreamsStore {
           moduleStatesAt: this.clock.now(),
         },
       };
-      await this.deps.bus.sendMessage(
-        [signal.from_agent],
-        'PongUi',
-        JSON.stringify(metaData),
-      );
+      // Build the payload first: nothing that can throw runs between the
+      // add and the promise whose `finally` removes the entry.
+      const pongPayload = JSON.stringify(metaData);
+      this._pongInFlight.add(pubkeyB64);
+      let pongSend: Promise<void>;
+      try {
+        pongSend = this.deps.bus.sendMessage([signal.from_agent], 'PongUi', pongPayload);
+      } catch (e) {
+        pongSend = Promise.reject(e);
+      }
+      pongSend
+        .catch(e => {
+          this.logger.logCustomMessage(
+            `Pong send failed (${pubkeyB64.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,
+          );
+        })
+        .finally(() => {
+          this._pongInFlight.delete(pubkeyB64);
+        });
+    }
 
+    if (pubkeyB64 !== this.myPubKeyB64) {
       // If we have an active screen share, check whether we need to
       // initiate a screen share connection to this peer. This handles
       // the case where a peer re-joins and pings us — we can start the
