@@ -43,6 +43,16 @@ describe('encode and decode', () => {
     expect(r.ok && 'relayUrl' in r.code).toBe(false);
   });
 
+  it.each([
+    ['broken over two lines', (t: string) => `${t.slice(0, 30)}\n${t.slice(30)}`],
+    ['broken over three lines with CRLF and indent', (t: string) =>
+      `${t.slice(0, 20)}\r\n  ${t.slice(20, 50)}\r\n  ${t.slice(50)}`],
+    ['with spaces inside', (t: string) => `${t.slice(0, 12)} ${t.slice(12, 40)}\t${t.slice(40)}`],
+  ])('decodes a code %s (whitespace inside is dropped)', (_n, wrap) => {
+    const text = encodeShareCode(FULL);
+    expect(decodeShareCode(wrap(text))).toEqual({ ok: true, code: FULL });
+  });
+
   it('trims whitespace and line breaks', () => {
     const text = encodeShareCode(FULL);
     expect(decodeShareCode(`  \n${text}\r\n `)).toEqual({
@@ -67,6 +77,9 @@ describe('decodeShareCode refusals', () => {
     ['missing dnaHash', codeOf({ ...FULL, dnaHash: undefined }), 'wrong-shape'],
     ['relayUrl not a string', codeOf({ ...FULL, relayUrl: 7 }), 'wrong-shape'],
     ['name of 81 characters', codeOf({ ...FULL, name: 'x'.repeat(81) }), 'wrong-shape'],
+    ['empty seed', codeOf({ ...FULL, seed: '' }), 'wrong-shape'],
+    ['empty dnaHash', codeOf({ ...FULL, dnaHash: '' }), 'wrong-shape'],
+    ['empty bootstrapUrl', codeOf({ ...FULL, bootstrapUrl: '' }), 'wrong-shape'],
   ];
   it.each(rows)('%s', (_n, text, reason) => {
     expect(decodeShareCode(text)).toEqual({ ok: false, reason });

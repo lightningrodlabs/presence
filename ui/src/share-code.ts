@@ -72,13 +72,15 @@ export function encodeShareCode(code: ShareCodeV1): string {
 export function decodeShareCode(
   text: string
 ): { ok: true; code: ShareCodeV1 } | { ok: false; reason: DecodeRefusal } {
-  const trimmed = text.trim();
-  if (trimmed === '') return { ok: false, reason: 'empty' };
-  if (trimmed.length > SHARE_CODE_MAX_CHARS)
+  // All whitespace, not only the ends: a mail or chat client may wrap a
+  // long code over several lines.
+  const compact = text.replace(/\s+/g, '');
+  if (compact === '') return { ok: false, reason: 'empty' };
+  if (compact.length > SHARE_CODE_MAX_CHARS)
     return { ok: false, reason: 'too-long' };
-  if (!trimmed.startsWith(SHARE_CODE_PREFIX))
+  if (!compact.startsWith(SHARE_CODE_PREFIX))
     return { ok: false, reason: 'not-a-presence-code' };
-  const bytes = fromBase64Url(trimmed.slice(SHARE_CODE_PREFIX.length));
+  const bytes = fromBase64Url(compact.slice(SHARE_CODE_PREFIX.length));
   if (bytes === null || bytes.length === 0)
     return { ok: false, reason: 'unreadable' };
   let value: unknown;
@@ -97,6 +99,9 @@ export function decodeShareCode(
     typeof m.dnaHash !== 'string' ||
     typeof m.name !== 'string' ||
     typeof m.bootstrapUrl !== 'string' ||
+    m.seed === '' ||
+    m.dnaHash === '' ||
+    m.bootstrapUrl === '' ||
     m.name.length > SHARE_CODE_NAME_MAX_CHARS ||
     (m.relayUrl !== undefined && typeof m.relayUrl !== 'string')
   )
