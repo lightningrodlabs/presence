@@ -193,6 +193,8 @@ export async function connectStandaloneHost(args: {
       return (await api.networkUrls()).relayUrl || undefined;
     },
     leaveSpace: switchSpace ? () => switchSpace(null) : undefined,
+    saveTextFile: async (filename, text) =>
+      (await bridge.invoke('save_text_file', { filename, text })) as string,
     // Stops the client's signal subscription (the plugin's
     // `holochain://signal` listener). The window's signals follow the
     // window's binding, so without this a dropped client keeps receiving

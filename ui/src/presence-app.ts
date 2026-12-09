@@ -66,7 +66,7 @@ import './room/transcripts/transcripts-button';
 import { sharedStyles } from './sharedStyles';
 import { RoomClient } from './room/room-client';
 import { exportLogs, clearAllLogs } from './logging';
-import { downloadJson, formattedDate } from './utils';
+import { saveJsonFile, formattedDate } from './utils';
 import { fetchCloudflareTurnCredentials } from './cloudflare-turn';
 import { DescendentRoom } from './types';
 import { systemClock } from './clock';
@@ -1292,10 +1292,11 @@ export class PresenceApp extends LitElement {
             class="btn"
             style="width: auto; padding: 5px 12px; font-size: 16px;"
             @click=${() => {
-              downloadJson(
+              saveJsonFile(
+                this.host,
                 `Presence_${__APP_VERSION__}_logs_${formattedDate()}.json`,
                 JSON.stringify(exportLogs(), undefined, 2)
-              );
+              ).catch(() => {});
             }}
           >
             Export Logs

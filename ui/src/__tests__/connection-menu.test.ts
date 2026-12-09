@@ -192,15 +192,30 @@ describe('logging in the connection menu', () => {
     expect(el.streamsStore.requestDiagnosticLogs).not.toHaveBeenCalled();
   });
 
-  it('once logs arrived, the button downloads them and resets', () => {
+  it('once logs arrived, the button downloads them and resets', async () => {
     const { el, button } = logsView({ received: { p1: {} } });
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     URL.createObjectURL = vi.fn(() => 'blob:x');
     URL.revokeObjectURL = vi.fn();
     button('Download logs (1 peer + local)').click();
     expect(el.streamsStore.exportMergedLogsAll).toHaveBeenCalled();
-    expect(el.streamsStore.clearReceivedDiagnostics).toHaveBeenCalled();
+    await vi.waitFor(() => expect(el.streamsStore.clearReceivedDiagnostics).toHaveBeenCalled());
     click.mockRestore();
+  });
+
+  it('a host save that fails keeps the received logs', async () => {
+    const { el, button } = logsView({ received: { p1: {} } });
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const saveTextFile = vi.fn(async () => {
+      throw new Error('disk full');
+    });
+    (el as any)._host = { saveTextFile };
+    button('Download logs (1 peer + local)').click();
+    await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(saveTextFile).toHaveBeenCalledTimes(1);
+    expect(el.streamsStore.clearReceivedDiagnostics).not.toHaveBeenCalled();
+    alert.mockRestore();
   });
 
   it('"Log a custom event" opens the dialog', () => {

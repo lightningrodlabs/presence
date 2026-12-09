@@ -86,6 +86,13 @@ describe('connectStandaloneHost', () => {
     expect(await host.canCreateSharedRooms()).toBe(true);
   });
 
+  it('saveTextFile saves with the save_text_file command and returns its path', async () => {
+    const { bridge, calls } = fakeBridge({ save_text_file: () => '/d/a.json' });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await host.saveTextFile!('a.json', 'text')).toBe('/d/a.json');
+    expect(calls).toContainEqual({ cmd: 'save_text_file', args: { filename: 'a.json', text: 'text' } });
+  });
+
   it('createCloneCell calls appClient.createCloneCell once with the request, whatever the flag', async () => {
     const { bridge } = fakeBridge();
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });

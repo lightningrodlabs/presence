@@ -242,6 +242,30 @@ export const downloadJson = (filename: string, text: string) => {
   document.body.removeChild(element);
 };
 
+/**
+ * The one way the page saves a JSON file: through the host when it has a
+ * save (stand-alone, which then shows where the file went), else as a
+ * browser download. Resolves once the file is saved; rejects if the host
+ * could not save it, so a caller can keep what it would have cleared.
+ */
+export async function saveJsonFile(
+  host: { saveTextFile?(filename: string, text: string): Promise<string> } | undefined,
+  filename: string,
+  text: string,
+): Promise<void> {
+  if (!host?.saveTextFile) {
+    downloadJson(filename, text);
+    return;
+  }
+  try {
+    const path = await host.saveTextFile(filename, text);
+    window.alert(`Saved ${path}`);
+  } catch (e) {
+    window.alert(`Could not save ${filename}: ${e}`);
+    throw e;
+  }
+}
+
 export function formattedDate(): string {
   const date = new Date();
   return `${date.getFullYear()}-${

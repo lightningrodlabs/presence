@@ -68,6 +68,11 @@ export interface PresenceHost {
   /** Release what the host holds once its page tree is gone. Called once,
    *  by `<presence-root>`, when it drops the host. */
   dispose?(): void;
+  /** Save a text file the page produced (log exports) and return where it
+   *  went. Stand-alone only: Tauri refuses the `data:` navigation a browser
+   *  download uses. Absent in Moss, where `saveJsonFile` (`utils.ts`)
+   *  downloads through the page. */
+  saveTextFile?(filename: string, text: string): Promise<string>;
   assets?: HostAssets;
   acquireScreen?(): Promise<MediaStream>;
   captureAudioSources?: CaptureAudioSourcesFn;

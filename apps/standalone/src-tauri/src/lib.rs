@@ -3,6 +3,7 @@
 //! and the window is bound to none (the home screen); the space commands in
 //! `spaces.rs` install a space and bind the window to it.
 
+mod files;
 mod network;
 mod spaces;
 
@@ -63,6 +64,7 @@ pub fn run() {
             spaces::open_space,
             spaces::remove_space,
             network::network_in_use,
+            files::save_text_file,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {
