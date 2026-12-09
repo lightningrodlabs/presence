@@ -128,7 +128,7 @@ Status of these items on 2026-12-08. Part B of the Stage 2 plan landed on branch
 
 - Host abstraction: landed 2026-12-07 (Part A, see "Host abstraction").
 - The app on `runtime-tauri`: landed with amendment. A fifth command, `network_in_use`, reports the network the conductor runs on, and a space switch from the page runs Leave before the window rebinds.
-- Share codes: landed as "Joining by share code" describes, on the desktop app and in Moss.
+- Share codes: landed as "Joining by share code" describes, on the desktop app and in Moss, with amendment: a release build of the app runs on Moss's production bootstrap server and relay, so a code from a production Moss group joins, and a code for another bootstrap server is refused.
 - Room list: landed. The stand-alone app shows the same lobby as Moss and creates rooms through the App API, and its home screen lists the spaces.
 - Profile exchange: landed with amendment. Asks, answers and accepted profiles are each limited to one per peer per ping interval.
 - Phone layout: not landed. It waits on the Part C device probe.

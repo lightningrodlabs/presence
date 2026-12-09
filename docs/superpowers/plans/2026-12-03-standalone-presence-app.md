@@ -387,7 +387,7 @@ export function peerProfilesStore(args: {
 
 - `StreamsStoreDeps` gains `ownProfile?: () => PeerProfileV1 | undefined` and `peerProfiles?: PeerProfiles`. With either absent, the store builds no `ProfileExchange`.
 - `PongMetaDataV1` gains `profileHash?: number` (additive).
-- `PeerRecord` gains `profileSentAt`, `profileAskedAt` and `profileStoredAt`, each `number | undefined`, all wiped by the `media-leave-residue` arm (amended in execution, 2026-12-08).
+- `PeerRecord` gains `profileSentAt`, `profileAskedAt` and `profileStoredAt`, each `number | undefined`. They are session survivors: no `resetPeerRecord` arm wipes them, because a leave is the peer's own message (amended in execution, 2026-12-08, twice: first wiped by the `media-leave-residue` arm, then kept after the final review found that a leave reset the limits).
 - The messages ride the existing `ModuleData` signal type with module id `profile`. No new signal type and no capability. An older build registers no such module and ignores them.
 
 Rules:
@@ -523,7 +523,7 @@ export const OWN_PROFILE_KEY = 'standaloneProfile';
   - the conductor boots, and the time from launch to the home screen
   - join by scanned code
   - `RTCPeerConnection` exists, and a WebRTC call connects
-  - `AudioWorklet` loads the voice worklet from its `data:` URL, and the audio context runs at 48 kHz
+  - `AudioWorklet` loads the voice worklet from its file (the bundle emits it as `assets/voice-capture-worklet-*.js`, not a `data:` URL), and the audio context runs at 48 kHz (amended in execution, 2026-12-08)
   - signals voice and video with WebRTC switched off
   - what happens to the call when the app goes to the background for 30 s, and after return
   - audio output route (earpiece, speaker, headset)

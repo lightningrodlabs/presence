@@ -71,7 +71,7 @@ describe('peerProfilesStore', () => {
     expect(await toPromise(view.profiles.get(B)!)).toBeUndefined();
   });
 
-  it('a cache write after the first read reaches the subscriber (negative control: the library store sets a profile once)', () => {
+  it('every cache write after the first read reaches the subscriber (the library store, which this replaces, set a profile once)', () => {
     const cache = new PeerProfiles(new FakeKeyValueStore(), meB64);
     const view = peerProfilesStore({ group: fakeGroup({}), cache, myPubKey: me, ownProfile: () => undefined });
     const sub = latest(view.profiles.get(A)!);
