@@ -96,6 +96,27 @@ pub fn plan_join(existing: Option<InstalledSpace>, expected: Option<&str>) -> Jo
     }
 }
 
+/// What `open_space` does before it binds the window to a space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OpenPlan {
+    /// Nothing is installed under the id.
+    Missing,
+    /// The install is not enabled, as when the app stopped between a join's
+    /// install and enable: enable it, then bind.
+    EnableThenBind,
+    Bind,
+}
+
+/// `installed_enabled` is `None` when nothing is installed under the id,
+/// else whether the install is enabled.
+pub fn plan_open(installed_enabled: Option<bool>) -> OpenPlan {
+    match installed_enabled {
+        None => OpenPlan::Missing,
+        Some(false) => OpenPlan::EnableThenBind,
+        Some(true) => OpenPlan::Bind,
+    }
+}
+
 pub fn is_space_app_id(app_id: &str) -> bool {
     app_id.starts_with(SPACE_APP_ID_PREFIX)
 }
@@ -316,14 +337,30 @@ async fn install_space(
 }
 
 /// Bind the main window to a space, or with `None` unbind it (the home screen).
+/// A space whose install is not enabled is enabled first (`plan_open`).
 #[tauri::command]
 pub async fn open_space(app: AppHandle, app_id: Option<String>) -> Result<(), String> {
+    let plugin = app.holochain().map_err(|e| e.to_string())?;
     if let Some(id) = &app_id {
         if !is_space_app_id(id) {
             return Err(format!("not a space: {id}"));
         }
+        let runtime = plugin.try_runtime().map_err(|e| e.to_string())?;
+        let installed_enabled = runtime
+            .list_apps()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|info| &info.installed_app_id == id)
+            .map(|info| matches!(info.status, AppStatus::Enabled));
+        match plan_open(installed_enabled) {
+            OpenPlan::Missing => return Err(format!("no space is installed as {id}")),
+            OpenPlan::EnableThenBind => {
+                runtime.enable_app(id.clone()).await.map_err(|e| e.to_string())?;
+            }
+            OpenPlan::Bind => {}
+        }
     }
-    let plugin = app.holochain().map_err(|e| e.to_string())?;
     plugin
         .rebind_window(MAIN_WINDOW, app_id)
         .await
@@ -414,6 +451,18 @@ mod tests {
         ];
         for (existing, expected, want) in rows {
             assert_eq!(plan_join(existing, expected), want, "{existing:?} vs {expected:?}");
+        }
+    }
+
+    #[test]
+    fn plan_open_table() {
+        let rows = [
+            (None, OpenPlan::Missing),
+            (Some(false), OpenPlan::EnableThenBind),
+            (Some(true), OpenPlan::Bind),
+        ];
+        for (installed_enabled, want) in rows {
+            assert_eq!(plan_open(installed_enabled), want, "{installed_enabled:?}");
         }
     }
 
