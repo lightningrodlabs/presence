@@ -182,8 +182,26 @@ impl SpaceNamesFile {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&self.path, render_space_names(&next)).map_err(|e| e.to_string())
+        write_replacing(&self.path, &render_space_names(&next)).map_err(|e| e.to_string())
     }
+}
+
+/// The temporary file `write_replacing` writes first: in the same directory
+/// as `path`, so the rename that follows stays on one file system.
+fn temporary_beside(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+/// Replace `path` with `contents` by writing a temporary beside it and
+/// renaming that over it, so a crash mid-write leaves the old file whole
+/// (a rename within one directory is atomic) and a reader never sees half
+/// a file.
+fn write_replacing(path: &Path, contents: &str) -> std::io::Result<()> {
+    let temporary = temporary_beside(path);
+    std::fs::write(&temporary, contents)?;
+    std::fs::rename(&temporary, path)
 }
 
 fn provisioned_cell(app: &AppInfo) -> Option<&ProvisionedCell> {
@@ -528,6 +546,21 @@ mod tests {
         );
         // Removing a space with no name is not an error.
         assert_eq!(without_space_name(names.clone(), "presence-z"), names);
+    }
+
+    #[test]
+    fn write_replacing_replaces_the_file_through_a_temporary_beside_it() {
+        let dir = std::env::temp_dir().join(format!("presence-spaces-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(SPACE_NAMES_FILE);
+        std::fs::write(&path, "old").unwrap();
+        write_replacing(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        // The temporary is in the same directory, so the rename is atomic, and
+        // it is gone after.
+        assert_eq!(temporary_beside(&path).parent(), path.parent());
+        assert!(!temporary_beside(&path).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
