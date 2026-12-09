@@ -72,7 +72,8 @@ describe('filmstrip quality controls', () => {
     const { selects } = renderControls();
     for (const s of selects) {
       expect(s.classList.contains('secondary-font')).toBe(false);
-      expect(s.style.fontFamily).toContain('system-ui');
+      // The font is set by the .cp-select rule (pinned in unthemed-controls.test.ts).
+      expect(s.classList.contains('cp-select')).toBe(true);
     }
   });
 });

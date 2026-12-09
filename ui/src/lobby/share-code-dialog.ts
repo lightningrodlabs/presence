@@ -5,7 +5,6 @@ import { localized, msg } from '@lit/localize';
 import QRCode from 'qrcode';
 import type { AppInfo } from '@holochain/client';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import '@shoelace-style/shoelace/dist/components/button/button.js';
 
 import type { PresenceHost } from '../host/host';
 import { buildShareCode } from '../build-share-code';
@@ -135,13 +134,13 @@ export class ShareCodeDialog extends LitElement {
               </div>`
             : nothing}
           <div class="code-text">${s.text}</div>
-          <sl-button class="copy-btn" @click=${() => this._copyCode(s.text)}>
+          <button class="copy-btn" @click=${() => this._copyCode(s.text)}>
             ${this._copy === 'copied'
               ? msg('Copied')
               : this._copy === 'failed'
                 ? msg('Could not copy')
                 : msg('Copy code')}
-          </sl-button>
+          </button>
         `;
     }
   }
@@ -160,8 +159,45 @@ export class ShareCodeDialog extends LitElement {
   }
 
   static styles = css`
+    /* Presence loads no Shoelace theme (in Moss or stand-alone), so every
+       theme variable sl-dialog reads is set here. Without them the panel and
+       the overlay are transparent and the spacing is zero. */
     sl-dialog {
       --width: min(480px, calc(100vw - 24px));
+      --sl-panel-background-color: #eef0fa;
+      --sl-overlay-background-color: rgba(10, 14, 32, 0.6);
+      --sl-color-neutral-0: #eef0fa;
+      --sl-border-radius-medium: 12px;
+      --sl-shadow-x-large: 0 8px 32px rgba(0, 0, 0, 0.45);
+      --sl-font-size-large: 20px;
+      --sl-font-size-medium: 16px;
+      --sl-line-height-dense: 1.4;
+      --sl-spacing-2x-small: 2px;
+      --sl-spacing-x-small: 8px;
+      --sl-spacing-large: 20px;
+      --sl-spacing-2x-large: 48px;
+      --sl-z-index-dialog: 800;
+      color: #1b2240;
+      font-family: system-ui, sans-serif;
+    }
+    sl-dialog::part(close-button__base) {
+      color: #1b2240;
+      font-size: 20px;
+      padding: 6px;
+    }
+    .copy-btn {
+      display: block;
+      margin: 0 auto;
+      padding: 8px 20px;
+      border: none;
+      border-radius: 8px;
+      background: #3a4a8c;
+      color: #ffffff;
+      font: inherit;
+      cursor: pointer;
+    }
+    .copy-btn:hover {
+      background: #2a3570;
     }
     .qr {
       width: min(280px, 100%);

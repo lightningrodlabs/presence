@@ -84,7 +84,7 @@ import { SpeakerLabels, profileNicknameFetcher } from './transcripts/speaker-lab
 import { isTranscribing, transcribingAgents } from './transcripts/transcribing-policy';
 import './logs-graph';
 import {
-  downloadJson,
+  saveJsonFile,
   formattedDate,
   readLocalStorage,
   sortConnectionStatuses,
@@ -1937,12 +1937,15 @@ export class RoomView extends LitElement {
             e.stopPropagation();
             if (pendingCount > 0) return;
             if (receivedCount > 0) {
-              downloadJson(
+              // Results consumed once saved: reset the button to requestable.
+              saveJsonFile(
+                this._host,
                 `Presence_merged_${__APP_VERSION__}_${formattedDate()}.json`,
                 JSON.stringify(this.streamsStore.exportMergedLogsAll(), undefined, 2)
+              ).then(
+                () => this.streamsStore.clearReceivedDiagnostics(),
+                () => {}
               );
-              // Results consumed — reset the button to requestable.
-              this.streamsStore.clearReceivedDiagnostics();
             } else if (this._logSpanMs > 0) {
               this.streamsStore.requestRoomLogs(this._logSpanMs);
             } else {
@@ -1988,15 +1991,6 @@ export class RoomView extends LitElement {
   private _renderFilmstripRateControls() {
     const mode = filmstripController.getRateMode();
     const sending = filmstripController.getSendingRate();
-    const selectStyle = `
-      cursor: pointer;
-      padding: 3px 6px;
-      border-radius: 4px;
-      border: 1px solid rgba(255,255,255,0.3);
-      background: transparent;
-      color: #e4e8ff;
-      font-family: system-ui, sans-serif;
-    `;
     const label = (text: string) => html`<span class="cp-label">${text}</span>`;
     const select = (
       title: string,
@@ -2005,8 +1999,8 @@ export class RoomView extends LitElement {
       onChange: (v: string) => void,
     ) => html`
       <select
+        class="cp-select"
         title=${title}
-        style=${selectStyle}
         .value=${String(value)}
         @change=${(e: Event) => {
           onChange((e.target as HTMLSelectElement).value);
@@ -2370,12 +2364,15 @@ export class RoomView extends LitElement {
               .src=${wrapPathInSvg(mdiCloudDownloadOutline)}
               @click=${() => {
                 if (hasReceivedLogs) {
-                  downloadJson(
+                  // Results consumed once saved: reset the button to requestable.
+                  saveJsonFile(
+                    this._host,
                     `Presence_diagnostic_${pubkeyB64.slice(0, 8)}_${formattedDate()}.json`,
                     JSON.stringify(this.streamsStore.exportMergedLogs(pubkeyB64), undefined, 2)
+                  ).then(
+                    () => this.streamsStore.clearReceivedDiagnostics(pubkeyB64),
+                    () => {}
                   );
-                  // Results consumed — reset the button to requestable.
-                  this.streamsStore.clearReceivedDiagnostics(pubkeyB64);
                 } else if (!pending) {
                   this.streamsStore.requestDiagnosticLogs(pubkeyB64);
                 }
@@ -4666,13 +4663,34 @@ export class RoomView extends LitElement {
         cursor: pointer;
       }
 
+      /* appearance: none, because WebKitGTK paints a native select with
+         the light GTK theme and ignores the background, which left the
+         light text unreadable. The two gradients draw the arrow. */
       .cp-select {
-        padding: 2px 6px;
+        appearance: none;
+        -webkit-appearance: none;
+        color-scheme: dark;
+        cursor: pointer;
+        padding: 3px 22px 3px 8px;
         border: 1px solid rgba(255, 255, 255, 0.3);
         border-radius: 4px;
-        background: #2a2d45;
+        background-color: #2a2d45;
+        background-image: linear-gradient(45deg, transparent 50%, #e4e8ff 50%),
+          linear-gradient(135deg, #e4e8ff 50%, transparent 50%);
+        background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%;
+        background-size: 4px 4px, 4px 4px;
+        background-repeat: no-repeat;
         color: #e4e8ff;
         font: inherit;
+        font-family: system-ui, sans-serif;
+      }
+      .cp-select:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      .cp-select option {
+        background-color: #2a2d45;
+        color: #e4e8ff;
       }
 
       .cp-section {
