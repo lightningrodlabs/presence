@@ -15,8 +15,8 @@
  * Rates: the ask has no timer; it is only sent when a pong arrives with a
  * hash we do not hold. Asks, answers and accepted profile writes are each
  * limited to one per peer per `PING_INTERVAL` on the store clock
- * (`PeerRecord.profileAskedAt` / `profileSentAt` / `profileStoredAt`, all
- * wiped on peer leave). The limit bounds what one
+ * (`PeerRecord.profileAskedAt` / `profileSentAt` / `profileStoredAt`,
+ * session survivors that no leave wipes). The limit bounds what one
  * peer can make us send and reuses the ping clock; it is NOT liveness. A
  * lost message is repaired by a later pong, because the hash still
  * differs.

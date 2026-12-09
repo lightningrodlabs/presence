@@ -69,9 +69,8 @@ describe('resetPeerRecord', () => {
       lastHeardMs: undefined,
       audioSilentSince: undefined, videoSilentSince: undefined,
       deadTrackEscalations: undefined,
-      profileSentAt: undefined,
-      profileAskedAt: undefined,
-      profileStoredAt: undefined,
+      // profileSentAt, profileAskedAt and profileStoredAt survive the leave
+      // (session survivors, like connectionEpoch; final review I1).
       // iceDisconnectedAt survives this row alone — the nested close row
       // (media-close-full, applied first by the executor) did the rest.
     });

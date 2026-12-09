@@ -5274,15 +5274,22 @@ describe('profile exchange', () => {
     warns.mockRestore();
   });
 
-  it('peer leave wipes profileSentAt, so a rejoining peer\'s ask is answered at once', async () => {
+  it('a leave keeps the profile rate stamps: N rounds of LeaveUi, ask, profile from one peer with no clock advance give one answer and one store write', async () => {
     const clock = new ManualClock(1_000_000);
     const seat = makeSeat(clock, myPubKey, { nickname: 'Ana' });
     seat.store._knownAgents.set(knownFresh(clock, peerA));
-    const ask = () =>
-      seat.bus.deliver(message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: PROFILE_MODULE_ID, chunk: JSON.stringify({ t: 'ask' }) })));
-    await ask();
-    await seat.bus.deliver(message(peerAKey, 'LeaveUi', ''));
-    await ask();
-    expect(profileData(seat)).toHaveLength(2);
+    const writes = vi.spyOn(seat.local, 'setItem');
+    const chunk = (c: unknown) =>
+      seat.bus.deliver(message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: PROFILE_MODULE_ID, chunk: JSON.stringify(c) })));
+    for (let i = 0; i < 50; i++) {
+      await seat.bus.deliver(message(peerAKey, 'LeaveUi', ''));
+      await chunk({ t: 'ask' });
+      const profile = { nickname: `Bo ${i}` };
+      await chunk({ t: 'profile', h: profileHash(profile), profile });
+    }
+    expect(profileData(seat)).toHaveLength(1);
+    expect(writes.mock.calls.filter(([k]) => k === 'presencePeerProfiles')).toHaveLength(1);
+    // Negative control: the first round was answered and stored.
+    expect(seat.cache.get(peerA)?.profile).toEqual({ nickname: 'Bo 0' });
   });
 });
