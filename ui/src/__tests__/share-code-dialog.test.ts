@@ -6,6 +6,8 @@
  * the `writeText` seam.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../room/logs-graph', () => ({}));
 import { CellType, encodeHashToBase64 } from '@holochain/client';
 import '../lobby/share-code-dialog';
 import type { ShareCodeDialog } from '../lobby/share-code-dialog';
@@ -167,6 +169,29 @@ describe('the lobby entry', () => {
     expect(src).toContain("msg('Invite to the stand-alone app')");
     expect(src).toContain('<share-code-dialog');
     expect(src).toContain('.appInfo=${this._shareInfo.appInfo}');
+  });
+
+  it('a click on the lobby invite button opens the dialog with the app info', async () => {
+    const { PageView } = await import('../presence-app');
+    const app = document.createElement('presence-app') as any;
+    app.host = {
+      kind: 'standalone',
+      view: { type: 'main' },
+      appClient: { appInfo: async () => appInfo },
+      profiles: {},
+      ...goodHost,
+    };
+    // Only the header is under test: the lobby's own load is stubbed out.
+    app.firstUpdated = () => {};
+    app._pageView = PageView.Home;
+    document.body.appendChild(app);
+    await app.updateComplete;
+    // Negative control: no dialog before the click.
+    expect(app.shadowRoot.querySelector('share-code-dialog')).toBeNull();
+
+    (app.shadowRoot.querySelector('.invite-btn') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(app.shadowRoot.querySelector('share-code-dialog')).not.toBeNull());
+    expect(app.shadowRoot.querySelector('share-code-dialog').appInfo).toBe(appInfo);
   });
 
   it('the dialog is titled with the same label', async () => {
