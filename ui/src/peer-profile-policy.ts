@@ -14,6 +14,12 @@
  * `PROFILE_NICKNAME_MAX_CHARS` and `PROFILE_AVATAR_MAX_CHARS` bound one
  * message and the stored cache (`host/peer-profiles.ts`). They are NOT
  * liveness.
+ *
+ * An avatar is a `data:image/` URL another agent chose, of any image type,
+ * `data:image/svg+xml` included. It is safe only as an `<img src>`, where
+ * an SVG runs no script. Never render it another way (inline markup,
+ * `innerHTML`, `<object>`, `<iframe>`, a CSS `url()` in a style attribute
+ * built from it, or a navigation).
  */
 
 export type PeerProfileV1 = { nickname: string; avatar?: string };
