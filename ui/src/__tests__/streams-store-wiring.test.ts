@@ -4138,6 +4138,43 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     }
   });
 
+  it('a first ping the conductor does not accept does not fail the join (2026-12-09)', async () => {
+    // With the send timeout a busy conductor rejects the first ping after
+    // seconds, not a minute. The join goes on and the interval is armed.
+    const roomStore = fakeRoomStore();
+    let pingSends = 0;
+    (roomStore.client as unknown as { sendMessage: unknown }).sendMessage = async (
+      _to: unknown,
+      msgType: string
+    ) => {
+      if (msgType === 'PingUi') {
+        pingSends += 1;
+        throw new Error('Request timed out in 5000 ms: send_direct_signal');
+      }
+    };
+    (roomStore as unknown as { allAgents: unknown }).allAgents = {
+      subscribe(cb: (val: unknown) => void) {
+        cb({ status: 'complete', value: [peerAKey] });
+        return () => {};
+      },
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const store = await StreamsStore.connect(
+      roomStore,
+      new FakeLogger().asPresenceLogger(),
+      {},
+      'room-key'
+    );
+    try {
+      expect(pingSends).toBe(1);
+      expect((store as unknown as { pingInterval: unknown }).pingInterval).toBeDefined();
+    } finally {
+      store.disconnect('wiring-test-connect-first-ping');
+      errors.mockRestore();
+    }
+  });
+
   it('a method-style host keeps its `this` through the captureAudioSources seam', async () => {
     // A host class whose seam reads instance state, as a second host
     // implementation may. connect wraps the seam, so the store's bare call
@@ -5162,5 +5199,85 @@ describe('relay detection (2026-12-03 field log: one side never saw its own TURN
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
     await store.trackHealth.checkTrackHealth();
     expect(store.peerLinkFor(peerA)).toMatchObject({ relayed: true, relayOwnEnd: false });
+  });
+});
+
+describe('a stalled conductor send (2026-12-09 five-seat call)', () => {
+  /** Lets every promise continuation that is already runnable run. */
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  it('a ping tick that fires while the previous one is still sending is skipped', async () => {
+    const { store, clock, bus } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    const hold = bus.holdSendsOfType('PingUi');
+
+    const first = store.pingAgents();
+    await settle();
+    expect(bus.sentOfType('PingUi')).toHaveLength(1);
+
+    // Two more interval ticks while the first send is still open.
+    void store.pingAgents();
+    void store.pingAgents();
+    await settle();
+    expect(bus.sentOfType('PingUi')).toHaveLength(1);
+
+    hold.release();
+    await first;
+    // The guard is released: the next tick pings again.
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(2);
+  });
+
+  it('a ping send that fails releases the guard', async () => {
+    const { store, clock, bus } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    const hold = bus.holdSendsOfType('PingUi');
+    const first = store.pingAgents();
+    await settle();
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await expect(first).rejects.toThrow('timed out');
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(2);
+  });
+
+  it('a pong that is still being sent does not hold the signal queue', async () => {
+    const { bus } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    // The next signal in the queue is processed while A's pong is open.
+    await bus.deliver(message(peerBKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    expect(bus.sentOfType('PongUi').map(m => m.to)).toEqual([[peerA], [peerB]]);
+    hold.release();
+  });
+
+  it('one pong in flight per peer: a ping from that peer is not answered until the send settles', async () => {
+    const { bus } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 3 })));
+    expect(bus.sentOfType('PongUi')).toHaveLength(1);
+
+    hold.release();
+    await settle();
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 4 })));
+    const pongs = bus.sentOfType('PongUi');
+    expect(pongs).toHaveLength(2);
+    expect(JSON.parse(pongs[1].payload!).data.pingT0).toBe(4);
+  });
+
+  it('a pong send that fails is logged and frees the peer for the next ping', async () => {
+    const { bus, logger } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await settle();
+    expect(logger.customMessages.some(m => m.includes('Pong send failed') && m.includes('timed out'))).toBe(true);
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    expect(bus.sentOfType('PongUi')).toHaveLength(2);
   });
 });

@@ -17,7 +17,11 @@ import {
   RoomSignal,
 } from '../types';
 import type { SignalMsgType } from '../transport/wire-contract';
-import { decodeDirectSignal, encodeDirectSignal } from '../direct-signal';
+import {
+  DIRECT_SIGNAL_SEND_TIMEOUT_MS,
+  decodeDirectSignal,
+  encodeDirectSignal,
+} from '../direct-signal';
 
 function sameCell(a: CellId, b: CellId): boolean {
   return (
@@ -164,15 +168,19 @@ export class RoomClient extends ZomeClient<RoomSignal> {
    * the `fixtures/wire-contract.json` update ceremony.
    *
    * Resolves once the local conductor accepted the request; delivery is
-   * best effort, as it was over remote signals.
+   * best effort, as it was over remote signals. Rejects after
+   * `DIRECT_SIGNAL_SEND_TIMEOUT_MS` when the conductor did not answer.
    */
   async sendMessage(toAgents: AgentPubKey[], msgType: SignalMsgType, payload: string = ''): Promise<void> {
     if (toAgents.length === 0) return;
     const [dnaHash] = await this.cellId();
-    await this.client.sendDirectSignal({
-      dna_hash: dnaHash,
-      agents: toAgents,
-      signal: encodeDirectSignal(msgType, payload),
-    });
+    await this.client.sendDirectSignal(
+      {
+        dna_hash: dnaHash,
+        agents: toAgents,
+        signal: encodeDirectSignal(msgType, payload),
+      },
+      DIRECT_SIGNAL_SEND_TIMEOUT_MS,
+    );
   }
 }

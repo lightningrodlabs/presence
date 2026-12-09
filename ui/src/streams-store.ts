@@ -1575,7 +1575,11 @@ export class StreamsStore {
     await initialLoad;
 
     // ping all agents that are not already connected to you every PING_INTERVAL milliseconds
-    await streamsStore.pingAgents();
+    // A first ping the conductor does not accept must not fail the join:
+    // the interval below sends the next one.
+    await streamsStore.pingAgents().catch(e => {
+      console.error('pingAgents failed:', e);
+    });
     streamsStore.pingInterval = streamsStore.clock.setInterval(() => {
       streamsStore.pingAgents().catch(e => {
         console.error('pingAgents failed:', e);
@@ -4329,6 +4333,18 @@ export class StreamsStore {
    *
    * @param signal
    */
+  /**
+   * Peers we have a pong send open to. The pong is the one send the
+   * serial signal queue does not wait for: it has no ordering dependency
+   * on what follows it, and a send the conductor holds otherwise holds
+   * every signal behind it (2026-12-09 field log: SDP, ICE candidates and
+   * leaves waited up to 60 s behind one pong). The set bounds what a
+   * stalled conductor can be handed to one pong per peer. In-flight send
+   * state, not per-peer session state, so it is not a `PeerRecord` field;
+   * each entry removes itself when its send settles.
+   */
+  private _pongInFlight = new Set<AgentPubKeyB64>();
+
   async handlePingUi(signal: Extract<RoomSignal, { type: 'Message' }>) {
     const pubkeyB64 = encodeHashToBase64(signal.from_agent);
     if (get(this.blockedAgents).includes(pubkeyB64)) return;
@@ -4346,7 +4362,10 @@ export class StreamsStore {
       } catch {}
     }
 
-    if (pubkeyB64 !== this.myPubKeyB64) {
+    // One pong in flight per peer, and the queue does not wait for it: see
+    // `_pongInFlight`. A ping that finds the peer's pong still open is not
+    // answered; the peer pings again one PING_INTERVAL later.
+    if (pubkeyB64 !== this.myPubKeyB64 && !this._pongInFlight.has(pubkeyB64)) {
       const metaData: PongMetaData<PongMetaDataV1> = {
         formatVersion: 1,
         data: {
@@ -4366,12 +4385,20 @@ export class StreamsStore {
           moduleStatesAt: this.clock.now(),
         },
       };
-      await this.deps.bus.sendMessage(
-        [signal.from_agent],
-        'PongUi',
-        JSON.stringify(metaData),
-      );
+      this._pongInFlight.add(pubkeyB64);
+      this.deps.bus
+        .sendMessage([signal.from_agent], 'PongUi', JSON.stringify(metaData))
+        .catch(e => {
+          this.logger.logCustomMessage(
+            `Pong send failed (${pubkeyB64.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,
+          );
+        })
+        .finally(() => {
+          this._pongInFlight.delete(pubkeyB64);
+        });
+    }
 
+    if (pubkeyB64 !== this.myPubKeyB64) {
       // If we have an active screen share, check whether we need to
       // initiate a screen share connection to this peer. This handles
       // the case where a peer re-joins and pings us — we can start the

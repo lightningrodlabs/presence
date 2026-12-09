@@ -36,6 +36,18 @@ export type DirectSignalBody = {
   payload: string;
 };
 
+/**
+ * How long `RoomClient.sendMessage` waits for the local conductor to
+ * accept one `sendDirectSignal` request. The client's default is 60 s, and
+ * every awaited send (the signal queue's handlers, the ping cycle) waits
+ * that long when the conductor is busy (2026-12-09 field log: another
+ * tool's signal flood held these requests for the full 60 s). Serves send
+ * pacing, declared NOT-liveness: nothing reads it to decide whether a peer
+ * is present. The timeout ends our wait only. The conductor may still
+ * send the signal later.
+ */
+export const DIRECT_SIGNAL_SEND_TIMEOUT_MS = 5_000;
+
 export function encodeDirectSignal(msgType: string, payload: string): Uint8Array {
   return encode({ msg_type: msgType, payload });
 }

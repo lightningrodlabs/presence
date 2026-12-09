@@ -103,6 +103,33 @@ export class FakeSignalBus implements SignalBus {
       msgType,
       payload,
     });
+    // A held type models a conductor that accepted nothing yet: the send
+    // is recorded, and its promise settles only when the test says so.
+    await this.holds.get(msgType);
+  }
+
+  private holds = new Map<SignalMsgType, Promise<void>>();
+
+  /** Sends of `msgType` made from now on stay pending until `release()`
+   *  (they resolve) or `fail(error)` (they reject), the way a
+   *  `sendDirectSignal` request waits on a stalled conductor. */
+  holdSendsOfType(msgType: SignalMsgType): { release: () => void; fail: (error: Error) => void } {
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    const held = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    // A hold nobody is waiting on must not surface as an unhandled rejection.
+    held.catch(() => {});
+    this.holds.set(msgType, held);
+    const clear = () => {
+      if (this.holds.get(msgType) === held) this.holds.delete(msgType);
+    };
+    return {
+      release: () => { clear(); release(); },
+      fail: (error: Error) => { clear(); fail(error); },
+    };
   }
 
   /** Deliver an incoming signal to the store and await its processing. */
