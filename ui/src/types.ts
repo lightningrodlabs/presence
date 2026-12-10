@@ -1,10 +1,5 @@
 import { AgentPubKey, DnaHash, AgentPubKeyB64, Timestamp } from '@holochain/client';
 import { ActionCommittedSignal } from '@holochain-open-dev/utils';
-import { WeaveClient } from '@theweave/api';
-import { createContext } from '@lit/context';
-
-export const weaveClientContext = createContext<WeaveClient>('we_client');
-
 
 /**
  * Frontend

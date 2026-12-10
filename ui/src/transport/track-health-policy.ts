@@ -18,6 +18,7 @@
  * Constrains `ui/src/track-health.ts:TrackHealthMonitor.checkTrackHealth`.
  */
 import type { ConnectionPhase } from './types';
+import { peerCameraMayBeOn } from '../peer-tile-policy';
 
 /**
  * The subset of an RTCStats report this policy reads. Reports are produced
@@ -240,6 +241,16 @@ export type TrackRefreshInputs = {
    * that window is the FSM's recovery, not ours.
    */
   iceDisconnected: boolean;
+  /**
+   * The peer's broadcast `cameraOn` (`ConversationPayload.cameraOn`);
+   * undefined = unknown. When the peer said its camera is off, video is
+   * not expected whatever `videoExpected` says, and the video counter is
+   * cleared. `videoExpected` is the slot's `video` flag, which only the
+   * legacy `video-off` data-channel action cleared, and no build since
+   * v0.16.3 sends it; the camera-off keepalive canvas sends no frames.
+   * 2026-11-30 field export: a camera-off escalated a healthy link.
+   */
+  peerCameraOn: boolean | undefined;
 };
 
 export type TrackRefreshDecision =
@@ -273,7 +284,9 @@ export type TrackRefreshDecision =
  * establishment path's problem, not a dead track. The threshold check
  * reads the advanced counters unconditionally, so a counter that crossed
  * the threshold in an earlier cycle still fires even if its kind stopped
- * being expected this cycle — exactly what the inline code did.
+ * being expected this cycle — exactly what the inline code did. The one
+ * exception is a peer camera declared off, below: that clears the video
+ * counter before the check.
  *
  * The caller resets the counters to zero only after the refresh request
  * was actually sent; a send failure keeps them, so the next cycle retries.
@@ -281,6 +294,10 @@ export type TrackRefreshDecision =
  * not (the budget counts attempts, by declaration).
  * `escalate` replaces `request-refresh` once that count reaches
  * `refreshBudget`; a `none` with `resetRefreshBudget` zeroes it.
+ *
+ * A peer that said its camera is off (`peerCameraOn === false`) expects
+ * no video: its video counter is cleared, so it cannot fire, and a later
+ * camera-on starts from zero.
  *
  * While `transportPhase` is not `connected`, or `iceDisconnected` is set
  * (the FSM's ICE-disconnected grace runs inside phase `connected`), the
@@ -298,7 +315,10 @@ export function decideTrackRefresh(input: TrackRefreshInputs): TrackRefreshDecis
   }
   const nextStale: StaleCycleCounts = { ...input.staleCycles };
 
-  if (input.videoExpected && input.videoBytes > 0) {
+  const cameraMayBeOn = peerCameraMayBeOn(input.peerCameraOn);
+  if (!cameraMayBeOn) nextStale.video = 0;
+
+  if (input.videoExpected && cameraMayBeOn && input.videoBytes > 0) {
     if (input.videoBytes === input.lastBytes.video) {
       nextStale.video++;
     } else {

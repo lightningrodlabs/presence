@@ -70,5 +70,6 @@ Superseded by the rework:
 
 Added by the rework:
 
-- `screenSelectionFor` (`ui/src/screen-share-crop.ts`) chooses the picker. It uses the area picker only when the host has it and this browser can crop.
+- `screenSelectionFor` chooses the picker. It is in `ui/src/host/moss-host.ts` since the merge of `main-0.7`, because it is Moss-specific. It uses the area picker only when the host has it and this browser can crop.
 - If the picker returned an area and no cropper can be built, the share is refused: the capture stops, an `error` event fires, and nothing is sent.
+- After the merge of `main-0.7` (the host abstraction round), the Moss host's `acquireScreen` runs `screenSelectionFor` and returns `{ stream, area }` (`ScreenAcquisition`). The store crops when `area` is set.

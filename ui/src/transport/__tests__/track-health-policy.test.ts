@@ -168,6 +168,7 @@ const base: TrackRefreshInputs = {
   refreshBudget: DEAD_TRACK_REFRESH_BUDGET,
   transportPhase: 'connected',
   iceDisconnected: false,
+  peerCameraOn: undefined,
 };
 
 describe('decideTrackRefresh', () => {
@@ -299,6 +300,56 @@ describe('decideTrackRefresh', () => {
       staleCycles: { audio: 0, video: 2 },
     });
     expect(d.action).toBe('request-refresh');
+  });
+
+  it('a peer that said its camera is off does not advance the video counter', () => {
+    const d = decideTrackRefresh({
+      ...base,
+      peerCameraOn: false,
+      videoBytes: 50_000, // frozen: the keepalive canvas sends nothing
+      staleCycles: { audio: 0, video: 1 },
+    });
+    expect(d).toEqual({
+      action: 'none',
+      nextStale: { audio: 0, video: 0 },
+      reason: 'flowing',
+      resetRefreshBudget: true,
+    });
+  });
+
+  it('camera off clears a video counter already over threshold (no fire)', () => {
+    const d = decideTrackRefresh({
+      ...base,
+      peerCameraOn: false,
+      videoBytes: 50_000, // frozen
+      staleCycles: { audio: 0, video: 2 },
+      refreshRequestsSent: DEAD_TRACK_REFRESH_BUDGET,
+    });
+    expect(d.action).toBe('none');
+    expect(d.nextStale.video).toBe(0);
+  });
+
+  it('camera off leaves the audio decision alone', () => {
+    const d = decideTrackRefresh({
+      ...base,
+      peerCameraOn: false,
+      audioBytes: 1000,
+      staleCycles: { audio: 1, video: 0 },
+    });
+    expect(d.action).toBe('request-refresh');
+  });
+
+  it('cameraOn true or unknown keeps counting frozen video', () => {
+    for (const peerCameraOn of [true, undefined]) {
+      const d = decideTrackRefresh({
+        ...base,
+        peerCameraOn,
+        videoBytes: 50_000,
+        staleCycles: { audio: 0, video: 1 },
+      });
+      expect(d.action).toBe('request-refresh');
+      expect(d.nextStale.video).toBe(2);
+    }
   });
 
   it('does not mutate the caller-owned staleCycles object', () => {

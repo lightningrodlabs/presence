@@ -4,7 +4,7 @@ import { consume } from '@lit/context';
 import { localized, msg } from '@lit/localize';
 import { mdiTextBoxMultipleOutline } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
-import { ProfilesStore, profilesStoreContext } from '@holochain-open-dev/profiles';
+import { profilesViewContext, type ProfilesView } from '../../host/host';
 import type { AgentPubKeyB64 } from '@holochain/client';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
@@ -25,14 +25,14 @@ export class TranscriptsButton extends LitElement {
   @property({ type: String }) roomKey = '';
   @property({ type: String }) roomName = '';
 
-  @consume({ context: profilesStoreContext, subscribe: true })
+  @consume({ context: profilesViewContext, subscribe: true })
   @state()
-  private _profilesStore: ProfilesStore | undefined;
+  private _profilesStore: ProfilesView | undefined;
 
   @state() private _open = false;
 
   private _labels: SpeakerLabels | null = null;
-  private _labelsFor: ProfilesStore | undefined;
+  private _labelsFor: ProfilesView | undefined;
 
   /** Built per profiles store, so a replaced context never serves stale lookups. */
   private _speakerLabels(): SpeakerLabels | null {

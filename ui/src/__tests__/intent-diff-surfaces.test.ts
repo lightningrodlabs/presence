@@ -33,6 +33,7 @@ type FakeStore = {
   peerTileFor: (p: string) => PeerTileState;
   disconnect: ReturnType<typeof vi.fn>;
   systemAudioRequest: SystemAudioRequestDecision;
+  canShareScreen?: boolean;
   systemAudioOn: () => Promise<void>;
   systemAudioOff: () => void;
   micSource: { lifecycle: { state: string } };
@@ -240,6 +241,27 @@ describe('the "Include audio from…" row renders the store\'s one request gate'
     row.click();
     await Promise.resolve();
     expect(el.streamsStore.systemAudioOff).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the screen-share toolbar button renders only on a host that can acquire a screen', () => {
+  function renderButton(canShareScreen: boolean): HTMLElement {
+    const el = makeRoomView();
+    el.streamsStore.canShareScreen = canShareScreen;
+    el._myModuleStates = { value: {} };
+    const host = document.createElement('div');
+    render(el._renderScreenShareToolbarButton(), host);
+    return host;
+  }
+
+  it('no host seam (canShareScreen false) → no button', () => {
+    expect(renderButton(false).querySelector('.toggle-btn')).toBeNull();
+  });
+
+  it('negative control: canShareScreen true → the Share Screen button renders', () => {
+    const host = renderButton(true);
+    expect(host.querySelector('.toggle-btn')).not.toBeNull();
+    expect(host.querySelector('sl-tooltip')?.getAttribute('content')).toBe('Share Screen');
   });
 });
 

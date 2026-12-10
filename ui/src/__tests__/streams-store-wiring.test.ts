@@ -47,9 +47,10 @@ import { filmstripController, filmstripHostFor } from '../room/modules/video-fil
 import { MODULE_ID_BY_KIND, signalsSendTimings } from '../room/modules/signals-media-host';
 import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
-import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
+import type { AudioSourceCapture, LocalModelsApi } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
-import type { CropFrame, PixelRect, ScreenCropDeps, ScreenSelection } from '../screen-share-crop';
+import type { CropFrame, PixelRect, ScreenAcquisition, ScreenCropDeps, ShareArea } from '../screen-share-crop';
+import type { PresenceHost } from '../host/host';
 // Registry side effects: the share-annotations block reads module types from it
 // (reactions is not imported: emoji-picker-element needs requestAnimationFrame).
 import '../room/modules/wal';
@@ -99,15 +100,13 @@ const live: StreamsStore[] = [];
 
 /** Construct with fakes, start(), capture store events. */
 function makeStarted(
-  prepare?: (fakes: FakeDeps) => void,
-  /** What the host's screen picker returns. */
-  selection: ScreenSelection = { sourceId: '', area: null }
+  prepare?: (fakes: FakeDeps) => void
 ): Started {
   const clock = new ManualClock(1_000_000);
   const fakes = makeFakeDeps({ clock, myPubKey });
   prepare?.(fakes);
   const logger = new FakeLogger();
-  const store = new StreamsStore(fakes.deps, async () => selection, logger.asPresenceLogger());
+  const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
   const events: StoreEventPayload[] = [];
   store.start();
   live.push(store);
@@ -694,25 +693,14 @@ describe('screen-share track-ended watch (Task 2): the display-capture gesture-e
 
   const flush = () => new Promise<void>(r => setTimeout(r, 0));
 
-  afterEach(() => {
-    delete (globalThis as any).navigator;
-  });
-
   it('ending the display track tears the share down and clears screenShare intent', async () => {
     const track = new FakeScreenTrack();
-    // node 22 (0.7 devshell) makes `navigator` a getter-only global — a
-    // plain assignment throws; defineProperty replaces it and the
-    // afterEach `delete` still works (configurable).
-    Object.defineProperty(globalThis, 'navigator', {
-      value: {
-        mediaDevices: {
-          getUserMedia: async () => new FakeScreenStream([track]),
-        },
-      },
-      configurable: true,
-      writable: true,
+    const { store, events } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = async () => ({
+        stream: new FakeScreenStream([track]) as unknown as MediaStream,
+        area: null,
+      });
     });
-    const { store, events } = makeStarted();
 
     await store.screenShareOn();
 
@@ -728,6 +716,97 @@ describe('screen-share track-ended watch (Task 2): the display-capture gesture-e
     expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
     expect(get(store.localIntent).screenShare.wanted).toBe(false);
     expect(events.some(e => e.type === 'my-screen-share-off')).toBe(true);
+  });
+});
+
+describe('screen acquisition through deps.acquireScreen (the host seam)', () => {
+  class FakeScreenTrack {
+    readyState: 'live' | 'ended' = 'live';
+
+    onended: (() => void) | null = null;
+
+    stop(): void {
+      this.readyState = 'ended';
+    }
+  }
+
+  const screenStream = (track: FakeScreenTrack) =>
+    ({
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => [],
+    }) as unknown as MediaStream;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('screenShareOn awaits deps.acquireScreen and shares the stream it returns', async () => {
+    const track = new FakeScreenTrack();
+    const stream = screenStream(track);
+    let resolveAcquire: ((s: ScreenAcquisition) => void) | undefined;
+    const acquireScreen = vi.fn(
+      () => new Promise<ScreenAcquisition>(r => { resolveAcquire = r; })
+    );
+    const { store, transports } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = acquireScreen;
+    });
+    expect(store.canShareScreen).toBe(true);
+
+    const on = store.screenShareOn();
+    // Nothing is shared or declared while the host's picker is open.
+    await Promise.resolve();
+    expect(acquireScreen).toHaveBeenCalledTimes(1);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(transports['screen-share-out']!.addTrackCalls).toHaveLength(0);
+
+    resolveAcquire!({ stream, area: null });
+    await on;
+
+    expect(store.screenShareStream).toBe(stream);
+    expect(transports['screen-share-out']!.addTrackCalls).toEqual([track]);
+    expect(get(store.localIntent).screenShare.wanted).toBe(true);
+    expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
+  });
+
+  it('without the seam, canShareScreen is false and screenShareOn writes no intent', async () => {
+    const { store, events, transports } = makeStarted();
+    expect(store.canShareScreen).toBe(false);
+    await store.screenShareOn();
+    expect(store.screenShareStream).toBeFalsy();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(transports['screen-share-out']!.addTrackCalls).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('a canceled picker writes no intent and raises no error event', async () => {
+    const { store, events } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = async () => {
+        throw new Error('Selection canceled by user');
+      };
+    });
+    await store.screenShareOn();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(events.filter(e => e.type === 'error')).toEqual([]);
+  });
+
+  it('negative control: a failed acquisition writes no intent but raises the error event', async () => {
+    const { store, events } = makeStarted(fakes => {
+      fakes.deps.acquireScreen = async () => {
+        throw new Error('NotAllowedError');
+      };
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await store.screenShareOn();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(events.filter(e => e.type === 'error')).toEqual([
+      {
+        type: 'error',
+        error: 'Failed to get media devices (screen share): Error: NotAllowedError',
+      },
+    ]);
   });
 });
 
@@ -2976,12 +3055,11 @@ describe('system audio (spec Section 4): the capture seam, the mixin swap, and e
     const fakes = makeFakeDeps({ clock, myPubKey });
     const logger = new FakeLogger();
     const calls: unknown[] = [];
-    const store = new StreamsStore(
-      fakes.deps,
-      async () => ({ sourceId: '', area: null }),
-      logger.asPresenceLogger(),
-      async opts => { calls.push(opts); return (await capture()) as unknown as AudioSourceCapture | null; },
-    );
+    fakes.deps.captureAudioSources = async opts => {
+      calls.push(opts);
+      return (await capture()) as unknown as AudioSourceCapture | null;
+    };
+    const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
     const events: StoreEventPayload[] = [];
     store.start();
     live.push(store);
@@ -3902,6 +3980,83 @@ describe('dead-track escalation (2026-09-24 incident, spec Part 1)', () => {
     await poll(store, 1);
     expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
   });
+
+  // 2026-11-30 field export (0.17.2): the peer turned its camera off on a
+  // WebRTC link, its static canvas keepalive sent no video bytes, and the
+  // slot's `video` flag (set on track arrival, cleared only by the legacy
+  // `video-off` action no build since v0.16.3 sends) kept video expected,
+  // so this seat spent its budget and closed a healthy audio link.
+  describe('a peer that said its camera is off (cameraOn: false)', () => {
+    /** Audio flowing (counter advances every poll), video frozen at
+     *  `videoBytes`; the slot expects both, as after a video track arrived. */
+    function openCameraOffLink(cameraOn: boolean | undefined) {
+      const started = makeStarted();
+      const media = started.transports.media!;
+      const counter = { audio: 1000, video: 50_000 };
+      media.getStats = async () => {
+        counter.audio += 1000;
+        return {
+          raw: new Map([
+            ['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: counter.audio, packetsReceived: 1 }],
+            ['v', { type: 'inbound-rtp', kind: 'video', bytesReceived: counter.video, packetsReceived: 1 }],
+          ]) as unknown as RTCStatsReport,
+        };
+      };
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      const slot = get(started.store._openConnections)[peerA];
+      slot.audio = true;
+      slot.video = true;
+      setCameraOn(started, cameraOn);
+      return { ...started, media, counter };
+    }
+
+    function setCameraOn(started: ReturnType<typeof makeStarted>, cameraOn: boolean | undefined) {
+      const payload: Record<string, unknown> = { micMuted: false, caps: ['sdp-fsm'] };
+      if (cameraOn !== undefined) payload.cameraOn = cameraOn;
+      started.store._peerModuleStates.update(s => ({
+        ...s,
+        [peerA]: {
+          conversation: { moduleId: 'conversation', active: true, payload: JSON.stringify(payload), updatedAt: started.clock.now() },
+        },
+      }));
+    }
+
+    it('(h) frozen video bytes neither request a refresh nor escalate', async () => {
+      const { store, media, logger } = openCameraOffLink(false);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(refreshFramesTo(media, peerA)).toBe(0);
+      expect(media.closeCalls.some(c => c.peer === peerA)).toBe(false);
+      expect(logger.eventsNamed('DeadTrackEscalation')).toHaveLength(0);
+      expect(store._peerRecord(peerA)?.staleCycles).toEqual({ audio: 0, video: 0 });
+    });
+
+    it('(h-control) the same link with cameraOn: true escalates', async () => {
+      const { store, media } = openCameraOffLink(true);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
+    });
+
+    it('(h-unknown) cameraOn absent keeps the pre-fix behavior: escalates', async () => {
+      const { store, media } = openCameraOffLink(undefined);
+      await poll(store, 2 * DEAD_TRACK_REFRESH_BUDGET + 3);
+      expect(media.closeCalls).toContainEqual({ peer: peerA, reason: 'dead-track-escalation' });
+    });
+
+    it('(i) a camera-off clears a stale video count, so a later camera-on starts from zero', async () => {
+      const started = openCameraOffLink(true);
+      const { store, media } = started;
+      await poll(store, 2); // poll 2: video stale 1
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(1);
+      setCameraOn(started, false);
+      await poll(store, 1);
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(0);
+      setCameraOn(started, true);
+      await poll(store, 1); // frozen again: stale 1, not 2
+      expect(store._peerRecord(peerA)?.staleCycles?.video).toBe(1);
+      expect(refreshFramesTo(media, peerA)).toBe(0);
+    });
+  });
 });
 
 describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Focus 3)', () => {
@@ -3933,8 +4088,8 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     vi.unstubAllGlobals();
   });
 
-  it('connect(…, captureAudioSources, weaveClient, roomKey) exposes both seams on the store', async () => {
-    const roomStore = {
+  function fakeRoomStore(): RoomStore {
+    return {
       client: {
         client: { myPubKey },
         onSignal: () => () => {},
@@ -3947,32 +4102,34 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
         },
       },
     } as unknown as RoomStore;
+  }
+
+  it('connect(roomStore, logger, host, roomKey) exposes every host seam on the store', async () => {
     const fakeCaptureAudioSources = async () => null;
+    const fakeAcquireScreen = async () => ({ stream: {} as MediaStream, area: null });
     const fakeLocalModels = {
       asr: { warmUp: async () => {} },
     } as unknown as LocalModelsApi;
-    const fakeWeaveClient = { localModels: fakeLocalModels } as Pick<WeaveClient, 'localModels'>;
+    const host: Pick<PresenceHost, 'acquireScreen' | 'captureAudioSources' | 'localModels'> = {
+      acquireScreen: fakeAcquireScreen,
+      captureAudioSources: fakeCaptureAudioSources,
+      localModels: fakeLocalModels,
+    };
 
     const store = await StreamsStore.connect(
-      roomStore,
-      async () => ({ sourceId: '', area: null }),
+      fakeRoomStore(),
       new FakeLogger().asPresenceLogger(),
-      fakeCaptureAudioSources,
-      fakeWeaveClient,
+      host,
       'room-key'
     );
 
     try {
-      // Which assertion catches which dropped argument (all three are
-      // required parameters, so tsc rejects each drop first; these are
-      // the runtime backstop, checked by hand as negative controls):
-      //   - captureAudioSources dropped: weaveClient shifts into the
-      //     capture slot, so canCaptureAudioSources STILL reads true —
-      //     the localModels assertion is the one that fails.
-      //   - weaveClient dropped: 'room-key' shifts into its slot —
-      //     localModels fails (and transcripts.roomKey too).
-      //   - roomKey dropped: transcripts.roomKey fails.
-      //   - capture seam passed as undefined: canCaptureAudioSources fails.
+      // Each assertion catches one seam connect fails to carry from the
+      // host into the deps record (checked by hand as negative controls:
+      // dropping a member from connect's deps record fails exactly its
+      // line). The without-seams case below is the other half: a seam
+      // the host lacks reads as absent, not as a default.
+      expect(store.canShareScreen).toBe(true);
       expect(store.canCaptureAudioSources).toBe(true);
       expect(store.localModels).toBe(fakeLocalModels);
       expect(store.transcripts?.roomKey).toBe('room-key');
@@ -3981,6 +4138,87 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       // not left to the suite's afterEach, whose order against this
       // describe's unstub hook would otherwise decide what disconnect sees.
       store.disconnect('wiring-test-connect-seams');
+    }
+  });
+
+  it('a first ping the conductor does not accept does not fail the join (2026-12-09)', async () => {
+    // With the send timeout a busy conductor rejects the first ping after
+    // seconds, not a minute. The join goes on and the interval is armed.
+    const roomStore = fakeRoomStore();
+    let pingSends = 0;
+    (roomStore.client as unknown as { sendMessage: unknown }).sendMessage = async (
+      _to: unknown,
+      msgType: string
+    ) => {
+      if (msgType === 'PingUi') {
+        pingSends += 1;
+        throw new Error('Request timed out in 5000 ms: send_direct_signal');
+      }
+    };
+    (roomStore as unknown as { allAgents: unknown }).allAgents = {
+      subscribe(cb: (val: unknown) => void) {
+        cb({ status: 'complete', value: [peerAKey] });
+        return () => {};
+      },
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const store = await StreamsStore.connect(
+      roomStore,
+      new FakeLogger().asPresenceLogger(),
+      {},
+      'room-key'
+    );
+    try {
+      expect(pingSends).toBe(1);
+      expect((store as unknown as { pingInterval: unknown }).pingInterval).toBeDefined();
+    } finally {
+      store.disconnect('wiring-test-connect-first-ping');
+      errors.mockRestore();
+    }
+  });
+
+  it('a method-style host keeps its `this` through the captureAudioSources seam', async () => {
+    // A host class whose seam reads instance state, as a second host
+    // implementation may. connect wraps the seam, so the store's bare call
+    // (`seam(opts)` in systemAudioOn) still reaches the method on its host.
+    class MethodHost {
+      readonly calls: unknown[] = [];
+      async captureAudioSources(opts: unknown): Promise<null> {
+        this.calls.push(opts);
+        return null; // a canceled picker
+      }
+    }
+    const host = new MethodHost();
+    const store = await StreamsStore.connect(
+      fakeRoomStore(),
+      new FakeLogger().asPresenceLogger(),
+      host as unknown as Pick<PresenceHost, 'captureAudioSources'>,
+      'room-key'
+    );
+    try {
+      expect(store.canCaptureAudioSources).toBe(true);
+      await store.systemAudioOn();
+      expect(host.calls).toHaveLength(1);
+    } finally {
+      store.disconnect('wiring-test-connect-method-host');
+    }
+  });
+
+  it('a host without the optional seams yields none of them', async () => {
+    const store = await StreamsStore.connect(
+      fakeRoomStore(),
+      new FakeLogger().asPresenceLogger(),
+      {},
+      'room-key'
+    );
+    try {
+      expect(store.canShareScreen).toBe(false);
+      expect(store.canCaptureAudioSources).toBe(false);
+      expect(store.localModels).toBeUndefined();
+      expect(store.transcripts?.roomKey).toBe('room-key');
+    } finally {
+      store.disconnect('wiring-test-connect-no-seams');
     }
   });
 });
@@ -4269,7 +4507,7 @@ describe('share annotations: the wire round trip (spec "Approaches considered", 
   function makePeerStore(clock: ManualClock, key: AgentPubKey) {
     const fakes = makeFakeDeps({ clock, myPubKey: key });
     const logger = new FakeLogger();
-    const store = new StreamsStore(fakes.deps, async () => ({ sourceId: '', area: null }), logger.asPresenceLogger());
+    const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
     store.start();
     live.push(store);
     return { ...fakes, store };
@@ -5036,36 +5274,24 @@ describe('screen share area (the crop seam, spec "Design")', () => {
     return { deps, push: (f: FakeFrame) => push(f), written, genTrack, cropStream };
   }
 
-  function installCapture(raw: FakeScreenTrack) {
-    const constraints: any[] = [];
-    Object.defineProperty(globalThis, 'navigator', {
-      value: {
-        mediaDevices: {
-          getUserMedia: async (c: unknown) => {
-            constraints.push(c);
-            return new FakeScreenStream([raw]);
-          },
-        },
-      },
-      configurable: true,
-      writable: true,
+  const AREA: ShareArea = { x: 0, y: 0, width: 0.5, height: 0.5 };
+
+  /** Start a store whose host returns `raw` and `area` from its picker,
+   *  with `crop` as the crop seam (none when omitted). */
+  function sharing(raw: FakeScreenTrack, area: ShareArea | null, crop?: ScreenCropDeps) {
+    return makeStarted(f => {
+      f.deps.acquireScreen = async () => ({
+        stream: new FakeScreenStream([raw]) as unknown as MediaStream,
+        area,
+      });
+      if (crop) f.deps.screenCrop = crop;
     });
-    return constraints;
   }
-
-  afterEach(() => {
-    delete (globalThis as any).navigator;
-  });
-
-  const AREA = { x: 0, y: 0, width: 0.5, height: 0.5 };
 
   it('a whole-screen share sends the raw capture even with screenCrop', async () => {
     const raw = new FakeScreenTrack();
-    installCapture(raw);
     const crop = fakeCrop();
-    const { store, transports } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
+    const { store, transports } = sharing(raw, null, crop.deps);
     await store.screenShareOn();
     expect((store.screenShareStream as any).getVideoTracks()).toEqual([raw]);
     expect(transports['screen-share-out']!.addTrackCalls).toEqual([raw]);
@@ -5073,14 +5299,8 @@ describe('screen share area (the crop seam, spec "Design")', () => {
 
   it('a share of an area sends the cropper\'s stream, cropped from the first frame', async () => {
     const raw = new FakeScreenTrack();
-    const constraints = installCapture(raw);
     const crop = fakeCrop();
-    const { store, transports } = makeStarted(
-      f => {
-        f.deps.screenCrop = crop.deps;
-      },
-      { sourceId: 'screen:1', area: AREA },
-    );
+    const { store, transports } = sharing(raw, AREA, crop.deps);
     await store.screenShareOn();
     expect(store.screenShareStream).toBe(crop.cropStream);
     expect(transports['screen-share-out']!.addTrackCalls).toEqual([crop.genTrack]);
@@ -5089,16 +5309,11 @@ describe('screen share area (the crop seam, spec "Design")', () => {
     expect(crop.written).toHaveLength(1);
     expect(crop.written[0].cropped).toEqual({ x: 0, y: 0, width: 500, height: 250 });
     expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
-    expect(constraints[0].video.mandatory.chromeMediaSourceId).toBe('screen:1');
   });
 
   it('a share of an area without screenCrop is refused, never sent whole', async () => {
     const raw = new FakeScreenTrack();
-    installCapture(raw);
-    const { store, transports, events, logger } = makeStarted(undefined, {
-      sourceId: 'screen:1',
-      area: AREA,
-    });
+    const { store, transports, events, logger } = sharing(raw, AREA);
     await store.screenShareOn();
     expect(transports['screen-share-out']!.addTrackCalls).toEqual([]);
     expect(store.screenShareStream).toBeFalsy();
@@ -5112,17 +5327,11 @@ describe('screen share area (the crop seam, spec "Design")', () => {
 
   it('a share of an area whose cropper cannot be built is refused and logged', async () => {
     const raw = new FakeScreenTrack();
-    installCapture(raw);
     const crop = fakeCrop();
     crop.deps.createProcessor = () => {
       throw new Error('no processor');
     };
-    const { store, transports, logger } = makeStarted(
-      f => {
-        f.deps.screenCrop = crop.deps;
-      },
-      { sourceId: 'screen:1', area: AREA },
-    );
+    const { store, transports, logger } = sharing(raw, AREA, crop.deps);
     await store.screenShareOn();
     expect(transports['screen-share-out']!.addTrackCalls).toEqual([]);
     expect(raw.stopped).toBe(true);
@@ -5132,14 +5341,8 @@ describe('screen share area (the crop seam, spec "Design")', () => {
 
   it('a frame that cannot be cropped is logged as a crop failure', async () => {
     const raw = new FakeScreenTrack();
-    installCapture(raw);
     const crop = fakeCrop();
-    const { store, logger } = makeStarted(
-      f => {
-        f.deps.screenCrop = crop.deps;
-      },
-      { sourceId: 'screen:1', area: AREA },
-    );
+    const { store, logger } = sharing(raw, AREA, crop.deps);
     await store.screenShareOn();
     crop.push({ visibleRect: null, close() {} });
     await flush();
@@ -5149,14 +5352,8 @@ describe('screen share area (the crop seam, spec "Design")', () => {
 
   it('raw track ended tears down a cropped share', async () => {
     const raw = new FakeScreenTrack();
-    installCapture(raw);
     const crop = fakeCrop();
-    const { store, events } = makeStarted(
-      f => {
-        f.deps.screenCrop = crop.deps;
-      },
-      { sourceId: 'screen:1', area: AREA },
-    );
+    const { store, events } = sharing(raw, AREA, crop.deps);
     await store.screenShareOn();
     expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
     expect(get(store.localIntent).screenShare.wanted).toBe(true);
@@ -5173,19 +5370,119 @@ describe('screen share area (the crop seam, spec "Design")', () => {
 
   it('stopScreenShare stops the cropper', async () => {
     const raw = new FakeScreenTrack();
-    installCapture(raw);
     const crop = fakeCrop();
-    const { store, events } = makeStarted(
-      f => {
-        f.deps.screenCrop = crop.deps;
-      },
-      { sourceId: 'screen:1', area: AREA },
-    );
+    const { store, events } = sharing(raw, AREA, crop.deps);
     await store.screenShareOn();
     await store.stopScreenShare();
     expect(raw.stopped).toBe(true);
     expect(crop.genTrack.stopped).toBe(true);
     // The raw track's onended was cleared before stop: one teardown, not two.
     expect(events.filter(e => e.type === 'my-screen-share-off')).toHaveLength(1);
+  });
+});
+
+describe('a stalled conductor send (2026-12-09 five-seat call)', () => {
+  /** Lets every promise continuation that is already runnable run. */
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  /** A connected media slot to peerA whose getStats the test scripts. */
+  function withConnectedLink() {
+    const started = makeStarted();
+    const media = started.transports.media!;
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    started.store._knownAgents.set(knownFresh(started.clock, peerA));
+    return { ...started, media };
+  }
+
+  it('a ping send the conductor holds stops neither the next ping nor the stats poll', async () => {
+    const { store, bus, media } = withConnectedLink();
+    let polls = 0;
+    media.getStats = async () => {
+      polls += 1;
+      return null;
+    };
+    const hold = bus.holdSendsOfType('PingUi');
+
+    // Three interval ticks while every ping send is still open. Each
+    // cycle completes, so none is left to run its stats poll later,
+    // back to back with the others (the field defect).
+    await store.pingAgents();
+    await store.pingAgents();
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(3);
+    expect(polls).toBe(3);
+
+    hold.release();
+    await settle();
+    expect(polls).toBe(3);
+  });
+
+  it('a ping send that fails is logged and does not reject the cycle', async () => {
+    const { store, bus, logger } = withConnectedLink();
+    const hold = bus.holdSendsOfType('PingUi');
+    await store.pingAgents();
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await settle();
+    expect(logger.customMessages.some(m => m.includes('Ping send failed') && m.includes('timed out'))).toBe(true);
+    await store.pingAgents();
+    expect(bus.sentOfType('PingUi')).toHaveLength(2);
+  });
+
+  it('a stats poll that never returns stops no ping and is not stacked (review finding 1)', async () => {
+    const { store, bus, media } = withConnectedLink();
+    let polls = 0;
+    media.getStats = () => {
+      polls += 1;
+      return new Promise(() => {});
+    };
+
+    for (let i = 0; i < 5; i += 1) {
+      void store.pingAgents();
+      await settle();
+    }
+    expect(bus.sentOfType('PingUi')).toHaveLength(5);
+    expect(polls).toBe(1);
+  });
+
+  it('a pong that is still being sent does not hold the signal queue', async () => {
+    const { bus } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    // The next signal in the queue is processed while A's pong is open.
+    await bus.deliver(message(peerBKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    expect(bus.sentOfType('PongUi').map(m => m.to)).toEqual([[peerA], [peerB]]);
+    hold.release();
+  });
+
+  it('one pong in flight per peer: a ping from that peer is not answered until the send settles', async () => {
+    const { bus } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 3 })));
+    expect(bus.sentOfType('PongUi')).toHaveLength(1);
+
+    hold.release();
+    await settle();
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 4 })));
+    const pongs = bus.sentOfType('PongUi');
+    expect(pongs).toHaveLength(2);
+    expect(JSON.parse(pongs[1].payload!).data.pingT0).toBe(4);
+  });
+
+  it('a pong send that fails is logged and frees the peer for the next ping', async () => {
+    const { bus, logger } = makeStarted();
+    const hold = bus.holdSendsOfType('PongUi');
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 1 })));
+    hold.fail(new Error('Request timed out in 5000 ms: send_direct_signal'));
+    await settle();
+    expect(logger.customMessages.some(m => m.includes('Pong send failed') && m.includes('timed out'))).toBe(true);
+
+    await bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: 2 })));
+    expect(bus.sentOfType('PongUi')).toHaveLength(2);
   });
 });

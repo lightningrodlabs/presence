@@ -6,34 +6,11 @@ export interface ShareArea {
   height: number;
 }
 
-/** What the host's screen picker returned: a capture source, and the part
- *  of it to share (null = all of it). Same shape as `@theweave/api`'s
- *  `ScreenSelection`. */
-export interface ScreenSelection {
-  sourceId: string;
+/** What the host's screen acquisition returns (`PresenceHost.acquireScreen`):
+ *  the capture, and the part of it to share (null = all of it). */
+export interface ScreenAcquisition {
+  stream: MediaStream;
   area: ShareArea | null;
-}
-
-/** The two picker members of the host seam (`WeaveClient`). */
-export interface ScreenPickerHost {
-  userSelectScreen: () => Promise<string>;
-  userSelectScreenArea?: () => Promise<ScreenSelection>;
-}
-
-/**
- * The ONE choice of host picker. A host with `userSelectScreenArea` offers
- * "Portion of screen" in its own picker, before the share starts; it is used
- * only when this browser can crop (`canCrop`), so the user is never offered
- * an area the share would then refuse. Otherwise the plain picker, whose
- * selection always shares the whole source.
- */
-export function screenSelectionFor(
-  host: ScreenPickerHost,
-  canCrop: boolean,
-): () => Promise<ScreenSelection> {
-  const selectArea = host.userSelectScreenArea;
-  if (canCrop && selectArea) return () => selectArea.call(host);
-  return async () => ({ sourceId: await host.userSelectScreen(), area: null });
 }
 
 /** A rectangle in frame pixels. */

@@ -16,7 +16,6 @@ import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
-  AppWebsocket,
   AppClient,
   ClonedCell,
   RoleName,
@@ -28,19 +27,12 @@ import {
 import { provide } from '@lit/context';
 import {
   AppletServices,
-  MossAccountability,
   GroupProfile,
   NULL_HASH,
   WAL,
-  WeaveClient,
   initializeHotReload,
-  isWeaveContext,
 } from '@theweave/api';
 import { generateSillyPassword } from 'silly-password-generator';
-import {
-  ProfilesStore,
-  profilesStoreContext,
-} from '@holochain-open-dev/profiles';
 import { msg } from '@lit/localize';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
@@ -59,6 +51,13 @@ import '@shoelace-style/shoelace/dist/components/icon/icon';
 import './shared/wal-to-pocket-btn';
 
 import { clientContext } from './contexts';
+import {
+  presenceHostContext,
+  profilesViewContext,
+  type PresenceHost,
+  type ProfilesView,
+} from './host/host';
+import { connectMossHost, inMossContext } from './host/moss-host';
 
 import './room/room-container';
 import './room/elements/toggle-switch';
@@ -72,7 +71,7 @@ import { RoomClient } from './room/room-client';
 import { exportLogs, clearAllLogs } from './logging';
 import { downloadJson, formattedDate } from './utils';
 import { fetchCloudflareTurnCredentials } from './cloudflare-turn';
-import { DescendentRoom, weaveClientContext } from './types';
+import { DescendentRoom } from './types';
 import { systemClock } from './clock';
 import {
   RoomOwnership,
@@ -113,13 +112,13 @@ export class PresenceApp extends LitElement {
   @property({ type: Object })
   client!: AppClient;
 
-  @provide({ context: weaveClientContext })
+  @provide({ context: presenceHostContext })
   @property({ type: Object })
-  _weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
-  @provide({ context: profilesStoreContext })
+  @provide({ context: profilesViewContext })
   @property({ type: Object })
-  _profilesStore!: ProfilesStore;
+  _profilesStore!: ProfilesView;
 
   @state()
   _pageView: PageView = PageView.Loading;
@@ -174,9 +173,6 @@ export class PresenceApp extends LitElement {
 
   @state()
   _provisionedCell: ProvisionedCell | undefined;
-
-  @state()
-  _myAccountabilities: MossAccountability[] | undefined;
 
   @state()
   _activeMainRoomParticipants: PassiveParticipant[] = [];
@@ -442,7 +438,7 @@ export class PresenceApp extends LitElement {
         );
       }
     }
-    if (isWeaveContext()) {
+    if (inMossContext()) {
       const appletServices: AppletServices = {
         creatables: {},
         getAssetInfo: async (appletClient, wal, _recordInfo) => {
@@ -491,35 +487,21 @@ export class PresenceApp extends LitElement {
         },
         search: () => Promise.resolve([]),
       };
-      const weaveClient = await WeaveClient.connect(appletServices);
-      this._weaveClient = weaveClient;
-      if (
-        weaveClient.renderInfo.type !== 'applet-view' ||
-        !['main', 'asset'].includes(weaveClient.renderInfo.view.type)
-      )
-        throw new Error(
-          'This Applet only implements the applet main and asset views.'
-        );
-      this.client = weaveClient.renderInfo.appletClient as any;
-      this._profilesStore = new ProfilesStore(
-        weaveClient.renderInfo.profilesClient as any
-      );
-    } else {
-      // We pass an unused string as the url because it will dynamically be replaced in launcher environments
-      this.client = await AppWebsocket.connect();
+      const host = await connectMossHost(appletServices);
+      this._host = host;
+      this.client = host.appClient;
+      this._profilesStore = host.profiles;
     }
 
-    if (
-      this._weaveClient.renderInfo.type === 'applet-view' &&
-      this._weaveClient.renderInfo.view.type === 'asset'
-    ) {
+    const view = this._host.view;
+    if (view.type === 'room') {
       this.externalWindow = true;
       const appInfo = await this.client.appInfo();
       if (!appInfo) throw new Error('AppInfo is null');
 
       const cellTypes = getCellTypes(appInfo);
 
-      const wal = this._weaveClient.renderInfo.view.wal;
+      const wal = view.wal;
       const dnaHash = wal.hrl[0];
       const dnaHashB64 = encodeHashToBase64(dnaHash);
 
@@ -537,17 +519,10 @@ export class PresenceApp extends LitElement {
       this._currentRoomDnaB64 = dnaHashB64;
       this._currentRoomName = await this._roomNameForRole(this._selectedRoleName);
 
-      // Only auto-enter when Moss reports this asset is opened in its own
-      // dedicated window. When embedded inline (e.g. a group dashboard tile),
-      // shown in the side panel, or when the host is too old to report a
-      // location, show the enter pane instead — otherwise we silently join the
-      // room on every visit to the group home. (renderLocation is undefined on
-      // Moss hosts older than @theweave/api 0.6.8.)
-      const renderLocation =
-        this._weaveClient.renderInfo.type === 'applet-view'
-          ? this._weaveClient.renderInfo.renderLocation
-          : undefined;
-      if (renderLocation === 'window') {
+      // Auto-enter only when the host says so (Moss: the asset is in its own
+      // window; see mossHostView). Otherwise show the enter pane, so a room
+      // embedded in a group home is not joined on every visit.
+      if (view.autoEnter) {
         await this._enterRoom(dnaHashB64);
       } else {
         this._pageView = PageView.EnterRoom;
@@ -637,6 +612,17 @@ export class PresenceApp extends LitElement {
     this._roomAlreadyOpen = false;
   }
 
+  /**
+   * Open a room asset in its own host window. Throws when the host has no
+   * asset services, so the caller's catch falls back to entering the room
+   * in this pane, as it does when the host refuses.
+   */
+  private async _openRoomWindow(wal: WAL): Promise<void> {
+    const assets = this._host.assets;
+    if (!assets) throw new Error('This host has no asset services.');
+    await assets.openAsset(wal, 'window');
+  }
+
   notifyError(msg: string) {
     this._displayError = msg;
     systemClock.setTimeout(() => {
@@ -645,25 +631,7 @@ export class PresenceApp extends LitElement {
   }
 
   async checkPermission(): Promise<void> {
-    let accountabilities: MossAccountability[] = this._myAccountabilities || [];
-    if (!this._myAccountabilities && this._weaveClient.renderInfo.type === 'applet-view') {
-      const accountabilitiesPerGroup = await this._weaveClient.myAccountabilitiesPerGroup();
-      if (this._weaveClient.renderInfo.groupHash) {
-        const groupHash = encodeHashToBase64(this._weaveClient.renderInfo.groupHash);
-        const maybeAccountabilities = accountabilitiesPerGroup.find(([hash,_])=> encodeHashToBase64(hash) ===groupHash)
-        if (maybeAccountabilities) {
-          accountabilities = maybeAccountabilities[1]
-          this._myAccountabilities = accountabilities
-        }
-      }
-    }
-    let amIPrivieged = false
-    for (const acc of accountabilities) {
-      if (acc.role.name === 'Steward' || acc.role.name === 'Progenitor') {
-        amIPrivieged = true;
-      }
-    }
-    if (!amIPrivieged) {
+    if (!(await this._host.canCreateSharedRooms())) {
       this.notifyError(
         'Only group Stewards are allowed to create shared rooms.'
       );
@@ -707,7 +675,7 @@ export class PresenceApp extends LitElement {
         return;
       }
       const randomWords = generateSillyPassword({ wordCount: 5 });
-      const clonedCell = await this._weaveClient.createCloneCell(
+      const clonedCell = await this._host.createCloneCell(
         {
           role_name: 'presence',
           modifiers: {
@@ -759,7 +727,7 @@ export class PresenceApp extends LitElement {
       const appletNetworkSeed =
         this._provisionedCell.dna_modifiers.network_seed;
       const networkSeed = groupRoomNetworkSeed(appletNetworkSeed, uuid);
-      const clonedCell = await this._weaveClient.createCloneCell(
+      const clonedCell = await this._host.createCloneCell(
         {
           role_name: 'presence',
           modifiers: {
@@ -818,7 +786,7 @@ export class PresenceApp extends LitElement {
       this.notifyError('Error: Secret words must not be empty.');
       throw new Error('Secret words must not be empty.');
     }
-    const clonedCell = await this._weaveClient.createCloneCell(
+    const clonedCell = await this._host.createCloneCell(
       {
         role_name: 'presence',
         modifiers: {
@@ -915,12 +883,9 @@ export class PresenceApp extends LitElement {
               .clonedCell=${clonedCell}
               @request-open-room=${async () => {
                 try {
-                  await (this._weaveClient as any).openAsset(
-                    {
-                      hrl: [clonedCell.cell_id[0], NULL_HASH],
-                    },
-                    'window'
-                  );
+                  await this._openRoomWindow({
+                    hrl: [clonedCell.cell_id[0], NULL_HASH],
+                  });
                 } catch (err) {
                   console.warn('Failed to open room in external window: ', err);
                   this._selectedRoleName = clonedCell.clone_id;
@@ -951,12 +916,9 @@ export class PresenceApp extends LitElement {
           .groupRoomInfo=${roomInfo}
           @request-open-room=${async (e: { detail: ClonedCell }) => {
             try {
-              await (this._weaveClient as any).openAsset(
-                {
-                  hrl: [e.detail.cell_id[0], NULL_HASH],
-                },
-                'window'
-              );
+              await this._openRoomWindow({
+                hrl: [e.detail.cell_id[0], NULL_HASH],
+              });
             } catch (err) {
               console.warn('Failed to open room in external window: ', err);
               this._selectedRoleName = e.detail.clone_id;
@@ -1020,12 +982,9 @@ export class PresenceApp extends LitElement {
               )}
               @request-open-room=${async () => {
                 try {
-                  await (this._weaveClient as any).openAsset(
-                    {
-                      hrl: [this._provisionedCell!.cell_id[0], NULL_HASH],
-                    },
-                    'window'
-                  );
+                  await this._openRoomWindow({
+                    hrl: [this._provisionedCell!.cell_id[0], NULL_HASH],
+                  });
                 } catch (err) {
                   console.warn(
                     'Failed to open main room in external window: ',
@@ -1496,7 +1455,7 @@ export class PresenceApp extends LitElement {
           </div>
         `;
       case PageView.Room:
-        if (!this._weaveClient) return html`loading...`;
+        if (!this._host) return html`loading...`;
         if (this._roomAlreadyOpen) {
           return html`
             <div class="room-already-open secondary-font">
@@ -1546,7 +1505,7 @@ export class PresenceApp extends LitElement {
                         @click=${async () => {
                           this._releaseRoomLock();
                           try {
-                            await this._weaveClient.requestClose();
+                            await this._host.requestClose?.();
                           } catch (e) {
                             console.warn('requestClose failed', e);
                           }
@@ -1579,7 +1538,7 @@ export class PresenceApp extends LitElement {
               if (this.externalWindow) {
                 console.log('Closing window.');
                 try {
-                  await this._weaveClient.requestClose();
+                  await this._host.requestClose?.();
                 } catch (e) {
                   console.warn('requestClose failed', e);
                 }

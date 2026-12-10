@@ -79,6 +79,10 @@ export type TrackHealthBindings = {
     connectionId: string,
     relay: { relayed: boolean; relayLocal: boolean; relayForced: boolean },
   ) => boolean;
+  /** The peer's broadcast `cameraOn` from its conversation payload
+   *  (`parseConversationPayload` over `_peerModuleStates`); undefined =
+   *  unknown. */
+  peerCameraOn: (k: AgentPubKeyB64) => boolean | undefined;
   logger: PresenceLogger;
   now: () => number;
 };
@@ -92,6 +96,22 @@ export class TrackHealthMonitor {
    * the track is considered dead and we request the sender to refresh via data channel.
    */
   async checkTrackHealth(): Promise<void> {
+    // One poll at a time. The stale counters count polls, so two polls
+    // that overlap or run back to back count one freeze twice. A poll
+    // waits on `getStats`, which can stay open on a stalled peer
+    // connection; while it does, later calls return at once.
+    if (this._polling) return;
+    this._polling = true;
+    try {
+      await this._pollOnce();
+    } finally {
+      this._polling = false;
+    }
+  }
+
+  private _polling = false;
+
+  private async _pollOnce(): Promise<void> {
     const openConnections = this.bindings.openConnections();
     for (const [pubKeyB64, connInfo] of Object.entries(openConnections)) {
       if (!connInfo.connected) continue;
@@ -173,6 +193,7 @@ export class TrackHealthMonitor {
           refreshBudget,
           transportPhase: this.bindings.mediaTransport().getPhase(pubKeyB64),
           iceDisconnected: record?.iceDisconnectedAt !== undefined,
+          peerCameraOn: this.bindings.peerCameraOn(pubKeyB64),
         });
 
         this.bindings.ensurePeerRecord(pubKeyB64).lastBytesReceived = {

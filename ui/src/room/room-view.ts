@@ -44,7 +44,7 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
-import { AssetStoreContent, WAL, weaveUrlFromWal, WeaveClient } from '@theweave/api';
+import { AssetStoreContent, WAL, weaveUrlFromWal } from '@theweave/api';
 import './elements/shared-wal-embed';
 // room-view renders <agent-avatar> (logs-graph button); import the
 // registration it depends on directly instead of riding presence-app's
@@ -58,7 +58,7 @@ import '../lobby/agent-avatar';
 import { roomStoreContext, streamsStoreContext } from '../contexts';
 import { sharedStyles } from '../sharedStyles';
 import './elements/avatar-with-nickname';
-import { RoomInfo, SharedWalPayload, StoreEventPayload, StreamAndTrackInfo, weaveClientContext } from '../types';
+import { RoomInfo, SharedWalPayload, StoreEventPayload, StreamAndTrackInfo } from '../types';
 import { RoomStore } from './room-store';
 import './elements/attachment-element';
 import './elements/agent-connection-status';
@@ -128,9 +128,11 @@ import {
 } from './video-bind';
 import { applyAudioSink } from '../audio-sink';
 import {
-  profilesStoreContext,
-  type ProfilesStore,
-} from '@holochain-open-dev/profiles';
+  presenceHostContext,
+  profilesViewContext,
+  type PresenceHost,
+  type ProfilesView,
+} from '../host/host';
 
 declare const __APP_VERSION__: string;
 
@@ -168,15 +170,15 @@ export class RoomView extends LitElement {
   @state()
   streamsStore!: StreamsStore;
 
-  @consume({ context: weaveClientContext })
+  @consume({ context: presenceHostContext })
   @state()
-  _weaveClient!: WeaveClient;
+  _host!: PresenceHost;
 
   /** Profiles store, used to resolve nicknames for the transcript
    *  export (and anywhere else we want a display name for a pubkey). */
-  @consume({ context: profilesStoreContext, subscribe: true })
+  @consume({ context: profilesViewContext, subscribe: true })
   @state()
-  private _profilesStore: ProfilesStore | undefined;
+  private _profilesStore: ProfilesView | undefined;
 
   @property()
   wal!: WAL;
@@ -1341,14 +1343,18 @@ export class RoomView extends LitElement {
 
     // _unsubscribe is cleared in disconnectedCallback; without retaining
     // it here the callback keeps firing requestUpdate() on the detached
-    // element for the life of the asset store.
-    this._unsubscribe = this._weaveClient.assets
-      .assetStore(this.wal)
-      .subscribe(status => {
-        console.log('Got asset store update: ', status);
-        this.assetStoreContent = status;
-        this.requestUpdate();
-      });
+    // element for the life of the asset store. A host with no asset
+    // system has no store to subscribe to.
+    const assets = this._host.assets;
+    if (assets) {
+      this._unsubscribe = assets
+        .assetStore(this.wal)
+        .subscribe(status => {
+          console.log('Got asset store update: ', status);
+          this.assetStoreContent = status;
+          this.requestUpdate();
+        });
+    }
 
     // Auto-activate receiver-controlled modules that advertise state (e.g. clock timezone)
     for (const mod of getAllModules()) {
@@ -1377,25 +1383,29 @@ export class RoomView extends LitElement {
   }
 
   async addAttachment() {
-    const dstWal = await this._weaveClient.assets.userSelectAsset();
+    const assets = this._host.assets;
+    if (!assets) return;
+    const dstWal = await assets.userSelectAsset();
     console.log('Got WAL: ', dstWal);
     if (dstWal) {
-      this._weaveClient.assets.addAssetRelation(this.wal, dstWal);
+      assets.addAssetRelation(this.wal, dstWal);
     }
   }
 
   async removeAttachment(relationHash: EntryHash) {
-    await this._weaveClient.assets.removeAssetRelation(relationHash);
+    await this._host.assets?.removeAssetRelation(relationHash);
   }
 
   async startShareWal() {
-    const selectedWal = await this._weaveClient.assets.userSelectAsset();
+    const assets = this._host.assets;
+    if (!assets) return;
+    const selectedWal = await assets.userSelectAsset();
     if (!selectedWal) return;
 
     let assetName: string | undefined;
     let assetIconSrc: string | undefined;
     try {
-      const info = await this._weaveClient.assets.assetInfo(selectedWal);
+      const info = await assets.assetInfo(selectedWal);
       if (info) {
         assetName = info.assetInfo.name;
         assetIconSrc = info.assetInfo.icon_src;
@@ -2130,13 +2140,18 @@ export class RoomView extends LitElement {
           }
         }}
       >
-        <div style="margin-bottom: -2px; margin-left: 2px;">
-          ${numAttachments || numAttachments === 0 ? numAttachments : ''}
-        </div>
-        <sl-icon
-          .src=${wrapPathInSvg(mdiPaperclip)}
-          style="transform: rotate(5deg); margin-left: -2px;"
-        ></sl-icon>
+        ${this._host.assets
+          ? html`<div
+                class="attachment-count"
+                style="margin-bottom: -2px; margin-left: 2px;"
+              >
+                ${numAttachments || numAttachments === 0 ? numAttachments : ''}
+              </div>
+              <sl-icon
+                .src=${wrapPathInSvg(mdiPaperclip)}
+                style="transform: rotate(5deg); margin-left: -2px;"
+              ></sl-icon>`
+          : ''}
         <div style="margin-bottom: -2px; margin-left: 2px;">${numPeople}</div>
         <sl-icon
           .src=${wrapPathInSvg(mdiAccount)}
@@ -2382,29 +2397,32 @@ export class RoomView extends LitElement {
           </div>
         </div>
         <div class="row sidepanel-tabs">
+          ${this._host.assets
+            ? html`<div
+                class="sidepanel-tab assets-tab ${this._effectivePanelMode() ===
+                'assets'
+                  ? 'tab-selected'
+                  : ''}"
+                tabindex="0"
+                @click=${() => {
+                  this._panelMode = 'assets';
+                }}
+                @keypress=${(e: KeyboardEvent) => {
+                  if (e.key === 'Enter' || e.key === ' ')
+                    this._panelMode = 'assets';
+                }}
+              >
+                <div class="row center-content">
+                  <sl-icon
+                    .src=${wrapPathInSvg(mdiPaperclip)}
+                    style="transform: rotate(5deg); margin-right: 2px;"
+                  ></sl-icon>
+                  assets
+                </div>
+              </div>`
+            : ''}
           <div
-            class="sidepanel-tab ${this._panelMode === 'assets'
-              ? 'tab-selected'
-              : ''}"
-            tabindex="0"
-            @click=${() => {
-              this._panelMode = 'assets';
-            }}
-            @keypress=${(e: KeyboardEvent) => {
-              if (e.key === 'Enter' || e.key === ' ')
-                this._panelMode = 'assets';
-            }}
-          >
-            <div class="row center-content">
-              <sl-icon
-                .src=${wrapPathInSvg(mdiPaperclip)}
-                style="transform: rotate(5deg); margin-right: 2px;"
-              ></sl-icon>
-              assets
-            </div>
-          </div>
-          <div
-            class="sidepanel-tab ${this._panelMode === 'people'
+            class="sidepanel-tab ${this._effectivePanelMode() === 'people'
               ? 'tab-selected'
               : ''}"
             tabindex="0"
@@ -2430,8 +2448,14 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** The side panel's tab: 'people' on a host with no asset system,
+   *  which has no assets tab. */
+  _effectivePanelMode(): 'assets' | 'people' {
+    return this._host.assets ? this._panelMode : 'people';
+  }
+
   renderAttachmentPanelContent() {
-    switch (this._panelMode) {
+    switch (this._effectivePanelMode()) {
       case 'assets':
         return html`
           <div
@@ -2735,9 +2759,10 @@ export class RoomView extends LitElement {
         ${this._renderModuleToolbarButton('raise-hand')}
 
         <!-- WAL bypasses _renderModuleToolbarButton because activation
-             routes through the WeaveClient asset picker, which lives on
-             room-view (not the module). -->
-        ${(() => {
+             routes through the host's asset picker (host.assets), which
+             lives on room-view (not the module). Absent on a host with no
+             asset system. -->
+        ${this._host.assets ? (() => {
           const walActive = !!(this._myModuleStates.value || {})['wal'];
           return html`
         <sl-tooltip
@@ -2747,7 +2772,7 @@ export class RoomView extends LitElement {
           hoist
         >
           <div
-            class="toggle-btn ${walActive ? '' : 'btn-off'}"
+            class="toggle-btn share-asset-btn ${walActive ? '' : 'btn-off'}"
             tabindex="0"
             @click=${async () => {
               if (walActive) {
@@ -2772,10 +2797,10 @@ export class RoomView extends LitElement {
             ></sl-icon>
           </div>
         </sl-tooltip>
-        `;})()}
+        `;})() : ''}
 
         <!-- screen-share, timer -->
-        ${this._renderModuleToolbarButton('screen-share')}
+        ${this._renderScreenShareToolbarButton()}
         ${this._renderModuleToolbarButton('timer')}
 
         ${this._renderTranscriptionToolbarButton()}
@@ -3101,6 +3126,13 @@ export class RoomView extends LitElement {
         @click=${clickable ? () => icon.onSelect!(icon.currentState!) : undefined}
       ></sl-icon>
     `;
+  }
+
+  /** The screen-share toolbar button, only on a host that can acquire a
+   *  screen (`StreamsStore.canShareScreen`). Moss always can. */
+  _renderScreenShareToolbarButton() {
+    if (!this.streamsStore.canShareScreen) return html``;
+    return this._renderModuleToolbarButton('screen-share');
   }
 
   _renderModuleToolbarButton(moduleId: string) {
