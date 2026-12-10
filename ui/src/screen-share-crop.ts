@@ -1,11 +1,39 @@
-import type { SurfaceBox } from './room/annotation-geometry';
-
 /** A shared area, as fractions of the video frame, each 0 to 1. */
 export interface ShareArea {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+/** What the host's screen picker returned: a capture source, and the part
+ *  of it to share (null = all of it). Same shape as `@theweave/api`'s
+ *  `ScreenSelection`. */
+export interface ScreenSelection {
+  sourceId: string;
+  area: ShareArea | null;
+}
+
+/** The two picker members of the host seam (`WeaveClient`). */
+export interface ScreenPickerHost {
+  userSelectScreen: () => Promise<string>;
+  userSelectScreenArea?: () => Promise<ScreenSelection>;
+}
+
+/**
+ * The ONE choice of host picker. A host with `userSelectScreenArea` offers
+ * "Portion of screen" in its own picker, before the share starts; it is used
+ * only when this browser can crop (`canCrop`), so the user is never offered
+ * an area the share would then refuse. Otherwise the plain picker, whose
+ * selection always shares the whole source.
+ */
+export function screenSelectionFor(
+  host: ScreenPickerHost,
+  canCrop: boolean,
+): () => Promise<ScreenSelection> {
+  const selectArea = host.userSelectScreenArea;
+  if (canCrop && selectArea) return () => selectArea.call(host);
+  return async () => ({ sourceId: await host.userSelectScreen(), area: null });
 }
 
 /** A rectangle in frame pixels. */
@@ -22,46 +50,8 @@ export interface PixelRect {
  */
 export const MIN_SHARE_AREA_PX = 32;
 
-/** Drags smaller than this fraction of the box on either side are clicks. */
-const MIN_DRAG_FRACTION = 0.01;
-
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const even = (v: number) => Math.floor(v / 2) * 2;
-
-/**
- * Turn a drag, in overlay pixels, into an area of the video. `box` is the
- * video's content box (`containedVideoBox`). The drag is clamped to the box
- * and may run in any direction. Null when it is under 1% of the box on
- * either side (a click, not a selection).
- */
-export function selectionToArea(
-  box: SurfaceBox,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-): ShareArea | null {
-  if (!(box.width > 0 && box.height > 0)) return null;
-  const left = clamp(Math.min(x0, x1), box.left, box.left + box.width);
-  const right = clamp(Math.max(x0, x1), box.left, box.left + box.width);
-  const top = clamp(Math.min(y0, y1), box.top, box.top + box.height);
-  const bottom = clamp(Math.max(y0, y1), box.top, box.top + box.height);
-  const width = (right - left) / box.width;
-  const height = (bottom - top) / box.height;
-  if (width < MIN_DRAG_FRACTION || height < MIN_DRAG_FRACTION) return null;
-  return {
-    x: (left - box.left) / box.width,
-    y: (top - box.top) / box.height,
-    width,
-    height,
-  };
-}
-
-/** True when both areas are null, or both select the same fractions. */
-export function sameShareArea(a: ShareArea | null, b: ShareArea | null): boolean {
-  if (!a || !b) return a === b;
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-}
 
 /** Grow `[start, start+size)` to at least `min` around its centre, then
  *  shift it back inside `[lo, lo+limit)`. */
@@ -73,18 +63,15 @@ function growWithin(start: number, size: number, min: number, lo: number, limit:
 }
 
 /**
- * The pixel rectangle of `frame` that `area` selects. Null for a null
- * area means pass the whole frame through. Null for a non-null area (the
- * frame is smaller than `MIN_SHARE_AREA_PX` on a side, or no rect of the
- * minimum fits) means the frame cannot be cropped, and the cropper drops
- * it. The result is even-aligned, at least the minimum on each side, and
+ * The pixel rectangle of `frame` that `area` selects. Null (the frame is
+ * smaller than `MIN_SHARE_AREA_PX` on a side, or no rect of the minimum
+ * fits) means the frame cannot be cropped, and the cropper drops it. The result is even-aligned, at least the minimum on each side, and
  * inside the frame.
  */
 export function cropRectForFrame(
-  area: ShareArea | null,
+  area: ShareArea,
   frame: PixelRect,
 ): PixelRect | null {
-  if (!area) return null;
   if (frame.width < MIN_SHARE_AREA_PX || frame.height < MIN_SHARE_AREA_PX) return null;
   const fx = clamp(area.x, 0, 1);
   const fy = clamp(area.y, 0, 1);
@@ -152,14 +139,13 @@ export function browserScreenCropDeps(): ScreenCropDeps | null {
 
 /**
  * Crops a screen-capture track to a `ShareArea` and exposes the result as a
- * stream holding only the generated track. The area can change at any time;
- * with no area, frames pass through untouched. With an area set, a frame
- * that cannot be cropped is dropped, never sent whole (privacy).
+ * stream holding only the generated track. The area is fixed for the
+ * cropper's life (chosen in the host picker before the share starts). A
+ * frame that cannot be cropped is dropped, never sent whole (privacy).
  */
 export class ScreenShareCropper {
   /** The cropped stream; holds the generator track only. */
   readonly stream: MediaStream;
-  private _area: ShareArea | null = null;
   private _stopped = false;
   private _failureReported = false;
   private readonly _generatorTrack: MediaStreamTrack;
@@ -167,8 +153,10 @@ export class ScreenShareCropper {
   constructor(
     /** The capture track this cropper reads. */
     readonly rawTrack: MediaStreamTrack,
+    /** The part of each frame to send. */
+    readonly area: ShareArea,
     deps: ScreenCropDeps,
-    /** Forensic hook: called at most once per area when a frame is dropped uncropped. */
+    /** Forensic hook: called at most once when a frame is dropped uncropped. */
     private readonly onCropFailure?: (reason: string) => void,
   ) {
     const { readable } = deps.createProcessor(rawTrack);
@@ -186,13 +174,9 @@ export class ScreenShareCropper {
           return;
         }
         const v = frame.visibleRect;
-        if (!this._area) {
-          controller.enqueue(frame);
-          return;
-        }
-        // Fail closed: with an area set, an uncroppable frame is never sent whole.
+        // Fail closed: an uncroppable frame is never sent whole.
         const rect = v
-          ? cropRectForFrame(this._area, { x: v.x, y: v.y, width: v.width, height: v.height })
+          ? cropRectForFrame(this.area, { x: v.x, y: v.y, width: v.width, height: v.height })
           : null;
         if (!rect) {
           frame.close();
@@ -224,17 +208,6 @@ export class ScreenShareCropper {
     if (this._failureReported) return;
     this._failureReported = true;
     this.onCropFailure?.(reason);
-  }
-
-  /** The area now cropped to, or null for the whole frame. */
-  get area(): ShareArea | null {
-    return this._area;
-  }
-
-  /** Change the cropped area; applies from the next frame. Null shows it all. */
-  setArea(area: ShareArea | null): void {
-    this._area = area;
-    this._failureReported = false;
   }
 
   /** Stop the capture and generated tracks; later frames are closed, not written. */

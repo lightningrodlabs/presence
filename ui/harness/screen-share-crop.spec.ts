@@ -31,7 +31,7 @@ const OUTSIDE_RGB: Rgb = [200, 0, 0];
 const TOLERANCE = 50;
 const near = (a: Rgb | null, b: Rgb) => !!a && a.every((v, i) => Math.abs(v - b[i]) <= TOLERANCE);
 
-test('the cropper passes the whole frame, crops to the area, and ends both tracks on stop', async ({ page }) => {
+test('the cropper crops each frame to its area and ends both tracks on stop', async ({ page }) => {
   await page.goto('/harness/screen-share-crop-harness.html');
   await page.waitForFunction(() => typeof (window as any).runScreenShareCrop === 'function');
   const r: RunResult = await page.evaluate(() => (window as any).runScreenShareCrop({}));

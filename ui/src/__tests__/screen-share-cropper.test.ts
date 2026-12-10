@@ -49,26 +49,16 @@ function setup(opts: { throwOnCrop?: boolean; onFail?: (r: string) => void; rawH
     },
     createStream,
   };
-  const cropper = new ScreenShareCropper(raw, deps, opts.onFail);
+  const cropper = new ScreenShareCropper(raw, { x: 0, y: 0, width: 0.5, height: 0.5 }, deps, opts.onFail);
   good = false;
   const settle = () => new Promise((r) => setTimeout(r, 0));
   return { cropper, push, end, written, genTrack, raw, createStream, stream, settle };
 }
 
 describe('ScreenShareCropper', () => {
-  it('passes frames through with no area', async () => {
+  it('crops every frame to its area', async () => {
     const s = setup();
-    const fs = [frame(), frame(), frame()];
-    fs.forEach(s.push);
-    await s.settle();
-    expect(s.written).toEqual(fs);
-    expect(s.written.every((f, i) => f === fs[i])).toBe(true);
-    expect(fs.some((f) => f.closed)).toBe(false);
-  });
-
-  it('crops after setArea', async () => {
-    const s = setup();
-    s.cropper.setArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
+    expect(s.cropper.area).toEqual({ x: 0, y: 0, width: 0.5, height: 0.5 });
     const f = frame(1000, 500);
     s.push(f);
     await s.settle();
@@ -85,19 +75,6 @@ describe('ScreenShareCropper', () => {
   it('the generator track keeps the capture\'s own hint', () => {
     const s = setup({ rawHint: 'text' });
     expect(s.genTrack.contentHint).toBe('text');
-  });
-
-  it('setArea(null) returns to pass-through', async () => {
-    const s = setup();
-    s.cropper.setArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
-    expect(s.cropper.area).not.toBeNull();
-    s.cropper.setArea(null);
-    expect(s.cropper.area).toBeNull();
-    const f = frame();
-    s.push(f);
-    await s.settle();
-    expect(s.written[0]).toBe(f);
-    expect(f.closed).toBe(false);
   });
 
   it('stream holds the generator track only', () => {
@@ -120,10 +97,9 @@ describe('ScreenShareCropper', () => {
     expect(f.closed).toBe(true);
   });
 
-  it('a cropFrame that throws drops the frame while an area is set', async () => {
+  it('a cropFrame that throws drops the frame', async () => {
     const onFail = vi.fn();
     const s = setup({ throwOnCrop: true, onFail });
-    s.cropper.setArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
     const a = frame();
     const b = frame();
     s.push(a);
@@ -146,7 +122,6 @@ describe('ScreenShareCropper', () => {
   it('a frame too small to crop is dropped, not sent whole', async () => {
     const onFail = vi.fn();
     const s = setup({ onFail });
-    s.cropper.setArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
     const f = frame(20, 20);
     s.push(f);
     await s.settle();

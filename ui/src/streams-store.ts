@@ -89,8 +89,8 @@ import {
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
-import { ScreenShareCropper, browserScreenCropDeps, sameShareArea } from './screen-share-crop';
-import type { ShareArea } from './screen-share-crop';
+import { ScreenShareCropper, browserScreenCropDeps } from './screen-share-crop';
+import type { ScreenSelection, ShareArea } from './screen-share-crop';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
 import {
@@ -280,7 +280,7 @@ export class StreamsStore {
 
   private allAgents: AgentPubKey[] = [];
 
-  private screenSourceSelection: () => Promise<string>;
+  private screenSourceSelection: () => Promise<ScreenSelection>;
 
   private eventCallback: (ev: StoreEventPayload) => any = () => undefined;
 
@@ -637,7 +637,7 @@ export class StreamsStore {
 
   constructor(
     deps: StreamsStoreDeps,
-    screenSourceSelection: () => Promise<string>,
+    screenSourceSelection: () => Promise<ScreenSelection>,
     logger: PresenceLogger,
     captureAudioSources?: CaptureAudioSourcesFn
   ) {
@@ -1522,7 +1522,7 @@ export class StreamsStore {
 
   static async connect(
     roomStore: RoomStore,
-    screenSourceSelection: () => Promise<string>,
+    screenSourceSelection: () => Promise<ScreenSelection>,
     logger: PresenceLogger,
     // The two host seams are `| undefined` (absent on hosts without the
     // feature) but not optional: every argument is positional and
@@ -2207,14 +2207,16 @@ export class StreamsStore {
       });
     } else {
       let raw: MediaStream | null = null;
+      let area: ShareArea | null = null;
       try {
-        const screenSource = await this.screenSourceSelection();
+        const selection = await this.screenSourceSelection();
+        area = selection.area;
         raw = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: {
             mandatory: {
               chromeMediaSource: 'desktop',
-              chromeMediaSourceId: screenSource,
+              chromeMediaSourceId: selection.sourceId,
             },
           } as any,
         });
@@ -2231,8 +2233,22 @@ export class StreamsStore {
       // Canceled picker or acquisition failure: nothing was shared, so
       // don't activate the module or announce anything.
       if (!raw) return;
+      let sent: MediaStream = raw;
+      if (area) {
+        // The user chose a portion of the screen. Without a cropper the
+        // whole capture would go out, so the share is refused (fail closed).
+        const cropped = this._buildScreenShareCrop(raw, area);
+        if (!cropped) {
+          raw.getTracks().forEach(track => track.stop());
+          const error = 'Screen share refused: the selected area cannot be cropped here';
+          console.error(error);
+          this.eventCallback({ type: 'error', error });
+          return;
+        }
+        sent = cropped;
+      }
       this._screenShareRawStream = raw;
-      this.screenShareStream = this._buildScreenShareCrop(raw) ?? raw;
+      this.screenShareStream = sent;
       this.screenShareOutTransport.setLocalStream(this.screenShareStream);
       for (const track of this.screenShareStream.getTracks()) {
         try {
@@ -2287,7 +2303,6 @@ export class StreamsStore {
       this._screenShareCropper?.stop();
       this._screenShareCropper = null;
       this._screenShareRawStream = null;
-      this.screenShareArea.set(null);
       this.screenShareStream.getVideoTracks().forEach(track => {
         // eslint-disable-next-line no-param-reassign
         track.stop();
@@ -2304,55 +2319,30 @@ export class StreamsStore {
   }
 
   /**
-   * Build the cropper for a fresh capture, when the host has the crop seam
-   * (`deps.screenCrop`). Null means send `raw` as is: no seam, no video
-   * track, or a cropper that threw on construction (logged).
+   * Build the cropper for a fresh capture cropped to `area`. Null when it
+   * cannot be built: no crop seam (`deps.screenCrop`), no video track, or a
+   * cropper that threw on construction (logged). The caller refuses the
+   * share on null.
    */
-  private _buildScreenShareCrop(raw: MediaStream): MediaStream | null {
+  private _buildScreenShareCrop(raw: MediaStream, area: ShareArea): MediaStream | null {
     const cropDeps = this.deps.screenCrop;
     const track = raw.getVideoTracks()[0];
-    if (!cropDeps || !track) return null;
+    if (!cropDeps || !track) {
+      this.logger.logCustomMessage(
+        `Screen share crop unavailable: ${!cropDeps ? 'no crop seam' : 'no video track'}`,
+      );
+      return null;
+    }
     try {
-      this._screenShareCropper = new ScreenShareCropper(track, cropDeps, reason =>
+      this._screenShareCropper = new ScreenShareCropper(track, area, cropDeps, reason =>
         this.logger.logCustomMessage(`Screen share crop failed: ${reason}`),
       );
       return this._screenShareCropper.stream;
     } catch (e) {
       this._screenShareCropper = null;
-      this.logger.logCustomMessage(
-        `Screen share crop unavailable, sending the full capture: ${String(e)}`,
-      );
+      this.logger.logCustomMessage(`Screen share crop unavailable: ${String(e)}`);
       return null;
     }
-  }
-
-  /** True while our share runs through a cropper, so an area can be chosen. */
-  get canSelectScreenShareArea(): boolean {
-    return this._screenShareCropper !== null;
-  }
-
-  /** The full capture of our running share (for the area-selection
-   *  overlay's live view), or null when not sharing. */
-  get screenShareRawStream(): MediaStream | null {
-    return this._screenShareRawStream;
-  }
-
-  /**
-   * Gesture entry point: share only `area` of the capture (null = all of
-   * it). Strokes drawn on the old area point at the wrong place on the new
-   * one, so the share's annotations are cleared. Writes no `LocalIntent`:
-   * the area is a property of the running share, not an ask that outlives
-   * it. Without a cropper it does nothing.
-   */
-  async setScreenShareArea(area: ShareArea | null): Promise<void> {
-    const cropper = this._screenShareCropper;
-    if (!cropper) return;
-    // An unchanged area clears nothing (a "Whole screen" with no area set
-    // would otherwise restamp the annotations epoch and drop strokes).
-    if (sameShareArea(cropper.area, area)) return;
-    cropper.setArea(area);
-    this.screenShareArea.set(area);
-    await this.clearShareAnnotations('screen-share');
   }
 
   /**
@@ -2726,11 +2716,6 @@ export class StreamsStore {
    * Our own screen share stream
    */
   screenShareStream: MediaStream | undefined | null;
-
-  /** The area our share is cropped to; null = the whole capture. Reset
-   *  when the share ends. Written only by `setScreenShareArea` and
-   *  `screenShareOff`. */
-  readonly screenShareArea: Writable<ShareArea | null> = writable(null);
 
   /** The crop pipeline of our running share; null when not cropping. */
   private _screenShareCropper: ScreenShareCropper | null = null;

@@ -56,3 +56,19 @@ Declared behavior changes found in the whole-branch review:
 Fallback, recorded and not built: send the raw track while no area is set, and `replaceTrack` to the cropper's track on an area change (and back on "Whole screen").
 
 Not verified: share frame rate in a busy Moss room, and that the encoder honours the hint (outbound-rtp `qualityLimitationReason` under a bitrate cap).
+
+## Rework of 2026-12-10
+
+The room owner rejected the in-tile overlay in Moss on 2026-12-09. The area was chosen only after peers had seen the whole screen, and a click in the overlay closed it. The area is now chosen in the Moss picker before the share starts. The Moss handoff is `docs/superpowers/plans/2026-12-09-screen-area-picker-handoff.md` in the Moss repository, and the host seam is `WeaveClient.userSelectScreenArea` in `@theweave/api` 0.7.0-rc.6.
+
+Superseded by the rework:
+
+- Goals 2 and 3: the area cannot change during a share, and the own tile shows the cropped stream only. To change the area, the sharer stops the share and shares again.
+- Non-goal 2: a share still takes one click for a whole screen. The area choice is a second option inside the picker, so it costs no extra click.
+- Design items 4, 5 and 7 (`setScreenShareArea`, `screenShareRawStream`, the "Select area" button and `<screen-area-select>`): deleted. `selectionToArea`, `sameShareArea` and `ScreenShareCropper.setArea` are deleted with them.
+- Design item 3: `screenShareOn` builds the cropper only when the picker returned an area. A whole-screen share sends the raw capture, as before this branch. This is the fallback recorded above, without the mid-share `replaceTrack`. It retires the first declared behavior change above for whole-screen shares.
+
+Added by the rework:
+
+- `screenSelectionFor` (`ui/src/screen-share-crop.ts`) chooses the picker. It uses the area picker only when the host has it and this browser can crop.
+- If the picker returned an area and no cropper can be built, the share is refused: the capture stops, an `error` event fires, and nothing is sent.

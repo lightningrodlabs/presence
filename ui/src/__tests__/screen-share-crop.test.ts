@@ -1,36 +1,40 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
-  selectionToArea,
+  screenSelectionFor,
   cropRectForFrame,
   MIN_SHARE_AREA_PX,
 } from '../screen-share-crop';
 
-describe('selectionToArea', () => {
-  const box = { left: 100, top: 50, width: 800, height: 450 };
-  it('maps a drag inside the box', () => {
-    expect(selectionToArea(box, 300, 140, 700, 365)).toEqual({
-      x: 0.25, y: 0.2, width: 0.5, height: 0.5,
+describe('screenSelectionFor', () => {
+  const selection = { sourceId: 'screen:1', area: { x: 0, y: 0, width: 0.5, height: 0.5 } };
+  const host = (withArea: boolean) => ({
+    userSelectScreen: vi.fn(async () => 'window:2'),
+    ...(withArea ? { userSelectScreenArea: vi.fn(async () => selection) } : {}),
+  });
+
+  it('uses the area picker when the host has it and this browser can crop', async () => {
+    const h = host(true);
+    await expect(screenSelectionFor(h, true)()).resolves.toBe(selection);
+    expect(h.userSelectScreen).not.toHaveBeenCalled();
+  });
+  it('uses the plain picker, whole source, when this browser cannot crop', async () => {
+    const h = host(true);
+    await expect(screenSelectionFor(h, false)()).resolves.toEqual({ sourceId: 'window:2', area: null });
+    expect(h.userSelectScreenArea).not.toHaveBeenCalled();
+  });
+  it('uses the plain picker on a host without the area picker', async () => {
+    await expect(screenSelectionFor(host(false), true)()).resolves.toEqual({
+      sourceId: 'window:2',
+      area: null,
     });
   });
-  it('reverse drag', () => {
-    expect(selectionToArea(box, 700, 365, 300, 140)).toEqual({
-      x: 0.25, y: 0.2, width: 0.5, height: 0.5,
-    });
-  });
-  it('clamps a drag past the video edge', () => {
-    expect(selectionToArea(box, 0, 0, 500, 275)).toEqual({
-      x: 0, y: 0, width: 0.5, height: 0.5,
-    });
-  });
-  it('rejects a click', () => {
-    expect(selectionToArea(box, 300, 140, 303, 142)).toBeNull();
+  it('passes a cancel through as a rejection', async () => {
+    const h = { userSelectScreen: async () => 'x', userSelectScreenArea: async () => { throw 'Selection canceled by user.'; } };
+    await expect(screenSelectionFor(h, true)()).rejects.toBe('Selection canceled by user.');
   });
 });
 
 describe('cropRectForFrame', () => {
-  it('null area passes through', () => {
-    expect(cropRectForFrame(null, { x: 0, y: 0, width: 100, height: 100 })).toBeNull();
-  });
   it('aligns to even pixels', () => {
     const r = cropRectForFrame(
       { x: 0.25, y: 0.2, width: 0.5, height: 0.5 },

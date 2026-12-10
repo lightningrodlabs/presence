@@ -256,7 +256,7 @@ function observe(role: Role, transport: PeerTransport): void {
 
 function start(): void {
   if (store) return;
-  store = new StreamsStore(deps, async () => '', logger);
+  store = new StreamsStore(deps, async () => ({ sourceId: '', area: null }), logger);
   store.start();
 
   // Observe (never apply) both real screen transports, after the store's

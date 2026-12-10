@@ -49,7 +49,7 @@ import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi, WeaveClient } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
-import type { CropFrame, PixelRect, ScreenCropDeps } from '../screen-share-crop';
+import type { CropFrame, PixelRect, ScreenCropDeps, ScreenSelection } from '../screen-share-crop';
 // Registry side effects: the share-annotations block reads module types from it
 // (reactions is not imported: emoji-picker-element needs requestAnimationFrame).
 import '../room/modules/wal';
@@ -99,13 +99,15 @@ const live: StreamsStore[] = [];
 
 /** Construct with fakes, start(), capture store events. */
 function makeStarted(
-  prepare?: (fakes: FakeDeps) => void
+  prepare?: (fakes: FakeDeps) => void,
+  /** What the host's screen picker returns. */
+  selection: ScreenSelection = { sourceId: '', area: null }
 ): Started {
   const clock = new ManualClock(1_000_000);
   const fakes = makeFakeDeps({ clock, myPubKey });
   prepare?.(fakes);
   const logger = new FakeLogger();
-  const store = new StreamsStore(fakes.deps, async () => '', logger.asPresenceLogger());
+  const store = new StreamsStore(fakes.deps, async () => selection, logger.asPresenceLogger());
   const events: StoreEventPayload[] = [];
   store.start();
   live.push(store);
@@ -2976,7 +2978,7 @@ describe('system audio (spec Section 4): the capture seam, the mixin swap, and e
     const calls: unknown[] = [];
     const store = new StreamsStore(
       fakes.deps,
-      async () => '',
+      async () => ({ sourceId: '', area: null }),
       logger.asPresenceLogger(),
       async opts => { calls.push(opts); return (await capture()) as unknown as AudioSourceCapture | null; },
     );
@@ -3953,7 +3955,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
 
     const store = await StreamsStore.connect(
       roomStore,
-      async () => '',
+      async () => ({ sourceId: '', area: null }),
       new FakeLogger().asPresenceLogger(),
       fakeCaptureAudioSources,
       fakeWeaveClient,
@@ -4267,7 +4269,7 @@ describe('share annotations: the wire round trip (spec "Approaches considered", 
   function makePeerStore(clock: ManualClock, key: AgentPubKey) {
     const fakes = makeFakeDeps({ clock, myPubKey: key });
     const logger = new FakeLogger();
-    const store = new StreamsStore(fakes.deps, async () => '', logger.asPresenceLogger());
+    const store = new StreamsStore(fakes.deps, async () => ({ sourceId: '', area: null }), logger.asPresenceLogger());
     store.start();
     live.push(store);
     return { ...fakes, store };
@@ -5035,20 +5037,29 @@ describe('screen share area (the crop seam, spec "Design")', () => {
   }
 
   function installCapture(raw: FakeScreenTrack) {
+    const constraints: any[] = [];
     Object.defineProperty(globalThis, 'navigator', {
       value: {
-        mediaDevices: { getUserMedia: async () => new FakeScreenStream([raw]) },
+        mediaDevices: {
+          getUserMedia: async (c: unknown) => {
+            constraints.push(c);
+            return new FakeScreenStream([raw]);
+          },
+        },
       },
       configurable: true,
       writable: true,
     });
+    return constraints;
   }
 
   afterEach(() => {
     delete (globalThis as any).navigator;
   });
 
-  it('a share with screenCrop sends the cropper\'s stream', async () => {
+  const AREA = { x: 0, y: 0, width: 0.5, height: 0.5 };
+
+  it('a whole-screen share sends the raw capture even with screenCrop', async () => {
     const raw = new FakeScreenTrack();
     installCapture(raw);
     const crop = fakeCrop();
@@ -5056,102 +5067,80 @@ describe('screen share area (the crop seam, spec "Design")', () => {
       f.deps.screenCrop = crop.deps;
     });
     await store.screenShareOn();
-    expect(store.screenShareStream).toBe(crop.cropStream);
-    expect(transports['screen-share-out']!.addTrackCalls).toEqual([crop.genTrack]);
-    expect(store.canSelectScreenShareArea).toBe(true);
-    expect((store.screenShareRawStream as any)?.getVideoTracks()).toEqual([raw]);
-  });
-
-  it('a share without screenCrop sends the raw stream', async () => {
-    const raw = new FakeScreenTrack();
-    installCapture(raw);
-    const { store, transports } = makeStarted();
-    await store.screenShareOn();
     expect((store.screenShareStream as any).getVideoTracks()).toEqual([raw]);
     expect(transports['screen-share-out']!.addTrackCalls).toEqual([raw]);
-    expect(store.canSelectScreenShareArea).toBe(false);
   });
 
-  it('a cropper that cannot be built falls back to the raw stream and logs it', async () => {
+  it('a share of an area sends the cropper\'s stream, cropped from the first frame', async () => {
+    const raw = new FakeScreenTrack();
+    const constraints = installCapture(raw);
+    const crop = fakeCrop();
+    const { store, transports } = makeStarted(
+      f => {
+        f.deps.screenCrop = crop.deps;
+      },
+      { sourceId: 'screen:1', area: AREA },
+    );
+    await store.screenShareOn();
+    expect(store.screenShareStream).toBe(crop.cropStream);
+    expect(transports['screen-share-out']!.addTrackCalls).toEqual([crop.genTrack]);
+    crop.push({ visibleRect: { x: 0, y: 0, width: 1000, height: 500 }, close() {} });
+    await flush();
+    expect(crop.written).toHaveLength(1);
+    expect(crop.written[0].cropped).toEqual({ x: 0, y: 0, width: 500, height: 250 });
+    expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
+    expect(constraints[0].video.mandatory.chromeMediaSourceId).toBe('screen:1');
+  });
+
+  it('a share of an area without screenCrop is refused, never sent whole', async () => {
+    const raw = new FakeScreenTrack();
+    installCapture(raw);
+    const { store, transports, events, logger } = makeStarted(undefined, {
+      sourceId: 'screen:1',
+      area: AREA,
+    });
+    await store.screenShareOn();
+    expect(transports['screen-share-out']!.addTrackCalls).toEqual([]);
+    expect(store.screenShareStream).toBeFalsy();
+    expect(raw.stopped).toBe(true);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(events.some(e => e.type === 'error')).toBe(true);
+    expect(events.some(e => e.type === 'my-screen-share-on')).toBe(false);
+    expect(logger.customMessages).toContain('Screen share crop unavailable: no crop seam');
+  });
+
+  it('a share of an area whose cropper cannot be built is refused and logged', async () => {
     const raw = new FakeScreenTrack();
     installCapture(raw);
     const crop = fakeCrop();
     crop.deps.createProcessor = () => {
       throw new Error('no processor');
     };
-    const { store, transports, logger } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
+    const { store, transports, logger } = makeStarted(
+      f => {
+        f.deps.screenCrop = crop.deps;
+      },
+      { sourceId: 'screen:1', area: AREA },
+    );
     await store.screenShareOn();
-    expect(transports['screen-share-out']!.addTrackCalls).toEqual([raw]);
-    expect(store.canSelectScreenShareArea).toBe(false);
+    expect(transports['screen-share-out']!.addTrackCalls).toEqual([]);
+    expect(raw.stopped).toBe(true);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
     expect(logger.customMessages.some(m => m.includes('no processor'))).toBe(true);
-  });
-
-  it('setScreenShareArea crops and clears annotations', async () => {
-    const raw = new FakeScreenTrack();
-    installCapture(raw);
-    const crop = fakeCrop();
-    const { store, clock } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
-    await store.screenShareOn();
-    const before = JSON.parse(get(store._myModuleStates)['screen-share'].payload).annotationsEpoch;
-    clock.advance(1000);
-    const area = { x: 0, y: 0, width: 0.5, height: 0.5 };
-    await store.setScreenShareArea(area);
-    crop.push({ visibleRect: { x: 0, y: 0, width: 1000, height: 500 }, close() {} });
-    await flush();
-    expect(crop.written).toHaveLength(1);
-    expect(crop.written[0].cropped).toEqual({ x: 0, y: 0, width: 500, height: 250 });
-    expect(get(store.screenShareArea)).toEqual(area);
-    const after = JSON.parse(get(store._myModuleStates)['screen-share'].payload).annotationsEpoch;
-    expect(after).toBeGreaterThan(before);
-  });
-
-  it('setScreenShareArea with the area already set clears nothing', async () => {
-    const raw = new FakeScreenTrack();
-    installCapture(raw);
-    const crop = fakeCrop();
-    const { store, clock } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
-    await store.screenShareOn();
-    const payload0 = get(store._myModuleStates)['screen-share'].payload;
-    clock.advance(1000);
-    // "Whole screen" with no area set.
-    await store.setScreenShareArea(null);
-    expect(get(store._myModuleStates)['screen-share'].payload).toBe(payload0);
-    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
-    const payload1 = get(store._myModuleStates)['screen-share'].payload;
-    // Negative control: a changed area does restamp.
-    expect(payload1).not.toBe(payload0);
-    clock.advance(1000);
-    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
-    expect(get(store._myModuleStates)['screen-share'].payload).toBe(payload1);
-  });
-
-  it('setScreenShareArea without a cropper does nothing', async () => {
-    const raw = new FakeScreenTrack();
-    installCapture(raw);
-    const { store, clock } = makeStarted();
-    await store.screenShareOn();
-    const before = get(store._myModuleStates)['screen-share'].payload;
-    clock.advance(1000);
-    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
-    expect(get(store.screenShareArea)).toBeNull();
-    expect(get(store._myModuleStates)['screen-share'].payload).toBe(before);
   });
 
   it('a frame that cannot be cropped is logged as a crop failure', async () => {
     const raw = new FakeScreenTrack();
     installCapture(raw);
     const crop = fakeCrop();
-    const { store, logger } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
+    const { store, logger } = makeStarted(
+      f => {
+        f.deps.screenCrop = crop.deps;
+      },
+      { sourceId: 'screen:1', area: AREA },
+    );
     await store.screenShareOn();
-    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
     crop.push({ visibleRect: null, close() {} });
     await flush();
     expect(crop.written).toHaveLength(0);
@@ -5162,9 +5151,12 @@ describe('screen share area (the crop seam, spec "Design")', () => {
     const raw = new FakeScreenTrack();
     installCapture(raw);
     const crop = fakeCrop();
-    const { store, events } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
+    const { store, events } = makeStarted(
+      f => {
+        f.deps.screenCrop = crop.deps;
+      },
+      { sourceId: 'screen:1', area: AREA },
+    );
     await store.screenShareOn();
     expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
     expect(get(store.localIntent).screenShare.wanted).toBe(true);
@@ -5183,17 +5175,16 @@ describe('screen share area (the crop seam, spec "Design")', () => {
     const raw = new FakeScreenTrack();
     installCapture(raw);
     const crop = fakeCrop();
-    const { store, events } = makeStarted(f => {
-      f.deps.screenCrop = crop.deps;
-    });
+    const { store, events } = makeStarted(
+      f => {
+        f.deps.screenCrop = crop.deps;
+      },
+      { sourceId: 'screen:1', area: AREA },
+    );
     await store.screenShareOn();
-    await store.setScreenShareArea({ x: 0, y: 0, width: 0.5, height: 0.5 });
     await store.stopScreenShare();
     expect(raw.stopped).toBe(true);
     expect(crop.genTrack.stopped).toBe(true);
-    expect(get(store.screenShareArea)).toBeNull();
-    expect(store.canSelectScreenShareArea).toBe(false);
-    expect(store.screenShareRawStream).toBeNull();
     // The raw track's onended was cleared before stop: one teardown, not two.
     expect(events.filter(e => e.type === 'my-screen-share-off')).toHaveLength(1);
   });

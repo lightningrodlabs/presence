@@ -381,7 +381,7 @@ describe('StreamsStore.connect allAgents subscription (leak 4)', () => {
 
     const store = await StreamsStore.connect(
       roomStore,
-      async () => '',
+      async () => ({ sourceId: '', area: null }),
       new PresenceLogger(),
       undefined,
       undefined,

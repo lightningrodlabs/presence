@@ -142,17 +142,19 @@ async function run(opts: CropRunOptions = {}): Promise<CropRunResult> {
     draw();
     const raw = canvas.captureStream(30).getVideoTracks()[0];
 
-    const cropper = new ScreenShareCropper(raw, deps);
+    // `whole` is read from a clone of the capture; the cropper reads the original.
+    const wholeReader = new G.MediaStreamTrackProcessor({ track: raw.clone() }).readable.getReader();
+    out.whole = (await readSample(wholeReader, 2))?.size ?? null;
+    await wholeReader.cancel().catch(() => {});
+
+    const cropper = new ScreenShareCropper(raw, { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, deps);
     const outTrack = cropper.stream.getVideoTracks()[0];
     const reader = new G.MediaStreamTrackProcessor({ track: outTrack }).readable.getReader();
 
     out.rawHint = raw.contentHint;
     out.outputHint = outTrack.contentHint;
 
-    out.whole = (await readSample(reader, 2))?.size ?? null;
-    cropper.setArea({ x: 0.25, y: 0.25, width: 0.5, height: 0.5 });
-    // Frames already in flight were cropped under the old area; skip some.
-    const cropped = await readSample(reader, 15);
+    const cropped = await readSample(reader, 2);
     out.cropped = cropped?.size ?? null;
     out.croppedCentre = cropped?.centre ?? null;
     out.croppedCorner = cropped?.corner ?? null;

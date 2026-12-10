@@ -21,6 +21,7 @@ import { getCellTypes } from '../utils';
 import { weaveClientContext } from '../types';
 import { StreamsStore } from '../streams-store';
 import { PresenceLogger } from '../logging';
+import { browserScreenCropDeps, screenSelectionFor } from '../screen-share-crop';
 import { roomTranscriptKey } from './transcripts/store';
 
 @localized()
@@ -88,7 +89,7 @@ export class RoomContainer extends LitElement {
     this._presenceLogger = new PresenceLogger(roomKey);
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
-      () => this.weaveClient.userSelectScreen(),
+      screenSelectionFor(this.weaveClient, browserScreenCropDeps() !== null),
       this._presenceLogger,
       this.weaveClient.captureAudioSources
         ? opts => this.weaveClient.captureAudioSources!(opts)
