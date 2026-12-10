@@ -231,11 +231,16 @@ export function applyReport(
   // So does a late report of an earlier capture (`seq` continues across
   // captures): it acknowledges no clip of this one.
   if (report.seq !== undefined && report.seq < t.firstSentSeq) return { state: s, change: null };
+  const newest = newestAcked(t.ledger, report);
+  // A first report for a clip we gave up (`FILMSTRIP_ACK_STALL_MS`):
+  // its crossing time cannot be measured, so it is no first
+  // acknowledgement. The target keeps one clip in flight until a report
+  // acknowledges a clip we still hold.
+  if (t.lastReportAtMs === null && newest === null) return { state: s, change: null };
   const measured = sentRate(t, report);
   const ledger = recordReport(t.ledger, report, nowMs);
   let link: TargetLinkState = t.link;
   let change: TargetChange | null = null;
-  const newest = newestAcked(t.ledger, report);
   const firstAck = t.lastReportAtMs === null && newest !== null && measured === null;
   if (firstAck) {
     // The first report, for the one clip sent before any acknowledgement
@@ -291,9 +296,15 @@ export function applyReport(
  * report was lost, stayed stopped until `FILMSTRIP_ACK_STALL_MS`: the
  * receiver sends no further report while no clip arrives.
  *
- * The first silence after a report does no more than that. A lost report
- * looks the same as a blocked link, and the reopened window bounds what
- * the next clips can add to a queue that is still there. A second
+ * After a silence the target has one clip in flight, as before its
+ * first acknowledgement (`decideTargetAdmission`), until it reports
+ * again. A lost report looks the same as a blocked link: the one clip
+ * draws the next report from a link that works, and adds one clip to a
+ * queue on a link that does not. Until 2026-12-10 a silence reopened the
+ * full window, and a target that went dark at 1 Mbps was sent 400 KB in
+ * 10 s (review of that day).
+ *
+ * The first silence after a report does not change the rate. A second
  * silence with no report between is the link policy's silence event (it
  * halves the rate), and so is each further one.
  */
@@ -315,14 +326,14 @@ export function tickTargets(
     if (t.lastSilenceAtMs === null || t.lastSilenceAtMs < t.lastReportAtMs) {
       // The first silence since the last report.
       next = next ?? new Map(s);
-      next.set(peer, { ...t, lastSilenceAtMs: nowMs, ledger: { ...t.ledger, sent: [] } });
+      next.set(peer, { ...t, lastSilenceAtMs: nowMs, ledger: { ...t.ledger, sent: [], acking: false } });
       continue;
     }
     const d = decideTargetLink({ state: t.link, event: { type: 'silence', nowMs }, maxBps, params });
     const change = changeOf(peer, t.link, d.state, d.reason);
     if (change) changes.push(change);
     next = next ?? new Map(s);
-    next.set(peer, { ...t, link: d.state, lastSilenceAtMs: nowMs, ledger: { ...t.ledger, sent: [] } });
+    next.set(peer, { ...t, link: d.state, lastSilenceAtMs: nowMs, ledger: { ...t.ledger, sent: [], acking: false } });
   }
   return { state: next ?? s, changes };
 }

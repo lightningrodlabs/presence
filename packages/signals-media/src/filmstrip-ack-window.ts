@@ -61,7 +61,8 @@ export type AckLedger = {
   /** Clips sent and not yet acknowledged, in seq order. */
   sent: Array<{ seq: number; bytes: number; atMs: number }>;
   firstSentAtMs: number | null;
-  /** The target has acknowledged at least once. */
+  /** The target acknowledges: it reported a clip, and no silence followed
+   *  that report (`tickTargets`). False means one clip in flight. */
   acking: boolean;
   ackedSeq: number | null;
   /** Highest seq sent to this target (divergence 2 in the header). */

@@ -356,8 +356,11 @@ describe('tickTargets', () => {
   });
 
   // A sender stopped by a full window, whose one unblocking report was
-  // lost, stayed stopped for `FILMSTRIP_ACK_STALL_MS`.
-  test('the first silence opens a full window', () => {
+  // lost, stayed stopped for `FILMSTRIP_ACK_STALL_MS`. A silence lets one
+  // clip through; it does not reopen the window (review 2026-12-10: a
+  // target that had reported and then went dark was sent a full window
+  // at each silence, 400 KB in 10 s at 1 Mbps).
+  test('after a silence the target has one clip in flight until it reports again', () => {
     let s = reported();
     let seq = 12;
     for (let t = 1300; t < 2300; t += 10) {
@@ -368,8 +371,54 @@ describe('tickTargets', () => {
     expect(s.get('a')!.ledger.sent.length).toBeGreaterThan(5);
     const blocked = admitClip(s, CLIP, 5400);
     expect(blocked.admitted).toEqual([]);
-    const ticked = tickTargets(blocked.state, 5400, STALE, MAX);
-    expect(admitClip(ticked.state, CLIP, 5400).admitted).toEqual(['a']);
+    s = tickTargets(blocked.state, 5400, STALE, MAX).state;
+    const one = admitClip(s, CLIP, 5400);
+    expect(one.admitted).toEqual(['a']);
+    s = recordClipSent(one.state, one.admitted, seq, CLIP, 5400);
+    expect(admitClip(s, CLIP, 6400).admitted).toEqual([]);
+    // Its report reopens the window.
+    s = applyReport(s, 'a', R(seq, 500_000), 6500, MAX).state;
+    seq++;
+    const a1 = admitClip(s, CLIP, 6600);
+    expect(a1.admitted).toEqual(['a']);
+    s = recordClipSent(a1.state, a1.admitted, seq++, CLIP, 6600);
+    expect(admitClip(s, CLIP, 6700).admitted).toEqual(['a']);
+  });
+
+  test('a target that reported and then goes dark gets one clip per silence', () => {
+    let s = reported();
+    let seq = 12;
+    let sent = 0;
+    for (let t = 1300; t <= 31_300; t += 50) {
+      s = tickTargets(s, t, STALE, MAX).state;
+      const a = admitClip(s, CLIP, t);
+      s = a.state;
+      if (a.admitted.length > 0) {
+        s = recordClipSent(s, a.admitted, seq++, CLIP, t);
+        sent++;
+      }
+    }
+    // One window before the first silence, then one clip per STALE.
+    const firstWindow = 500_000 / 8 * 1.5 / CLIP;
+    expect(sent).toBeLessThanOrEqual(Math.ceil(firstWindow) + 30_000 / STALE + 2);
+  });
+});
+
+describe('a first report for a clip already given up', () => {
+  // Review 2026-12-10: the report set `acking` with no first-ack bound,
+  // so a link whose acknowledgements take over FILMSTRIP_ACK_STALL_MS
+  // was given the start rate and its full window.
+  test('changes nothing; the first report for a held clip is the first ack', () => {
+    let s = syncTargets(emptyTargets(), ['a']);
+    s = recordClipSent(s, ['a'], 0, CLIP, 0);
+    s = recordClipSent(s, ['a'], 1, CLIP, 10_100);
+    const late = applyReport(s, 'a', R(0, 5000), 11_000, MAX);
+    expect(late.change).toBeNull();
+    expect(late.state).toBe(s);
+    expect(admitClip(late.state, CLIP, 11_100).admitted).toEqual([]);
+    const first = applyReport(late.state, 'a', R(1, 5000), 13_100, MAX);
+    expect(first.change).toMatchObject({ peer: 'a', reason: 'first-ack' });
+    expect(first.state.get('a')!.link.allowedBps).toBeLessThan(FILMSTRIP_START_BPS);
   });
 });
 

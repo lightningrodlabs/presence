@@ -426,7 +426,7 @@ The policy (`decideTargetLink`, `packages/signals-media/src/filmstrip-target-lin
 - An uneasy report lowers the rate by 3%. A draining report changes nothing.
 - A clean report doubles the rate in `search`. In `track` it raises the rate by 8%, or by 1.5% while the rate is between 0.9 and 1.2 times `ceilingBps`. Every raise is capped at twice the received rate.
 - The first acknowledgement: if the first clip's crossing time shows under half the start rate, the rate and `ceilingBps` become twice what it shows. The phase stays `search`.
-- Silence (`tickTargets`, `filmstrip-targets.ts`): every silence gives up the unacknowledged clips. The first silence after a report does no more. A second one with no report between halves the rate.
+- Silence (`tickTargets`, `filmstrip-targets.ts`): every silence gives up the unacknowledged clips. The first silence after a report does no more. A second one with no report between halves the rate. Amended 2026-12-10 (review of that day): after a silence the target has one clip in flight until it reports again, because a reopened full window sent 400 KB in 10 s to a target that went dark at 1 Mbps. A first report for a clip already given up changes nothing, because it set the target acknowledging at the start rate with no first-acknowledgement bound.
 
 `ceilingBps` is no longer a ceiling. It is the rate the target is known to take. It picks the size of the raise, and it feeds the clip-block rule of 7.7 as the larger of itself and the allowed rate.
 
@@ -470,7 +470,7 @@ Declared limits, not fixed:
 - The queue after a drop is in proportion to the drop.
 - A link that alternates between 1 Mbps and 2 Mbps every 10 s gets 62% to 69% of what it could carry.
 - Clumps with a mean gap of 250 ms: 75% to 81% of the link.
-- Lost reports: the receiver sends no report while no clip arrives. With 10% lost the median run uses 84% to 90% of the link, with 20% lost 75% to 80%. No field log shows a lost signal.
+- Lost reports: the receiver sends no report while no clip arrives. With 10% lost the median run uses 84% to 90% of the link, with 20% lost 75% to 80%. No field log shows a lost signal. Amended 2026-12-10: with one clip in flight after a silence, 10% lost gives a median of 83% to 89%, and 20% lost a median of 65% to 75% with a worst run of 21% at 1 Mbps.
 - At 30 kbps and under, the video is often over 1 s behind.
 - The first clip rule of 7.6 (one clip in a silent target's first 10 s) holds for clips of 2 KB or more. Smaller clips fit the initial window more than once.
 - A held frame that is dimmed stays dimmed for up to 5 s after the peer's `cameraOn` goes false with no stop message.
@@ -516,7 +516,24 @@ Minor findings, recorded and not fixed:
 
 ## 11. Release
 
-Status (2026-12-07): the package is at 0.3.0 on the branch. It is not published and the branch is not merged. The first cut was reviewed by two other sessions on 2026-12-07. The policy of section 8.3 replaced it after that review, and one more session reviewed that policy the same day (8.4). The fixes of 8.4 are not re-reviewed. Publish and merge wait for that review and for the field check of section 9.
+### 8.5 Review after the rebase (2026-12-10)
+
+A fourth session reviewed the fixes of 8.4 and the no-acknowledgement rule of 2026-12-09, after the branch was rebased onto trunk `f3e5aa0`. It found no Critical finding and judged the branch safe to ship for live testing.
+
+Important, both fixed with a failing test first, not re-reviewed:
+
+1. A target that reported and then went dark was sent a full window at each silence. Fixed: after a silence the target has one clip in flight until it reports again (`tickTargets`).
+2. A first report for a clip already given up set the target acknowledging at the start rate, with no first-acknowledgement bound. Fixed: such a report changes nothing (`applyReport`).
+
+Minor, recorded and not fixed:
+
+- A target that acknowledges nothing stays at the start rate in `search` and can be the top of `targetDemand`, so the encode runs at a higher rate than any target is sent. The cost is encode time.
+- "One clip in flight" is a 4000-byte window (`FILMSTRIP_INITIAL_WINDOW_BYTES`), so clips under 2000 bytes go two at a time.
+- The receiver deletes its window after a 5 s gap (`_resetPeerReceiveState`), so a receiver that gets clips more than 5 s apart always reports a delay rise of 0.
+
+Not checked by that review: the Chromium harness, the browser testbed, a real conductor, and whether one dead peer holds the conductor's multi-agent send.
+
+Status (2026-12-10): the package is at 0.3.0 on the branch and is not published. Four sessions reviewed the work (8.4, 8.5). The fixes of 8.5 are not re-reviewed. By the owner's decision of 2026-12-10 the branch merges after the review of 8.5 and the field check of section 9 runs on the published Presence version.
 
 `signals-media` 0.3.0 (new optional host member, deleted exports, behavior changes listed in its CHANGELOG), then a Presence point release. No happ change.
 

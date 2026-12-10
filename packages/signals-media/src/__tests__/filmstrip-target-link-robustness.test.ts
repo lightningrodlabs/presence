@@ -109,7 +109,8 @@ describe('a steady link with clumped delivery', () => {
 describe('a steady link that loses reports (stress: no field log shows a lost signal)', () => {
   // The receiver sends no report while no clip arrives. A sender stopped
   // by a full window after a lost report waits for the stale bound (3 s),
-  // then sends again at the same rate (`tickTargets`). With a halving at
+  // then sends one clip at the same rate, and again in full after that
+  // clip's report (`tickTargets`). With a halving at
   // that first silence, 10% of reports lost took a 300 kbps link to 12%
   // of its rate in the worst of 20 runs, and 20% took the median run to
   // 31%.
@@ -123,10 +124,15 @@ describe('a steady link that loses reports (stress: no field log shows a lost si
     test.fails('20% lost: the median run uses 85% of the link', () => {
       expect(median(shares(steadyRuns(bps, jitter(FIELD, 0.2))))).toBeGreaterThanOrEqual(0.85);
     });
-    test('measured: 20% lost: median 70% of the link, no run under 55%', () => {
+    // Until 2026-12-10 a silence reopened the full window, and this case
+    // measured a median of 70% with no run under 55%. One clip in flight
+    // after a silence (`tickTargets`) costs the worst runs more here, and
+    // bounds what a target that went dark is sent, which a field log
+    // shows and a lost report it does not.
+    test('measured: 20% lost: median 62% of the link, no run under 18%', () => {
       const ms = steadyRuns(bps, jitter(FIELD, 0.2));
-      expect(median(shares(ms))).toBeGreaterThanOrEqual(0.7);
-      expect(Math.min(...shares(ms))).toBeGreaterThanOrEqual(0.55);
+      expect(median(shares(ms))).toBeGreaterThanOrEqual(0.62);
+      expect(Math.min(...shares(ms))).toBeGreaterThanOrEqual(0.18);
       expect(worst(ms, 'over1000')).toBeLessThanOrEqual(0.02);
     });
   });

@@ -35,8 +35,10 @@ wrong reading can hold for long.
   target fell to 165 kbps in 50 s.
 - A target that reported before and then leaves a clip unacknowledged for the
   stale bound is silent (`tickTargets`). Every silence gives up the
-  unacknowledged clips, so a full window opens again. The first silence after
-  a report does no more. A second one with no report between halves the rate.
+  unacknowledged clips, and the target then has one clip in flight until it
+  reports again. The first silence after a report does not change the rate.
+  A second one with no report between halves it. A first report for a clip
+  already given up changes nothing (`applyReport`).
 - Each clip is sent once, to the targets that admit it
   (`decideTargetAdmission`, `filmstrip-ack-window.ts`). A target admits a clip
   when its window of unacknowledged bytes has room and its byte allowance
@@ -162,8 +164,10 @@ measured value. The noise models are not validated against a field log.
   what it could carry: the rate comes back at 8% and then 1.5% per report.
 - Lost reports. The receiver sends no report while no clip arrives, so after
   a lost report a sender with a full window waits for the stale bound (3 s).
-  With 10% of reports lost the median run uses 84% to 90% of the link, with
-  20% lost 75% to 80%. No field log shows a lost signal.
+  It then sends one clip, and in full again after that clip's report. With
+  10% of reports lost the median run uses 83% to 89% of the link. With 20%
+  lost the median run uses 65% to 75%, and the worst of 20 runs at 1 Mbps
+  uses 21%. No field log shows a lost signal.
 - Late reports. A report rides the receiver's own upload. With reports 1 s
   late a target keeps 95% of its link. With reports 2 s late it gets 50% of a
   1 Mbps link and 76% of a 300 kbps link: the window counts at most 1 s of
