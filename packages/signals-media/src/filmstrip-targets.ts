@@ -232,11 +232,15 @@ export function applyReport(
   // captures): it acknowledges no clip of this one.
   if (report.seq !== undefined && report.seq < t.firstSentSeq) return { state: s, change: null };
   const newest = newestAcked(t.ledger, report);
-  // A first report for a clip we gave up (`FILMSTRIP_ACK_STALL_MS`):
-  // its crossing time cannot be measured, so it is no first
-  // acknowledgement. The target keeps one clip in flight until a report
-  // acknowledges a clip we still hold.
-  if (t.lastReportAtMs === null && newest === null) return { state: s, change: null };
+  // A report that acknowledges no clip we hold, from a target with one
+  // clip in flight (before its first acknowledgement, or after a
+  // silence): a report for a clip we gave up. Its crossing time cannot
+  // be measured, so it is no first acknowledgement, and after a silence
+  // it is no sign that the target takes what we send now (a deep queue
+  // that drains reports about once a second). It changes nothing: the
+  // target keeps one clip in flight, and the next silence still counts
+  // from the last report that acknowledged a held clip.
+  if (!t.ledger.acking && newest === null) return { state: s, change: null };
   const measured = sentRate(t, report);
   const ledger = recordReport(t.ledger, report, nowMs);
   let link: TargetLinkState = t.link;
@@ -297,8 +301,8 @@ export function applyReport(
  * receiver sends no further report while no clip arrives.
  *
  * After a silence the target has one clip in flight, as before its
- * first acknowledgement (`decideTargetAdmission`), until it reports
- * again. A lost report looks the same as a blocked link: the one clip
+ * first acknowledgement (`decideTargetAdmission`), until a report
+ * acknowledges a clip we hold (`applyReport`). A lost report looks the same as a blocked link: the one clip
  * draws the next report from a link that works, and adds one clip to a
  * queue on a link that does not. Until 2026-12-10 a silence reopened the
  * full window, and a target that went dark at 1 Mbps was sent 400 KB in

@@ -35,10 +35,11 @@ wrong reading can hold for long.
   target fell to 165 kbps in 50 s.
 - A target that reported before and then leaves a clip unacknowledged for the
   stale bound is silent (`tickTargets`). Every silence gives up the
-  unacknowledged clips, and the target then has one clip in flight until it
-  reports again. The first silence after a report does not change the rate.
-  A second one with no report between halves it. A first report for a clip
-  already given up changes nothing (`applyReport`).
+  unacknowledged clips, and the target then has one clip in flight until a
+  report acknowledges a clip we hold. The first silence after a report does not change the rate.
+  A second one with no report between halves it. A report for a clip
+  already given up, from a target with one clip in flight, changes nothing
+  (`applyReport`).
 - Each clip is sent once, to the targets that admit it
   (`decideTargetAdmission`, `filmstrip-ack-window.ts`). A target admits a clip
   when its window of unacknowledged bytes has room and its byte allowance

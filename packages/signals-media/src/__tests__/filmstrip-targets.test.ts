@@ -385,6 +385,31 @@ describe('tickTargets', () => {
     expect(admitClip(s, CLIP, 6700).admitted).toEqual(['a']);
   });
 
+  // Re-review 2026-12-10: reports for the clips given up at the silence
+  // (a deep queue draining) each reopened the full window and reset the
+  // silence count, so the rate was never halved.
+  test('after a silence a report for a given-up clip changes nothing', () => {
+    let s = reported();
+    let seq = 12;
+    for (let t = 1300; t < 2300; t += 10) {
+      const a = admitClip(s, CLIP, t);
+      s = a.state;
+      if (a.admitted.length > 0) s = recordClipSent(s, a.admitted, seq++, CLIP, t);
+    }
+    const givenUp = seq - 1;
+    s = tickTargets(s, 5400, STALE, MAX).state;
+    const one = admitClip(s, CLIP, 5400);
+    s = recordClipSent(one.state, one.admitted, seq, CLIP, 5400);
+    const late = applyReport(s, 'a', R(givenUp, 20_000, 5000), 6000, MAX);
+    expect(late.change).toBeNull();
+    expect(late.state).toBe(s);
+    expect(admitClip(late.state, CLIP, 6100).admitted).toEqual([]);
+    // The next silence is the second with no report between: it halves.
+    const rate = s.get('a')!.link.allowedBps;
+    const d = tickTargets(late.state, 8500, STALE, MAX);
+    expect(d.state.get('a')!.link.allowedBps).toBeLessThan(rate);
+  });
+
   test('a target that reported and then goes dark gets one clip per silence', () => {
     let s = reported();
     let seq = 12;

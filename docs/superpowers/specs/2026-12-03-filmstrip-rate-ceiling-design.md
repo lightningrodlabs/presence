@@ -426,7 +426,7 @@ The policy (`decideTargetLink`, `packages/signals-media/src/filmstrip-target-lin
 - An uneasy report lowers the rate by 3%. A draining report changes nothing.
 - A clean report doubles the rate in `search`. In `track` it raises the rate by 8%, or by 1.5% while the rate is between 0.9 and 1.2 times `ceilingBps`. Every raise is capped at twice the received rate.
 - The first acknowledgement: if the first clip's crossing time shows under half the start rate, the rate and `ceilingBps` become twice what it shows. The phase stays `search`.
-- Silence (`tickTargets`, `filmstrip-targets.ts`): every silence gives up the unacknowledged clips. The first silence after a report does no more. A second one with no report between halves the rate. Amended 2026-12-10 (review of that day): after a silence the target has one clip in flight until it reports again, because a reopened full window sent 400 KB in 10 s to a target that went dark at 1 Mbps. A first report for a clip already given up changes nothing, because it set the target acknowledging at the start rate with no first-acknowledgement bound.
+- Silence (`tickTargets`, `filmstrip-targets.ts`): every silence gives up the unacknowledged clips. The first silence after a report does no more (amended 2026-12-10, section 8.5: the target then has one clip in flight until a report acknowledges a clip we hold). A second one with no report between halves the rate. Amended 2026-12-10 (review of that day): after a silence the target has one clip in flight until it reports again, because a reopened full window sent 400 KB in 10 s to a target that went dark at 1 Mbps. A first report for a clip already given up changes nothing, because it set the target acknowledging at the start rate with no first-acknowledgement bound.
 
 `ceilingBps` is no longer a ceiling. It is the rate the target is known to take. It picks the size of the raise, and it feeds the clip-block rule of 7.7 as the larger of itself and the allowed rate.
 
@@ -494,6 +494,29 @@ Minor findings, recorded and not fixed:
 - The phase field is `ph=` in the `vtx` part and `phase=` in the `FilmstripTarget` line.
 - With 20% of reports lost the worst of 20 runs at 300 kbps now uses 59% of the link (60% before the size margin).
 
+### 8.5 Review after the rebase (2026-12-10)
+
+A fourth session reviewed the fixes of 8.4 and the no-acknowledgement rule of 2026-12-09, after the branch was rebased onto trunk `f3e5aa0`. It found no Critical finding and judged the branch safe to ship for live testing.
+
+Important, both fixed with a failing test first, not re-reviewed:
+
+1. A target that reported and then went dark was sent a full window at each silence. Fixed: after a silence the target has one clip in flight until it reports again (`tickTargets`).
+2. A first report for a clip already given up set the target acknowledging at the start rate, with no first-acknowledgement bound. Fixed: such a report changes nothing (`applyReport`).
+
+Minor, recorded and not fixed:
+
+- A target that acknowledges nothing stays at the start rate in `search` and can be the top of `targetDemand`, so the encode runs at a higher rate than any target is sent. The cost is encode time.
+- "One clip in flight" is a 4000-byte window (`FILMSTRIP_INITIAL_WINDOW_BYTES`), so clips under 2000 bytes go two at a time.
+- The receiver deletes its window after a 5 s gap (`_resetPeerReceiveState`), so a receiver that gets clips more than 5 s apart always reports a delay rise of 0.
+
+Not checked by that review: the Chromium harness, the browser testbed, a real conductor, and whether one dead peer holds the conductor's multi-agent send.
+
+Status (2026-12-10): the package is at 0.3.0 on the branch and is not published. Four sessions reviewed the work (8.4, 8.5). A fifth session re-reviewed the fixes of 8.5 the same day (below). By the owner's decision of 2026-12-10 the branch merges after the review of 8.5 and the field check of section 9 runs on the published Presence version.
+
+Re-review (2026-12-10, a fifth session, over the two fixes above): no Critical, one Important, fixed with a failing test first and not re-reviewed. After a silence, any report set the target acknowledging again, also a report for a clip given up at that silence. A deep queue that drains sends such reports about once a second, so the full window reopened and no silence was a second one (measured by the reviewer with synthetic reports: 1.1 MB sent in 30 s, the rate never halved). Fixed: a report that acknowledges no clip we hold, from a target with one clip in flight, changes nothing (`applyReport`). This rule contains fix 2 above. Minor, not fixed: the second `acking: false` in `tickTargets` is redundant and no test pins it; an out-of-range first report (a receiver that holds an old high-water mark) is ignored until the receiver resets its window; a clip older than `FILMSTRIP_ACK_STALL_MS` that no later send expired can still be a first acknowledgement, with a very low rate as the result.
+
+The same day the branch was rebased onto trunk `4d21ed6`. `npm run verify`, the ui Chromium harness (`npm run test:harness -w ui`) and the package's browser testbed (`npm run test:browser -w packages/signals-media`) passed on the rebased branch.
+
 ## 9. Testing
 
 - Table tests, no mocks, for the target link policy, the pacer and window, and the reduced encode level policy. Both new policy files join the package's `no-ambient-clock.test.ts`.
@@ -515,25 +538,6 @@ Minor findings, recorded and not fixed:
 - A target that sends no reports gets one clip per `FILMSTRIP_ACK_STALL_MS` (amended 2026-12-09; before, the start rate).
 
 ## 11. Release
-
-### 8.5 Review after the rebase (2026-12-10)
-
-A fourth session reviewed the fixes of 8.4 and the no-acknowledgement rule of 2026-12-09, after the branch was rebased onto trunk `f3e5aa0`. It found no Critical finding and judged the branch safe to ship for live testing.
-
-Important, both fixed with a failing test first, not re-reviewed:
-
-1. A target that reported and then went dark was sent a full window at each silence. Fixed: after a silence the target has one clip in flight until it reports again (`tickTargets`).
-2. A first report for a clip already given up set the target acknowledging at the start rate, with no first-acknowledgement bound. Fixed: such a report changes nothing (`applyReport`).
-
-Minor, recorded and not fixed:
-
-- A target that acknowledges nothing stays at the start rate in `search` and can be the top of `targetDemand`, so the encode runs at a higher rate than any target is sent. The cost is encode time.
-- "One clip in flight" is a 4000-byte window (`FILMSTRIP_INITIAL_WINDOW_BYTES`), so clips under 2000 bytes go two at a time.
-- The receiver deletes its window after a 5 s gap (`_resetPeerReceiveState`), so a receiver that gets clips more than 5 s apart always reports a delay rise of 0.
-
-Not checked by that review: the Chromium harness, the browser testbed, a real conductor, and whether one dead peer holds the conductor's multi-agent send.
-
-Status (2026-12-10): the package is at 0.3.0 on the branch and is not published. Four sessions reviewed the work (8.4, 8.5). The fixes of 8.5 are not re-reviewed. By the owner's decision of 2026-12-10 the branch merges after the review of 8.5 and the field check of section 9 runs on the published Presence version.
 
 `signals-media` 0.3.0 (new optional host member, deleted exports, behavior changes listed in its CHANGELOG), then a Presence point release. No happ change.
 
