@@ -251,6 +251,18 @@ export type SimpleEventType =
   // records of `rxpk`.
   // `late=p50/p90/p99` is the spread of packet lateness in the window
   // (`lateMax` is its worst), for sizing the playout buffer.
+  // `vtx unacked=<bytes>/<window> allow= ceil= ph=` is our filmstrip
+  // toward this target: bytes not yet acknowledged over the window they
+  // are held to (one field since 2026-12-03, was `unacked= window=`: the
+  // record must fit the export budget pinned in carrier-stats-log.test.ts),
+  // the rate the link policy allows (bits/s), the rate the target is
+  // known to take (`ceil`, `-` = none yet: what it received in its last
+  // congested report) and its phase (`ph`: `search` before the first cut,
+  // `track` after it; builds of 2026-12-03 to 2026-12-07, never
+  // released, wrote `hold` and `episode`);
+  // `noack` = the target sent no report yet. `vrx` has no `loss=`
+  // (deleted 2026-12-03): the sender skips clips for a slow target by
+  // design, so a seq gap is not a loss; `late=` stays.
   | 'CarrierStats'
   // The seat's half of the same record, logged under our own key:
   // `formatSeatStats`. Signals traffic by kind as msgs/characters, sent

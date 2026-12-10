@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FilmstripCarrier } from '../filmstrip-carrier.js';
 import { SendTimings } from '../send-timing.js';
 import { FILMSTRIP_START } from '../filmstrip-rate-policy.js';
+import { FILMSTRIP_START_BPS } from '../filmstrip-target-link.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
 import type { FilmstripHost } from '../types.js';
@@ -51,10 +52,10 @@ function stats(windowMs = 1000) {
   });
 }
 
-function clip() {
+function clip(bytes = 100) {
   ctl._onWorkerMessage({
     data: {
-      type: 'clip', bytes: new Uint8Array(100).buffer,
+      type: 'clip', bytes: new Uint8Array(bytes).buffer,
       w: 64, h: 64, n: 1, p: 167, t0: 0, capturedAt: 0,
     },
   });
@@ -169,26 +170,18 @@ describe('filmstrip rate modes', () => {
     expect(nextFrameSide()).toBe(r.side);
   });
 
-  test('a new capture starts at the start point', async () => {
-    // Three clean windows of one fast clip each, with the receiver
-    // reporting full rate and no delay rise, probe the size up.
-    for (let i = 0; i < 3; i++) {
-      carrier.receiveFeedback(
-        PEER,
-        JSON.stringify({ v: 1, rxBps: 1e9, delayRiseMs: 0, windowMs: 1000 }),
-      );
-      clip();
-      pending.shift()!();
-      await Promise.resolve();
-      await Promise.resolve();
-      stats();
-    }
-    expect(carrier.getSendingRate().side).toBe(256);
+  test('a new capture starts at the start point, with every target in search', async () => {
+    ctl._rateState = { ...ctl._rateState, fps: 12, side: 256 };
+    ctl._applyRate(12, 256);
+    clip();
+    expect(carrier.getSendingRate()).toEqual({ fps: 12, side: 256 });
+    expect(carrier.getAckState(PEER)).not.toBeNull();
     await carrier.stopCapture();
     periods = [];
     await carrier.startCapture();
     expect(fpsOf(periods[periods.length - 1])).toBe(6);
     expect(nextFrameSide()).toBe(192);
+    expect(carrier.getAckState(PEER)).toBeNull();
   });
 
   test('voice send timings reach the policy: a slow voice send steps video down', async () => {
@@ -222,20 +215,32 @@ describe('filmstrip rate modes', () => {
     expect(logs().some(l => l.includes('reason=congested-voice'))).toBe(false);
   });
 
-  test('a host that never routes filmstrip-feedback stays at or below the start rate', async () => {
+  // Review Focus 1, at the carrier.
+  test('a host that never routes filmstrip-feedback gets one clip per FILMSTRIP_ACK_STALL_MS', async () => {
     // Fast, clean sends for a long run, and no receiver ever reports.
+    // The clips are the size of real 192 px clips.
+    let wireBytes = 0;
     for (let i = 0; i < 60; i++) {
-      clip();
-      clock.advance(2);
-      pending.shift()!();
-      await Promise.resolve();
-      await Promise.resolve();
-      clock.advance(998);
+      const fps = carrier.getSendingRate().fps;
+      for (let k = 0; k < fps; k++) {
+        const before = ctl._sentBytesThisWindow;
+        clip(4700);
+        wireBytes += ctl._sentBytesThisWindow - before;
+        clock.advance(2);
+        pending.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        clock.advance(Math.round(1000 / fps) - 2);
+      }
       stats();
-      const r = carrier.getSendingRate();
-      expect(r.fps).toBeLessThanOrEqual(FILMSTRIP_START.fps);
-      expect(r.side).toBeLessThanOrEqual(FILMSTRIP_START.side);
     }
+    expect(carrier.getAckState(PEER)).toMatchObject({ phase: 'search', allowedBps: FILMSTRIP_START_BPS, acking: false });
+    // One clip in flight until a report comes, and each is given up after
+    // 10 s: about 6 clips in the 60 s, where the start rate (38400 bytes
+    // per second) was sent after the first 10 s until 2026-12-09.
+    expect(wireBytes).toBeGreaterThan(0);
+    expect(wireBytes).toBeLessThan(2 * 38_400);
+    expect(carrier.getSendingRate().side).toBe(FILMSTRIP_START.side);
   });
 });
 

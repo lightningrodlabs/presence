@@ -2,6 +2,196 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## 0.3.0 — prepared 2026-12-03, not published
+
+Filmstrip rate control per target.
+Design: Presence `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`.
+No wire change. Not field-tested at this writing.
+
+Why: in a 2026-12-03 field call one slow seat set the video rate for the whole
+room, and the sender's rate moved up and down in a sawtooth because it forgot
+each failed step up. A clip also waited until every target had room for it.
+
+The first cut of this version (2026-12-03 to 2026-12-07, never published) held
+a ceiling per target in a state machine with phases `search`, `hold` and
+`episode`. Its review found states it did not leave: after a drop by 8 the rate
+stayed above the link, and the video was over 1 s behind for 473 of 481 s. The
+policy below replaced it on 2026-12-07. It has two phases and no state that a
+wrong reading can hold for long.
+
+### Changed
+
+- Each target has its own allowed rate (`decideTargetLink`,
+  `filmstrip-target-link.ts`). A target starts in phase `search` and doubles its
+  rate on each clean report. Two congested reports in a row cut the rate to
+  0.85 times the mean rate received in them, and the phase is `track` from
+  then on. One congested report alone, or a report with a delay rise and no
+  shortfall, lowers the rate by 3%. In `track` a clean report raises the rate
+  by 8%, or by 1.5% while the rate is between 0.9 and 1.2 times the rate the
+  target received in its last congested report (`ceilingBps`).
+- In `track` a delay rise with no shortfall does not lower the rate under 0.9
+  times `ceilingBps`. A larger clip takes longer to cross, the receiver reads
+  that as a delay rise, and without the floor the rate of a healthy 540 kbps
+  target fell to 165 kbps in 50 s.
+- A target that reported before and then leaves a clip unacknowledged for the
+  stale bound is silent (`tickTargets`). Every silence gives up the
+  unacknowledged clips, and the target then has one clip in flight until a
+  report acknowledges a clip we hold. The first silence after a report does not change the rate.
+  A second one with no report between halves it. A report for a clip
+  already given up, from a target with one clip in flight, changes nothing
+  (`applyReport`).
+- Each clip is sent once, to the targets that admit it
+  (`decideTargetAdmission`, `filmstrip-ack-window.ts`). A target admits a clip
+  when its window of unacknowledged bytes has room and its byte allowance
+  covers the clip. A slow target gets fewer clips and no longer holds back the
+  others. A clip that no target admits uses no `seq` and is counted as held
+  back.
+- The window on unacknowledged bytes is the allowed rate times
+  (report interval + acknowledgement lag + `FILMSTRIP_QUEUE_BUDGET_MS`). It
+  replaces the window that doubled on each clean report.
+- Before its first report a target has one clip in flight. The first report
+  gives a first rate sample (the clip's size over its crossing time), and the
+  start rate drops to twice that sample if it is lower.
+- The one encode level follows the highest allowed rate over the targets
+  (`chooseEncodeLevel`, `filmstrip-rate-policy.ts`). The frame rate absorbs
+  rate changes, and the size changes at most once per 10 s. A target that
+  is known to take too little to carry one clip in
+  `FILMSTRIP_CLIP_BLOCK_MAX_MS` (250 ms) lowers the size for every target.
+  What a target is known to take is its `ceilingBps`, or its allowed rate
+  once that is higher. A slow first clip sets it from the first report.
+  `ceilingBps` is never under `FILMSTRIP_MIN_TARGET_BPS`. A larger size is
+  gained only when every such rate is 25% over that size's limit
+  (`FILMSTRIP_CLIP_BLOCK_UP_FRACTION`), and after the 10 s size hold. Without
+  both, a slow target near a limit moved the size for the room every 10 to
+  20 s. The size hold also
+  applies to a top target that sits at the maximum rate in `search`.
+- `decideFilmstripRate` keeps its sender-upload half only: the drop, busy and
+  voice rules, the clip transmit-time budget and the fixed mode. In fixed
+  mode the carrier measures its clip size, and the targets' highest rate is
+  the fixed level at that size. After a step
+  down for one of those, the level stays capped and the cap rises one step
+  after `FILMSTRIP_CLEAN_WINDOWS_TO_PROBE` clean windows. Its inputs changed:
+  `RateWindow` has no `feedback` and no `heldBack`, `RateState` carries
+  `uploadCap`, `uploadBackoff` and `lastSizeChangeAtMs`, and the call takes
+  `demand` and `nowMs`.
+- A target that sends no `'filmstrip-feedback'` has one clip in flight and
+  gets one clip per `FILMSTRIP_ACK_STALL_MS` (10 s). It no longer stops video
+  to the other targets. `FILMSTRIP_ACK_GRACE_MS` is removed: after it, such a
+  target was sent the start rate with no window, also when the reason for
+  its silence was a blocked link (384 KB unacknowledged toward a target whose
+  ping was unanswered for 128 s, field log 2026-12-09). Interop: a 0.1.0
+  receiver, which sends no feedback, now gets one clip per 10 s from this
+  sender.
+- `FilmstripCarrier.getAckState(peer)` also returns `allowedBps`, `ceilingBps`
+  and `phase`.
+- The log line `FilmstripRateChange` has no `held=` field. A new line,
+  `FilmstripTarget [peer] from= to= phase= reason= ceil=`, is logged on each
+  phase change of a target and on each change of its rate by 15% or more.
+- A `'filmstrip-feedback'` report from a target that was sent no clip in this
+  capture is ignored, and so is a report for a clip of an earlier capture.
+
+### Added
+
+- `FilmstripHost.videoExpected?(peer): boolean`. When no clip arrived for 5 s
+  and the host answers true, the carrier keeps the last frame for that peer and
+  asks again 5 s later. It resets the rest of that peer's receive state, so a
+  sender that restarted its `seq` is shown. A host without the member, or one
+  whose callback throws, gets the clear as before. A stop payload clears at
+  once. A slow target receives a clip only now and then, and without the
+  member its picture goes blank between two clips.
+- `FilmstripCarrier.shownFrameAgeMs(peer)`: the age of the frame on screen on
+  the host clock, or null.
+- The target link policy and its constants (`filmstrip-target-link.ts`), the
+  pacer and the rate-based window (`filmstrip-ack-window.ts`: `ackLagMs`,
+  `queueExists`, `targetWindowBytes`, `TargetPacer`, `decideTargetAdmission`),
+  the encode level choice (`chooseEncodeLevel`, `followDemand`, `TargetDemand`,
+  `maxLevelBps`), and the target set composition (`filmstrip-targets.ts`).
+  `API.md` lists every name.
+
+### Removed
+
+- `decideClipAdmission` and `ClipAdmission`. `decideTargetAdmission` replaces
+  them.
+- `combineFeedback` and `Feedback`. Each target's reports go to its own link
+  policy state (`applyReport`).
+- `FILMSTRIP_MAX_QUEUE_MS`, `FILMSTRIP_FEEDBACK_RX_RATIO_MIN`,
+  `FILMSTRIP_PROBE_WATCH_WINDOWS` and `FILMSTRIP_SATURATED_RX_RATIO`, with the
+  probe ladder and the doubling window they served.
+- The reasons `congested-delay`, `congested-silence`, `congested-window`,
+  `window-limited`, `probe-failed`, `unconfirmed`, `estimate-allows`,
+  `probe-size` and `probe-fps` of `decideFilmstripRate`.
+- `AckLedger.windowBytes`.
+- `VideoSignalsStats.lossPercent` and the receiver's count of lost clips. A
+  slow target now sees gaps in `seq` by design, so a gap is no loss.
+  `getLateClips` stays.
+
+### Interop
+
+- A 0.2.x receiver's reports drive a 0.3.0 sender. A 0.2.x receiver reports
+  the median transit of a window, and a 0.3.0 receiver the transit of the
+  window's fastest clip. The median moves with delivery jitter, so toward a
+  0.2.x receiver the sender reads more jitter as congestion. Not measured.
+- A 0.2.x receiver that gets fewer clips shows them as `lossPercent` in its
+  video statistics. No behavior reads that number.
+- A 0.2.x sender gets the reports of a 0.3.0 receiver, whose delay rise is
+  that of a window's fastest clip. It is lower than the median a 0.2.x
+  receiver reports, so the 0.2.x sender steps down later. Not measured. The
+  held frame applies to a 0.2.x sender's video as well.
+
+### Known limits
+
+Measured in `src/__tests__/filmstrip-target-link-sim.test.ts` (a clean link)
+and `src/__tests__/filmstrip-target-link-robustness.test.ts` (noise, 20 seeds
+per case). Each case asserts the share of the link a target got and how long
+its video was behind. Each unmet bound is a `test.fails` case beside the
+measured value. The noise models are not validated against a field log.
+
+- The policy finds the limit of a link by passing it. On a steady link of
+  300 kbps to 1 Mbps a clip is over 400 ms behind in 26% to 45% of the seconds
+  (that time includes the clip's own transmit time, 128 ms for a 384 px clip
+  at 1 Mbps), and never over 1 s. The target gets 97% to 99% of the link.
+- Reports arrive once per second and a cut needs two of them. A link that
+  halves queues up to 2.1 s of video and is under 1 s again within 4 s. The
+  queue after a drop is in proportion to the drop: 5.2 s for a drop by 4 from
+  2 Mbps, 11 s for a drop by 8, and under 1 s again within 15 s.
+- Delivery jitter. At the jitter of the 2026-11-24 field logs a steady link
+  keeps 96% to 98% of its rate in the median run and 93% in the worst of 20.
+  At about twice that it keeps 85% to 91%, the worst run 77%. With delivery
+  in clumps at a mean gap of 250 ms the median run uses 80% of the link.
+- After a dip to 300 kbps for 20 s the rate is back within 29 s (1 Mbps) and
+  45 s (5 Mbps) on a clean link, within 44 s and 63 s at the field jitter, at
+  any time in a call.
+- A link that alternates between 1 Mbps and 2 Mbps every 10 s gets 69% of
+  what it could carry: the rate comes back at 8% and then 1.5% per report.
+- Lost reports. The receiver sends no report while no clip arrives, so after
+  a lost report a sender with a full window waits for the stale bound (3 s).
+  It then sends one clip, and in full again after that clip's report. With
+  10% of reports lost the median run uses 83% to 89% of the link. With 20%
+  lost the median run uses 65% to 75%, and the worst of 20 runs at 1 Mbps
+  uses 21%. No field log shows a lost signal.
+- Late reports. A report rides the receiver's own upload. With reports 1 s
+  late a target keeps 95% of its link. With reports 2 s late it gets 50% of a
+  1 Mbps link and 76% of a 300 kbps link: the window counts at most 1 s of
+  report delay (`FILMSTRIP_ACK_LAG_MAX_MS`), and the log shows `silence-cut`
+  on a link whose forward path is fine. A clamp of 3 s met this case and
+  made the queue after a large drop and on links of 20 to 30 kbps worse.
+- Under 100 kbps. At 30 kbps, the lowest allowed rate, the median run uses
+  70% of the link or more, and the video is over 1 s behind in up to 35% of
+  the seconds and never over 3 s. A link under 30 kbps always has a queue (it stays under 5 s).
+- A target that is known to take under about 0.5 Mbps lowers the clip size
+  for every target (`FILMSTRIP_CLIP_BLOCK_MAX_MS`), and the room regains the
+  top size only when that target takes about 0.64 Mbps. Under field jitter
+  the size still changes up to 8 times in 210 s in such a room. A 100 kbps target beside
+  fast ones puts everyone at 128 px.
+- Two senders into one receiver each learn their own share of its downlink.
+  Nothing coordinates them.
+- A queue that stands for more than 60 s becomes the receiver's delay
+  baseline (`FILMSTRIP_DELAY_BASELINE_MS`). The queue test on the sender's
+  ledger takes a standing queue into its lag sooner, after about 10 reports
+  (`FILMSTRIP_ACK_LAG_SAMPLES`).
+- A target whose first clip or first report is lost gets no second clip for
+  `FILMSTRIP_ACK_GRACE_MS` (10 s).
+
 ## 0.2.2 — 2026-12-02
 
 Found by the Presence adoption round (2026-12-02), in which Presence deleted

@@ -16,6 +16,8 @@ const PINNED = [
   'filmstrip-ack-window.ts',
   'filmstrip-feedback-policy.ts',
   'filmstrip-rate-policy.ts',
+  'filmstrip-target-link.ts',
+  'filmstrip-targets.ts',
   'send-timing.ts',
   'signals-cadence-policy.ts',
   'voice-admission.ts',

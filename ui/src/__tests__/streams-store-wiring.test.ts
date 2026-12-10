@@ -5035,6 +5035,79 @@ describe('the signals-media host seam', () => {
     expect(host.sendTimings!()).toBe(filmstripHostFor(store).sendTimings!());
   });
 
+  it('videoExpected: a present peer whose camera is on and who has no connected WebRTC link', () => {
+    // Rate-ceiling spec D7: the carrier keeps the last frame up while this
+    // is true. The three false cases are what clears a held frame.
+    const { store, clock } = makeStarted();
+    const conversation = (peer: string, cameraOn: boolean | undefined) =>
+      store._peerModuleStates.update(s => ({
+        ...s,
+        [peer]: {
+          conversation: {
+            moduleId: 'conversation',
+            active: true,
+            payload: JSON.stringify({ micMuted: false, ...(cameraOn === undefined ? {} : { cameraOn }) }),
+            updatedAt: clock.now(),
+          },
+        },
+      }));
+    const host = filmstripHostFor(store);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    conversation(peerA, true);
+    expect(host.videoExpected!(peerA)).toBe(true);
+    expect(store.filmstripVideoExpected(peerA)).toBe(true);
+    // The camera is off, or the payload does not say.
+    conversation(peerA, false);
+    expect(host.videoExpected!(peerA)).toBe(false);
+    conversation(peerA, undefined);
+    expect(host.videoExpected!(peerA)).toBe(false);
+    conversation(peerA, true);
+    // A connected WebRTC slot: video comes over WebRTC.
+    store._openConnections.update(c => {
+      c[peerA] = { connectionId: 'c1', connected: false, video: false, audio: true } as never;
+      return c;
+    });
+    expect(host.videoExpected!(peerA)).toBe(true);
+    store._openConnections.update(c => {
+      c[peerA] = { connectionId: 'c1', connected: true, video: false, audio: true } as never;
+      return c;
+    });
+    expect(host.videoExpected!(peerA)).toBe(false);
+    store._openConnections.set({});
+    expect(host.videoExpected!(peerA)).toBe(true);
+    // Outside the present set.
+    conversation(peerB, true);
+    expect(host.videoExpected!(peerB)).toBe(false);
+  });
+
+  it('peerTileFor reads the age of the frame the carrier holds', () => {
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    const age = vi.spyOn(filmstripController, 'shownFrameAgeMs').mockReturnValue(null);
+    expect(store.peerTileFor(peerA).background).toBe('avatar');
+    age.mockReturnValue(12_000);
+    const tile = store.peerTileFor(peerA);
+    expect(age).toHaveBeenCalledWith(peerA);
+    expect(tile.background).toBe('filmstrip');
+    // The age itself reaches the policy: with a muted peer (no audio
+    // line ahead of the video arms) a frame of 12 s is held and dimmed,
+    // and one of 5 s is not.
+    store._peerModuleStates.update(s => ({
+      ...s,
+      [peerA]: {
+        conversation: {
+          moduleId: 'conversation',
+          active: true,
+          payload: JSON.stringify({ micMuted: true, cameraOn: true }),
+          updatedAt: clock.now(),
+        },
+      },
+    }));
+    expect(store.peerTileFor(peerA)).toMatchObject({ background: 'filmstrip', videoHeld: true, reason: 'video-held' });
+    age.mockReturnValue(5000);
+    expect(store.peerTileFor(peerA)).toMatchObject({ background: 'filmstrip', videoHeld: false });
+  });
+
   it('a voice send through the bound carrier lands in the shared send timings', async () => {
     // The filmstrip rate policy steps video down when voice sends slow
     // (`FILMSTRIP_VOICE_SLOW_MS`) and sizes clips by whether voice is

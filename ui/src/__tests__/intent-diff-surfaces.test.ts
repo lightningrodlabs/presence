@@ -41,7 +41,7 @@ type FakeStore = {
 
 const TILE_QUIET: PeerTileState = {
   background: 'avatar', audio: 'live', quality: 'unknown',
-  statusLine: undefined, attention: 'none', reason: 'audio-flowing',
+  statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false,
 };
 
 function makeRoomView(overrides?: {

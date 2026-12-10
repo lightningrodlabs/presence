@@ -182,20 +182,27 @@ export {
   FILMSTRIP_PROBE_BACKOFF_MAX,
   FILMSTRIP_DELAY_RISE_CONGESTED_MS,
   FILMSTRIP_DELAY_RISE_CLEAN_MS,
-  FILMSTRIP_FEEDBACK_RX_RATIO_MIN,
   FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
-  FILMSTRIP_PROBE_WATCH_WINDOWS,
-  FILMSTRIP_SATURATED_RX_RATIO,
   initialRateState,
   clipBytesModel,
   chooseByEstimate,
   windowBusyFraction,
   decideFilmstripRate,
+  FILMSTRIP_SIZE_DOWN_FPS,
+  FILMSTRIP_SIZE_UP_FPS,
+  FILMSTRIP_SIZE_CHANGE_MIN_MS,
+  FILMSTRIP_CLIP_BLOCK_MAX_MS,
+  FILMSTRIP_CLIP_BLOCK_UP_FRACTION,
+  levelBps,
+  maxLevelBps,
+  chooseEncodeLevel,
+  followDemand,
 } from './filmstrip-rate-policy.js';
 export type {
+  TargetDemand,
+  EncodeLevelReason,
   SendSample,
   RateWindow,
-  Feedback,
   LinkEstimate,
   RateState,
   RateDecision,
@@ -213,7 +220,6 @@ export {
   parseRxReport,
   FILMSTRIP_FEEDBACK_STALE_MS,
   feedbackStaleMs,
-  combineFeedback,
 } from './filmstrip-feedback-policy.js';
 export type {
   RxReport,
@@ -222,9 +228,7 @@ export type {
 
 export {
   FILMSTRIP_INITIAL_WINDOW_BYTES,
-  FILMSTRIP_MAX_QUEUE_MS,
   FILMSTRIP_MAX_WINDOW_BYTES,
-  FILMSTRIP_ACK_GRACE_MS,
   FILMSTRIP_ACK_STALL_MS,
   initialAckLedger,
   recordSent,
@@ -232,12 +236,63 @@ export {
   recordReport,
   expireUnacked,
   outstandingBytes,
-  decideClipAdmission,
+  FILMSTRIP_QUEUE_BUDGET_MS,
+  FILMSTRIP_ACK_LAG_SAMPLES,
+  FILMSTRIP_ACK_LAG_MAX_MS,
+  FILMSTRIP_MIN_CLIP_INTERVAL_MS,
+  ackLagMs,
+  queueExists,
+  targetWindowBytes,
+  initialPacer,
+  refillPacer,
+  chargePacer,
+  decideTargetAdmission,
 } from './filmstrip-ack-window.js';
 export type {
   AckLedger,
-  ClipAdmission,
+  TargetPacer,
+  TargetAdmission,
 } from './filmstrip-ack-window.js';
+
+export {
+  FILMSTRIP_CUT_FRACTION,
+  FILMSTRIP_RX_CAP_FACTOR,
+  FILMSTRIP_RX_CLEAN_RATIO,
+  FILMSTRIP_RAISE_FAR_FRACTION,
+  FILMSTRIP_RAISE_NEAR_FRACTION,
+  FILMSTRIP_NEAR_LOW_FRACTION,
+  FILMSTRIP_NEAR_HIGH_FRACTION,
+  FILMSTRIP_EASE_FRACTION,
+  FILMSTRIP_MIN_TARGET_BPS,
+  FILMSTRIP_START_BPS,
+  DEFAULT_TARGET_LINK_PARAMS,
+  initialTargetLink,
+  decideTargetLink,
+} from './filmstrip-target-link.js';
+export type {
+  TargetLinkParams,
+  TargetLinkPhase,
+  TargetLinkState,
+  TargetLinkEvent,
+  TargetLinkReason,
+  TargetLinkDecision,
+} from './filmstrip-target-link.js';
+
+export {
+  emptyTargets,
+  syncTargets,
+  admitClip,
+  recordClipSent,
+  applyReport,
+  tickTargets,
+  targetDemand,
+  shouldLogTargetChange,
+} from './filmstrip-targets.js';
+export type {
+  TargetState,
+  TargetsState,
+  TargetChange,
+} from './filmstrip-targets.js';
 
 export {
   SEND_TIMINGS_MAX_SAMPLES,

@@ -8,11 +8,14 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { FILMSTRIP_STOP_REORDER_MS, FilmstripCarrier } from '../filmstrip-carrier.js';
-import { FILMSTRIP_ACK_STALL_MS, FILMSTRIP_INITIAL_WINDOW_BYTES } from '../filmstrip-ack-window.js';
+import { FILMSTRIP_ACK_STALL_MS, FILMSTRIP_INITIAL_WINDOW_BYTES, targetWindowBytes } from '../filmstrip-ack-window.js';
+import { levelBps } from '../filmstrip-rate-policy.js';
+import { FILMSTRIP_START_BPS, initialTargetLink } from '../filmstrip-target-link.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
 
 const A = 'uhCAkPeerAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const B = 'uhCAkPeerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 
 let clock: ManualClock;
 let fake: ReturnType<typeof makeFakeHost>;
@@ -96,7 +99,7 @@ describe('sender acknowledgement window', () => {
     ctl._handleClipFromWorker(workerClip(big));
     await Promise.resolve();
     expect(clipsSent().map(c => c.seq)).toEqual([0]);
-    expect(ctl._heldBackThisWindow).toBe(1);
+    expect(ctl._totals.heldBack).toBe(1);
     fake.deliver('filmstrip-feedback', A, JSON.stringify({ v: 1, rxBps: 1000, delayRiseMs: 0, windowMs: 1000, seq: 0 }));
     ctl._handleClipFromWorker(workerClip(big));
     await Promise.resolve();
@@ -118,7 +121,7 @@ describe('clips the signals cadence suppresses', () => {
     ctl._handleClipFromWorker(workerClip(100));
     expect(clipsSent()).toEqual([]);
     expect(ctl._totals.paced).toBe(1);
-    expect(ctl._heldBackThisWindow).toBe(0);
+    expect(ctl._totals.heldBack).toBe(0);
     expect(ctl._droppedThisWindow).toBe(0);
   });
 });
@@ -192,8 +195,8 @@ describe('state for the stats log (2026-11-23)', () => {
     ctl._handleClipFromWorker(workerClip(300));
     const state = carrier.getAckState(A)!;
     expect(state.unackedBytes).toBeGreaterThan(300);
-    expect(state.windowBytes).toBe(FILMSTRIP_INITIAL_WINDOW_BYTES);
-    expect(state.acking).toBe(false);
+    expect(state.windowBytes).toBe(targetWindowBytes(FILMSTRIP_START_BPS, 0));
+    expect(state).toMatchObject({ acking: false, allowedBps: FILMSTRIP_START_BPS, ceilingBps: null, phase: 'search' });
   });
 
   test('a new capture starts the counts again', async () => {
@@ -252,7 +255,8 @@ describe('a capture restart', () => {
     report(0);
     clock.advance(60_000);
     ctl._resetRateForNewCapture();
-    expect(ctl._currentFeedback().status).toBe('none');
+    expect(ctl._targets.size).toBe(0);
+    expect(carrier.getAckState(A)).toBeNull();
   });
 });
 
@@ -323,17 +327,20 @@ describe('the port\'s own: seq per bind and ack expiry', () => {
   });
 
   test('a clip unacknowledged for FILMSTRIP_ACK_STALL_MS no longer holds the window shut', async () => {
-    // An acking target, so the pre-D7 grace cannot be what admits.
+    // An acking target, so the one-clip bound before the first report cannot be what admits.
     ctl._handleClipFromWorker(workerClip(100));
     await new Promise(r => setTimeout(r, 0));
     fake.deliver('filmstrip-feedback', A, JSON.stringify({ v: 1, rxBps: 50_000, delayRiseMs: 0, windowMs: 1000, seq: 0 }));
-    const big = FILMSTRIP_INITIAL_WINDOW_BYTES; // its body is above half the doubled window
+    const big = 22_000; // two of its bodies are above the window at the start rate
+    clock.advance(1000);
     ctl._handleClipFromWorker(workerClip(big)); // nothing outstanding: goes
     await new Promise(r => setTimeout(r, 0));
+    const sentAt = clock.now();
+    clock.advance(1000);
     ctl._handleClipFromWorker(workerClip(big)); // held: never acknowledged
     expect(clipsSent()).toHaveLength(2);
     expect(carrier.getAckState(A)!.acking).toBe(true);
-    clock.advance(FILMSTRIP_ACK_STALL_MS - 1);
+    clock.advance(sentAt + FILMSTRIP_ACK_STALL_MS - 1 - clock.now());
     ctl._handleClipFromWorker(workerClip(big));
     expect(clipsSent()).toHaveLength(2);
     clock.advance(1);
@@ -356,14 +363,185 @@ describe('a report of a seq we never sent', () => {
   }
 
   test('sent 0..2, report 500, then a report of 3 (after sending 3) acknowledges it and its feedback applies', async () => {
-    await send(); await send(); await send(); // seqs 0, 1, 2
+    await send(); report(0);
+    clock.advance(300);
+    await send(); await send(); // seqs 1, 2
     report(500);
     expect(carrier.getAckState(A)!.unackedBytes).toBe(0);
+    clock.advance(300);
     await send(); // seq 3
     expect(carrier.getAckState(A)!.unackedBytes).toBeGreaterThan(0);
+    clock.advance(300);
+    const before = carrier.getAckState(A)!.allowedBps;
     report(3, 1200);
     expect(carrier.getAckState(A)!.unackedBytes).toBe(0);
-    expect(ctl._currentFeedback()).toMatchObject({ status: 'fresh', delayRiseMs: 1200 });
+    expect(carrier.getAckState(A)!.allowedBps).toBeCloseTo(0.97 * before, 3);
   });
 });
 
+
+/**
+ * Spec `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`,
+ * D4 and D5: each target has its own window and allowance, and one clip
+ * goes to the targets that admit it.
+ */
+describe('per-target pacing', () => {
+  const report = (peer: string, seq: number, more: { rxBps?: number; delayRiseMs?: number } = {}) =>
+    fake.deliver('filmstrip-feedback', peer, JSON.stringify({ v: 1, rxBps: 300_000, delayRiseMs: 0, windowMs: 1000, seq, ...more }));
+  async function send(bytes = 100) {
+    ctl._handleClipFromWorker(workerClip(bytes));
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  /** Two clips of this size do not fit the window before the first report. */
+  const HALF = FILMSTRIP_INITIAL_WINDOW_BYTES / 2;
+  const sends = () => fake.sent.filter(s => s.kind === 'filmstrip');
+  const targetLines = () => fake.logs.filter(l => l.startsWith('FilmstripTarget'));
+
+  test('a clip goes to the admitting subset in one host.send', async () => {
+    fake.setTargets([A, B]);
+    await send(HALF);
+    expect(sends()[0].targets.sort()).toEqual([A, B]);
+    report(A, 0); // B has not acknowledged: its one clip is still in flight
+    clock.advance(200);
+    await send(HALF);
+    expect(sends()).toHaveLength(2);
+    expect(sends()[1].targets).toEqual([A]);
+    expect(carrier.peerLastSentMs.get(A)).toBe(clock.now());
+    expect(carrier.peerLastSentMs.get(B)).toBe(clock.now() - 200);
+  });
+
+  test('no seq is consumed when no target admits', async () => {
+    await send(HALF);
+    await send(HALF); // held: one clip in flight before the first report
+    expect(ctl._totals.heldBack).toBe(1);
+    report(A, 0);
+    await send(HALF);
+    expect(clipsSent().map(c => c.seq)).toEqual([0, 1]);
+  });
+
+  test('a slow target gets fewer clips than a fast one over 10 s', async () => {
+    fake.setTargets([A, B]);
+    const got: Record<string, number> = { [A]: 0, [B]: 0 };
+    const lastSeq: Record<string, number> = { [A]: -1, [B]: -1 };
+    let n = 0;
+    for (let t = 0; t < 10_000; t += 100) {
+      const before = sends().length;
+      await send(4700);
+      const sent = sends()[before];
+      if (sent) {
+        for (const p of sent.targets) { got[p]++; lastSeq[p] = n; }
+        n++;
+      }
+      clock.advance(100);
+      if (t % 1000 === 900) {
+        // A received all of it. B is a 60 kbps link with a growing queue.
+        if (lastSeq[A] >= 0) report(A, lastSeq[A], { rxBps: 300_000 });
+        if (lastSeq[B] >= 0) report(B, Math.max(0, lastSeq[B] - 2), { rxBps: 60_000, delayRiseMs: 900 });
+      }
+    }
+    expect(got[B]).toBeGreaterThan(0);
+    expect(got[B]).toBeLessThan(got[A] / 2);
+    expect(carrier.getAckState(B)!.allowedBps).toBeLessThan(carrier.getAckState(A)!.allowedBps);
+  });
+
+  // Review Focus 5.
+  test('a 20 s cadence pause causes no FilmstripTarget silence line', async () => {
+    await send(); report(A, 0);
+    clock.advance(500);
+    await send(); report(A, 1);
+    const before = carrier.getAckState(A)!;
+    fake.setCadence('voice-only');
+    for (let i = 0; i < 20; i++) {
+      clock.advance(1000);
+      await send();
+      ctl._onStatsWindow(1000);
+    }
+    fake.setCadence('full');
+    await send();
+    expect(targetLines().filter(l => l.includes('silence'))).toEqual([]);
+    expect(carrier.getAckState(A)).toMatchObject({ allowedBps: before.allowedBps, phase: before.phase });
+    expect(clipsSent().map(c => c.seq)).toEqual([0, 1, 2]);
+  });
+
+  test('a target change of 15% or a phase change logs one FilmstripTarget line', async () => {
+    await send(); report(A, 0);
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 1, { rxBps: 100_000, delayRiseMs: 900 });
+    // The first congested report eases by 3%: nothing to log.
+    expect(targetLines()).toEqual([]);
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 2, { rxBps: 100_000, delayRiseMs: 900 });
+    expect(targetLines()).toEqual([
+      `FilmstripTarget [${A.slice(0, 12)}] from=${Math.round(0.97 * FILMSTRIP_START_BPS)} to=85000 phase=track reason=cut ceil=100000`,
+    ]);
+    // The same rate again: nothing to log.
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 3, { rxBps: 100_000, delayRiseMs: 900 });
+    expect(targetLines()).toHaveLength(1);
+  });
+
+  test('small moves of a rate are logged once they add up to 15% of the rate last logged', () => {
+    const change = (fromBps: number, toBps: number) => ({
+      peer: A, fromBps, toBps, phase: 'search', fromPhase: 'search', reason: 'search-up', ceilingBps: null,
+    });
+    ctl._logTargetChanges([change(1_000_000, 1_050_000)]);
+    expect(targetLines()).toEqual([]);
+    ctl._logTargetChanges([change(1_050_000, 1_200_000)]);
+    expect(targetLines()).toHaveLength(1);
+    // 8% and then 8% more from the 1.2 Mbps that was logged.
+    ctl._logTargetChanges([change(1_200_000, 1_296_000)]);
+    expect(targetLines()).toHaveLength(1);
+    ctl._logTargetChanges([change(1_296_000, 1_400_000)]);
+    expect(targetLines()).toHaveLength(2);
+    expect(targetLines()[1]).toContain('from=1296000 to=1400000');
+  });
+
+  test('fixed mode still paces each target', async () => {
+    carrier.setRateMode({ mode: 'fixed', fps: 6, side: 192 });
+    await send(HALF);
+    await send(HALF);
+    expect(clipsSent()).toHaveLength(1);
+    expect(ctl._totals.heldBack).toBe(1);
+  });
+
+  // Review of 2026-12-07: in fixed mode nothing measured the clip size,
+  // so the highest allowed rate was the model's. With clips of twice the
+  // modelled size every target got about half of the fixed frame rate.
+  test('fixed mode measures its clip size, so the highest rate covers the fixed level', async () => {
+    carrier.setRateMode({ mode: 'fixed', fps: 6, side: 192 });
+    const modelled = levelBps(6, 192, null);
+    expect(ctl._maxBps()).toBe(modelled);
+    await send(12_000);
+    report(A, 0);
+    clock.advance(1000);
+    await send(12_000);
+    ctl._onStatsWindow(1000);
+    const wireBytes = sends()[0].payload.length;
+    expect(wireBytes).toBeGreaterThan(2 * 6400);
+    expect(ctl._maxBps()).toBe(6 * wireBytes * 8);
+  });
+
+  test('a new capture starts every target in search at the start rate', async () => {
+    await send(); report(A, 0);
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 1, { rxBps: 100_000, delayRiseMs: 900 });
+    clock.advance(500);
+    await send();
+    clock.advance(500);
+    report(A, 2, { rxBps: 100_000, delayRiseMs: 900 });
+    expect(carrier.getAckState(A)!.phase).toBe('track');
+    ctl._resetRateForNewCapture();
+    await send();
+    expect(ctl._targets.get(A).link).toEqual(initialTargetLink());
+    expect(targetLines()).toHaveLength(1);
+  });
+});

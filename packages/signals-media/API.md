@@ -417,7 +417,7 @@ back to the sender.
 
 A clip that arrives after a newer one, or numbered at or below a stop within
 `FILMSTRIP_STOP_REORDER_MS` of it, is not shown. The first kind is counted as
-late (`getLateClips`), not lost, and still reaches the report. A clip that
+late (`getLateClips`) and still reaches the report. A clip that
 waited far longer than the fastest recent clip (`FILMSTRIP_STALE_DISPLAY_MS`)
 is reported but not shown. Swapped-out
 URLs are revoked on a delay, so a subscriber that has not yet painted the new
@@ -492,12 +492,28 @@ started. `null` while the camera is not sending.
 #### `FilmstripCarrier.getAckState(peer)`
 
 ```ts
-getAckState(peer: PeerId): { unackedBytes: number; windowBytes: number; acking: boolean } | null
+getAckState(peer: PeerId): {
+  unackedBytes: number; windowBytes: number; acking: boolean;
+  allowedBps: number; ceilingBps: number | null; phase: TargetLinkPhase;
+} | null
 ```
 
-What we have queued to `peer` against their acknowledgement window. `acking` is
-false until they send a report that carries `seq`. `null` if we sent them no
-clip.
+What we have queued to `peer` against their acknowledgement window, and the
+link policy's state for them: the allowed rate, the rate they are known to take
+(`ceilingBps`, `null` until a slow first clip or a congested report sets it) and
+the phase (`search` or `track`). `acking` is false until
+they send a report that carries `seq`. `null` if we sent them no clip.
+
+#### `FilmstripCarrier.shownFrameAgeMs(peer)`
+
+```ts
+shownFrameAgeMs(peer: PeerId): number | null
+```
+
+How long the frame on screen for `peer` has been there, in ms on the host
+clock. Null with no frame. With `FilmstripHost.videoExpected` returning true
+the last frame stays up after clips stop, and this age is how a host tells a
+held frame from a fresh one. Paint, not liveness.
 
 #### `FilmstripCarrier.getLateClips(peer)`
 
@@ -858,8 +874,14 @@ batch ([Guide, Batching and the capability gate](GUIDE.md#batching-and-the-capab
 interface FilmstripHost extends MediaHost {
   acquireCamera(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
+  videoExpected?(peer: PeerId): boolean;
 }
 ```
+
+`videoExpected` answers whether video is still expected from a peer. True
+keeps the last frame on screen when clips stop for 5 s. A host without it, or
+one whose callback throws, gets the clear. A stop payload always clears. Paint,
+not liveness.
 
 Same acquisition contract as `acquireMic`. `createWorker` overrides the default
 `new URL('./filmstrip-worker.js', import.meta.url)` resolution — pass
@@ -948,7 +970,6 @@ Voice receive quality over the rolling window, per peer.
 ```ts
 interface VideoSignalsStats {
   jitterMs: number | null;
-  lossPercent: number | null;
   kbps: number | null;
   fpsActual: number | null;
   bufferDepth: number | null;
@@ -1970,7 +1991,14 @@ both internally.
 
 ## Filmstrip rate, feedback, acknowledgement window and send timings
 
-Copies of Presence's pure filmstrip policies and the send-timing store. Every constant is a send-pacing or display-order value, declared NOT a liveness predicate. See each source docblock for detail.
+The pure filmstrip policies and the send-timing store. Every constant is a send-pacing or display-order value, declared NOT a liveness predicate. See each source docblock for detail.
+
+Since 0.3.0 the rate control is per target. Four authorities, each a pure function:
+
+- `decideTargetLink` (`src/filmstrip-target-link.ts`): one target's allowed rate, phase and known rate, from its reports.
+- `decideTargetAdmission` (`src/filmstrip-ack-window.ts`): does this clip go to this target now.
+- `chooseEncodeLevel` (`src/filmstrip-rate-policy.ts`): the one fps and size, from the highest allowed rate. `decideFilmstripRate` adds the sender's own upload limits.
+- The composition (`src/filmstrip-targets.ts`): `syncTargets`, `admitClip`, `recordClipSent`, `applyReport`, `tickTargets`, `targetDemand`. `FilmstripCarrier` runs these, and so do the link simulations in `src/__tests__/link-sim.ts`.
 
 ### `FILMSTRIP_FPS_STEPS`
 
@@ -2116,34 +2144,10 @@ const FILMSTRIP_DELAY_RISE_CLEAN_MS = 150
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
 
-### `FILMSTRIP_FEEDBACK_RX_RATIO_MIN`
-
-```ts
-const FILMSTRIP_FEEDBACK_RX_RATIO_MIN = 0.85
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
 ### `FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS`
 
 ```ts
 const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
-### `FILMSTRIP_PROBE_WATCH_WINDOWS`
-
-```ts
-const FILMSTRIP_PROBE_WATCH_WINDOWS = 6
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
-### `FILMSTRIP_SATURATED_RX_RATIO`
-
-```ts
-const FILMSTRIP_SATURATED_RX_RATIO = 0.95
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2160,14 +2164,6 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 
 ```ts
 type RateWindow
-```
-
-See the source docblock in `src/filmstrip-rate-policy.ts`.
-
-### `Feedback`
-
-```ts
-type Feedback
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2340,14 +2336,6 @@ function feedbackStaleMs(…)
 
 See the source docblock in `src/filmstrip-feedback-policy.ts`.
 
-### `combineFeedback`
-
-```ts
-function combineFeedback(…)
-```
-
-See the source docblock in `src/filmstrip-feedback-policy.ts`.
-
 ### `FILMSTRIP_INITIAL_WINDOW_BYTES`
 
 ```ts
@@ -2356,26 +2344,10 @@ const FILMSTRIP_INITIAL_WINDOW_BYTES = 4000
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
 
-### `FILMSTRIP_MAX_QUEUE_MS`
-
-```ts
-const FILMSTRIP_MAX_QUEUE_MS = 2000
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
 ### `FILMSTRIP_MAX_WINDOW_BYTES`
 
 ```ts
 const FILMSTRIP_MAX_WINDOW_BYTES = 1_000_000
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
-### `FILMSTRIP_ACK_GRACE_MS`
-
-```ts
-const FILMSTRIP_ACK_GRACE_MS = 10_000
 ```
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
@@ -2445,22 +2417,6 @@ function outstandingBytes(…)
 
 See the source docblock in `src/filmstrip-ack-window.ts`.
 
-### `ClipAdmission`
-
-```ts
-type ClipAdmission
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
-### `decideClipAdmission`
-
-```ts
-function decideClipAdmission(…)
-```
-
-See the source docblock in `src/filmstrip-ack-window.ts`.
-
 ### `SendKind`
 
 ```ts
@@ -2468,6 +2424,463 @@ type SendKind
 ```
 
 See the source docblock in `src/send-timing.ts`.
+
+### `FILMSTRIP_CUT_FRACTION`
+
+```ts
+const FILMSTRIP_CUT_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_RX_CAP_FACTOR`
+
+```ts
+const FILMSTRIP_RX_CAP_FACTOR
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_RX_CLEAN_RATIO`
+
+```ts
+const FILMSTRIP_RX_CLEAN_RATIO
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_RAISE_FAR_FRACTION`
+
+```ts
+const FILMSTRIP_RAISE_FAR_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_RAISE_NEAR_FRACTION`
+
+```ts
+const FILMSTRIP_RAISE_NEAR_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_NEAR_LOW_FRACTION`
+
+```ts
+const FILMSTRIP_NEAR_LOW_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_NEAR_HIGH_FRACTION`
+
+```ts
+const FILMSTRIP_NEAR_HIGH_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_EASE_FRACTION`
+
+```ts
+const FILMSTRIP_EASE_FRACTION
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_MIN_TARGET_BPS`
+
+```ts
+const FILMSTRIP_MIN_TARGET_BPS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `FILMSTRIP_START_BPS`
+
+```ts
+const FILMSTRIP_START_BPS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkParams`
+
+```ts
+type TargetLinkParams
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `DEFAULT_TARGET_LINK_PARAMS`
+
+```ts
+const DEFAULT_TARGET_LINK_PARAMS
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkPhase`
+
+```ts
+type TargetLinkPhase
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkState`
+
+```ts
+type TargetLinkState
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkEvent`
+
+```ts
+type TargetLinkEvent
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkReason`
+
+```ts
+type TargetLinkReason
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `TargetLinkDecision`
+
+```ts
+type TargetLinkDecision
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `initialTargetLink`
+
+```ts
+function initialTargetLink(…)
+```
+
+See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `decideTargetLink`
+
+```ts
+function decideTargetLink(input: {
+  state: TargetLinkState; event: TargetLinkEvent; maxBps: number; params?: TargetLinkParams;
+}): TargetLinkDecision
+```
+
+The one authority for a target's allowed rate. Events: `report` (one receiver
+report with the rate we sent in its window and whether a queue exists),
+`first-ack` (the first report, for the one clip sent before it) and `silence`.
+Phases: `search` doubles on each clean report until the first cut, and `track`
+is every state after it. Two congested reports in a row cut the rate to 0.85
+times the mean rate received in them. One congested report, or a report with a
+delay rise and no shortfall, lowers the rate by 3%. A clean report in `track`
+raises it by 8%, or by 1.5% near the rate of the last congestion
+(`ceilingBps`). A cut never raises the rate. The policy replaced the ceiling
+state machine of the unpublished first cut of 0.3.0 (phases `search`, `hold`,
+`episode`). See the source docblock for each rule.
+
+### `FILMSTRIP_QUEUE_BUDGET_MS`
+
+```ts
+const FILMSTRIP_QUEUE_BUDGET_MS
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_LAG_SAMPLES`
+
+```ts
+const FILMSTRIP_ACK_LAG_SAMPLES
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_ACK_LAG_MAX_MS`
+
+```ts
+const FILMSTRIP_ACK_LAG_MAX_MS
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `FILMSTRIP_MIN_CLIP_INTERVAL_MS`
+
+```ts
+const FILMSTRIP_MIN_CLIP_INTERVAL_MS
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `ackLagMs`
+
+```ts
+function ackLagMs(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `queueExists`
+
+```ts
+function queueExists(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `targetWindowBytes`
+
+```ts
+function targetWindowBytes(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `TargetPacer`
+
+```ts
+type TargetPacer
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `initialPacer`
+
+```ts
+function initialPacer(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `refillPacer`
+
+```ts
+function refillPacer(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `chargePacer`
+
+```ts
+function chargePacer(…)
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `TargetAdmission`
+
+```ts
+type TargetAdmission
+```
+
+See the source docblock in `src/filmstrip-ack-window.ts`.
+
+### `decideTargetAdmission`
+
+```ts
+function decideTargetAdmission(input: {
+  ledger: AckLedger; pacer: TargetPacer; allowedBps: number; clipBytes: number; nowMs: number;
+}): TargetAdmission
+```
+
+The one authority for whether a clip goes to a target now. It admits when the
+target's window of unacknowledged bytes (`targetWindowBytes`) has room and the
+pacer's allowance covers the clip. A target with nothing outstanding always
+admits one clip per `FILMSTRIP_MIN_CLIP_INTERVAL_MS`. Before its first report a
+target has one clip in flight. Replaced `decideClipAdmission` in 0.3.0.
+
+### `FILMSTRIP_SIZE_DOWN_FPS`
+
+```ts
+const FILMSTRIP_SIZE_DOWN_FPS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_SIZE_UP_FPS`
+
+```ts
+const FILMSTRIP_SIZE_UP_FPS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_SIZE_CHANGE_MIN_MS`
+
+```ts
+const FILMSTRIP_SIZE_CHANGE_MIN_MS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_BLOCK_MAX_MS`
+
+```ts
+const FILMSTRIP_CLIP_BLOCK_MAX_MS
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `FILMSTRIP_CLIP_BLOCK_UP_FRACTION`
+
+```ts
+const FILMSTRIP_CLIP_BLOCK_UP_FRACTION
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `TargetDemand`
+
+```ts
+type TargetDemand
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `EncodeLevelReason`
+
+```ts
+type EncodeLevelReason
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `levelBps`
+
+```ts
+function levelBps(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `maxLevelBps`
+
+```ts
+function maxLevelBps(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
+
+### `chooseEncodeLevel`
+
+```ts
+function chooseEncodeLevel(…): { fps: number; side: number; reason: EncodeLevelReason }
+```
+
+The one fps and size for all targets, from `TargetDemand` (the highest allowed
+rate, whether that target is in `search`, and the ceilings). The frame rate is
+the lowest step that covers the demand at the current size. The size steps
+down under `FILMSTRIP_SIZE_DOWN_FPS` and up at `FILMSTRIP_SIZE_UP_FPS`, at most
+once per `FILMSTRIP_SIZE_CHANGE_MIN_MS`, except in `search` under the maximum
+rate. A known rate that
+cannot carry one clip in `FILMSTRIP_CLIP_BLOCK_MAX_MS` steps the size down at
+once.
+
+### `TargetState`
+
+```ts
+type TargetState
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `TargetsState`
+
+```ts
+type TargetsState
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `TargetChange`
+
+```ts
+type TargetChange
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `emptyTargets`
+
+```ts
+function emptyTargets(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `syncTargets`
+
+```ts
+function syncTargets(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `admitClip`
+
+```ts
+function admitClip(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `recordClipSent`
+
+```ts
+function recordClipSent(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `applyReport`
+
+```ts
+function applyReport(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `tickTargets`
+
+```ts
+function tickTargets(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `targetDemand`
+
+```ts
+function targetDemand(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `shouldLogTargetChange`
+
+```ts
+function shouldLogTargetChange(…)
+```
+
+See the source docblock in `src/filmstrip-targets.ts`.
+
+### `followDemand`
+
+```ts
+function followDemand(…)
+```
+
+See the source docblock in `src/filmstrip-rate-policy.ts`.
 
 ### `SEND_TIMINGS_MAX_SAMPLES`
 

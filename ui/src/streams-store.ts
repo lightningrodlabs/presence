@@ -3082,7 +3082,7 @@ export class StreamsStore {
       peerMicMuted: !!payload?.micMuted,
       peerCameraOn: payload?.cameraOn,
       slot,
-      filmstripLive: this._filmstripLiveFor(peerB64, now),
+      filmstripShownAgeMs: filmstripController.shownFrameAgeMs(peerB64),
       audioSilentSince: rec?.audioSilentSince,
       videoSilentSince: rec?.videoSilentSince,
       qualityBucket: rec?.qualityBucket,
@@ -3090,7 +3090,23 @@ export class StreamsStore {
     });
   }
 
-  /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. */
+  /**
+   * The filmstrip carrier's `FilmstripHost.videoExpected` answer: keep the
+   * last frame from this peer on screen when clips stop? True while the
+   * peer is present, says its camera is on, and has no connected WebRTC
+   * link (video then comes over WebRTC). Paint, NOT liveness: it reads the
+   * present predicate and decides nothing about it.
+   */
+  filmstripVideoExpected(peerB64: AgentPubKeyB64): boolean {
+    if (!get(this._presentPeers).includes(peerB64)) return false;
+    const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
+    const payload = peerConv ? parseConversationPayload(peerConv) : null;
+    if (payload?.cameraOn !== true) return false;
+    return !get(this._openConnections)[peerB64]?.connected;
+  }
+
+  /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. The
+   *  silence stamps read it; the tile reads the held frame instead. */
   private _filmstripLiveFor(peerB64: AgentPubKeyB64, now: number): boolean {
     const lastMs = filmstripController.peerLastRecvMs.get(peerB64);
     return lastMs !== undefined && now - lastMs < MEDIA_LIVE_WINDOW_MS;
@@ -3661,7 +3677,6 @@ export class StreamsStore {
               fps: vrx.fpsActual,
               kbps: vrx.kbps ?? 0,
               transitMs: vrx.transitMs ?? 0,
-              lossPercent: vrx.lossPercent ?? 0,
               lateClips: filmstripController.getLateClips(peer) ?? 0,
               bufferDepth: vrx.bufferDepth,
             }

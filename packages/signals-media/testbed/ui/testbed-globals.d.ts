@@ -50,7 +50,6 @@ export interface TestbedStats {
     {
       fpsActual: number | null;
       kbps: number | null;
-      lossPercent: number | null;
       transitMs: number | null;
     }
   >;
