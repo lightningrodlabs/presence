@@ -15,6 +15,38 @@ import {
 } from '@theweave/api';
 import { ProfilesStore } from '@holochain-open-dev/profiles';
 import type { HostAssets, HostView, PresenceHost } from './host';
+import { browserScreenCropDeps } from '../screen-share-crop';
+import type { ShareArea } from '../screen-share-crop';
+
+/** What the host's screen picker returned: a capture source, and the part
+ *  of it to share (null = all of it). Same shape as `@theweave/api`'s
+ *  `ScreenSelection`. */
+export interface ScreenSelection {
+  sourceId: string;
+  area: ShareArea | null;
+}
+
+/** The two picker members of `WeaveClient`. */
+export interface ScreenPickerHost {
+  userSelectScreen: () => Promise<string>;
+  userSelectScreenArea?: () => Promise<ScreenSelection>;
+}
+
+/**
+ * The ONE choice of host picker. A host with `userSelectScreenArea` offers
+ * "Portion of screen" in its own picker, before the share starts; it is used
+ * only when this browser can crop (`canCrop`), so the user is never offered
+ * an area the share would then refuse. Otherwise the plain picker, whose
+ * selection always shares the whole source.
+ */
+export function screenSelectionFor(
+  host: ScreenPickerHost,
+  canCrop: boolean,
+): () => Promise<ScreenSelection> {
+  const selectArea = host.userSelectScreenArea;
+  if (canCrop && selectArea) return () => selectArea.call(host);
+  return async () => ({ sourceId: await host.userSelectScreen(), area: null });
+}
 
 /** Whether Presence is running inside Moss (`@theweave/api`'s
  *  `isWeaveContext`). */
@@ -125,20 +157,23 @@ export async function connectMossHost(
     requestClose: () => weaveClient.requestClose(),
     assets,
     // The screen source the user picks in Moss's picker, captured with
-    // Electron's desktop source constraints. A canceled picker rejects
-    // with 'Selection canceled by user', which the store tells apart from
-    // a failure.
+    // Electron's desktop source constraints, and the part of it to share
+    // (`screenSelectionFor`: Moss's "Portion of screen" only where this
+    // browser can crop). A canceled picker rejects with 'Selection
+    // canceled by user', which the store tells apart from a failure.
     async acquireScreen() {
-      const screenSource = await weaveClient.userSelectScreen();
-      return navigator.mediaDevices.getUserMedia({
+      const select = screenSelectionFor(weaveClient, browserScreenCropDeps() !== null);
+      const { sourceId, area } = await select();
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
           mandatory: {
             chromeMediaSource: 'desktop',
-            chromeMediaSourceId: screenSource,
+            chromeMediaSourceId: sourceId,
           },
         } as any,
       });
+      return { stream, area };
     },
     captureAudioSources: captureAudioSources
       ? opts => weaveClient.captureAudioSources!(opts)

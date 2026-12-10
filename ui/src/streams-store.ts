@@ -89,6 +89,8 @@ import {
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
+import { ScreenShareCropper, browserScreenCropDeps } from './screen-share-crop';
+import type { ShareArea } from './screen-share-crop';
 import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -1550,6 +1552,7 @@ export class StreamsStore {
         : undefined,
       localModels: host.localModels,
       transcripts: { store: getTranscriptStore(), roomKey },
+      screenCrop: browserScreenCropDeps(),
     };
     const streamsStore = new StreamsStore(deps, logger);
     streamsStore.start();
@@ -2201,8 +2204,10 @@ export class StreamsStore {
       // No host seam: nothing can be shared, so no intent is written
       // (the button does not render; `canShareScreen`).
       if (!acquireScreen) return;
+      let raw: MediaStream | null = null;
+      let area: ShareArea | null = null;
       try {
-        this.screenShareStream = await acquireScreen();
+        ({ stream: raw, area } = await acquireScreen());
       } catch (e: any) {
         if (!e.toString().includes('Selection canceled by user')) {
           const error = `Failed to get media devices (screen share): ${e.toString()}`;
@@ -2215,7 +2220,23 @@ export class StreamsStore {
       }
       // Canceled picker or acquisition failure: nothing was shared, so
       // don't activate the module or announce anything.
-      if (!this.screenShareStream) return;
+      if (!raw) return;
+      let sent: MediaStream = raw;
+      if (area) {
+        // The user chose a portion of the screen. Without a cropper the
+        // whole capture would go out, so the share is refused (fail closed).
+        const cropped = this._buildScreenShareCrop(raw, area);
+        if (!cropped) {
+          raw.getTracks().forEach(track => track.stop());
+          const error = 'Screen share refused: the selected area cannot be cropped here';
+          console.error(error);
+          this.eventCallback({ type: 'error', error });
+          return;
+        }
+        sent = cropped;
+      }
+      this._screenShareRawStream = raw;
+      this.screenShareStream = sent;
       this.screenShareOutTransport.setLocalStream(this.screenShareStream);
       for (const track of this.screenShareStream.getTracks()) {
         try {
@@ -2223,13 +2244,17 @@ export class StreamsStore {
         } catch (_e) {
           // duplicate-track adds are silently ignored
         }
-        // A display-capture track ending is a user/platform action (the
-        // browser's native "Stop sharing" bar, the OS revoking capture) —
-        // there is no picker-less way to re-acquire it, so `ended` here
-        // *is* the user ending the share. This is the ONE documented
-        // gesture-equivalent (intent.ts, IntentGesture): writing intent
-        // from a track event is banned everywhere else (mic/camera `ended`
-        // is Task 3's reconciler's concern, not a gesture).
+      }
+      // A display-capture track ending is a user/platform action (the
+      // browser's native "Stop sharing" bar, the OS revoking capture) —
+      // there is no picker-less way to re-acquire it, so `ended` here
+      // *is* the user ending the share. This is the ONE documented
+      // gesture-equivalent (intent.ts, IntentGesture): writing intent
+      // from a track event is banned everywhere else (mic/camera `ended`
+      // is Task 3's reconciler's concern, not a gesture). The watch is on
+      // the RAW capture tracks: with a cropper, the sent track is the
+      // generator's, which the platform never ends.
+      for (const track of raw.getTracks()) {
         track.onended = () => {
           this._applyIntent({ type: 'screen-share-track-ended' });
           this.stopScreenShare();
@@ -2256,6 +2281,16 @@ export class StreamsStore {
   screenShareOff() {
     this._applyIntent({ type: 'screen-share-off' });
     if (this.screenShareStream) {
+      // Clear the raw `ended` watch first: this is the app ending the
+      // share, not the platform, and stopping the raw track must not
+      // re-enter the teardown.
+      this._screenShareRawStream?.getTracks().forEach(track => {
+        // eslint-disable-next-line no-param-reassign
+        track.onended = null;
+      });
+      this._screenShareCropper?.stop();
+      this._screenShareCropper = null;
+      this._screenShareRawStream = null;
       this.screenShareStream.getVideoTracks().forEach(track => {
         // eslint-disable-next-line no-param-reassign
         track.stop();
@@ -2268,6 +2303,33 @@ export class StreamsStore {
       this.eventCallback({
         type: 'my-screen-share-off',
       });
+    }
+  }
+
+  /**
+   * Build the cropper for a fresh capture cropped to `area`. Null when it
+   * cannot be built: no crop seam (`deps.screenCrop`), no video track, or a
+   * cropper that threw on construction (logged). The caller refuses the
+   * share on null.
+   */
+  private _buildScreenShareCrop(raw: MediaStream, area: ShareArea): MediaStream | null {
+    const cropDeps = this.deps.screenCrop;
+    const track = raw.getVideoTracks()[0];
+    if (!cropDeps || !track) {
+      this.logger.logCustomMessage(
+        `Screen share crop unavailable: ${!cropDeps ? 'no crop seam' : 'no video track'}`,
+      );
+      return null;
+    }
+    try {
+      this._screenShareCropper = new ScreenShareCropper(track, area, cropDeps, reason =>
+        this.logger.logCustomMessage(`Screen share crop failed: ${reason}`),
+      );
+      return this._screenShareCropper.stream;
+    } catch (e) {
+      this._screenShareCropper = null;
+      this.logger.logCustomMessage(`Screen share crop unavailable: ${String(e)}`);
+      return null;
     }
   }
 
@@ -2642,6 +2704,13 @@ export class StreamsStore {
    * Our own screen share stream
    */
   screenShareStream: MediaStream | undefined | null;
+
+  /** The crop pipeline of our running share; null when not cropping. */
+  private _screenShareCropper: ScreenShareCropper | null = null;
+
+  /** The raw capture of our running share (equal to `screenShareStream`
+   *  when not cropping); null when not sharing. */
+  private _screenShareRawStream: MediaStream | null = null;
 
   // ===========================================================================================
   // CONNECTION ESTABLISHMENT

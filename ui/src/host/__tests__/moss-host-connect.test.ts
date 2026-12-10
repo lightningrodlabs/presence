@@ -347,7 +347,7 @@ describe('connectMossHost over the real WeaveClient', () => {
         return stream;
       });
       const { host } = await connect(undefined, api);
-      await expect(host.acquireScreen!()).resolves.toBe(stream);
+      await expect(host.acquireScreen!()).resolves.toEqual({ stream, area: null });
       expect(order).toEqual(['select', 'getUserMedia']);
       expect(getUserMedia.mock.calls).toEqual([[EXPECTED_CONSTRAINTS]]);
     });
@@ -369,6 +369,44 @@ describe('connectMossHost over the real WeaveClient', () => {
       });
       const { host } = await connect();
       await expect(host.acquireScreen!()).rejects.toBe(err);
+    });
+  });
+
+  describe('acquireScreen with the "Portion of screen" picker', () => {
+    const AREA = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+    const withAreaPicker = () => {
+      const userSelectScreenArea = vi.fn(async () => ({ sourceId: 'screen:7', area: AREA }));
+      return { api: fakeHostApi({ userSelectScreenArea }), userSelectScreenArea };
+    };
+    const stubCrop = () => {
+      vi.stubGlobal('MediaStreamTrackProcessor', class {});
+      vi.stubGlobal('MediaStreamTrackGenerator', class {});
+      vi.stubGlobal('VideoFrame', class {});
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('where this browser can crop, captures the source the area picker chose and returns its area', async () => {
+      stubCrop();
+      const stream = { tag: 'screen-stream' };
+      const getUserMedia = stubGetUserMedia(async () => stream);
+      const { api, userSelectScreenArea } = withAreaPicker();
+      const { host } = await connect(undefined, api);
+      await expect(host.acquireScreen!()).resolves.toEqual({ stream, area: AREA });
+      expect(userSelectScreenArea).toHaveBeenCalledTimes(1);
+      expect(api.userSelectScreen).not.toHaveBeenCalled();
+      expect((getUserMedia.mock.calls[0][0] as any).video.mandatory.chromeMediaSourceId).toBe('screen:7');
+    });
+
+    it('where this browser cannot crop, uses the plain picker and shares the whole source', async () => {
+      const stream = { tag: 'screen-stream' };
+      stubGetUserMedia(async () => stream);
+      const { api, userSelectScreenArea } = withAreaPicker();
+      const { host } = await connect(undefined, api);
+      await expect(host.acquireScreen!()).resolves.toEqual({ stream, area: null });
+      expect(userSelectScreenArea).not.toHaveBeenCalled();
+      expect(api.userSelectScreen).toHaveBeenCalledTimes(1);
     });
   });
 

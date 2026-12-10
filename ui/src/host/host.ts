@@ -28,6 +28,7 @@ import type {
   ProfilesConfig,
   ProfilesStore,
 } from '@holochain-open-dev/profiles';
+import type { ScreenAcquisition } from '../screen-share-crop';
 
 /** The host seam for system audio (spec Section 4):
  *  `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
@@ -56,7 +57,9 @@ export interface PresenceHost {
   bootstrapUrl(): Promise<string | undefined>;
   requestClose?(): Promise<void>;
   assets?: HostAssets;
-  acquireScreen?(): Promise<MediaStream>;
+  /** The host's picker, then the capture of the chosen source. `area` is
+   *  the part of it the user chose to share, null for all of it. */
+  acquireScreen?(): Promise<ScreenAcquisition>;
   captureAudioSources?: CaptureAudioSourcesFn;
   localModels?: LocalModelsApi;
 }

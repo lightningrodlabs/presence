@@ -17,6 +17,7 @@
  * what the output must become, including clearing it. MicSource never
  * hand-writes an output change outside this.
  */
+import { isAudioSourceUnavailableError } from '@theweave/api';
 
 export type MicOutputMode = 'device' | 'mixed';
 
@@ -76,19 +77,12 @@ export type AudioSourceRefusal = 'unsupported' | 'disabled';
  * of `@theweave/api`, so `instanceof` against ours never matches what
  * the iframe throws.
  *
- * DECLARED PARALLEL COPY of `isAudioSourceUnavailableError`
- * (`@theweave/api`, `audio-source-capture.ts`; Moss PR #270), which no
- * published version exported when this landed (2026-11-13: 0.7.0-rc.4
- * does not). Retire this body onto that helper when the installed
- * `@theweave/api` exports it: `ui/package.json`'s caret range can pick
- * that version up with no edit, so `mic-output-policy.test.ts` fails
- * the moment the installed package exports the helper. A reason this build does not
- * know reads as null, so it takes the generic error path.
+ * The check is `@theweave/api`'s `isAudioSourceUnavailableError` (by name
+ * and reason, for the reason above); this was a declared parallel copy of
+ * it until 0.7.0-rc.6 exported it.
  */
 export function audioSourceRefusalOf(e: unknown): AudioSourceRefusal | null {
-  if (!(e instanceof Error) || e.name !== 'AudioSourceUnavailableError') return null;
-  const reason = (e as { reason?: unknown }).reason;
-  return reason === 'unsupported' || reason === 'disabled' ? reason : null;
+  return isAudioSourceUnavailableError(e) ? e.reason : null;
 }
 
 /** Why a system-audio request cannot start right now (`decideSystemAudioRequest`). */

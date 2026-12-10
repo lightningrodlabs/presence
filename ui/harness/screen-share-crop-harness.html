@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>presence screen-share crop harness</title>
+  </head>
+  <body>
+    <!--
+      Real-Chromium tier of the screen-share area crop. Exposes
+      window.runScreenShareCrop() which drives the PRODUCTION
+      ScreenShareCropper over a canvas capture and reads the output track
+      back through a second MediaStreamTrackProcessor.
+    -->
+    <pre id="out">loading…</pre>
+    <script type="module" src="./screen-share-crop-harness.ts"></script>
+  </body>
+</html>
