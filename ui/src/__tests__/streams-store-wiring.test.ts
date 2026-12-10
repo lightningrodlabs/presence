@@ -4145,6 +4145,21 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     }
   });
 
+  it('connect hands the room client\'s network source to the store (review 2026-12-10)', async () => {
+    // The one line that turns the conductor-connection log on in
+    // production. Without this pin a merge that dropped it left every
+    // suite green.
+    const roomStore = fakeRoomStore();
+    const source = { stats: async () => { throw new Error('no conductor'); }, agentInfos: async () => [] };
+    (roomStore.client as unknown as { networkSource: unknown }).networkSource = () => source;
+    const store = await StreamsStore.connect(roomStore, new FakeLogger().asPresenceLogger(), {}, 'room-key');
+    try {
+      expect((store as unknown as { deps: { network?: unknown } }).deps.network).toBe(source);
+    } finally {
+      store.disconnect('wiring-test-connect-network');
+    }
+  });
+
   it('a first ping the conductor does not accept does not fail the join (2026-12-09)', async () => {
     // With the send timeout a busy conductor rejects the first ping after
     // seconds, not a minute. The join goes on and the interval is armed.
