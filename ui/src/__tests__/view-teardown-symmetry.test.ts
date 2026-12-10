@@ -375,6 +375,10 @@ describe('StreamsStore.connect allAgents subscription (leak 4)', () => {
         client: { myPubKey: new Uint8Array([1, 2, 3, 4]) },
         onSignal: () => () => {},
         sendMessage: async () => {},
+        networkSource: () => ({
+          stats: async () => { throw new Error('no conductor'); },
+          agentInfos: async () => [],
+        }),
       },
       allAgents,
     } as any;

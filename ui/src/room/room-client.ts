@@ -1,7 +1,9 @@
+import type { NetworkSource } from '../network-stats';
 import { EntryRecord, ZomeClient, getCellIdFromRoleName } from '@holochain-open-dev/utils';
 import {
   AgentPubKey,
   AppClient,
+  AppWebsocket,
   CellId,
   RoleName,
   Record,
@@ -173,6 +175,26 @@ export class RoomClient extends ZomeClient<RoomSignal> {
    * not answer. The first call also waits for the cell lookup
    * (`cellId`), which has the client's default timeout.
    */
+  /**
+   * The conductor's transport stats and this room's agent infos, read
+   * for the log only (`network-stats.ts`). A host whose client lacks
+   * either call makes the read reject, which the reader treats as no
+   * answer.
+   */
+  networkSource(): NetworkSource {
+    return {
+      stats: () => this.client.dumpNetworkStats(),
+      agentInfos: async () => {
+        const [dnaHash] = await this.cellId();
+        // `agentInfo` is on `AppWebsocket` (what Moss hands a Tool), not
+        // on the `AppClient` interface.
+        const client = this.client as AppClient & Partial<Pick<AppWebsocket, 'agentInfo'>>;
+        if (!client.agentInfo) throw new Error('this client has no agentInfo');
+        return client.agentInfo({ dna_hashes: [dnaHash] });
+      },
+    };
+  }
+
   async sendMessage(toAgents: AgentPubKey[], msgType: SignalMsgType, payload: string = ''): Promise<void> {
     if (toAgents.length === 0) return;
     const [dnaHash] = await this.cellId();

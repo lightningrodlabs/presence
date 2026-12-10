@@ -24,6 +24,7 @@ import type { LoopLag } from './loop-lag';
 import { formatTrafficTotals, type TrafficTotals } from './signals-traffic';
 import type { TargetLinkPhase, VoiceRxCounters } from '@lightningrodlabs/signals-media';
 import type { OwnWebrtcSend, SendLimitation } from './transport/webrtc-send-stats';
+import type { SeatNetwork } from './network-stats';
 
 /**
  * The record interval for a room of up to four peers. A reporting
@@ -139,6 +140,9 @@ export type SeatStatsRecord = {
    *  conductor's time to accept each (`VoiceController.takeSendSpread`). */
   voiceSend: { gap: Spread | null; await: Spread | null } | null;
   rtc: OwnWebrtcSend | null;
+  /** Our conductor's connections and our own relay host (`network-stats.ts`).
+   *  Null before its first answer, or on a host without the call. */
+  net: SeatNetwork | null;
 };
 
 type Spread = { p50: number; p90: number; p99: number };
@@ -213,6 +217,9 @@ export function formatSeatStats(r: SeatStatsRecord): string {
     parts.push(
       `rtc kbps=${r.rtc.kbps} peers=${r.rtc.peers}` + (r.rtc.limitation ? ` lim=${r.rtc.limitation}` : ''),
     );
+  }
+  if (r.net) {
+    parts.push(`net conns=${r.net.connections} direct=${r.net.direct} home=${r.net.homeRelay ?? '-'} age=${r.net.ageMs}`);
   }
   return parts.join(' | ');
 }

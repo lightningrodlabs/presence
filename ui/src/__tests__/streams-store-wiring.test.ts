@@ -4094,6 +4094,10 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
         client: { myPubKey },
         onSignal: () => () => {},
         sendMessage: async () => {},
+        networkSource: () => ({
+          stats: async () => { throw new Error('no conductor'); },
+          agentInfos: async () => [],
+        }),
       },
       allAgents: {
         subscribe(cb: (val: unknown) => void) {
@@ -4138,6 +4142,21 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       // not left to the suite's afterEach, whose order against this
       // describe's unstub hook would otherwise decide what disconnect sees.
       store.disconnect('wiring-test-connect-seams');
+    }
+  });
+
+  it('connect hands the room client\'s network source to the store (review 2026-12-10)', async () => {
+    // The one line that turns the conductor-connection log on in
+    // production. Without this pin a merge that dropped it left every
+    // suite green.
+    const roomStore = fakeRoomStore();
+    const source = { stats: async () => { throw new Error('no conductor'); }, agentInfos: async () => [] };
+    (roomStore.client as unknown as { networkSource: unknown }).networkSource = () => source;
+    const store = await StreamsStore.connect(roomStore, new FakeLogger().asPresenceLogger(), {}, 'room-key');
+    try {
+      expect((store as unknown as { deps: { network?: unknown } }).deps.network).toBe(source);
+    } finally {
+      store.disconnect('wiring-test-connect-network');
     }
   });
 
@@ -4780,6 +4799,77 @@ describe('the periodic stats record (2026-11-23)', () => {
     expect(peer.length).toBeGreaterThanOrEqual(1);
     expect(peer[0].detail).toMatch(/^carrier=webrtc .* \| rtc kbps=1000 /);
     expect(peer[0].detail).not.toContain('arx');
+  });
+});
+
+describe('the conductor\'s connections in the log (2026-12-07)', () => {
+  // A peer's kitsune agent id is the 32 key bytes of its holo hash in
+  // base64url: the 43 characters after `uhCAk`, bar the last one.
+  const NODE = 'd3fa8aff34e47cf9b92f797b330c63820220e36242e525878acce8d04bb7d6e6';
+  const infoFor = (peer: string) =>
+    JSON.stringify({
+      agentInfo: JSON.stringify({ agent: peer.slice(5, 47) + 'A', createdAt: '1', isTombstone: false, url: `https://relay-b.example/${NODE}` }),
+      signature: 's',
+    });
+  const network = (calls: { n: number }) => ({
+    stats: async () => {
+      calls.n++;
+      return {
+        transport_stats: {
+          peer_urls: ['https://relay-a.example/aaaa'],
+          connections: [{ pub_key: NODE, send_message_count: 9, send_bytes: 5000, recv_message_count: 8, recv_bytes: 4000, opened_at_s: 1_796_667_349, is_direct: false }],
+        },
+      };
+    },
+    agentInfos: async () => [infoFor(peerA)],
+  });
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+  const links = (logger: FakeLogger) => logger.eventsNamed('NetworkLink');
+
+  it('logs a present peer\'s link once the conductor answered, and the seat record counts the connections', async () => {
+    const calls = { n: 0 };
+    const { store, clock, logger } = makeStarted(fakes => { fakes.deps.network = network(calls); });
+    store._knownAgents.set(knownFresh(clock, peerA));
+    clock.advance(PING_INTERVAL); // the tick asks the conductor
+    await flush();
+    expect(calls.n).toBe(1);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    clock.advance(PING_INTERVAL); // the next tick logs what it answered
+    expect(links(logger)).toHaveLength(1);
+    expect(links(logger)[0].agent).toBe(peerA);
+    expect(links(logger)[0].detail).toMatch(/^direct=0 relay=relay-b\.example open=1796667349 tx=5000 rx=4000 age=\d+$/);
+    for (let t = 0; t < CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+      await flush();
+    }
+    // An unchanged link is not logged again inside its interval.
+    expect(links(logger)).toHaveLength(1);
+    const seat = logger.eventsNamed('SignalsTraffic');
+    expect(seat[0].detail).toMatch(/ \| net conns=1 direct=0 home=relay-a\.example age=\d+$/);
+  });
+
+  it('negative control: with no network source nothing is logged and the seat record has no net part', async () => {
+    const { store, clock, logger } = makeStarted();
+    for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+      await flush();
+    }
+    expect(links(logger)).toEqual([]);
+    expect(logger.eventsNamed('SignalsTraffic')[0].detail).not.toContain('net ');
+  });
+
+  it('after disconnect the conductor is not asked again', async () => {
+    const calls = { n: 0 };
+    const { store, clock } = makeStarted(fakes => { fakes.deps.network = network(calls); });
+    clock.advance(PING_INTERVAL);
+    await flush();
+    const before = calls.n;
+    await store.disconnect('test');
+    clock.advance(60_000);
+    await flush();
+    expect(calls.n).toBe(before);
   });
 });
 

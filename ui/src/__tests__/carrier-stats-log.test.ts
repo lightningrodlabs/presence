@@ -108,6 +108,18 @@ describe('formatPeerStats', () => {
   });
 });
 
+describe('the conductor\'s connections in the seat record (network-stats.ts)', () => {
+  it('its connections, how many are direct, its own relay host', () => {
+    const t = new SignalsTraffic();
+    expect(
+      formatSeatStats({
+        traffic: t.totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null,
+        net: { connections: 3, direct: 2, homeRelay: 'relay-a.example', ageMs: 900 },
+      }),
+    ).toMatch(/ \| net conns=3 direct=2 home=relay-a\.example age=900$/);
+  });
+});
+
 describe('formatSeatStats', () => {
   const traffic = () => {
     const t = new SignalsTraffic();
@@ -124,6 +136,7 @@ describe('formatSeatStats', () => {
     loopLag: null,
     voiceSend: null,
     rtc: null,
+    net: null,
   };
 
   it('what went on and came off the signals carrier by kind, and the cadence', () => {
@@ -183,7 +196,7 @@ describe('CarrierStatsLog', () => {
       myPubKeyB64: () => 'me',
       peers: () => peers,
       peerRecord,
-      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null }),
+      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, net: null }),
       logger: { logAgentEvent: e => { events.push(e); } },
     });
     return { log, events, peerRecord, advance: (ms: number) => { now += ms; } };
