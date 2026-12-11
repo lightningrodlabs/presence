@@ -197,9 +197,25 @@ function tile(
   inner?: string
 ): string {
   const cls = ['video-container', ...classes].join(' ');
-  const body = inner ?? `<div class="harness-fill">${label}</div>`;
+  const fill = inner ?? `<div class="harness-fill">${label}</div>`;
+  // A share frame is a header strip over the content box, as in
+  // RoomView.renderSharedPanel (stand-in glyphs for the sl-icons).
+  const body =
+    role === 'share'
+      ? `<div class="share-header">
+           <div class="share-header-left">
+             <span class="share-kind-icon">▣</span>
+             <span class="share-header-btn share-maximize">⛶</span>
+             <span class="share-header-btn share-hide">◌</span>
+             <span class="share-header-btn share-stop">✕</span>
+           </div>
+           <div class="share-header-sharer">Sharer ${label}</div>
+         </div>
+         <div class="share-body">${fill}</div>`
+      : fill;
   const peerAttr = inner ? ' data-peer-tile' : '';
-  return `<div class="${cls}" data-tile data-role="${role}" data-aspect="${expectAspect}"${peerAttr}>
+  const accent = role === 'share' ? ` style="--share-accent: ${label === 'S2' ? '#4fd1ff' : '#ffe100'};"` : '';
+  return `<div class="${cls}" data-tile data-role="${role}" data-aspect="${expectAspect}"${peerAttr}${accent}>
     ${body}
   </div>`;
 }
@@ -280,7 +296,7 @@ function shareTiles(count: number): string {
   // container aspect is intentionally free; tagged 'share' to skip aspect.
   let out = '';
   for (let i = 0; i < count; i += 1) {
-    out += tile(`S${i + 1}`, ['screen-share', layout], 'share', 16 / 9);
+    out += tile(`S${i + 1}`, ['screen-share', 'shared-panel-frame', layout], 'share', 16 / 9);
   }
   return out;
 }

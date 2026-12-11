@@ -1,6 +1,5 @@
 import { html } from 'lit';
 import { get } from '@holochain-open-dev/stores';
-import { decodeHashFromBase64 } from '@holochain/client';
 import { mdiMonitorScreenshot, mdiPhoneRefresh } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { registerModule } from './registry';
@@ -23,6 +22,7 @@ const screenShareModule: ModuleDefinition = {
   icon: mdiMonitorScreenshot,
   activationControl: 'sender',
   shareWrapperClass: 'video-container screen-share',
+  shareAccentColor: '#ffe100',
   // The share image is letterboxed by `.video-container.screen-share
   // .video-el { object-fit: contain }` (room-view.ts), so strokes map to
   // the video's content box, not the tile (spec "The drawing surface").
@@ -44,15 +44,6 @@ const screenShareModule: ModuleDefinition = {
           id="${MY_OWN_SCREEN_VIDEO_ID}"
           class="video-el"
         ></video>
-        <div
-          style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
-        >
-          <avatar-with-nickname
-            .size=${36}
-            .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
-            style="height: 36px;"
-          ></avatar-with-nickname>
-        </div>
       `;
     }
 
@@ -70,23 +61,26 @@ const screenShareModule: ModuleDefinition = {
       <div style="color: #b98484; ${incomingConn?.connected ? 'display: none' : ''}">
         establishing connection...
       </div>
-      <div
-        style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
-      >
-        <avatar-with-nickname
-          .size=${36}
-          .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
-          style="height: 36px;"
-        ></avatar-with-nickname>
-        <sl-tooltip content="reconnect" class="tooltip-filled">
-          <sl-icon-button
-            class="phone-refresh"
-            style="margin-left: 4px; margin-bottom: -5px;"
-            .src=${wrapPathInSvg(mdiPhoneRefresh)}
-            @click=${() => store.disconnectFromPeerScreen(agentPubKeyB64)}
-          ></sl-icon-button>
-        </sl-tooltip>
-      </div>
+    `;
+  },
+
+  // The sharer's name and avatar are in the frame's header strip
+  // (room-view.ts, renderSharedPanel); a viewer's reconnect button goes in
+  // the header's action slot.
+  renderShareHeaderActions(agentPubKeyB64, _state, context) {
+    if (context.isMe) return html``;
+    const store = context.streamsStore;
+    return html`
+      <sl-icon
+        class="share-header-btn phone-refresh"
+        title="reconnect"
+        tabindex="0"
+        .src=${wrapPathInSvg(mdiPhoneRefresh)}
+        @click=${() => store.disconnectFromPeerScreen(agentPubKeyB64)}
+        @keypress=${(e: KeyboardEvent) => {
+          if (e.key === 'Enter') store.disconnectFromPeerScreen(agentPubKeyB64);
+        }}
+      ></sl-icon>
     `;
   },
 
