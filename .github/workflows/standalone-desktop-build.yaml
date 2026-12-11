@@ -65,7 +65,7 @@ jobs:
           - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
           - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
-          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). Both are built on an Intel runner; the aarch64 one is cross-compiled."
+          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). Both are built on an Apple silicon Mac; the x64 one is cross-compiled."
 
   build:
     needs: [create-release]
@@ -75,25 +75,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - name: ubuntu-22.04
+            runner: ubuntu-22.04
             bundles: deb,appimage
-          # Apple silicon is cross-compiled on the Intel runner: the arm64
-          # runners (macos-latest) were not acquired for capacity on five
-          # attempts on 2026-12-11, and macos-14 was refused as unsupported.
-          # The Holochain fork builds its aarch64-apple-darwin binaries the
-          # same way since 2026-12-02 (lightningrodlabs/holochain cd88b14d).
-          # Both macOS builds target macOS 11.0, as the fork's binaries do
+          # Both macOS builds run on the org's self-hosted Apple silicon
+          # runner (GeeksMacStudio, labels self-hosted/macOS/ARM64), because
+          # GitHub's hosted macOS runners were not acquired for capacity on
+          # most attempts on 2026-12-11, arm64 and Intel alike. Apple silicon
+          # builds natively; Intel is cross-compiled with --target and runs
+          # on Apple silicon too, through Rosetta. Both target macOS 11.0,
+          # as the Holochain fork's binaries do
           # (bundle.macOS.minimumSystemVersion, which Tauri passes to the
-          # build as MACOSX_DEPLOYMENT_TARGET).
-          - os: macos-15-intel
+          # build as MACOSX_DEPLOYMENT_TARGET). The one runner takes the two
+          # jobs in turn.
+          - name: macos-arm64
+            runner: [self-hosted, macOS, ARM64]
             bundles: dmg
-            target: aarch64-apple-darwin
-          # Intel, also on Apple silicon through Rosetta.
-          - os: macos-15-intel
+          - name: macos-x64
+            runner: [self-hosted, macOS, ARM64]
             bundles: dmg
-          - os: windows-2022
+            target: x86_64-apple-darwin
+          - name: windows-2022
+            runner: windows-2022
             bundles: nsis
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
       contents: write
@@ -141,7 +146,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/standalone/src-tauri -> target
-          # The two macOS entries share a runner label; keep their caches apart.
+          # The two macOS entries share a runner; keep their caches apart.
           key: ${{ matrix.target || 'host' }}
           cache-on-failure: true
 
@@ -167,7 +172,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: presence-standalone-${{ matrix.os }}${{ matrix.target && format('-{0}', matrix.target) || '' }}
+          name: presence-standalone-${{ matrix.name }}
           path: out/*
 
       - name: Upload to the prerelease
