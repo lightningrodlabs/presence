@@ -105,22 +105,25 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
       stroke-linejoin: round;
       vector-effect: non-scaling-stroke;
     }
-    /* left is 55px, not 10px: room-view's .maximize-icon (room-view.ts)
-       is absolute at bottom 5px / left 5px, 40x40, z-index 3 above this
-       host, so it covers x 5-45px; the strip starts 10px clear of it or
-       the pen toggle cannot be clicked. */
+    /* The strip sits in the share frame's header (room-view.ts,
+       .share-header, 36px high), above this host, so it covers none of
+       the shared content. This host fills .share-body, which starts at
+       the header's bottom edge: bottom: 100% puts the strip in the
+       header. left clears the header's fixed left group (kind icon and
+       three button slots: room-view.ts, .share-header-left). */
     .strip {
       position: absolute;
-      bottom: 10px;
-      left: 55px;
-      max-width: calc(100% - 65px);
-      flex-wrap: wrap;
+      bottom: calc(100% + 5px);
+      left: 140px;
+      max-width: calc(100% - 150px);
+      height: 26px;
+      overflow: hidden;
       display: flex;
       align-items: center;
       gap: 4px;
-      padding: 4px;
+      padding: 0 4px;
       border-radius: 8px;
-      background: rgba(0, 0, 0, 0.55);
+      background: rgba(255, 255, 255, 0.08);
       pointer-events: auto;
     }
     .tool {

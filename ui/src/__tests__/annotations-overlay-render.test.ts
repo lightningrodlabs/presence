@@ -8,6 +8,8 @@
  * annotation-geometry.test.ts; here we pin what the element does with
  * them: the strip, the pen gate, the SVG placement and the one write.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { writable } from '@holochain-open-dev/stores';
 import '../room/modules';
@@ -137,11 +139,16 @@ describe('the tool strip', () => {
     expect(css).toMatch(/:host\(\[pen\]\) \.canvas \{[^}]*touch-action: none/);
   });
 
-  it('the strip clears the maximize icon (source pin)', () => {
+  it('the strip sits in the share header, right of its fixed left group (source pin)', () => {
     const css = (ModuleAnnotationsShareOverlay.styles as { cssText: string }).cssText.replace(/\s+/g, ' ');
-    // room-view's .maximize-icon covers x 5-45px at the bottom-left; the strip starts at 55px.
-    expect(css).toMatch(/\.strip \{[^}]*left: 55px/);
-    expect(css).toMatch(/\.strip \{[^}]*flex-wrap: wrap/);
+    // room-view's .share-header is above this host (.share-body); its left
+    // group is 126px wide after 8px of padding, so the strip starts at 140px.
+    expect(css).toMatch(/\.strip \{[^}]*bottom: calc\(100% \+ 5px\)/);
+    expect(css).toMatch(/\.strip \{[^}]*left: 140px/);
+    const rv = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8').replace(/\s+/g, ' ');
+    expect(rv).toMatch(/\.share-header-left \{[^}]*width: 126px/);
+    expect(rv).toMatch(/\.share-header \{[^}]*height: 36px/);
+    expect(rv).toMatch(/\.share-header \{[^}]*padding: 0 8px/);
   });
 });
 

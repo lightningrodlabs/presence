@@ -15,6 +15,8 @@ import {
   mdiChartBar,
   mdiChevronUp,
   mdiClose,
+  mdiEyeOffOutline,
+  mdiEyeOutline,
   mdiCog,
   mdiFullscreen,
   mdiFullscreenExit,
@@ -97,6 +99,7 @@ import {
   getAllModules,
   getModule,
   getShareModules,
+  shareAccentColor,
   shareMaximizeKey,
 } from './modules/registry';
 import type { ModuleIconDefinition, ModuleRenderContext } from './modules/types';
@@ -413,6 +416,15 @@ export class RoomView extends LitElement {
 
   @state()
   _maximizedVideo: string | undefined; // id of the maximized video if any
+
+  /**
+   * Share keys (shareMaximizeKey) this user hid for themselves. Local
+   * only: nothing is sent, the share goes on for everyone else. A hidden
+   * share renders as a chip (_renderHiddenShareChips) that shows it again.
+   * Replaced, never mutated, so Lit sees the change.
+   */
+  @state()
+  _hiddenShares: ReadonlySet<string> = new Set();
 
   /**
    * Set of peers currently displaying a filmstrip clip. Updated by
@@ -1459,12 +1471,53 @@ export class RoomView extends LitElement {
     }
   }
 
+  /** Hide a share for this user only, or show it again. */
+  toggleShareHidden(shareKey: string) {
+    const next = new Set(this._hiddenShares);
+    if (next.has(shareKey)) {
+      next.delete(shareKey);
+    } else {
+      next.add(shareKey);
+      if (this._maximizedVideo === shareKey) this._maximizedVideo = undefined;
+    }
+    this._hiddenShares = next;
+  }
+
+  /** The active shares this user has not hidden: the ones that take room. */
+  _getVisibleShares() {
+    return this._getActiveShares().filter(
+      s => !this._hiddenShares.has(shareMaximizeKey(s.moduleId, s.agentPubKeyB64)),
+    );
+  }
+
+  /**
+   * Forget hidden keys whose share ended, so the same person's next share
+   * is not born hidden.
+   */
+  private _pruneHiddenShares() {
+    if (this._hiddenShares.size === 0) return;
+    const active = new Set(
+      this._getActiveShares().map(s => shareMaximizeKey(s.moduleId, s.agentPubKeyB64)),
+    );
+    const kept = [...this._hiddenShares].filter(k => active.has(k));
+    if (kept.length !== this._hiddenShares.size) this._hiddenShares = new Set(kept);
+  }
+
+  private async _stopOwnShare(moduleId: string) {
+    if (moduleId === 'screen-share') {
+      await this.streamsStore.stopScreenShare();
+    } else {
+      await this.streamsStore.deactivateModule(moduleId);
+    }
+  }
+
   updated(changedProperties: Map<string, unknown>) {
     // Re-apply video srcObjects after maximize/minimize, which destroys video
     // rendering context via the display:contents transition.
-    if (changedProperties.has('_maximizedVideo')) {
+    if (changedProperties.has('_maximizedVideo') || changedProperties.has('_hiddenShares')) {
       setTimeout(() => this._reapplyVideoStreams(), MAXIMIZE_REAPPLY_DELAY_MS);
     }
+    this._pruneHiddenShares();
     this._updateGrid();
     this._ensurePeerVideoStreams();
     this._applyAudioOutput();
@@ -1560,7 +1613,7 @@ export class RoomView extends LitElement {
   }
 
   private _updateGrid() {
-    if (this._maximizedVideo || this._getActiveShares().length > 0) {
+    if (this._maximizedVideo || this._getVisibleShares().length > 0) {
       this._setGrid(0, 0);
       return;
     }
@@ -1726,7 +1779,8 @@ export class RoomView extends LitElement {
   idToLayout(id: string, isShared: boolean = false) {
     if (id === this._maximizedVideo) return 'maximized';
     if (this._maximizedVideo) return 'hidden';
-    const activeShareCount = this._getActiveShares().length;
+    // Hidden shares take no room, so they do not count.
+    const activeShareCount = this._getVisibleShares().length;
     const hasShared = activeShareCount > 0;
 
     // Phantom tiles (reported-by-others but not connected to us) render
@@ -3320,9 +3374,55 @@ export class RoomView extends LitElement {
   }
 
   /**
-   * Render the shared panel from active share-type modules. Each share tile
-   * is wrapped in shared-panel-frame and supports maximize via the
-   * `share-${moduleId}-${pubkey}` keying scheme.
+   * Chips for the shares this user hid, one per share: kind icon in the
+   * kind's color, the sharer, and an eye. A click shows the share again.
+   * Rendered as the first child of .screen-share-panel, and not at all
+   * while a tile is maximized.
+   */
+  private _renderHiddenShareChips() {
+    if (this._maximizedVideo) return html``;
+    const hidden = this._getActiveShares().filter(s =>
+      this._hiddenShares.has(shareMaximizeKey(s.moduleId, s.agentPubKeyB64)),
+    );
+    if (hidden.length === 0) return html``;
+    return html`<div class="hidden-shares">
+      ${hidden.map(({ moduleId, agentPubKeyB64 }) => {
+        const mod = getModule(moduleId);
+        if (!mod) return html``;
+        const shareKey = shareMaximizeKey(moduleId, agentPubKeyB64);
+        return html`<button
+          class="hidden-share-chip"
+          style="--share-accent: ${shareAccentColor(moduleId)};"
+          title="${msg('Show')} ${mod.label}"
+          @click=${() => this.toggleShareHidden(shareKey)}
+        >
+          <sl-icon class="share-kind-icon" .src=${wrapPathInSvg(mod.icon)}></sl-icon>
+          <avatar-with-nickname
+            .size=${20}
+            .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
+            style="height: 20px;"
+          ></avatar-with-nickname>
+          <sl-icon .src=${wrapPathInSvg(mdiEyeOutline)}></sl-icon>
+        </button>`;
+      })}
+    </div>`;
+  }
+
+  /**
+   * Render the shared panel from active share-type modules. Each share is
+   * a frame (.shared-panel-frame, border in the kind's color) of two
+   * parts: a header strip (.share-header) and the content (.share-body).
+   *
+   * The header holds everything that is not the shared content, so
+   * nothing floats over a shared asset's own UI: the kind icon, maximize,
+   * hide-for-me, one action slot (the sharer's stop button, or the
+   * module's renderShareHeaderActions), then the annotation tools (drawn
+   * by the overlay element, which positions its strip into the header:
+   * modules/annotations.ts) and the sharer on the right. The left group
+   * is a fixed width (.share-header-left) so the tools have a fixed
+   * offset; annotations-overlay-render.test.ts pins the two together.
+   *
+   * Maximize uses the `share-${moduleId}-${pubkey}` keying scheme.
    */
   renderSharedPanel() {
     const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
@@ -3333,14 +3433,17 @@ export class RoomView extends LitElement {
     // nodes instead of recreating them when the share list reorders.
     // Without this, locally adding a share (which inserts at the front)
     // tears down peer screen-share <video> elements and loses srcObject.
-    return html`${repeat(
+    // A hidden share stays mounted (class hidden) for the same reason.
+    return html`${this._renderHiddenShareChips()}${repeat(
       shares,
       ({ moduleId, agentPubKeyB64 }) => shareMaximizeKey(moduleId, agentPubKeyB64),
       ({ moduleId, agentPubKeyB64, state, isMe }) => {
         const mod = getModule(moduleId);
         if (!mod) return html``;
         const shareKey = shareMaximizeKey(moduleId, agentPubKeyB64);
-        const layout = this.idToLayout(shareKey, true);
+        const layout = this._hiddenShares.has(shareKey)
+          ? 'hidden'
+          : this.idToLayout(shareKey, true);
         const wrapperClass = mod.shareWrapperClass ?? 'video-container screen-share';
         const context: ModuleRenderContext = {
           isMe,
@@ -3365,26 +3468,68 @@ export class RoomView extends LitElement {
                 )}
               </div>`
             : html``;
+        const maximized = this._maximizedVideo === shareKey;
+        const onKey = (fn: () => void) => (e: KeyboardEvent) => {
+          if (e.key === 'Enter') fn();
+        };
         return html`
           <div
             class="${wrapperClass} shared-panel-frame ${layout}"
+            style="--share-accent: ${shareAccentColor(moduleId)};"
             @dblclick=${() => this.toggleMaximized(shareKey)}
           >
-            ${content}
-            ${diagnosticsOverlay}
-            ${this._renderShareOverlays(moduleId, agentPubKeyB64, context)}
-            <sl-icon
-              title="${this._maximizedVideo === shareKey ? 'minimize' : 'maximize'}"
-              .src=${this._maximizedVideo === shareKey
-                ? wrapPathInSvg(mdiFullscreenExit)
-                : wrapPathInSvg(mdiFullscreen)}
-              tabindex="0"
-              class="maximize-icon"
-              @click=${() => this.toggleMaximized(shareKey)}
-              @keypress=${(e: KeyboardEvent) => {
-                if (e.key === 'Enter') this.toggleMaximized(shareKey);
-              }}
-            ></sl-icon>
+            <div class="share-header">
+              <div
+                class="share-header-left"
+                @dblclick=${(e: Event) => e.stopPropagation()}
+              >
+                <sl-icon
+                  class="share-kind-icon"
+                  title="${mod.label}"
+                  .src=${wrapPathInSvg(mod.icon)}
+                ></sl-icon>
+                <sl-icon
+                  class="share-header-btn share-maximize"
+                  title="${maximized ? 'minimize' : 'maximize'}"
+                  .src=${maximized
+                    ? wrapPathInSvg(mdiFullscreenExit)
+                    : wrapPathInSvg(mdiFullscreen)}
+                  tabindex="0"
+                  @click=${() => this.toggleMaximized(shareKey)}
+                  @keypress=${onKey(() => this.toggleMaximized(shareKey))}
+                ></sl-icon>
+                <sl-icon
+                  class="share-header-btn share-hide"
+                  title="${msg('Hide for me')}"
+                  .src=${wrapPathInSvg(mdiEyeOffOutline)}
+                  tabindex="0"
+                  @click=${() => this.toggleShareHidden(shareKey)}
+                  @keypress=${onKey(() => this.toggleShareHidden(shareKey))}
+                ></sl-icon>
+                ${isMe
+                  ? html`<sl-icon
+                      class="share-header-btn share-stop"
+                      title="${msg('Stop sharing')}"
+                      .src=${wrapPathInSvg(mdiClose)}
+                      tabindex="0"
+                      @click=${() => this._stopOwnShare(moduleId)}
+                      @keypress=${onKey(() => this._stopOwnShare(moduleId))}
+                    ></sl-icon>`
+                  : (mod.renderShareHeaderActions?.(agentPubKeyB64, state, context) ?? html``)}
+              </div>
+              <div class="share-header-sharer">
+                <avatar-with-nickname
+                  .size=${24}
+                  .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
+                  style="height: 24px;"
+                ></avatar-with-nickname>
+              </div>
+            </div>
+            <div class="share-body">
+              ${content}
+              ${diagnosticsOverlay}
+              ${this._renderShareOverlays(moduleId, agentPubKeyB64, context)}
+            </div>
           </div>
         `;
       },
@@ -4119,7 +4264,9 @@ export class RoomView extends LitElement {
   render() {
     const activeShares = this._getActiveShares();
     const hasShared = activeShares.length > 0;
-    const splitMode = hasShared && !this._maximizedVideo;
+    // Shares this user hid take no room: with every share hidden the room
+    // is the plain people grid and the panel holds only the chips.
+    const splitMode = this._getVisibleShares().length > 0 && !this._maximizedVideo;
     // Simple people grid (no screen share, not maximized): JS picks the grid
     // shape (--cols/--rows) and CSS sizes tiles in cqw/cqh to maximize area.
     const autoGrid = !splitMode && !this._maximizedVideo;
@@ -4442,40 +4589,6 @@ export class RoomView extends LitElement {
       >
         ${this._displayError}
       </div>
-      <div
-        class="stop-share"
-        tabindex="0"
-        style="${this.streamsStore.screenShareStream ? '' : 'display: none'}"
-        @click=${async () => this.streamsStore.stopScreenShare()}
-        @keypress=${async (e: KeyboardEvent) => {
-          if (e.key === 'Enter') {
-            await this.streamsStore.stopScreenShare();
-          }
-        }}
-      >
-        ${msg('Stop Screen Share')}
-      </div>
-      ${(() => {
-        const walState = (this._myModuleStates.value || {})['wal'];
-        let walPayload: SharedWalPayload | null = null;
-        if (walState?.payload) {
-          try { walPayload = JSON.parse(walState.payload) as SharedWalPayload; } catch { /* empty */ }
-        }
-        return html`
-      <div
-        class="stop-share"
-        tabindex="0"
-        style="${walPayload ? '' : 'display: none'}"
-        @click=${async () => this.stopShareWal()}
-        @keypress=${async (e: KeyboardEvent) => {
-          if (e.key === 'Enter') {
-            await this.stopShareWal();
-          }
-        }}
-      >
-        ${msg('Stop Sharing Asset')}${walPayload?.assetName ? ` — ${walPayload.assetName}` : ''}
-      </div>`;
-      })()}
     `;
   }
 
@@ -4766,38 +4879,6 @@ export class RoomView extends LitElement {
         background: linear-gradient(#d4d9f3, #bac2e9);
       }
 
-      .stop-share {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        justify-content: center;
-        padding: 6px 10px;
-        position: absolute;
-        top: 10px;
-        left: 0;
-        right: 0;
-        margin-left: auto;
-        margin-right: auto;
-        width: 300px;
-        color: white;
-        background: #b60606;
-        border-radius: 10px;
-        font-family: sans-serif;
-        font-size: 20px;
-        font-weight: bold;
-        box-shadow: 0 0 2px white;
-        z-index: 1;
-        cursor: pointer;
-      }
-
-      .stop-share:hover {
-        background: #fd5959;
-      }
-
-      .stop-share:focus-visible {
-        background: #fd5959;
-      }
-
       .shared-wal-container {
         display: flex;
         flex-direction: column;
@@ -4805,16 +4886,6 @@ export class RoomView extends LitElement {
         flex: 1;
         min-height: 150px;
         position: relative;
-      }
-
-      .shared-wal-footer {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        position: absolute;
-        bottom: 10px;
-        right: 10px;
-        background: none;
       }
 
       .error-message {
@@ -4915,16 +4986,9 @@ export class RoomView extends LitElement {
         color: #e07070;
       }
 
-      .maximize-icon {
-        z-index: 3;
-      }
-
       /* Hide overlay icons and names when tile is small */
       @container (max-width: 200px) {
         .tile-meta {
-          display: none !important;
-        }
-        .maximize-icon {
           display: none !important;
         }
       }
@@ -4969,27 +5033,6 @@ export class RoomView extends LitElement {
         flex: none;
       }
 
-      .maximize-icon {
-        position: absolute;
-        bottom: 5px;
-        left: 5px;
-        /* color: #facece; */
-        color: #ffe100;
-        height: 40px;
-        width: 40px;
-        cursor: pointer;
-      }
-
-      .maximize-icon:hover {
-        color: #ffe100;
-        transform: scale(1.2);
-      }
-
-      .maximize-icon:focus-visible {
-        color: #ffe100;
-        transform: scale(1.2);
-      }
-
       .hidden {
         display: none;
       }
@@ -4998,13 +5041,131 @@ export class RoomView extends LitElement {
         aspect-ratio: auto;
       }
 
+      /* A share frame: header strip on top, content below. The border
+         and the header's kind icon take the share kind's color
+         (--share-accent, set per frame from shareAccentColor). */
       .shared-panel-frame {
-        border: 4px solid #ffe100 !important;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        border: 4px solid var(--share-accent, #ffe100) !important;
         border-radius: 20px !important;
         overflow: hidden;
         box-sizing: border-box;
         background: black;
         margin: 0 !important;
+      }
+      .screen-share-panel > .shared-panel-frame {
+        min-height: 0;
+      }
+      /* The frame's own display rule comes after .hidden in this sheet:
+         say it again, or a hidden frame (hidden for me, or another tile
+         maximized) stays on screen. Pinned by the maximized-tile click
+         case in harness/layout.spec.ts. */
+      .shared-panel-frame.hidden {
+        display: none;
+      }
+      .share-header {
+        flex: none;
+        height: 36px;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 8px;
+        box-sizing: border-box;
+        background: #1b2036;
+        color: #e6e9f8;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      /* Fixed width (kind icon and three 30px slots): the annotation
+         strip starts at a fixed offset right of it (modules/annotations.ts,
+         .strip left). */
+      .share-header-left {
+        flex: none;
+        width: 126px;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        gap: 2px;
+      }
+      .share-kind-icon {
+        flex: none;
+        width: 30px;
+        font-size: 24px;
+        color: var(--share-accent, #ffe100);
+      }
+      .share-header-btn {
+        flex: none;
+        width: 30px;
+        font-size: 24px;
+        color: #c3c9eb;
+        cursor: pointer;
+        border-radius: 6px;
+      }
+      .share-header-btn:hover,
+      .share-header-btn:focus-visible {
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.15);
+      }
+      .share-header-btn.share-stop {
+        color: #ff6b6b;
+      }
+      .share-header-btn.share-stop:hover,
+      .share-header-btn.share-stop:focus-visible {
+        color: #ffffff;
+        background: #b60606;
+      }
+      .share-header-sharer {
+        min-width: 0;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+      }
+      /* The annotations overlay fills this box and puts its tool strip
+         just above it, in the header: no overflow clip here. */
+      .share-body {
+        flex: 1;
+        min-height: 0;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      .shared-wal-container .share-body {
+        align-items: stretch;
+      }
+
+      /* Chips for shares this user hid (_renderHiddenShareChips). */
+      .hidden-shares {
+        flex: none;
+        align-self: flex-start;
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px;
+      }
+      .hidden-share-chip {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 10px;
+        border: 2px solid var(--share-accent, #ffe100);
+        border-radius: 16px;
+        background: #1b2036;
+        color: #e6e9f8;
+        font-size: 20px;
+        cursor: pointer;
+      }
+      .hidden-share-chip:hover,
+      .hidden-share-chip:focus-visible {
+        background: #2c3358;
       }
 
       .video-container.screen-share .video-el {
@@ -5016,7 +5177,10 @@ export class RoomView extends LitElement {
         flex-wrap: nowrap;
         align-items: stretch;
         padding-top: 5px;
-        padding-bottom: 5px;
+        /* The fixed toolbar's strip: shares, the resize handle and the
+           people panel all end above it, so the toolbar covers none of
+           them. Same 90px the auto grid reserves. */
+        padding-bottom: 90px;
         box-sizing: border-box;
       }
       @media (min-aspect-ratio: 1/1) {
@@ -5045,7 +5209,6 @@ export class RoomView extends LitElement {
         position: static;
         min-width: 0;
         min-height: 0;
-        padding-top: 50px;
         box-sizing: border-box;
         flex-direction: column;
         flex-wrap: nowrap;
@@ -5060,7 +5223,8 @@ export class RoomView extends LitElement {
         left: 0;
         right: 0;
         bottom: 0;
-        padding-top: 0;
+        /* A maximized share ends above the fixed toolbar. */
+        padding-bottom: 90px;
         z-index: 2;
         /* With a PEOPLE tile maximized every share in here is hidden and
            the panel is an empty box over that tile: it must not take the
@@ -5082,7 +5246,6 @@ export class RoomView extends LitElement {
           min-width: 50px;
           min-height: 0;
           align-content: center;
-          padding-bottom: 90px;
         }
       }
       @media (max-aspect-ratio: 1/1) {

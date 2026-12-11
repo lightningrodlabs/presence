@@ -94,6 +94,25 @@ export interface ModuleDefinition {
   shareWrapperClass?: string;
 
   /**
+   * Color of this share kind: the share frame's border and the kind icon
+   * in the frame's header (room-view.ts, renderSharedPanel). Each kind
+   * has its own so a screen and an asset are told apart at a glance.
+   * Defaults to SHARE_ACCENT_DEFAULT (registry.ts).
+   */
+  shareAccentColor?: string;
+
+  /**
+   * Extra controls for this share's header strip, rendered in the one
+   * slot after the maximize and hide buttons (the slot the sharer's own
+   * frame uses for its stop button, so return nothing when context.isMe).
+   */
+  renderShareHeaderActions?(
+    agentPubKeyB64: string,
+    state: ModuleStateEnvelope | null,
+    context: ModuleRenderContext,
+  ): unknown;
+
+  /**
    * Custom element tag mounted into EVERY share tile, on top of the share
    * content and under the maximize icon (room-view.ts, renderSharedPanel).
    * It receives `.sharerPubKeyB64`, `.shareModuleId` and `.context` as
