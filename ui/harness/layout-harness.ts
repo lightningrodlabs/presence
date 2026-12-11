@@ -707,6 +707,27 @@ function measurePeerTile(): PeerTileMeasure {
   measure,
   expectedAspect: aspect,
   /**
+   * Split mode with two or more shares: hide the first one for this
+   * user, as RoomView does (frame keeps its place with class hidden,
+   * the chips row becomes the panel's first child, the remaining shares
+   * take the layout class of the visible count). Returns the heights.
+   */
+  hideFirstShare: (): { panel: number; chips: number; visible: number } => {
+    const panel = rvShadow.querySelector('.screen-share-panel') as HTMLElement;
+    const frames = Array.from(panel.querySelectorAll('.shared-panel-frame')) as HTMLElement[];
+    const rest = frames.slice(1);
+    frames[0].className = 'video-container screen-share shared-panel-frame hidden';
+    for (const f of rest) {
+      f.className = `video-container screen-share shared-panel-frame ${layoutClass(rest.length)}`;
+    }
+    const chips = document.createElement('div');
+    chips.className = 'hidden-shares';
+    chips.innerHTML = '<button class="hidden-share-chip">S1</button>';
+    panel.prepend(chips);
+    const h = (e: Element) => e.getBoundingClientRect().height;
+    return { panel: h(panel), chips: h(chips), visible: rest.reduce((a, f) => a + h(f), 0) };
+  },
+  /**
    * What a click at the centre of the maximized tile lands on: true iff
    * the hit element is the tile or inside it.
    */
