@@ -80,6 +80,11 @@ jobs:
           # Apple silicon is cross-compiled on the Intel runner: the arm64
           # runners (macos-latest) were not acquired for capacity on five
           # attempts on 2026-12-11, and macos-14 was refused as unsupported.
+          # The Holochain fork builds its aarch64-apple-darwin binaries the
+          # same way since 2026-12-02 (lightningrodlabs/holochain cd88b14d).
+          # Both macOS builds target macOS 11.0, as the fork's binaries do
+          # (bundle.macOS.minimumSystemVersion, which Tauri passes to the
+          # build as MACOSX_DEPLOYMENT_TARGET).
           - os: macos-15-intel
             bundles: dmg
             target: aarch64-apple-darwin
@@ -138,6 +143,7 @@ jobs:
           workspaces: apps/standalone/src-tauri -> target
           # The two macOS entries share a runner label; keep their caches apart.
           key: ${{ matrix.target || 'host' }}
+          cache-on-failure: true
 
       - run: npm ci
 
