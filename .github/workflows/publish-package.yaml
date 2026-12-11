@@ -1,0 +1,54 @@
+name: publish-package
+
+# Publishes one workspace package to npm when its release tag is pushed:
+#   signals-media-v0.3.0  ->  packages/signals-media
+#   webrtc-peer-v0.5.2    ->  packages/webrtc-peer
+#
+# Auth is npm trusted publishing (OIDC): no token is stored in this repo.
+# Each package names this repository and this workflow file as its trusted
+# publisher in its settings on npmjs.com. The published tarball carries a
+# provenance statement that names the tag's commit.
+on:
+  push:
+    tags:
+      - 'signals-media-v*'
+      - 'webrtc-peer-v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Keep the node version in step with test.yaml and flake.nix.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+
+      # Trusted publishing needs npm 11.5.1 or later; node 22 ships npm 10.
+      - run: npm install -g npm@11
+
+      - run: npm ci --ignore-scripts
+
+      - name: Resolve the package from the tag
+        id: pkg
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          name="${tag%-v*}"
+          version="${tag##*-v}"
+          dir="packages/${name}"
+          actual="$(node -p "require('./${dir}/package.json').version")"
+          if [ "${actual}" != "${version}" ]; then
+            echo "Tag ${tag} names ${version}, but ${dir}/package.json is at ${actual}." >&2
+            exit 1
+          fi
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+
+      # prepublishOnly runs the package's typecheck, tests and build.
+      - run: npm publish -w "${{ steps.pkg.outputs.dir }}" --access public

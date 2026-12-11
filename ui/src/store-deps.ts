@@ -3,6 +3,7 @@ import type { CaptureAudioSourcesFn } from './host/host';
 import type { TranscriptStore } from './room/transcripts/store';
 import type { PeerProfileV1 } from './peer-profile-policy';
 import type { PeerProfiles } from './host/peer-profiles';
+import type { ScreenAcquisition, ScreenCropDeps } from './screen-share-crop';
 /**
  * StreamsStoreDeps — the ambient world `StreamsStore` runs against, as one
  * injected record (Phase 6 item 1).
@@ -48,6 +49,7 @@ import type { Clock } from './clock';
 import type { RoomSignal } from './types';
 import type { SignalMsgType } from './transport/wire-contract';
 import type { PeerTransport, FsmTransportOptions } from './transport';
+import type { NetworkSource } from './network-stats';
 
 /** The subset of the Web Storage API the store uses. */
 export type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -103,9 +105,10 @@ export type StreamsStoreDeps = {
   transportFactory: TransportFactory;
   mediaDevices: MediaDevicesDep;
   /** The host's screen acquisition (`PresenceHost.acquireScreen`): the
-   *  host's picker, then the capture of the chosen source. Absent on a host
-   *  that cannot share a screen; `StreamsStore.canShareScreen` reads it. */
-  acquireScreen?: () => Promise<MediaStream>;
+   *  host's picker, then the capture of the chosen source, and the part of
+   *  it the user chose to share (null = all of it). Absent on a host that
+   *  cannot share a screen; `StreamsStore.canShareScreen` reads it. */
+  acquireScreen?: () => Promise<ScreenAcquisition>;
   /** The host's system-audio capture (`PresenceHost.captureAudioSources`,
    *  spec Section 4). Absent on a host without the feature;
    *  `StreamsStore.canCaptureAudioSources` reads it. */
@@ -122,4 +125,12 @@ export type StreamsStoreDeps = {
   /** Where this room's transcripts are kept and the key they are filed
    *  under. Absent in tests that do not exercise transcripts. */
   transcripts?: { store: TranscriptStore; roomKey: string };
+  /** The browser crop seam for a share of a screen area
+   *  (`browserScreenCropDeps()`, `screen-share-crop.ts`). Null or absent
+   *  means a share of an area is refused (`screenShareOn`); the test fakes
+   *  omit it unless a test injects them. */
+  screenCrop?: ScreenCropDeps | null;
+  /** The conductor's own view of its connections, read for the log only
+   *  (`network-stats.ts`). Absent in tests that do not exercise it. */
+  network?: NetworkSource;
 };

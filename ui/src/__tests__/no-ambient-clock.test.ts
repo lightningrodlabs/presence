@@ -80,6 +80,8 @@ const PINNED_FILES: Array<{
   { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
   { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },
   { relPath: '../peer-profile-policy.ts', patterns: FULL_PATTERNS },
+  { relPath: '../screen-share-crop.ts', patterns: FULL_PATTERNS },
+  { relPath: '../network-stats.ts', patterns: FULL_PATTERNS },
   { relPath: '../lobby/room-online-agents.ts', patterns: FULL_PATTERNS },
   {
     relPath: '../room/elements/peer-stats-panel.ts',

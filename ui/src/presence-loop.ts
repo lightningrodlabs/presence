@@ -552,7 +552,17 @@ export class PresenceLoop {
 
     this._applyPingRosterSweep();
 
-    await this._sendPings();
+    // The cycle does not wait for the ping send. 2026-12-09 field log: a
+    // conductor that held `send_direct_signal` for 60 s stacked 30 cycles
+    // behind this send; when it let go they ran `checkTrackHealth` back
+    // to back, each run counted the same frozen byte counters as one more
+    // stale poll, and the dead-track rule closed working links. A send
+    // that fails is logged. The next tick pings again with a fresh `t0`.
+    this._sendPings().catch(e => {
+      this.bindings.logger.logCustomMessage(
+        `Ping send failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    });
 
     // Log our stream state
     this.bindings.logger.logMyStreamInfo(getStreamInfo(this.bindings.mainStream()));

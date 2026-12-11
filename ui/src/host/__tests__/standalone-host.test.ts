@@ -116,7 +116,8 @@ describe('connectStandaloneHost', () => {
       storage: storageWithProfile(),
       mediaDevices: { getDisplayMedia } as unknown as MediaDevices,
     });
-    expect(await withScreen.acquireScreen!()).toBe(stream);
+    // No area picker here: the whole source is shared (`ScreenAcquisition`).
+    expect(await withScreen.acquireScreen!()).toEqual({ stream, area: null });
     expect(getDisplayMedia).toHaveBeenCalledWith({ video: true });
   });
 

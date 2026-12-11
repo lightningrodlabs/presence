@@ -571,3 +571,146 @@ describe('FilmstripCarrier clip-geometry validation', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Spec `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`,
+ * D7: while the host still expects video from a peer, the last frame
+ * stays on screen when clips stop. The pacer of D5 sends a slow target a
+ * clip only now and then, and a blank tile between two clips reads as a
+ * camera that went off.
+ */
+describe('FilmstripCarrier holds the last frame while the host expects video', () => {
+  let carrier: FilmstripCarrier;
+  const TTL_MS = 5000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:fake');
+    (URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    carrier = new FilmstripCarrier();
+  });
+
+  afterEach(() => {
+    carrier.unbind();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const clipOf = (seq: number) =>
+    JSON.stringify({ seq, ts: Date.now(), t0: Date.now(), data: 'eA==', n: 1, p: 167, w: 64, h: 64 });
+
+  function bound(videoExpected?: (peer: string) => boolean) {
+    const f = makeFakeHost();
+    carrier.bind(videoExpected ? { ...f.host, videoExpected } : f.host);
+    const seen: unknown[] = [];
+    carrier.subscribe(PEER, frame => seen.push(frame));
+    /** Moves the timers and the host clock together. */
+    const wait = (ms: number) => {
+      vi.advanceTimersByTime(ms);
+      f.clock.advance(ms);
+    };
+    return { f, seen, wait };
+  }
+
+  it('videoExpected true keeps the frame past the inactivity TTL', () => {
+    const { seen, wait } = bound(() => true);
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(TTL_MS + 1000);
+    expect(carrier.getLatest(PEER)).not.toBeNull();
+    expect(seen).toHaveLength(1);
+    expect(seen).not.toContain(null);
+  });
+
+  it('videoExpected false clears the frame at the TTL', () => {
+    const { seen, wait } = bound(() => false);
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(TTL_MS - 1);
+    expect(carrier.getLatest(PEER)).not.toBeNull();
+    wait(1);
+    expect(carrier.getLatest(PEER)).toBeNull();
+    expect(seen[seen.length - 1]).toBeNull();
+  });
+
+  it('a host without videoExpected clears the frame at the TTL', () => {
+    const { seen, wait } = bound();
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(TTL_MS);
+    expect(carrier.getLatest(PEER)).toBeNull();
+    expect(seen[seen.length - 1]).toBeNull();
+  });
+
+  it('a videoExpected that throws clears the frame', () => {
+    const { wait } = bound(() => {
+      throw new Error('host bug');
+    });
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(TTL_MS);
+    expect(carrier.getLatest(PEER)).toBeNull();
+  });
+
+  it('under a held frame, a sender that restarted its seq at 0 is shown', () => {
+    const { seen, wait } = bound(() => true);
+    carrier.receiveFrame(PEER, clipOf(50));
+    wait(TTL_MS + 1000);
+    carrier.receiveFrame(PEER, clipOf(0));
+    expect(seen).toHaveLength(2);
+    expect(seen).not.toContain(null);
+  });
+
+  it('negative control: before the TTL the lower seq is a late clip and is not shown', () => {
+    const { seen, wait } = bound(() => true);
+    carrier.receiveFrame(PEER, clipOf(50));
+    wait(TTL_MS - 1000);
+    carrier.receiveFrame(PEER, clipOf(3));
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a held frame resets the receive state: the stats row and the report window go', () => {
+    const { wait } = bound(() => true);
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(1100);
+    carrier.receiveFrame(PEER, clipOf(2));
+    expect(carrier.signalsVideoStats.has(PEER)).toBe(true);
+    wait(TTL_MS);
+    expect(carrier.signalsVideoStats.has(PEER)).toBe(false);
+    expect((carrier as any)._rxWindows.has(PEER)).toBe(false);
+    expect(carrier.getLatest(PEER)).not.toBeNull();
+  });
+
+  it('a stop payload clears a held frame at once', () => {
+    const { seen, wait } = bound(() => true);
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(TTL_MS + 1000);
+    carrier.receiveFrame(PEER, JSON.stringify({ kind: 'stop', seq: 2, ts: Date.now() }));
+    expect(carrier.getLatest(PEER)).toBeNull();
+    expect(seen[seen.length - 1]).toBeNull();
+  });
+
+  it('shownFrameAgeMs is the age of the frame on the host clock, null after a clear', () => {
+    let expected = true;
+    const { wait } = bound(() => expected);
+    expect(carrier.shownFrameAgeMs(PEER)).toBeNull();
+    carrier.receiveFrame(PEER, clipOf(1));
+    expect(carrier.shownFrameAgeMs(PEER)).toBe(0);
+    wait(7000);
+    expect(carrier.shownFrameAgeMs(PEER)).toBe(7000);
+    carrier.receiveFrame(PEER, clipOf(2));
+    expect(carrier.shownFrameAgeMs(PEER)).toBe(0);
+    expected = false;
+    wait(TTL_MS);
+    expect(carrier.shownFrameAgeMs(PEER)).toBeNull();
+  });
+
+  it('the timer re-arms: videoExpected turning false clears within one TTL', () => {
+    let expected = true;
+    const { wait } = bound(() => expected);
+    carrier.receiveFrame(PEER, clipOf(1));
+    wait(TTL_MS * 3 + 100);
+    expect(carrier.getLatest(PEER)).not.toBeNull();
+    expected = false;
+    wait(TTL_MS);
+    expect(carrier.getLatest(PEER)).toBeNull();
+  });
+});

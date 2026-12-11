@@ -48,7 +48,7 @@ first when "nothing happens".
 | `voice.startCapture()` resolves `false` | The carrier is not bound, `audioContext()` is null or not at 48000 Hz, `acquireMic` returned null or rejected, the engine has no `AudioWorkletNode`, or no Opus codec is available. The console names which. |
 | `filmstrip.startCapture()` resolves `false` after 5 s | The camera opened and delivered no frame (`FILMSTRIP_PLAY_TIMEOUT_MS`). On WebKitGTK some cameras do this. Voice still works. |
 | Video stays at 6 fps and 192 px | The receiver's `'filmstrip-feedback'` does not reach `receiveFeedback`. |
-| Video freezes for 10 s at start or when a peer joins | A target sends no `'filmstrip-feedback'` (`FILMSTRIP_ACK_GRACE_MS`). |
+| A peer sees one video frame per 10 s | That peer's host does not route `'filmstrip-feedback'` back to the sender (`FILMSTRIP_ACK_STALL_MS`). |
 | Video is slow for the first seconds | Normal. The acknowledgement window starts small and doubles on each clean report. |
 | A warning about invalid clip geometry, once per peer | The router ends with a catch-all `else filmstrip.receiveFrame(...)`, so acks reach `receiveFrame`. Use one branch per kind. |
 | With `createInlineFilmstripWorker` or `voiceWorkletModuleUrl`, nothing is encoded and nothing fails | The app imports the package from `src/`, where those two helpers carry empty sources. Import the built package (`dist/`). |

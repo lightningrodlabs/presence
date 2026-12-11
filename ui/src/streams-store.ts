@@ -32,6 +32,7 @@ import {
 } from './transport/carrier-stats-policy';
 import { meterBus, SignalsTraffic } from './signals-traffic';
 import { LoopLagMonitor } from './loop-lag';
+import { NetworkStatsMonitor } from './network-stats';
 import {
   CarrierStatsLog,
   type PeerStatsRecord,
@@ -90,6 +91,8 @@ import {
 } from './transport/wire-contract';
 import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
+import { ScreenShareCropper, browserScreenCropDeps } from './screen-share-crop';
+import type { ShareArea } from './screen-share-crop';
 import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -258,6 +261,10 @@ export class StreamsStore {
   /** This page's timer lag, for the stats log (`loop-lag.ts`). Armed in
    *  `_startPresenceTicking`, disarmed in `_teardownTimers`. */
   private _loopLag: LoopLagMonitor | undefined;
+
+  /** The conductor's connections, for the log (`network-stats.ts`).
+   *  Undefined without a `deps.network`. */
+  private _networkStats: NetworkStatsMonitor | undefined;
 
   /**
    * The single time authority (Phase 2 item 1). Every timing read and
@@ -860,6 +867,9 @@ export class StreamsStore {
       seatRecord: () => this._carrierStatsSeatRecord(),
       logger: this.logger,
     });
+    this._networkStats = this.deps.network
+      ? new NetworkStatsMonitor({ now: () => this.clock.now(), source: this.deps.network })
+      : undefined;
     this.trackHealth = new TrackHealthMonitor({
       mediaTransport: () => this.mediaTransport,
       openConnections: () => get(this._openConnections),
@@ -894,6 +904,10 @@ export class StreamsStore {
           return current;
         });
         return true;
+      },
+      peerCameraOn: k => {
+        const peerConv = get(this._peerModuleStates)[k]?.['conversation'];
+        return peerConv ? parseConversationPayload(peerConv)?.cameraOn : undefined;
       },
       logger: this.logger,
       now: () => this.clock.now(),
@@ -1181,6 +1195,10 @@ export class StreamsStore {
       this._recomputeIntentDiffs();
       this._stampTileSilence();
       this._syncCameraOnPayload();
+      // The conductor's connections (network-stats.ts), log only: ask
+      // when due, and log each present peer's link when it changed or its
+      // interval passed.
+      this._logNetworkLinks();
       // The periodic stats record: at most one per interval.
       this.carrierStatsLog.tick();
     });
@@ -1561,6 +1579,7 @@ export class StreamsStore {
       },
       transportFactory: (_purpose, options) => new FsmTransport(options),
       mediaDevices: navigator.mediaDevices,
+      network: roomClient.networkSource(),
       // Both capture seams are called through the host, so an
       // implementation's `this` survives; an absent seam stays undefined.
       acquireScreen: host.acquireScreen
@@ -1573,6 +1592,7 @@ export class StreamsStore {
       ownProfile: host.ownProfile ? () => host.ownProfile!() : undefined,
       peerProfiles: host.peerProfiles,
       transcripts: { store: getTranscriptStore(), roomKey },
+      screenCrop: browserScreenCropDeps(),
     };
     const streamsStore = new StreamsStore(deps, logger);
     streamsStore.start();
@@ -2237,8 +2257,10 @@ export class StreamsStore {
       // No host seam: nothing can be shared, so no intent is written
       // (the button does not render; `canShareScreen`).
       if (!acquireScreen) return;
+      let raw: MediaStream | null = null;
+      let area: ShareArea | null = null;
       try {
-        this.screenShareStream = await acquireScreen();
+        ({ stream: raw, area } = await acquireScreen());
       } catch (e: any) {
         if (!e.toString().includes('Selection canceled by user')) {
           const error = `Failed to get media devices (screen share): ${e.toString()}`;
@@ -2251,7 +2273,23 @@ export class StreamsStore {
       }
       // Canceled picker or acquisition failure: nothing was shared, so
       // don't activate the module or announce anything.
-      if (!this.screenShareStream) return;
+      if (!raw) return;
+      let sent: MediaStream = raw;
+      if (area) {
+        // The user chose a portion of the screen. Without a cropper the
+        // whole capture would go out, so the share is refused (fail closed).
+        const cropped = this._buildScreenShareCrop(raw, area);
+        if (!cropped) {
+          raw.getTracks().forEach(track => track.stop());
+          const error = 'Screen share refused: the selected area cannot be cropped here';
+          console.error(error);
+          this.eventCallback({ type: 'error', error });
+          return;
+        }
+        sent = cropped;
+      }
+      this._screenShareRawStream = raw;
+      this.screenShareStream = sent;
       this.screenShareOutTransport.setLocalStream(this.screenShareStream);
       for (const track of this.screenShareStream.getTracks()) {
         try {
@@ -2259,13 +2297,17 @@ export class StreamsStore {
         } catch (_e) {
           // duplicate-track adds are silently ignored
         }
-        // A display-capture track ending is a user/platform action (the
-        // browser's native "Stop sharing" bar, the OS revoking capture) —
-        // there is no picker-less way to re-acquire it, so `ended` here
-        // *is* the user ending the share. This is the ONE documented
-        // gesture-equivalent (intent.ts, IntentGesture): writing intent
-        // from a track event is banned everywhere else (mic/camera `ended`
-        // is Task 3's reconciler's concern, not a gesture).
+      }
+      // A display-capture track ending is a user/platform action (the
+      // browser's native "Stop sharing" bar, the OS revoking capture) —
+      // there is no picker-less way to re-acquire it, so `ended` here
+      // *is* the user ending the share. This is the ONE documented
+      // gesture-equivalent (intent.ts, IntentGesture): writing intent
+      // from a track event is banned everywhere else (mic/camera `ended`
+      // is Task 3's reconciler's concern, not a gesture). The watch is on
+      // the RAW capture tracks: with a cropper, the sent track is the
+      // generator's, which the platform never ends.
+      for (const track of raw.getTracks()) {
         track.onended = () => {
           this._applyIntent({ type: 'screen-share-track-ended' });
           this.stopScreenShare();
@@ -2292,6 +2334,16 @@ export class StreamsStore {
   screenShareOff() {
     this._applyIntent({ type: 'screen-share-off' });
     if (this.screenShareStream) {
+      // Clear the raw `ended` watch first: this is the app ending the
+      // share, not the platform, and stopping the raw track must not
+      // re-enter the teardown.
+      this._screenShareRawStream?.getTracks().forEach(track => {
+        // eslint-disable-next-line no-param-reassign
+        track.onended = null;
+      });
+      this._screenShareCropper?.stop();
+      this._screenShareCropper = null;
+      this._screenShareRawStream = null;
       this.screenShareStream.getVideoTracks().forEach(track => {
         // eslint-disable-next-line no-param-reassign
         track.stop();
@@ -2304,6 +2356,33 @@ export class StreamsStore {
       this.eventCallback({
         type: 'my-screen-share-off',
       });
+    }
+  }
+
+  /**
+   * Build the cropper for a fresh capture cropped to `area`. Null when it
+   * cannot be built: no crop seam (`deps.screenCrop`), no video track, or a
+   * cropper that threw on construction (logged). The caller refuses the
+   * share on null.
+   */
+  private _buildScreenShareCrop(raw: MediaStream, area: ShareArea): MediaStream | null {
+    const cropDeps = this.deps.screenCrop;
+    const track = raw.getVideoTracks()[0];
+    if (!cropDeps || !track) {
+      this.logger.logCustomMessage(
+        `Screen share crop unavailable: ${!cropDeps ? 'no crop seam' : 'no video track'}`,
+      );
+      return null;
+    }
+    try {
+      this._screenShareCropper = new ScreenShareCropper(track, area, cropDeps, reason =>
+        this.logger.logCustomMessage(`Screen share crop failed: ${reason}`),
+      );
+      return this._screenShareCropper.stream;
+    } catch (e) {
+      this._screenShareCropper = null;
+      this.logger.logCustomMessage(`Screen share crop unavailable: ${String(e)}`);
+      return null;
     }
   }
 
@@ -2679,6 +2758,13 @@ export class StreamsStore {
    */
   screenShareStream: MediaStream | undefined | null;
 
+  /** The crop pipeline of our running share; null when not cropping. */
+  private _screenShareCropper: ScreenShareCropper | null = null;
+
+  /** The raw capture of our running share (equal to `screenShareStream`
+   *  when not cropping); null when not sharing. */
+  private _screenShareRawStream: MediaStream | null = null;
+
   // ===========================================================================================
   // CONNECTION ESTABLISHMENT
   // ===========================================================================================
@@ -3049,7 +3135,7 @@ export class StreamsStore {
       peerMicMuted: !!payload?.micMuted,
       peerCameraOn: payload?.cameraOn,
       slot,
-      filmstripLive: this._filmstripLiveFor(peerB64, now),
+      filmstripShownAgeMs: filmstripController.shownFrameAgeMs(peerB64),
       audioSilentSince: rec?.audioSilentSince,
       videoSilentSince: rec?.videoSilentSince,
       qualityBucket: rec?.qualityBucket,
@@ -3057,7 +3143,23 @@ export class StreamsStore {
     });
   }
 
-  /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. */
+  /**
+   * The filmstrip carrier's `FilmstripHost.videoExpected` answer: keep the
+   * last frame from this peer on screen when clips stop? True while the
+   * peer is present, says its camera is on, and has no connected WebRTC
+   * link (video then comes over WebRTC). Paint, NOT liveness: it reads the
+   * present predicate and decides nothing about it.
+   */
+  filmstripVideoExpected(peerB64: AgentPubKeyB64): boolean {
+    if (!get(this._presentPeers).includes(peerB64)) return false;
+    const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
+    const payload = peerConv ? parseConversationPayload(peerConv) : null;
+    if (payload?.cameraOn !== true) return false;
+    return !get(this._openConnections)[peerB64]?.connected;
+  }
+
+  /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. The
+   *  silence stamps read it; the tile reads the held frame instead. */
   private _filmstripLiveFor(peerB64: AgentPubKeyB64, now: number): boolean {
     const lastMs = filmstripController.peerLastRecvMs.get(peerB64);
     return lastMs !== undefined && now - lastMs < MEDIA_LIVE_WINDOW_MS;
@@ -3628,7 +3730,6 @@ export class StreamsStore {
               fps: vrx.fpsActual,
               kbps: vrx.kbps ?? 0,
               transitMs: vrx.transitMs ?? 0,
-              lossPercent: vrx.lossPercent ?? 0,
               lateClips: filmstripController.getLateClips(peer) ?? 0,
               bufferDepth: vrx.bufferDepth,
             }
@@ -3658,7 +3759,26 @@ export class StreamsStore {
       loopLag: this._loopLag?.take() ?? null,
       voiceSend: voiceController.takeSendSpread(),
       rtc: this.ownWebrtcSend(),
+      net: this._networkStats?.seat() ?? null,
     };
+  }
+
+  /** Runs on the presence tick, so it stops with it at disconnect. */
+  private _logNetworkLinks(): void {
+    const monitor = this._networkStats;
+    if (!monitor) return;
+    monitor.tick();
+    const peers = [...get(this._presentPeers)];
+    for (const peer of peers) {
+      const line = monitor.takeLinkLine(peer, peers.length);
+      if (!line) continue;
+      this.logger.logAgentEvent({
+        agent: peer,
+        timestamp: this.clock.now(),
+        event: 'NetworkLink',
+        detail: line,
+      });
+    }
   }
 
   /** Current OpenConnectionInfo for a peer, or undefined. */
@@ -4370,6 +4490,20 @@ export class StreamsStore {
   }
 
   /**
+   * Peers we have a pong reply open to. `handlePingUi` does not wait for
+   * its pong: the reply has no ordering dependency on what follows it,
+   * and a send the conductor holds otherwise holds every signal behind it
+   * in the serial queue (2026-12-09 field log: SDP, ICE candidates and
+   * leaves waited up to 60 s behind one pong). One reply per peer at a
+   * time, so a stalled conductor is not handed one pong per incoming
+   * ping. `_sendImmediatePongToAll` is a second pong sender and does not
+   * read this set. In-flight send state, not per-peer session state, so
+   * it is not a `PeerRecord` field; each entry removes itself when its
+   * send settles.
+   */
+  private _pongInFlight = new Set<AgentPubKeyB64>();
+
+  /**
    * If we get a PingUI we respond with a PongUI containing metadata
    *
    * @param signal
@@ -4391,7 +4525,10 @@ export class StreamsStore {
       } catch {}
     }
 
-    if (pubkeyB64 !== this.myPubKeyB64) {
+    // One pong in flight per peer, and the queue does not wait for it: see
+    // `_pongInFlight`. A ping that finds the peer's pong still open is not
+    // answered; the peer pings again one PING_INTERVAL later.
+    if (pubkeyB64 !== this.myPubKeyB64 && !this._pongInFlight.has(pubkeyB64)) {
       const metaData: PongMetaData<PongMetaDataV1> = {
         formatVersion: 1,
         data: {
@@ -4412,12 +4549,28 @@ export class StreamsStore {
           ...this._pongProfileHash(),
         },
       };
-      await this.deps.bus.sendMessage(
-        [signal.from_agent],
-        'PongUi',
-        JSON.stringify(metaData),
-      );
+      // Build the payload first: nothing that can throw runs between the
+      // add and the promise whose `finally` removes the entry.
+      const pongPayload = JSON.stringify(metaData);
+      this._pongInFlight.add(pubkeyB64);
+      let pongSend: Promise<void>;
+      try {
+        pongSend = this.deps.bus.sendMessage([signal.from_agent], 'PongUi', pongPayload);
+      } catch (e) {
+        pongSend = Promise.reject(e);
+      }
+      pongSend
+        .catch(e => {
+          this.logger.logCustomMessage(
+            `Pong send failed (${pubkeyB64.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,
+          );
+        })
+        .finally(() => {
+          this._pongInFlight.delete(pubkeyB64);
+        });
+    }
 
+    if (pubkeyB64 !== this.myPubKeyB64) {
       // If we have an active screen share, check whether we need to
       // initiate a screen share connection to this peer. This handles
       // the case where a peer re-joins and pings us — we can start the

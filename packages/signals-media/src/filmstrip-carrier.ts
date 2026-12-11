@@ -5,13 +5,31 @@ import { timersOf } from './timers.js';
 import { SendTimings } from './send-timing.js';
 import {
   decideFilmstripRate,
+  followDemand,
   initialRateState,
+  levelBps,
+  updateEstimate,
+  maxLevelBps,
   windowBusyFraction,
   FILMSTRIP_AUTO_SIDES,
+  type RateDecision,
   type RateState,
+  type RateWindow,
 } from './filmstrip-rate-policy.js';
 import {
-  combineFeedback,
+  admitClip,
+  applyReport,
+  emptyTargets,
+  recordClipSent,
+  shouldLogTargetChange,
+  syncTargets,
+  targetDemand,
+  tickTargets,
+  type TargetChange,
+  type TargetsState,
+} from './filmstrip-targets.js';
+import type { TargetLinkPhase } from './filmstrip-target-link.js';
+import {
   feedbackStaleMs,
   clipStaleMs,
   closeIdleWindow,
@@ -23,16 +41,7 @@ import {
   type RxReport,
   type RxWindowState,
 } from './filmstrip-feedback-policy.js';
-import {
-  decideClipAdmission,
-  initialAckLedger,
-  expireUnacked,
-  isOlderReport,
-  outstandingBytes,
-  recordReport,
-  recordSent,
-  type AckLedger,
-} from './filmstrip-ack-window.js';
+import { ackLagMs, outstandingBytes, targetWindowBytes } from './filmstrip-ack-window.js';
 import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js';
 
 /**
@@ -214,6 +223,8 @@ export const FILMSTRIP_STOP_REORDER_MS = 2000;
 
 interface PeerFilmstripState {
   latest: FilmstripFrame | null;
+  /** Host-clock ms at which `latest` was set. Null with no frame. Paint, NOT liveness. */
+  shownAtMs: number | null;
   lastSeq: number;
   /** Wall-clock ms of the previous arrival (for inter-arrival jitter). */
   lastArrivalMs: number;
@@ -225,8 +236,6 @@ interface PeerFilmstripState {
   bytesReceived: number;
   /** Clips received in the current rolling window. */
   clipsReceived: number;
-  /** Clips inferred lost (seq gaps) in the current rolling window. */
-  clipsLost: number;
   /** The newest stop from this sender, while its reorder window runs. */
   stop: { seq: number; atMs: number } | null;
   /** Clips that arrived after a newer one and were not shown.
@@ -250,8 +259,6 @@ interface PeerFilmstripState {
 export interface VideoSignalsStats {
   /** EWMA of clip inter-arrival deviation from the nominal span (n × p), ms. */
   jitterMs: number | null;
-  /** Loss percent over the rolling window (0–100). */
-  lossPercent: number | null;
   /** Bandwidth over the rolling window, kilobits per second. */
   kbps: number | null;
   /** Effective frames-per-second (clips/sec × frames/clip) at receive. */
@@ -315,15 +322,17 @@ export class FilmstripCarrier {
   private _droppedThisWindow = 0;
   /** Receive-side feedback window per sender we receive clips from. */
   private _rxWindows = new Map<PeerId, RxWindowState>();
-  /** Latest feedback report per target we send clips to. */
-  private _feedbackByPeer = new Map<PeerId, { report: RxReport; atMs: number }>();
-  /** Unacknowledged clips per target (D7). */
-  private _ackLedgers = new Map<PeerId, AckLedger>();
-  /** Clips the ack window held back this stats window (D7); not policy drops. */
-  private _heldBackThisWindow = 0;
+  /**
+   * Per target we send clips to: its link policy state, its ledger of
+   * unacknowledged clips and its pacer (`filmstrip-targets.ts`).
+   */
+  private _targets: TargetsState = emptyTargets();
+  /** The rate last logged per target, for `shouldLogTargetChange`. */
+  private _lastLoggedBps = new Map<PeerId, number>();
   /** Cumulative since the capture started, for the stats log
-   *  (`getSendLogState`): clips sent, dropped by the cap, held back by
-   *  the ack window, and suppressed by the signals cadence. */
+   *  (`getSendLogState`): clips sent, dropped by the cap, held back
+   *  because no target admitted them, and suppressed by the signals
+   *  cadence. */
   private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
   /** The worker's last stats window, for the stats log. */
   private _lastWorker: { clipsPerSec: number; maxGapMs: number | null } | null = null;
@@ -415,7 +424,7 @@ export class FilmstripCarrier {
 
   private _statsFor(peer: PeerId): VideoSignalsStats {
     return this.signalsVideoStats.get(peer) ?? {
-      jitterMs: null, lossPercent: null, kbps: null, fpsActual: null,
+      jitterMs: null, kbps: null, fpsActual: null,
       bufferDepth: null, transitMs: null, avSkewMs: null,
     };
   }
@@ -453,9 +462,8 @@ export class FilmstripCarrier {
     this._badGeometryLogged.clear();
     this.signalsVideoStats.clear();
     this._rxWindows.clear();
-    this._feedbackByPeer.clear();
-    this._ackLedgers.clear();
-    this._heldBackThisWindow = 0;
+    this._targets = emptyTargets();
+    this._lastLoggedBps.clear();
     this._resetLogState();
     for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
     this._rxIdleTimers.clear();
@@ -653,21 +661,20 @@ export class FilmstripCarrier {
       this._totals.dropped++;
     }
 
-    // Ack window (D7): hold the clip back while the bytes our targets
-    // have not acknowledged would exceed the window. Checked before
-    // `seq` is consumed; not a policy drop, because the receivers'
-    // delay and rate reports already show the link the window protects.
+    // Each target on its own (spec 2026-12-03, D4 and D5): its window
+    // on unacknowledged bytes, then its allowance. The clip goes to the
+    // targets that admit it, in one send. Checked before `seq` is
+    // consumed: with no admitting target the clip is held back, which
+    // is not a policy drop.
     const buf = new Uint8Array(msg.bytes);
-    const admission = decideClipAdmission({
-      ledgers: [...targets].map(t => this._ackLedgers.get(t) ?? initialAckLedger()),
-      clipBytes: Math.ceil(buf.byteLength / 3) * 4 + 120,
-      nowMs: now,
-    });
-    if (!admission.admit) {
-      this._heldBackThisWindow++;
+    this._targets = syncTargets(this._targets, targets);
+    const admission = admitClip(this._targets, Math.ceil(buf.byteLength / 3) * 4 + 120, now);
+    this._targets = admission.state;
+    if (admission.admitted.length === 0) {
       this._totals.heldBack++;
       return;
     }
+    const admitted = new Set(admission.admitted);
     const payload: FilmstripClipPayload = {
       seq: this.seq++,
       ts: msg.capturedAt,
@@ -677,20 +684,11 @@ export class FilmstripCarrier {
     };
     // Local send stamp on the host's timebase, matching peerLastRecvMs
     // so consumers never compare two clocks (PR #4 F2).
-    const sentAt = now;
-    for (const peer of targets) {
-      this.peerLastSentMs.set(peer, sentAt);
+    for (const peer of admitted) {
+      this.peerLastSentMs.set(peer, now);
     }
     const body = JSON.stringify(payload);
-    for (const peer of targets) {
-      this._ackLedgers.set(
-        peer,
-        recordSent(
-          expireUnacked(this._ackLedgers.get(peer) ?? initialAckLedger(), now),
-          payload.seq, body.length, now,
-        ),
-      );
-    }
+    this._targets = recordClipSent(this._targets, admission.admitted, payload.seq, body.length, now);
     this._sentBytesThisWindow += body.length;
     this._totals.clipsSent++;
     const token = this._nextSendToken++;
@@ -699,7 +697,7 @@ export class FilmstripCarrier {
     // measured on the clock it was sent on.
     const clock = this._clock;
     void this._timings()
-      .timeSend('filmstrip', body.length, () => clock.now(), this.host.send('filmstrip', body, targets))
+      .timeSend('filmstrip', body.length, () => clock.now(), this.host.send('filmstrip', body, admitted))
       .then(() => {
         this._sendsInFlight.delete(token);
       });
@@ -710,36 +708,29 @@ export class FilmstripCarrier {
     return this.host?.sendTimings?.() ?? this._ownTimings;
   }
 
-  /**
-   * One stats window ended: in Auto mode, run the rate policy over the
-   * window's send timings and apply what it decides (spec 2026-11-19, D2).
-   */
-  private _onStatsWindow(windowMs: number): void {
-    const timings = this._timings().drain();
-    const window = {
-      clips: timings.filmstrip,
-      voice: timings.voice,
-      dropped: this._droppedThisWindow,
-      heldBack: this._heldBackThisWindow,
-      windowMs,
-      feedback: this._currentFeedback(),
-    };
-    this._droppedThisWindow = 0;
-    this._heldBackThisWindow = 0;
-    // We sent nothing, so receivers had nothing to report on: their last
-    // reports no longer describe the link (second review F6). A window
-    // whose clips were all held back is waiting on those reports (D7).
-    if (window.clips.length === 0 && window.dropped === 0 && window.heldBack === 0) {
-      this._feedbackByPeer.clear();
+  /** The rate of the highest level the mode allows: the link policy's `maxBps`. */
+  private _maxBps(): number {
+    const m = this._rateMode;
+    const ref = this._rateState.estimate.clipBytes;
+    return m.mode === 'auto' ? maxLevelBps(m.maxFps, m.maxSide, ref) : levelBps(m.fps, m.side, ref);
+  }
+
+  /** Logs the changes the log rule passes (`shouldLogTargetChange`). */
+  private _logTargetChanges(changes: TargetChange[]): void {
+    for (const c of changes) {
+      // The first change of a target is measured from the rate it had.
+      if (!this._lastLoggedBps.has(c.peer)) this._lastLoggedBps.set(c.peer, c.fromBps);
+      if (!shouldLogTargetChange(this._lastLoggedBps.get(c.peer)!, c)) continue;
+      this._lastLoggedBps.set(c.peer, c.toBps);
+      this.host?.log(
+        `FilmstripTarget [${c.peer.slice(0, 12)}] from=${Math.round(c.fromBps)} to=${Math.round(c.toBps)} ` +
+        `phase=${c.phase} reason=${c.reason} ceil=${c.ceilingBps === null ? '-' : Math.round(c.ceilingBps)}`,
+      );
     }
-    if (this._rateMode.mode !== 'auto') return;
-    const from = this._rateState;
-    const decision = decideFilmstripRate({
-      window,
-      state: from,
-      maxFps: this._rateMode.maxFps,
-      maxSide: this._rateMode.maxSide,
-    });
+  }
+
+  /** Applies a rate decision and logs a changed level. */
+  private _applyDecision(from: RateState, decision: RateDecision, window: RateWindow | null): void {
     this._rateState = decision.state;
     if (decision.state.fps === from.fps && decision.state.side === from.side) return;
     this._applyRate(decision.state.fps, decision.state.side);
@@ -749,42 +740,82 @@ export class FilmstripCarrier {
       `to=${decision.state.fps}fps/${decision.state.side}px reason=${decision.reason} ` +
       `perSendMs=${est.perSendMs === null ? '-' : Math.round(est.perSendMs)} ` +
       `capacityBps=${est.capacityBytesPerSec === null ? '-' : Math.round(est.capacityBytesPerSec * 8)} ` +
-      `busyFraction=${windowBusyFraction(window).toFixed(2)} dropped=${window.dropped} held=${window.heldBack}`,
+      `busyFraction=${window === null ? '-' : windowBusyFraction(window).toFixed(2)} dropped=${window === null ? '-' : window.dropped}`,
     );
   }
 
-  /** Our current signals targets' feedback, combined for the policy. */
-  private _currentFeedback() {
-    const targets = this.host ? this.host.targets() : new Set<PeerId>();
-    // A peer that left the targets returns unreported, not stale
-    // (second review F6).
-    for (const peer of [...this._feedbackByPeer.keys()]) {
-      if (!targets.has(peer)) this._feedbackByPeer.delete(peer);
+  /**
+   * One stats window ended. The targets that went silent get their
+   * silence event (`tickTargets`). In Auto mode the rate policy then
+   * runs over the window's send timings and the targets' demand.
+   */
+  private _onStatsWindow(windowMs: number): void {
+    const timings = this._timings().drain();
+    const window: RateWindow = {
+      clips: timings.filmstrip,
+      voice: timings.voice,
+      dropped: this._droppedThisWindow,
+      windowMs,
+    };
+    this._droppedThisWindow = 0;
+    const now = this._clock.now();
+    this._targets = syncTargets(this._targets, this.host ? this.host.targets() : []);
+    for (const peer of [...this._lastLoggedBps.keys()]) {
+      if (!this._targets.has(peer)) this._lastLoggedBps.delete(peer);
     }
-    for (const peer of [...this._ackLedgers.keys()]) {
-      if (!targets.has(peer)) this._ackLedgers.delete(peer);
+    const ticked = tickTargets(this._targets, now, feedbackStaleMs(this._sendingFps), this._maxBps());
+    this._targets = ticked.state;
+    this._logTargetChanges(ticked.changes);
+    if (this._rateMode.mode !== 'auto') {
+      // Fixed mode decides no level, but it measures its clips. Without
+      // the measure the targets' highest rate was the model's, and clips
+      // of twice the modelled size reached each target at half of the
+      // fixed frame rate.
+      this._rateState = {
+        ...this._rateState,
+        estimate: updateEstimate(this._rateState.estimate, window.clips, this._rateMode.side),
+      };
+      return;
     }
-    return combineFeedback(
-      targets,
-      this._feedbackByPeer,
-      this._clock.now(),
-      feedbackStaleMs(this._sendingFps),
-    );
+    const from = this._rateState;
+    const decision = decideFilmstripRate({
+      window,
+      state: from,
+      demand: targetDemand(this._targets),
+      nowMs: now,
+      maxFps: this._rateMode.maxFps,
+      maxSide: this._rateMode.maxSide,
+    });
+    this._applyDecision(from, decision, window);
   }
 
-  /** A receiver's report on the clips we sent it (spec D6), delivered by
-   *  the host on kind `'filmstrip-feedback'`. Reports from peers we do
-   *  not send to are ignored, and so is a report older than one already
-   *  applied (`isOlderReport`; a divergence from Presence dfb7458). */
+  /** A receiver's report on the clips we sent it, delivered by the host
+   *  on kind `'filmstrip-feedback'`. Reports from peers we do not send
+   *  to are ignored, and so is a report older than one already applied
+   *  (`applyReport`). A changed target moves the encode level at once. */
   receiveFeedback(peer: PeerId, payload: string): void {
     if (!this.host) return;
-    if (!this.host.targets().has(peer)) return;
+    const targets = this.host.targets();
+    if (!targets.has(peer)) return;
     const report = parseRxReport(payload);
     if (!report) return;
-    const ledger = this._ackLedgers.get(peer) ?? initialAckLedger();
-    if (isOlderReport(ledger, report)) return;
-    this._feedbackByPeer.set(peer, { report, atMs: this._clock.now() });
-    this._ackLedgers.set(peer, recordReport(ledger, report));
+    const now = this._clock.now();
+    this._targets = syncTargets(this._targets, targets);
+    const applied = applyReport(this._targets, peer, report, now, this._maxBps());
+    this._targets = applied.state;
+    if (!applied.change) return;
+    this._logTargetChanges([applied.change]);
+    const m = this._rateMode;
+    if (m.mode !== 'auto') return;
+    const from = this._rateState;
+    const decision = followDemand({
+      state: from,
+      demand: targetDemand(this._targets),
+      nowMs: now,
+      maxFps: m.maxFps,
+      maxSide: m.maxSide,
+    });
+    this._applyDecision(from, decision, null);
   }
 
   /** Records one received clip and, once per window, reports back to its sender. */
@@ -854,9 +885,10 @@ export class FilmstripCarrier {
     this._timings().drain();
     // Reports of the previous capture can arrive after its stop
     // (`receiveFeedback` takes them whenever the peer is a target): the
-    // new capture starts with no acks and no feedback, not stale ones.
-    this._feedbackByPeer.clear();
-    this._ackLedgers.clear();
+    // new capture starts every target in search at the start rate, with
+    // no acks and no ceiling.
+    this._targets = emptyTargets();
+    this._lastLoggedBps.clear();
     const m = this._rateMode;
     if (m.mode === 'auto') {
       this._rateState = initialRateState(m.maxFps, m.maxSide);
@@ -935,12 +967,26 @@ export class FilmstripCarrier {
     };
   }
 
-  /** For the stats log: what we have queued to `peer` against their ack
-   *  window (D7); null if we sent them no clip. */
-  getAckState(peer: PeerId): { unackedBytes: number; windowBytes: number; acking: boolean } | null {
-    const l = this._ackLedgers.get(peer);
-    if (!l) return null;
-    return { unackedBytes: outstandingBytes(l), windowBytes: l.windowBytes, acking: l.acking };
+  /** For the stats log: what we have queued to `peer` against its
+   *  window, and its link policy state; null if `peer` is no target. */
+  getAckState(peer: PeerId): {
+    unackedBytes: number;
+    windowBytes: number;
+    acking: boolean;
+    allowedBps: number;
+    ceilingBps: number | null;
+    phase: TargetLinkPhase;
+  } | null {
+    const t = this._targets.get(peer);
+    if (!t || t.ledger.firstSentAtMs === null) return null;
+    return {
+      unackedBytes: outstandingBytes(t.ledger),
+      windowBytes: targetWindowBytes(t.link.allowedBps, ackLagMs(t.ledger)),
+      acking: t.ledger.acking,
+      allowedBps: t.link.allowedBps,
+      ceilingBps: t.link.ceilingBps,
+      phase: t.link.phase,
+    };
   }
 
   async stopCapture(): Promise<void> {
@@ -994,9 +1040,8 @@ export class FilmstripCarrier {
     this._resetLogState();
     this._lastTxKbps = null;
     this._sentBytesThisWindow = 0;
-    this._heldBackThisWindow = 0;
-    this._feedbackByPeer.clear();
-    this._ackLedgers.clear();
+    this._targets = emptyTargets();
+    this._lastLoggedBps.clear();
     this._timings().drain();
   }
 
@@ -1054,13 +1099,13 @@ export class FilmstripCarrier {
     if (!state) {
       state = {
         latest: null,
+        shownAtMs: null,
         lastSeq: 0,
         lastArrivalMs: 0,
         jitterEwma: 0,
         transitEwma: 0,
         bytesReceived: 0,
         clipsReceived: 0,
-        clipsLost: 0,
         clipsLate: 0,
         stop: null,
         windowStartMs: Date.now(),
@@ -1084,12 +1129,10 @@ export class FilmstripCarrier {
       // Arrived after a newer clip: the message channel need not keep the
       // order of signals (Holochain direct signals do not; see
       // `voice-reorder.ts`). Not shown, the picture never steps back. But
-      // it arrived, so it is not a loss (its seq gap was counted when the
-      // newer clip came), and its bytes belong in the report the
-      // sender's rate control reads.
+      // it arrived, so it is counted late and its bytes belong in the
+      // report the sender's rate control reads.
       if (payload.kind !== 'stop') {
         state.clipsLate += 1;
-        if (state.clipsLost > 0) state.clipsLost -= 1;
         this._recordArrival(peer, chunk.length, Date.now() - payload.ts, payload.seq);
       }
       return;
@@ -1109,11 +1152,8 @@ export class FilmstripCarrier {
     this.peerLastRecvMs.set(peer, this._clock.now());
 
     // --- stats accounting ---
-    // Loss: any seq gap > 0 implies missed clips.
-    if (state.lastSeq !== 0) {
-      const gap = payload.seq - state.lastSeq - 1;
-      if (gap > 0) state.clipsLost += gap;
-    }
+    // No lost-clip count (deleted 2026-12-03): the sender's pacer skips
+    // clips for a slow target by design, so a seq gap is not a loss.
     state.clipsReceived += 1;
 
     // Jitter: EWMA of |inter-arrival - nominal cadence|, where the
@@ -1156,13 +1196,10 @@ export class FilmstripCarrier {
     // arrivals with per-frame clips).
     if (now - state.windowStartMs >= 1000 && this.host) {
       const elapsedMs = now - state.windowStartMs;
-      const total = state.clipsReceived + state.clipsLost;
-      const loss = total > 0 ? (state.clipsLost / total) * 100 : 0;
       const kbps = (state.bytesReceived * 8) / elapsedMs;
       const fpsActual = (state.clipsReceived * payload.n * 1000) / elapsedMs;
       const stats: VideoSignalsStats = {
         jitterMs: Math.round(state.jitterEwma * 10) / 10,
-        lossPercent: Math.round(loss * 10) / 10,
         kbps: Math.round(kbps * 10) / 10,
         fpsActual: Math.round(fpsActual * 10) / 10,
         bufferDepth:
@@ -1177,7 +1214,6 @@ export class FilmstripCarrier {
       // 30 s `FilmstripRx` line.
       state.bytesReceived = 0;
       state.clipsReceived = 0;
-      state.clipsLost = 0;
       state.windowStartMs = now;
     }
 
@@ -1185,9 +1221,7 @@ export class FilmstripCarrier {
       // Keep the last shown frame up rather than letting the inactivity
       // TTL blank the strip while clips are still arriving.
       if (state.inactivityTimer !== null) globalThis.clearTimeout(state.inactivityTimer);
-      state.inactivityTimer = globalThis.setTimeout(() => {
-        this._clearPeerDisplay(peer);
-      }, RECEIVE_INACTIVITY_TTL_MS);
+      this._armInactivityTimer(peer, state);
       return;
     }
     // The cast is TypeScript's, not the runtime's: since TS 5.7 `Uint8Array`
@@ -1216,16 +1250,15 @@ export class FilmstripCarrier {
       captureT0Ms: payload.t0 ?? payload.ts - (payload.n - 1) * payload.p,
     };
     state.latest = frame;
+    state.shownAtMs = this._clock.now();
 
     // Reset the inactivity TTL on every clip arrival. If the sender
     // genuinely stops without sending an explicit stop payload (e.g.
-    // tab closed unexpectedly), the timer fires and clears the display.
+    // tab closed unexpectedly), the timer fires (`_onReceiveInactivity`).
     if (state.inactivityTimer !== null) {
       globalThis.clearTimeout(state.inactivityTimer);
     }
-    state.inactivityTimer = globalThis.setTimeout(() => {
-      this._clearPeerDisplay(peer);
-    }, RECEIVE_INACTIVITY_TTL_MS);
+    this._armInactivityTimer(peer, state);
 
     const subs = this.subscribers.get(peer);
     if (subs) {
@@ -1235,6 +1268,74 @@ export class FilmstripCarrier {
         }
       }
     }
+  }
+
+  private _armInactivityTimer(peer: PeerId, state: PeerFilmstripState): void {
+    state.inactivityTimer = globalThis.setTimeout(() => {
+      this._onReceiveInactivity(peer);
+    }, RECEIVE_INACTIVITY_TTL_MS);
+  }
+
+  /**
+   * No clip for `RECEIVE_INACTIVITY_TTL_MS`. If the host still expects
+   * video from the peer (`FilmstripHost.videoExpected`), the last frame
+   * stays up: the sender's pacer sends a slow target a clip only now and
+   * then, and a blank tile between two clips reads as a camera that went
+   * off (spec `2026-12-03-filmstrip-rate-ceiling-design.md`, D7). The
+   * receive state is reset all the same, so a sender that restarted its
+   * numbering is shown, and the timer is armed again, so the frame goes
+   * within one TTL of the host's answer turning false. A host without the
+   * member, or one whose callback throws, gets the clear.
+   */
+  private _onReceiveInactivity(peer: PeerId): void {
+    const state = this.peers.get(peer);
+    if (!state) return;
+    state.inactivityTimer = null;
+    let expected = false;
+    try {
+      expected = this.host?.videoExpected?.(peer) === true;
+    } catch {
+      expected = false;
+    }
+    if (!expected || state.latest === null) {
+      this._clearPeerDisplay(peer);
+      return;
+    }
+    this._resetPeerReceiveState(peer);
+    this._armInactivityTimer(peer, state);
+  }
+
+  /**
+   * Everything `_clearPeerDisplay` resets except the frame on screen, its
+   * age and the subscriber notification: the feedback window, the seq and
+   * stop tracking, the jitter and transit averages, the stats window and
+   * the published stats row.
+   */
+  private _resetPeerReceiveState(peer: PeerId): void {
+    // A gap ends the feedback window too (second review F6).
+    this._rxWindows.delete(peer);
+    this._clearRxIdleTimer(peer);
+    const state = this.peers.get(peer);
+    if (!state) return;
+    state.lastSeq = 0;
+    state.stop = null;
+    state.lastArrivalMs = 0;
+    state.jitterEwma = 0;
+    state.transitEwma = 0;
+    state.bytesReceived = 0;
+    state.clipsReceived = 0;
+    state.windowStartMs = Date.now();
+    // Drop the published stats so a stats surface hides its video row.
+    this.signalsVideoStats.delete(peer);
+  }
+
+  /**
+   * How long the frame on screen for `peer` has been there, on the host
+   * clock. Null with no frame. Paint, NOT liveness.
+   */
+  shownFrameAgeMs(peer: PeerId): number | null {
+    const at = this.peers.get(peer)?.shownAtMs ?? null;
+    return at === null ? null : Math.max(0, this._clock.now() - at);
   }
 
   /**
@@ -1251,9 +1352,7 @@ export class FilmstripCarrier {
    * from the stop.
    */
   private _clearPeerDisplay(peer: PeerId): void {
-    // A gap ends the feedback window too (second review F6).
-    this._rxWindows.delete(peer);
-    this._clearRxIdleTimer(peer);
+    this._resetPeerReceiveState(peer);
     const state = this.peers.get(peer);
     if (!state) return;
     if (state.inactivityTimer !== null) {
@@ -1267,17 +1366,7 @@ export class FilmstripCarrier {
       }, URL_REVOKE_DELAY_MS);
       state.latest = null;
     }
-    state.lastSeq = 0;
-    state.lastArrivalMs = 0;
-    state.jitterEwma = 0;
-    state.transitEwma = 0;
-    state.bytesReceived = 0;
-    state.clipsReceived = 0;
-    state.clipsLost = 0;
-    state.windowStartMs = Date.now();
-
-    // Drop the published stats so a stats surface hides its video row.
-    this.signalsVideoStats.delete(peer);
+    state.shownAtMs = null;
 
     const subs = this.subscribers.get(peer);
     if (subs) {

@@ -1,5 +1,6 @@
 import { LitElement, html, css, PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
+import { classMap } from 'lit/directives/class-map.js';
 import {
   FilmstripPlayback,
   type FilmstripFrame,
@@ -52,6 +53,13 @@ export class PeerFilmstrip extends LitElement {
    */
   @property({ attribute: false })
   onActiveChange?: (active: boolean) => void;
+
+  /**
+   * The frame on the canvas is a held one, old enough to dim
+   * (`PeerTileState.videoHeld`, decided by `describePeerTile`).
+   */
+  @property({ type: Boolean })
+  held = false;
 
   /** Receive-side pacing for the current peer; rebuilt per subscription. */
   private _playback: FilmstripPlayback | null = null;
@@ -122,6 +130,11 @@ export class PeerFilmstrip extends LitElement {
       /* The canvas's own pixel size is the frame size (set in
          _applyFrame); CSS scales it to the box. Source frames are
          square, so this matches the box without distortion. */
+    }
+    /* A held frame (clips stopped, the carrier kept the last one) is
+       dimmed so it does not read as live video. */
+    .strip.held {
+      filter: brightness(0.45);
     }
     /* Match the pane shape — circle in circle view, slightly rounded
        in square view. :host-context lets us peek at the .video-container
@@ -354,7 +367,7 @@ export class PeerFilmstrip extends LitElement {
         .value=${String(this._scalePercent)}
         @input=${(e: Event) => this._onSlider(e)}
       />
-      <canvas class="strip"></canvas>
+      <canvas class=${classMap({ strip: true, held: this.held })}></canvas>
     `;
   }
 

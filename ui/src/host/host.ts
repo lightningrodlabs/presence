@@ -30,6 +30,7 @@ import type {
 } from '@holochain-open-dev/profiles';
 import type { PeerProfileV1 } from '../peer-profile-policy';
 import type { PeerProfiles } from './peer-profiles';
+import type { ScreenAcquisition } from '../screen-share-crop';
 
 /** The host seam for system audio (spec Section 4):
  *  `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
@@ -74,7 +75,9 @@ export interface PresenceHost {
    *  downloads through the page. */
   saveTextFile?(filename: string, text: string): Promise<string>;
   assets?: HostAssets;
-  acquireScreen?(): Promise<MediaStream>;
+  /** The host's picker, then the capture of the chosen source. `area` is
+   *  the part of it the user chose to share, null for all of it. */
+  acquireScreen?(): Promise<ScreenAcquisition>;
   captureAudioSources?: CaptureAudioSourcesFn;
   localModels?: LocalModelsApi;
   /** Our own profile as peers should see it, for the profile exchange

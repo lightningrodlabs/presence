@@ -712,7 +712,6 @@ function stats() {
     videoRx: mapObj(filmstrip.signalsVideoStats, s => ({
       fpsActual: s.fpsActual,
       kbps: s.kbps,
-      lossPercent: s.lossPercent,
       transitMs: s.transitMs,
     })),
     epochAdopts,

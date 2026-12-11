@@ -205,10 +205,11 @@ export async function connectStandaloneHost(args: {
       (appClient.client as { close?: () => void }).close?.();
     },
     // `navigator.mediaDevices` is undefined outside a secure context (and
-    // under jsdom), so it is read with `?.`.
+    // under jsdom), so it is read with `?.`. The browser's own picker offers
+    // no area, so the whole source is shared (`area: null`).
     acquireScreen:
       typeof mediaDevices?.getDisplayMedia === 'function'
-        ? () => mediaDevices.getDisplayMedia({ video: true })
+        ? async () => ({ stream: await mediaDevices.getDisplayMedia({ video: true }), area: null })
         : undefined,
   };
 }

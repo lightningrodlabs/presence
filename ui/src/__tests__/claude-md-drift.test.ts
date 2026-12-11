@@ -82,6 +82,12 @@ const KNOWN_DELETED = new Set([
   'filmstrip-feedback-wiring.test.ts', // filmstrip-feedback-carrier.test.ts
   'filmstrip-ack-wiring.test.ts', // filmstrip-ack-carrier.test.ts
   'voice-counters-wiring.test.ts', // voice-counters.test.ts
+  // Deleted by the filmstrip rate-ceiling round (2026-12-03) with the
+  // probe ladder and the doubling window they simulated; cited by the
+  // 2026-11-19 backpressure bullet. Successor:
+  // `packages/signals-media/src/__tests__/filmstrip-target-link-sim.test.ts`.
+  'filmstrip-feedback-link-sim.test.ts',
+  'filmstrip-ack-link-sim.test.ts',
 ]);
 
 const SKIP_DIRS = new Set([

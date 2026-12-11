@@ -20,6 +20,12 @@
  * connecting-media literal, its `!conn.connected` avatar-hiding arm,
  * the amber signaling-held dot, and `_renderAudioLevelMeter`'s
  * meter-removed-when-muted arm.
+ *
+ * The held frame (docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md,
+ * D7): the filmstrip background follows the frame the carrier holds
+ * (`filmstripShownAgeMs`), not the arrival window. It replaced the
+ * `filmstripLive` input (2026-12-03), under which a slow link's tile went
+ * to the avatar between two clips.
  */
 import type { AudioLinkState } from './types';
 import { INTENT_DIFF_GRACE_MS, VIDEO_PACED_COPY } from './intent-diff-policy';
@@ -33,6 +39,14 @@ import { INTENT_DIFF_GRACE_MS, VIDEO_PACED_COPY } from './intent-diff-policy';
  * presence tick by `decideSilenceStamps`.
  */
 export const LINK_STUCK_ACT_MS = 30_000;
+
+/**
+ * How old the filmstrip frame on a tile may be before the tile dims it
+ * and says video is paused. A paint timer for the held-frame copy and
+ * dim, NOT liveness: whether the frame stays at all is the carrier's
+ * decision (`FilmstripHost.videoExpected`).
+ */
+export const FILMSTRIP_HELD_NOTICE_MS = 10_000;
 
 export type PeerTileSlot = {
   connected: boolean;
@@ -56,8 +70,8 @@ export type PeerTileInputs = {
   peerCameraOn: boolean | undefined;
   /** The `_openConnections` slot, if any. */
   slot: PeerTileSlot | undefined;
-  /** Filmstrip frames within MEDIA_LIVE_WINDOW_MS (the store's read). */
-  filmstripLive: boolean;
+  /** Age of the filmstrip frame the carrier holds for this peer; null = none. A paint input, NOT liveness. */
+  filmstripShownAgeMs: number | null;
   audioSilentSince: number | undefined;
   videoSilentSince: number | undefined;
   /** `PeerRecord.qualityBucket`, concatenated segments like `type:quality:noise:latency`. */
@@ -74,6 +88,8 @@ export type PeerTileState = {
   statusLine: string | undefined;
   attention: 'none' | 'wait' | 'act';
   reason: string;
+  /** The filmstrip frame on screen is old enough to dim (`FILMSTRIP_HELD_NOTICE_MS`). */
+  videoHeld: boolean;
 };
 
 const NO_AUDIO_COPY = 'no audio — reconnecting…';
@@ -86,6 +102,15 @@ function qualityOf(bucket: string | undefined): PeerTileState['quality'] {
   return seg === 'ok' || seg === 'poor' || seg === 'bad' ? seg : 'unknown';
 }
 
+/** Whether a peer's camera may be on: true unless the peer said it is off.
+ *  `undefined` (no payload yet, or a build before `cameraOn`) is unknown
+ *  and counts as may-be-on (spec decision 7's show rule). The ONE read of
+ *  that rule: the tile's video and filmstrip arms below and the track-health
+ *  poll's video expectation (`transport/track-health-policy.ts`). */
+export function peerCameraMayBeOn(peerCameraOn: boolean | undefined): boolean {
+  return peerCameraOn !== false;
+}
+
 /** A video track that can carry frames: the slot is `connected` (a track
  *  before DTLS carries nothing — the circle-tile oval fix's measured
  *  trigger), present, unmuted, and the peer has not said the camera is
@@ -95,7 +120,7 @@ export function webrtcVideoLive(
   peerCameraOn: boolean | undefined,
 ): boolean {
   return (
-    !!slot?.connected && !!slot.video && !slot.videoMuted && peerCameraOn !== false
+    !!slot?.connected && !!slot.video && !slot.videoMuted && peerCameraMayBeOn(peerCameraOn)
   );
 }
 
@@ -103,11 +128,10 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
   const audioFlowing = s.audioLink === 'webrtc' || s.audioLink === 'signals';
   const background: PeerTileState['background'] = webrtcVideoLive(s.slot, s.peerCameraOn)
     ? 'video'
-    : // An explicit cameraOn:false beats a clip still inside
-      // MEDIA_LIVE_WINDOW_MS: the payload arrives as a ModuleState push
-      // when the camera goes off, so the avatar returns at once instead
-      // of when the last clip ages out (2026-11-19 field report).
-      s.filmstripLive && s.peerCameraOn !== false
+    : // An explicit cameraOn:false beats a frame the carrier still
+      // holds: the payload arrives as a ModuleState push when the camera
+      // goes off, so the avatar returns at once (2026-11-19 field report).
+      s.filmstripShownAgeMs !== null && peerCameraMayBeOn(s.peerCameraOn)
       ? 'filmstrip'
       : 'avatar';
   const audio: PeerTileState['audio'] = s.peerMicMuted
@@ -120,7 +144,8 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
     statusLine: string | undefined,
     attention: PeerTileState['attention'],
     reason: string,
-  ): PeerTileState => ({ background, audio, quality, statusLine, attention, reason });
+    videoHeld = false,
+  ): PeerTileState => ({ background, audio, quality, statusLine, attention, reason, videoHeld });
 
   // Audio line: only for genuine silence — not flowing, not muted, and
   // the peer is evidenced by the signals path (absent/blocked/unknown
@@ -164,9 +189,18 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
     s.slot?.connected &&
     s.slot.video &&
     s.slot.videoMuted &&
-    s.peerCameraOn !== false
+    peerCameraMayBeOn(s.peerCameraOn)
   ) {
     return out(CONNECTING_VIDEO_COPY, 'wait', 'video-track-muted');
+  }
+  // A filmstrip frame held past the notice time: clips stopped (a paced
+  // slow link, a stall) and the carrier kept the last one on screen.
+  if (
+    background === 'filmstrip' &&
+    s.filmstripShownAgeMs !== null &&
+    s.filmstripShownAgeMs >= FILMSTRIP_HELD_NOTICE_MS
+  ) {
+    return out(VIDEO_PACED_COPY, 'none', 'video-held', true);
   }
   if (s.peerCameraOn === true && background === 'avatar') {
     const waitingFor =

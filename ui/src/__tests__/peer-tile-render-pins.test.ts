@@ -18,6 +18,9 @@ import { describe, it, expect } from 'vitest';
  *   (3) read `conn.video` / `conn?.video` in the tile (a second, raw
  *       video-state read that bypasses `tile.background`).
  *   (4) drive `.hideAvatar=` from anything but `tile.background`.
+ *   (6) drop `.held=${tile.videoHeld}` from `<peer-filmstrip>`, or the
+ *       element's `held` class or its dim rule (the held frame then
+ *       looks live; rate-ceiling spec D7).
  *   (5) drop the details-overlay signals-stale marker
  *       (`!this._activeAgents.value[pubkeyB64]` inside the
  *       `_showConnectionDetails` block), the carrier fact CLAUDE.md
@@ -70,5 +73,14 @@ describe('_renderPeerTile template mapping', () => {
     const marker = body.indexOf('!this._activeAgents.value[pubkeyB64]');
     expect(overlay).toBeGreaterThan(-1);
     expect(marker).toBeGreaterThan(overlay);
+  });
+
+  it('(6) the held-frame flag reaches <peer-filmstrip> and dims its canvas', () => {
+    const tag = body.slice(body.indexOf('<peer-filmstrip'), body.indexOf('</peer-filmstrip>'));
+    expect(tag).toContain('.held=${tile.videoHeld}');
+    const el = readFileSync(join(__dirname, '..', 'room', 'elements', 'peer-filmstrip.ts'), 'utf8');
+    expect(el).toMatch(/@property\(\{ type: Boolean \}\)\s+held = false;/);
+    expect(el).toContain("classMap({ strip: true, held: this.held })");
+    expect(el).toMatch(/\.strip\.held \{\s*filter: brightness\(0\.45\);/);
   });
 });

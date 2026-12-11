@@ -1,7 +1,9 @@
+import type { NetworkSource } from '../network-stats';
 import { EntryRecord, ZomeClient, getCellIdFromRoleName } from '@holochain-open-dev/utils';
 import {
   AgentPubKey,
   AppClient,
+  AppWebsocket,
   CellId,
   RoleName,
   Record,
@@ -17,7 +19,11 @@ import {
   RoomSignal,
 } from '../types';
 import type { SignalMsgType } from '../transport/wire-contract';
-import { decodeDirectSignal, encodeDirectSignal } from '../direct-signal';
+import {
+  DIRECT_SIGNAL_SEND_TIMEOUT_MS,
+  decodeDirectSignal,
+  encodeDirectSignal,
+} from '../direct-signal';
 
 function sameCell(a: CellId, b: CellId): boolean {
   return (
@@ -164,15 +170,41 @@ export class RoomClient extends ZomeClient<RoomSignal> {
    * the `fixtures/wire-contract.json` update ceremony.
    *
    * Resolves once the local conductor accepted the request; delivery is
-   * best effort, as it was over remote signals.
+   * best effort, as it was over remote signals. The request
+   * rejects after `DIRECT_SIGNAL_SEND_TIMEOUT_MS` when the conductor did
+   * not answer. The first call also waits for the cell lookup
+   * (`cellId`), which has the client's default timeout.
    */
+  /**
+   * The conductor's transport stats and this room's agent infos, read
+   * for the log only (`network-stats.ts`). A host whose client lacks
+   * either call makes the read reject, which the reader treats as no
+   * answer.
+   */
+  networkSource(): NetworkSource {
+    return {
+      stats: () => this.client.dumpNetworkStats(),
+      agentInfos: async () => {
+        const [dnaHash] = await this.cellId();
+        // `agentInfo` is on `AppWebsocket` (what Moss hands a Tool), not
+        // on the `AppClient` interface.
+        const client = this.client as AppClient & Partial<Pick<AppWebsocket, 'agentInfo'>>;
+        if (!client.agentInfo) throw new Error('this client has no agentInfo');
+        return client.agentInfo({ dna_hashes: [dnaHash] });
+      },
+    };
+  }
+
   async sendMessage(toAgents: AgentPubKey[], msgType: SignalMsgType, payload: string = ''): Promise<void> {
     if (toAgents.length === 0) return;
     const [dnaHash] = await this.cellId();
-    await this.client.sendDirectSignal({
-      dna_hash: dnaHash,
-      agents: toAgents,
-      signal: encodeDirectSignal(msgType, payload),
-    });
+    await this.client.sendDirectSignal(
+      {
+        dna_hash: dnaHash,
+        agents: toAgents,
+        signal: encodeDirectSignal(msgType, payload),
+      },
+      DIRECT_SIGNAL_SEND_TIMEOUT_MS,
+    );
   }
 }
