@@ -65,7 +65,7 @@ jobs:
           - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
           - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
-          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). A run can lack the aarch64 one when GitHub has no Apple silicon runner free."
+          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). Both are built on an Intel runner; the aarch64 one is cross-compiled."
 
   build:
     needs: [create-release]
@@ -77,12 +77,13 @@ jobs:
         include:
           - os: ubuntu-22.04
             bundles: deb,appimage
-          # macos-14 was refused ("not supported", 2026-12-11); the labels
-          # Moss's release workflows use.
-          - os: macos-latest
+          # Apple silicon is cross-compiled on the Intel runner: the arm64
+          # runners (macos-latest) were not acquired for capacity on five
+          # attempts on 2026-12-11, and macos-14 was refused as unsupported.
+          - os: macos-15-intel
             bundles: dmg
-          # Intel, also on Apple silicon through Rosetta. arm64 runners were
-          # not acquired for capacity on three runs in a row (2026-12-11).
+            target: aarch64-apple-darwin
+          # Intel, also on Apple silicon through Rosetta.
           - os: macos-15-intel
             bundles: dmg
           - os: windows-2022
@@ -130,10 +131,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/standalone/src-tauri -> target
+          # The two macOS entries share a runner label; keep their caches apart.
+          key: ${{ matrix.target || 'host' }}
 
       - run: npm ci
 
@@ -143,12 +147,13 @@ jobs:
       - name: Build
         # bundle.active is false in tauri.conf.json, so a local `tauri build`
         # makes only the binary; CI turns bundling on.
-        run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }}
+        run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 
       - name: Collect installers
         id: collect
         run: |
-          B=apps/standalone/src-tauri/target/release/bundle
+          # With --target, cargo writes under target/<triple>/release.
+          B=apps/standalone/src-tauri/target/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/bundle
           mkdir -p out
           find "$B" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
           ls -l out
@@ -156,7 +161,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: presence-standalone-${{ matrix.os }}
+          name: presence-standalone-${{ matrix.os }}${{ matrix.target && format('-{0}', matrix.target) || '' }}
           path: out/*
 
       - name: Upload to the prerelease
