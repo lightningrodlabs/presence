@@ -3406,6 +3406,7 @@ export class RoomView extends LitElement {
           <sl-icon class="share-kind-icon" .src=${wrapPathInSvg(mod.icon)}></sl-icon>
           <avatar-with-nickname
             .size=${20}
+            .nicknameSize=${16}
             .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
             style="height: 20px;"
           ></avatar-with-nickname>
@@ -3527,6 +3528,7 @@ export class RoomView extends LitElement {
               <div class="share-header-sharer">
                 <avatar-with-nickname
                   .size=${24}
+                  .nicknameSize=${17}
                   .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
                   style="height: 24px;"
                 ></avatar-with-nickname>
@@ -5085,6 +5087,9 @@ export class RoomView extends LitElement {
         box-sizing: border-box;
         background: #1b2036;
         color: #e6e9f8;
+        /* A thin line in the kind's color between the header and the
+           shared content. */
+        border-bottom: 1px solid var(--share-accent, #ffe100);
         user-select: none;
         -webkit-user-select: none;
       }
@@ -5168,6 +5173,7 @@ export class RoomView extends LitElement {
         border-radius: 16px;
         background: #1b2036;
         color: #e6e9f8;
+        font: inherit;
         font-size: 20px;
         cursor: pointer;
       }
@@ -5498,6 +5504,15 @@ export class RoomView extends LitElement {
         flex: 1;
         min-height: 0;
         width: 100%;
+      }
+
+      /* The chips row is not a share: it keeps its own height and width
+         (the rule above would give it an equal part of the panel, which
+         left a hidden share's room empty). Pinned by the hidden-share
+         case in harness/layout.spec.ts. */
+      .screen-share-panel > .hidden-shares {
+        flex: none;
+        width: auto;
       }
 
       .screen-share-panel .single {

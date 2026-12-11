@@ -367,3 +367,20 @@ test('a maximized circle tile fits the pane', async ({ page }) => {
     expect(t.left + t.width, label).toBeLessThanOrEqual(vp.width + 1);
   }
 });
+
+/**
+ * Field report 2026-12-11: hiding a share for yourself left its room
+ * empty. `.screen-share-panel > *` gives every child of the panel an
+ * equal part of its height, and the chips row was one such child.
+ *
+ * Negative control: without the `.screen-share-panel > .hidden-shares`
+ * rule the chips row takes half the panel and this fails.
+ */
+test('a share hidden for me gives its room to the other shares', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=split&shape=circle&n=2&shares=2');
+  await page.waitForFunction(() => !!(window as any).harness);
+  const m = await page.evaluate(() => (window as any).harness.hideFirstShare());
+  expect(m.chips).toBeLessThanOrEqual(60);
+  expect(m.visible).toBeGreaterThanOrEqual(m.panel - m.chips - 20);
+});
