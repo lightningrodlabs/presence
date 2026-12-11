@@ -1,0 +1,149 @@
+name: standalone-desktop-build
+# Test builds of the stand-alone Presence app (apps/standalone) for Linux,
+# macOS (Apple silicon) and Windows. Unsigned, on Moss's production bootstrap
+# server and relay (a release build; network.rs), bundling the RELEASED happ of
+# ui/package.json's version (scripts/fetch-released-happ.mjs), so a share code
+# from a Moss group joins.
+#
+# Run by hand from the Actions tab ("Run workflow"): each run creates a GitHub
+# prerelease tagged standalone-v<version>-test.<run number> and uploads the
+# installers to it. GitHub shows that button only for a workflow on the
+# repository's default branch.
+#
+# A pull request that changes this file builds the three platforms too, so a
+# change to the build is tried before it is merged. It uploads workflow
+# artifacts and creates no release.
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Short note shown on the release page'
+        required: false
+        default: 'Stand-alone test build.'
+  pull_request:
+    paths:
+      - .github/workflows/standalone-desktop-build.yaml
+
+concurrency:
+  group: standalone-desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  create-release:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.TAG }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute tag
+        id: tag
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./ui/package.json').version")
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TAG=standalone-v${VERSION}-test.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Create prerelease
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        shell: bash
+        run: |
+          gh release create "${{ steps.tag.outputs.TAG }}" \
+            --title "Presence stand-alone ${{ steps.tag.outputs.VERSION }} (test ${{ github.run_number }})" \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --notes "${RELEASE_NOTES}
+
+          ## Read before installing
+
+          - These builds are not signed. On macOS, open the app the first time with right-click, then Open. On Windows, SmartScreen asks first: choose More info, then Run anyway.
+          - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
+          - Each install is a new agent, not your Moss identity.
+          - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
+          - macOS builds are for Apple silicon only."
+
+  build:
+    needs: [create-release]
+    # The release job is skipped on a pull request; build anyway.
+    if: ${{ !cancelled() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+          - os: macos-14
+            bundles: dmg
+          - os: windows-latest
+            bundles: nsis
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # Tauri's WebKitGTK build deps, `file` and libfuse2 for the AppImage
+          # tools, and the GStreamer plugins the AppImage bundles
+          # (bundle.linux.appimage.bundleMediaFramework in tauri.conf.json).
+          sudo apt-get install -y \
+            build-essential libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-libav
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The same Rust as the flake's `tauri` shell.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/standalone/src-tauri -> target
+
+      - run: npm ci
+
+      - name: The released happ of this version
+        run: npm run fetch:happ
+
+      - name: Build
+        # bundle.active is false in tauri.conf.json, so a local `tauri build`
+        # makes only the binary; CI turns bundling on.
+        run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }}
+
+      - name: Collect installers
+        id: collect
+        run: |
+          B=apps/standalone/src-tauri/target/release/bundle
+          mkdir -p out
+          find "$B" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: presence-standalone-${{ matrix.os }}
+          path: out/*
+
+      - name: Upload to the prerelease
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ needs.create-release.outputs.tag }}" out/* --clobber
