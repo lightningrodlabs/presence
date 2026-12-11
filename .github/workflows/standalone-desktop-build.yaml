@@ -1,6 +1,6 @@
 name: standalone-desktop-build
 # Test builds of the stand-alone Presence app (apps/standalone) for Linux,
-# macOS (Apple silicon) and Windows. Unsigned, on Moss's production bootstrap
+# macOS (Apple silicon and Intel) and Windows. Unsigned, on Moss's production bootstrap
 # server and relay (a release build; network.rs), bundling the RELEASED happ of
 # ui/package.json's version (scripts/fetch-released-happ.mjs), so a share code
 # from a Moss group joins.
@@ -65,7 +65,7 @@ jobs:
           - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
           - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
-          - macOS builds are for Apple silicon only."
+          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). A run can lack the aarch64 one when GitHub has no Apple silicon runner free."
 
   build:
     needs: [create-release]
@@ -80,6 +80,10 @@ jobs:
           # macos-14 was refused ("not supported", 2026-12-11); the labels
           # Moss's release workflows use.
           - os: macos-latest
+            bundles: dmg
+          # Intel, also on Apple silicon through Rosetta. arm64 runners were
+          # not acquired for capacity on three runs in a row (2026-12-11).
+          - os: macos-15-intel
             bundles: dmg
           - os: windows-2022
             bundles: nsis

@@ -59,7 +59,8 @@ release notes.
    refuses a script inlined as a `data:` URL, and the voice worklet must
    be its own file in `ui/dist/assets/`.
 
-   CI builds the installers for Linux, macOS (Apple silicon) and Windows.
+   CI builds the installers for Linux, macOS (Apple silicon and Intel) and
+   Windows.
    After step 8, run the `standalone-desktop-build` workflow by hand from
    the Actions tab. The workflow runs `npm run fetch:happ`
    (`scripts/fetch-released-happ.mjs`). That script takes the happ out of
