@@ -4949,6 +4949,26 @@ export class RoomView extends LitElement {
         min-width: 0;
       }
 
+      /* A maximized circle is the largest circle that fits the pane, in
+         either window orientation. Sized in cqw/cqh against
+         .videos-container, which is a size container here (below) as it
+         is in the auto grid. With the plain .maximized rule the circle
+         took the pane's width as its diameter and ran off the bottom of
+         a landscape window. Pinned by "a maximized circle tile fits the
+         pane" in harness/layout.spec.ts. */
+      .videos-container:not(.split-mode):not(.auto-grid) {
+        container-type: size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
+      }
+      .video-container.maximized:not(.square-view):not(.screen-share) {
+        box-sizing: border-box;
+        width: min(100cqw, 100cqh);
+        height: auto;
+        min-width: 0;
+        flex: none;
+      }
+
       .maximize-icon {
         position: absolute;
         bottom: 5px;

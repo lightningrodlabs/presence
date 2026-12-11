@@ -338,3 +338,32 @@ test('a maximized people tile takes clicks while a share is active', async ({ pa
     expect(ok, `shape=${shape}`).toBe(true);
   }
 });
+
+/**
+ * Field report 2026-12-11: a maximized circle tile took the pane's width
+ * as its diameter and ran off the bottom of a landscape window (a
+ * 734 px circle in a 730 x 620 window), where the rectangle fits.
+ *
+ * Negative control: without the
+ * `.video-container.maximized:not(.square-view):not(.screen-share)` rule
+ * the landscape viewport fails here.
+ */
+test('a maximized circle tile fits the pane', async ({ page }) => {
+  for (const vp of [
+    { width: 730, height: 620 },
+    { width: 500, height: 800 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto('/harness/layout-harness.html?mode=maximized-person&shape=circle&n=2');
+    await page.waitForFunction(() => !!(window as any).harness);
+    const t = await page.evaluate(() => {
+      const m = (window as any).harness.measure();
+      return m.tiles.find((x: any) => x.role === 'person' && x.width > 0);
+    });
+    const label = `${vp.width}x${vp.height}`;
+    expect(Math.abs(t.width - t.height), label).toBeLessThanOrEqual(1);
+    expect(t.windowOverflow, label).toBeLessThanOrEqual(1);
+    expect(t.left, label).toBeGreaterThanOrEqual(-1);
+    expect(t.left + t.width, label).toBeLessThanOrEqual(vp.width + 1);
+  }
+});
