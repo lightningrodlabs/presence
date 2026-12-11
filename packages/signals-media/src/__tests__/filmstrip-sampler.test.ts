@@ -17,8 +17,14 @@ interface FakeVideo {
   videoWidth: number;
   played: number;
   paused: number;
+  /** Whether the element is in the page (`document.body.appendChild`). */
+  inPage: boolean;
+  /** `inPage` at the last `play()` call; null before any. */
+  inPageAtPlay: boolean | null;
+  style: Record<string, string>;
   play(): Promise<void>;
   pause(): void;
+  remove(): void;
 }
 
 let videos: FakeVideo[] = [];
@@ -34,13 +40,47 @@ function makeFakeVideo(): FakeVideo {
     videoWidth: 640,
     played: 0,
     paused: 0,
+    inPage: false,
+    inPageAtPlay: null,
+    style: {},
     async play() {
       this.played += 1;
+      this.inPageAtPlay = this.inPage;
     },
     pause() {
       this.paused += 1;
     },
+    remove() {
+      this.inPage = false;
+    },
   };
+}
+
+/** `document.body`: appending puts the fake element in the page. */
+const fakeBody = {
+  appendChild(v: FakeVideo) {
+    v.inPage = true;
+    return v;
+  },
+};
+
+/**
+ * WebKitGTK 2.52's rule (field run 2026-12-11, GStreamer log of the
+ * stand-alone app: "Muted video player not visible in viewport", then
+ * "Play (state change saved due to suspend)"): a muted video that is not in
+ * the page when `play()` is called is suspended, and its `play()` never
+ * settles. Install as `document.createElement`.
+ */
+function webkitGtkCreateElement(tag: string): FakeVideo {
+  if (tag !== 'video') throw new Error(`unexpected createElement(${tag})`);
+  const v = makeFakeVideo();
+  v.play = function () {
+    this.played += 1;
+    this.inPageAtPlay = this.inPage;
+    return this.inPage || !this.muted ? Promise.resolve() : new Promise<void>(() => {});
+  };
+  videos.push(v);
+  return v;
 }
 
 const g = globalThis as unknown as Record<string, unknown>;
@@ -57,6 +97,7 @@ describe('FilmstripSampler', () => {
     bitmapCalls = [];
     bitmapResolver = null;
     g.document = {
+      body: fakeBody,
       createElement: (tag: string) => {
         if (tag !== 'video') throw new Error(`unexpected createElement(${tag})`);
         const v = makeFakeVideo();
@@ -177,6 +218,57 @@ describe('FilmstripSampler', () => {
     expect(videos[0].played).toBe(2);
 
     s.stop();
+  });
+
+  it('puts its muted element in the page, unseen, before play(): WebKitGTK suspends a muted video outside the viewport', async () => {
+    g.document = { body: fakeBody, createElement: webkitGtkCreateElement };
+    const s = new FilmstripSampler();
+
+    expect(await s.start(fakeTrack(), 100, () => {})).toBe(true);
+    expect(videos[0].muted).toBe(true);
+    expect(videos[0].inPageAtPlay).toBe(true);
+    expect(videos[0].style).toMatchObject({
+      position: 'fixed',
+      width: '1px',
+      height: '1px',
+      opacity: '0',
+      pointerEvents: 'none',
+    });
+    s.stop();
+  });
+
+  it('negative control: the WebKitGTK fake hangs an element that is not in the page', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    g.document = { createElement: webkitGtkCreateElement }; // no body to put it in
+    const s = new FilmstripSampler();
+    let settled: boolean | null = null;
+    void s.start(fakeTrack(), 100, () => {}).then(ok => {
+      settled = ok;
+    });
+
+    await vi.advanceTimersByTimeAsync(FILMSTRIP_PLAY_TIMEOUT_MS);
+    expect(videos[0].inPageAtPlay).toBe(false);
+    expect(settled).toBe(false);
+    err.mockRestore();
+  });
+
+  it('takes the element out of the page on stop and on a failed start', async () => {
+    const s = new FilmstripSampler();
+    await s.start(fakeTrack(), 100, () => {});
+    expect(videos[0].inPage).toBe(true);
+    s.stop();
+    expect(videos[0].inPage).toBe(false);
+
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    (g.document as { createElement: (t: string) => FakeVideo }).createElement = (tag: string) => {
+      const v = webkitGtkCreateElement(tag);
+      v.play = () => new Promise<void>(() => {});
+      return v;
+    };
+    void s.start(fakeTrack(), 100, () => {});
+    await vi.advanceTimersByTimeAsync(FILMSTRIP_PLAY_TIMEOUT_MS);
+    expect(videos[1].inPage).toBe(false);
+    err.mockRestore();
   });
 
   it('stop clears the interval and releases the video element', async () => {

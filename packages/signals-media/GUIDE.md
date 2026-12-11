@@ -57,7 +57,7 @@ The engine table is in [`README.md`](README.md#browser-support).
 
 There is **one capture path per medium** and it is the portable one:
 `getUserMedia` track → `MediaStreamAudioSourceNode` → an `AudioWorkletProcessor`
-that posts 20 ms (960-sample, 48 kHz) blocks, and camera track → a detached
+that posts 20 ms (960-sample, 48 kHz) blocks, and camera track → an unseen one-pixel
 `<video>` → `createImageBitmap` → worker → `OffscreenCanvas.convertToBlob`.
 `MediaStreamTrackProcessor` is deliberately not used — WebKit does not implement
 it for audio.
