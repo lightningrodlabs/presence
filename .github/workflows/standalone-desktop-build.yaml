@@ -77,9 +77,11 @@ jobs:
         include:
           - os: ubuntu-22.04
             bundles: deb,appimage
-          - os: macos-14
+          # macos-14 was refused ("not supported", 2026-12-11); the labels
+          # Moss's release workflows use.
+          - os: macos-latest
             bundles: dmg
-          - os: windows-latest
+          - os: windows-2022
             bundles: nsis
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
