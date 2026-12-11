@@ -22,12 +22,16 @@ tauri-build = { version = "2.2.0", default-features = false , features = [] }
 
 [dependencies]
 tauri = { version = "2.11", features = [] }
-# Pinned to the runtime-tauri commit flake.lock pins (Holochain 0.7.2).
-tauri-plugin-holochain = { git = "https://github.com/holochain/runtime-tauri", rev = "aa3964a30f38da345e26afd548933a2ed15902e4" }
+# The app always runs on the Moss Holochain fork, whose nodes reject stock
+# peers (owner's decision, 2026-12-09). The plugin comes from the runtime-tauri
+# fork's moss-0.16 branch, which tracks upstream and differs only in pointing
+# Holochain, kitsune2 and lair at the fork. Move this rev and the holochain tag
+# below together, to the tag Moss ships (moss/holochain-checksums.json).
+tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev = "051d77758e4e82e73b13ad6a14e5317f9aaf0184" }
 tauri-plugin-log = "2"
 # default-features = false as in runtime-tauri: the wasm backend is chosen per
 # target by the runtime crate; `encryption` and `schema` are what it re-adds.
-holochain = { version = "0.7.2", default-features = false, features = ["encryption", "schema"] }
+holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holochain-0.7.1-mdns.16", default-features = false, features = ["encryption", "schema"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
@@ -38,3 +42,4 @@ log = "0.4"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
