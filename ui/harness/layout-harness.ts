@@ -20,7 +20,11 @@
  * the live `_updateGrid`.
  *
  * URL params:
- *   mode   = grid | split        (default grid)
+ *   mode   = grid | split | maximized-person   (default grid) —
+ *            `maximized-person` is render()'s output while a share is
+ *            active and a PEOPLE tile is maximized: no split-mode, the
+ *            share tiles `hidden` inside .screen-share-panel, tile 0
+ *            `maximized`, the other people tiles `hidden`.
  *   shape  = circle | rect       (default circle)
  *   n      = people tile count   (default 2)
  *   shares = screen-share count  (default 1, split mode only)
@@ -38,7 +42,7 @@ import { bindVideoStream } from '../src/room/video-bind';
 import { describePeerTile } from '../src/peer-tile-policy';
 import type { PeerTileInputs } from '../src/peer-tile-policy';
 
-type Mode = 'grid' | 'split';
+type Mode = 'grid' | 'split' | 'maximized-person';
 
 interface PaneReport {
   role: string;
@@ -310,7 +314,40 @@ function buildSplit(): string {
     </div>`;
 }
 
-rvShadow.innerHTML = mode === 'split' ? buildSplit() : buildGrid();
+/**
+ * Mirror of render() with `hasShared && _maximizedVideo === <a people
+ * tile>`: splitMode and autoGrid are both false, renderSharedPanel gives
+ * every share `idToLayout` = 'hidden', and the people tiles sit in the
+ * .layout-transparent wrapper with the maximized one first.
+ */
+function buildMaximizedPerson(): string {
+  const shapeCls = isRect ? ['square-view'] : [];
+  let people = tile('1', ['maximized', ...shapeCls], 'person', aspect);
+  for (let i = 1; i < n; i += 1) {
+    people += tile(`${i + 1}`, ['hidden', ...shapeCls], 'person', aspect);
+  }
+  let shareHtml = '';
+  for (let i = 0; i < shares; i += 1) {
+    shareHtml += tile(`S${i + 1}`, ['screen-share', 'shared-panel-frame', 'hidden'], 'share', 16 / 9);
+  }
+  return `
+    <div class="row center-content room-name">Main Room</div>
+    <div class="videos-container" data-pane="videos-container">
+      <div class="screen-share-panel" data-pane="screen-share-panel">
+        ${shareHtml}
+      </div>
+      <div class="layout-transparent">
+        ${people}
+      </div>
+    </div>`;
+}
+
+rvShadow.innerHTML =
+  mode === 'split'
+    ? buildSplit()
+    : mode === 'maximized-person'
+      ? buildMaximizedPerson()
+      : buildGrid();
 
 // A little fill so tiles are visible in screenshots without a real <video>.
 const fillStyle = document.createElement('style');
@@ -653,6 +690,17 @@ function measurePeerTile(): PeerTileMeasure {
   relayout,
   measure,
   expectedAspect: aspect,
+  /**
+   * What a click at the centre of the maximized tile lands on: true iff
+   * the hit element is the tile or inside it.
+   */
+  maximizedTileTakesClicks: (): boolean => {
+    const t = rvShadow.querySelector('.video-container.maximized');
+    if (!t) throw new Error('no maximized tile');
+    const r = t.getBoundingClientRect();
+    const hit = rvShadow.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && t.contains(hit);
+  },
   peerTile:
     content === 'peer'
       ? { setState: setPeerTileState, measure: measurePeerTile, states: Object.keys(PEER_STATES) }

@@ -316,3 +316,25 @@ test('circle tile stays 1:1 through WebRTC establishment (peer-tile content stac
   writeFileSync(join(RESULTS, 'circle-tile-oval.md'), md + '\n');
   expect(violations, `\n${violations.join('\n')}\n`).toEqual([]);
 });
+
+/**
+ * Field report 2026-12-11: with a share active, a double click on a
+ * people tile maximized it and no later click reached it, so it could not
+ * be made small again. Outside split mode `.screen-share-panel` is
+ * `position: absolute; inset: 0; z-index: 2`; with a people tile
+ * maximized every share inside it is `hidden`, and the empty panel still
+ * covered the tile and took its clicks.
+ *
+ * Negative control: without the `pointer-events` rules on
+ * `.videos-container:not(.split-mode) .screen-share-panel` this fails for
+ * both shapes.
+ */
+test('a maximized people tile takes clicks while a share is active', async ({ page }) => {
+  for (const shape of ['circle', 'rect']) {
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.goto(`/harness/layout-harness.html?mode=maximized-person&shape=${shape}&n=3`);
+    await page.waitForFunction(() => !!(window as any).harness);
+    const ok = await page.evaluate(() => (window as any).harness.maximizedTileTakesClicks());
+    expect(ok, `shape=${shape}`).toBe(true);
+  }
+});
