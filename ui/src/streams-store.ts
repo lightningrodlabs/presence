@@ -2918,6 +2918,32 @@ export class StreamsStore {
   _connectionStatuses: Writable<ConnectionStatuses> = writable({});
 
   /**
+   * Peers this user muted for themselves ("soft mute"): their audio is
+   * not played on this device, on either carrier. Local playback only:
+   * nothing is sent, the peer is not told, and it lasts for this room
+   * visit. NOT capture intent, so it is outside LocalIntent (intent.ts),
+   * which records what this user sends. The two playback sites read it:
+   * signals voice through VoiceCarrier.setPeerMuted (toggleSoftMute
+   * below), WebRTC audio through the peer tile's <video>.muted
+   * (room-view.ts, _renderPeerTile).
+   */
+  _softMutedPeers: Writable<ReadonlySet<AgentPubKeyB64>> = writable(new Set());
+
+  isSoftMuted(peer: AgentPubKeyB64): boolean {
+    return get(this._softMutedPeers).has(peer);
+  }
+
+  toggleSoftMute(peer: AgentPubKeyB64): void {
+    const next = new Set(get(this._softMutedPeers));
+    const muted = !next.has(peer);
+    if (muted) next.add(peer);
+    else next.delete(peer);
+    voiceController.setPeerMuted(peer, muted);
+    this._softMutedPeers.set(next);
+    this.logger.logCustomMessage(`SoftMute ${muted ? 'on' : 'off'} peer=${peer.slice(0, 8)}`);
+  }
+
+  /**
    * The statuses of WebRTC connections with peers to our own screen share
    * stream. Delegates to `screenShareLinks`.
    */

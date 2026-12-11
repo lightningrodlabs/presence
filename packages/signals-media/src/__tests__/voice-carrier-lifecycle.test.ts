@@ -191,6 +191,45 @@ describe('VoiceCarrier bind/unbind symmetry', () => {
     expect(StubAudioDecoder.instances[0].state).toBe('closed');
   });
 
+  it('a peer muted by the listener is received and metered but not played; unmute plays again; unbind forgets', () => {
+    const clock = new ManualClock(1_000_000);
+    const fake = makeFakeHost({ targets: [peer], clock });
+    let connects = 0;
+    let starts = 0;
+    const ctx = {
+      ...(fakeAudioContext() as unknown as Record<string, unknown>),
+      createBufferSource: () => ({
+        buffer: null,
+        connect: () => { connects += 1; },
+        start: () => { starts += 1; },
+        stop: () => {},
+      }),
+    } as unknown as AudioContext;
+    voice.bind({ ...fake.host, audioContext: () => ctx } as VoiceHost);
+
+    // Control: an unmuted peer's frame reaches the destination.
+    voice.receiveFrame(peer, framePayload(1, 4242));
+    expect(connects).toBe(1);
+    expect(starts).toBe(1);
+
+    voice.setPeerMuted(peer, true);
+    expect(voice.isPeerMuted(peer)).toBe(true);
+    voice.peerAudioLevels.delete(peer);
+    voice.receiveFrame(peer, framePayload(2, 4242));
+    expect(connects).toBe(1); // not played
+    expect(starts).toBe(2); // scheduled as usual
+    expect(voice.peerAudioLevels.get(peer)).toBeCloseTo(0.5, 5); // still metered
+    expect(voice.peerLastRecvMs.get(peer)).toBe(1_000_000);
+
+    voice.setPeerMuted(peer, false);
+    voice.receiveFrame(peer, framePayload(3, 4242));
+    expect(connects).toBe(2);
+
+    voice.setPeerMuted(peer, true);
+    voice.unbind();
+    expect(voice.isPeerMuted(peer)).toBe(false);
+  });
+
   it('a frame received while unbound opens no decoder', () => {
     expect(voice.isBound).toBe(false);
     voice.receiveFrame(peer, framePayload(1, 4242));
