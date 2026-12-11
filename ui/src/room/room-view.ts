@@ -5042,6 +5042,15 @@ export class RoomView extends LitElement {
         bottom: 0;
         padding-top: 0;
         z-index: 2;
+        /* With a PEOPLE tile maximized every share in here is hidden and
+           the panel is an empty box over that tile: it must not take the
+           tile's clicks. A maximized share takes its own (rule below).
+           Pinned by "a maximized people tile takes clicks" in
+           harness/layout.spec.ts. */
+        pointer-events: none;
+      }
+      .videos-container:not(.split-mode) .screen-share-panel > * {
+        pointer-events: auto;
       }
 
       .people-panel {
