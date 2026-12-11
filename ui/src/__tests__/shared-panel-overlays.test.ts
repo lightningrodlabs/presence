@@ -168,6 +168,13 @@ describe('share chrome that is gone (source pins)', () => {
     expect(src).not.toMatch(/stop-share/);
     expect(src).not.toMatch(/maximize-icon/);
   });
+  it('a narrow frame drops the sharer\'s name and keeps the avatar', () => {
+    const css = src.replace(/\s+/g, ' ');
+    expect(css).toMatch(/@container \(max-width: 420px\) \{ \.share-header-sharer \{ --nickname-display: none; \} \}/);
+    expect(css).toMatch(/\.shared-panel-frame \{[^}]*container-type: inline-size/);
+    const avatar = readFileSync(join(__dirname, '..', 'room', 'elements', 'avatar-with-nickname.ts'), 'utf8');
+    expect(avatar).toMatch(/display: var\(--nickname-display, inline\)/);
+  });
   it('split mode and a maximized share end above the toolbar', () => {
     const css = src.replace(/\s+/g, ' ');
     expect(css).toMatch(/\.videos-container\.split-mode \{[^}]*padding-bottom: 90px/);

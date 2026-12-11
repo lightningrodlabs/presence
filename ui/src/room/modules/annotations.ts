@@ -115,7 +115,8 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
       position: absolute;
       bottom: calc(100% + 5px);
       left: 140px;
-      max-width: calc(100% - 150px);
+      /* Stops short of the sharer's avatar at the header's right end. */
+      max-width: calc(100% - 184px);
       height: 26px;
       overflow: hidden;
       display: flex;

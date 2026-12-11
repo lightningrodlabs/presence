@@ -110,7 +110,7 @@ export class AvatarWithNickname extends LitElement {
     return html`
       <div class="row" style="align-items: center; margin: 0; padding: 0;">
         ${avatar}
-        <span style="margin-left: ${this.nicknameSize < 23 ? 6 : 10}px; font-size: ${this.nicknameSize}px; line-height: 1; white-space: nowrap; color: #cd9f9f;${this.hideNickname ? ' display: none;' : ''}"
+        <span style="margin-left: ${this.nicknameSize < 23 ? 6 : 10}px; font-size: ${this.nicknameSize}px; line-height: 1; white-space: nowrap; color: #cd9f9f; display: var(--nickname-display, inline);${this.hideNickname ? ' display: none;' : ''}"
           >${profile.entry.nickname}</span
         >
       </div>
