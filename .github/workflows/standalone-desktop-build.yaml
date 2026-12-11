@@ -106,6 +106,17 @@ jobs:
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-libav
 
+      - name: Windows OpenSSL build uses Strawberry Perl
+        if: runner.os == 'Windows'
+        # The vendored OpenSSL (openssl-src) runs `perl Configure`. In this
+        # bash shell `perl` is Git's msys perl, which lacks
+        # Locale::Maketext::Simple, and the configure failed (2026-12-11).
+        # openssl-src takes the perl from OPENSSL_SRC_PERL first.
+        run: |
+          P='C:\Strawberry\perl\bin\perl.exe'
+          test -f "$P"
+          echo "OPENSSL_SRC_PERL=$P" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
