@@ -5065,6 +5065,19 @@ export class RoomView extends LitElement {
         box-sizing: border-box;
         background: black;
         margin: 0 !important;
+        /* A query container, so the header can drop the sharer's name in
+           a narrow frame (below). */
+        container-type: inline-size;
+        /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
+        contain: layout;
+      }
+      /* Narrow frame: the avatar alone names the sharer. The custom
+         property reaches the nickname inside avatar-with-nickname's
+         shadow root (elements/avatar-with-nickname.ts). */
+      @container (max-width: 420px) {
+        .share-header-sharer {
+          --nickname-display: none;
+        }
       }
       .screen-share-panel > .shared-panel-frame {
         min-height: 0;
@@ -5132,6 +5145,7 @@ export class RoomView extends LitElement {
         background: #b60606;
       }
       .share-header-sharer {
+        flex: none;
         min-width: 0;
         overflow: hidden;
         display: flex;
