@@ -340,6 +340,25 @@ export class VoiceCarrier {
    */
   peerAudioLevels = new Map<PeerId, number>();
 
+  /** Peers whose voice this listener chose not to hear (setPeerMuted). */
+  private _mutedPeers = new Set<PeerId>();
+
+  /**
+   * Stop or resume PLAYING a peer's voice on this device. Nothing is sent
+   * and nothing else changes: frames from a muted peer are still
+   * received, ordered, counted, acknowledged and metered
+   * (peerAudioLevels), so the sender's pacing and this side's statistics
+   * do not see the mute. Cleared by unbind().
+   */
+  setPeerMuted(peer: PeerId, muted: boolean): void {
+    if (muted) this._mutedPeers.add(peer);
+    else this._mutedPeers.delete(peer);
+  }
+
+  isPeerMuted(peer: PeerId): boolean {
+    return this._mutedPeers.has(peer);
+  }
+
   /**
    * Host-clock ms of the last voice frame we sent TO this peer. Updated in
    * handleEncodedPacket per target. Consumers compare against
@@ -394,6 +413,7 @@ export class VoiceCarrier {
       this._clock.clearTimeout(p.holdTimer);
     }
     this.peers.clear();
+    this._mutedPeers.clear();
     this.peerAudioLevels.clear();
     this.peerLastSentMs.clear();
     this.peerLastRecvMs.clear();
@@ -1436,7 +1456,9 @@ export class VoiceCarrier {
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(ctx.destination);
+      // A peer this listener muted is scheduled as usual and connected to
+      // nothing, so the playout state stays what it would be unmuted.
+      if (!this._mutedPeers.has(peer)) source.connect(ctx.destination);
 
       const now = ctx.currentTime;
       const jitterSec = JITTER_BUFFER_MS / 1000;

@@ -303,6 +303,13 @@ export class RoomView extends LitElement {
     () => [this.streamsStore]
   );
 
+  /** Peers muted for this user only (StreamsStore._softMutedPeers). */
+  _softMutedPeers = new StoreSubscriber(
+    this,
+    () => this.streamsStore._softMutedPeers,
+    () => [this.streamsStore]
+  );
+
   _receiverModuleOverrides = new StoreSubscriber(
     this,
     () => this.streamsStore._receiverModuleOverrides,
@@ -3735,6 +3742,7 @@ export class RoomView extends LitElement {
               style="${tile.background === 'video' ? '' : 'display: none;'}"
               id="${videoElId}"
               class="video-el"
+              .muted=${!!this._softMutedPeers.value?.has(pubkeyB64)}
             ></video>
           `
         : html``}
