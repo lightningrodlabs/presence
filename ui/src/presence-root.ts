@@ -40,6 +40,8 @@ import {
 } from './host/standalone-host';
 import { RoomClient } from './room/room-client';
 import { getCellTypes } from './utils';
+import { getTranscriptStore } from './room/transcripts/store';
+import { transcriptAppletServices } from './room/transcripts/moss-search';
 
 type RootView =
   | { kind: 'loading' }
@@ -54,9 +56,12 @@ type RootView =
  * still gets its name.
  */
 function mossAppletServices(groupRooms: () => GroupRoomInfo[]): AppletServices {
+  const transcripts = transcriptAppletServices(getTranscriptStore);
   return {
     creatables: {},
     getAssetInfo: async (appletClient, wal, _recordInfo) => {
+      const transcriptInfo = await transcripts.assetInfo(wal);
+      if (transcriptInfo) return transcriptInfo;
       const appInfo = await appletClient.appInfo();
       if (!appInfo) throw new Error('AppInfo undefined.');
       const cellTypes = getCellTypes(appInfo as any);
@@ -82,7 +87,9 @@ function mossAppletServices(groupRooms: () => GroupRoomInfo[]): AppletServices {
       }
       return undefined;
     },
-    search: () => Promise.resolve([]),
+    search: (_client, _applet, _services, query) => transcripts.search(query),
+    searchAssets: (_client, _applet, _services, query, options) =>
+      transcripts.searchAssets(query, options),
   };
 }
 
