@@ -258,6 +258,12 @@ describe('share chrome that is gone (source pins)', () => {
     expect(src).not.toMatch(/stop-share/);
     expect(src).not.toMatch(/maximize-icon/);
   });
+  it('no share kind draws the sharer a second time: the header names them', () => {
+    for (const f of ['timer.ts', 'screen-share.ts', 'wal.ts']) {
+      const mod = readFileSync(join(__dirname, '..', 'room', 'modules', f), 'utf8');
+      expect(mod, f).not.toMatch(/<avatar-with-nickname/);
+    }
+  });
   it('a narrow frame drops the sharer\'s name and keeps the avatar', () => {
     const css = src.replace(/\s+/g, ' ');
     expect(css).toMatch(/@container \(max-width: 420px\) \{ \.share-header-sharer \{ --nickname-display: none; \} \}/);

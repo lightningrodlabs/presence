@@ -1,6 +1,5 @@
 import { LitElement, css, html, PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { decodeHashFromBase64 } from '@holochain/client';
 import { mdiTimerOutline } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { registerModule } from './registry';
@@ -140,12 +139,6 @@ export class ModuleTimerShare extends LitElement {
       0%, 100% { opacity: 1; }
       50% { opacity: 0.5; }
     }
-    .footer {
-      position: absolute;
-      bottom: 8px;
-      left: 50%;
-      transform: translateX(-50%);
-    }
   `;
 
   render() {
@@ -156,13 +149,6 @@ export class ModuleTimerShare extends LitElement {
     return html`
       <span class="time ${isDone ? 'done' : ''}">${formatRemaining(this._remaining)}</span>
       <span class="label">${isDone ? 'time\u2019s up' : 'remaining'}</span>
-      <div class="footer">
-        <avatar-with-nickname
-          .size=${36}
-          .agentPubKey=${decodeHashFromBase64(this.agentPubKeyB64)}
-          style="height: 36px;"
-        ></avatar-with-nickname>
-      </div>
     `;
   }
 }
