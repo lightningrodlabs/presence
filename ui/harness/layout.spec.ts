@@ -410,3 +410,32 @@ test('a share hidden for me gives its room to the other shares', async ({ page }
   expect(m.chips).toBeLessThanOrEqual(60);
   expect(m.visible).toBeGreaterThanOrEqual(m.panel - m.chips - 20);
 });
+
+/**
+ * Field report 2026-12-12: at some window widths the toolbar wrapped with
+ * one or two buttons on a second row. Its sizes stepped down at fixed
+ * window widths chosen for an older, smaller set of buttons. The buttons
+ * now shrink to share the row, whatever their number.
+ */
+test('the toolbar stays on one row at every width, for any number of buttons', async ({ page }) => {
+  const DEFAULT = 52;
+  for (const width of [1200, 760, 640, 590, 470, 400, 330]) {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+    await page.waitForFunction(() => (window as any).harness);
+    for (const n of [6, 10, 13]) {
+      const t = await page.evaluate(k => (window as any).harness.toolbar(k), n);
+      const at = `width=${width} n=${n}`;
+      expect(t.rows, at).toBe(1);
+      expect(t.left, at).toBeGreaterThanOrEqual(0);
+      expect(t.right, at).toBeLessThanOrEqual(width);
+      expect(Math.abs(t.w - t.h), at).toBeLessThan(0.6);
+      expect(t.w, at).toBeLessThanOrEqual(DEFAULT + 0.1);
+      expect(t.w, at).toBeGreaterThanOrEqual(18);
+      expect(t.iconW, at).toBeLessThan(t.w);
+      expect(t.iconW, at).toBeGreaterThan(t.w * 0.5);
+      // Room for all at the default size: nothing shrinks.
+      if (width >= n * (DEFAULT + 6) + 44) expect(t.w, at).toBeCloseTo(DEFAULT, 0);
+    }
+  }
+});

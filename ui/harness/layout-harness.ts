@@ -728,6 +728,32 @@ function measurePeerTile(): PeerTileMeasure {
     return { panel: h(panel), chips: h(chips), visible: rest.reduce((a, f) => a + h(f), 0) };
   },
   /**
+   * The bottom toolbar with `n` buttons (the last is Leave), built from
+   * the production classes. Returns how many rows the buttons take, the
+   * buttons' box, and the panel's horizontal extent.
+   */
+  toolbar: (n: number): { rows: number; w: number; h: number; iconW: number; left: number; right: number } => {
+    rvShadow.querySelector('.toggles-panel')?.remove();
+    const panel = document.createElement('div');
+    panel.className = 'toggles-panel';
+    for (let i = 0; i < n - 1; i++) {
+      panel.insertAdjacentHTML(
+        'beforeend',
+        '<div class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span><div class="toggle-sub-btn"></div></div>',
+      );
+    }
+    panel.insertAdjacentHTML('beforeend', '<div class="btn-stop"><span class="hangup-icon" style="display:inline-block"></span></div>');
+    rvShadow.appendChild(panel);
+    const btns = Array.from(panel.children) as HTMLElement[];
+    const tops = new Set(btns.map(b => Math.round(b.getBoundingClientRect().top)));
+    const first = btns[0].getBoundingClientRect();
+    const last = btns[btns.length - 1].getBoundingClientRect();
+    const icon = (btns[0].firstElementChild as HTMLElement).getBoundingClientRect();
+    const pr = panel.getBoundingClientRect();
+    if (Math.abs(first.width - last.width) > 0.5) throw new Error('leave button differs in size');
+    return { rows: tops.size, w: first.width, h: first.height, iconW: icon.width, left: pr.left, right: pr.right };
+  },
+  /**
    * mode=maximized-person, turned into "a share is maximized": the people
    * tile goes hidden and the first share frame takes `maximized`, as
    * idToLayout does. Returns true iff a click at the centre of the
