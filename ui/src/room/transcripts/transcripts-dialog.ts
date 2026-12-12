@@ -7,19 +7,29 @@ import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import type { AgentPubKeyB64 } from '@holochain/client';
 
 import type { StoredTranscript, TranscriptStore } from './store';
+import type { TranscriptReveal } from './reveal';
+import { searchTranscripts, type LineMatch } from './search';
 import { describeDuration, selectTranscriptRows } from './dialog-policy';
 import {
   formatOffset,
   renderTranscriptMarkdown,
   speakerCount,
   transcriptFileName,
+  transcriptLines,
   wordCount,
   type LabelFor,
 } from './export';
 import './transcript-view';
 
+/** Matches listed per transcript in the results; the rest are counted. */
+const MATCHES_PER_TRANSCRIPT = 20;
+
 function countSpeakers(n: number): string {
   return n === 1 ? msg('1 speaker') : msg(str`${n} speakers`);
+}
+
+function countMatches(n: number): string {
+  return n === 1 ? msg('1 match') : msg(str`${n} matches`);
 }
 
 function countWords(n: number): string {
@@ -49,11 +59,17 @@ export class TranscriptsDialog extends LitElement {
   @property({ attribute: false }) labelFor: LabelFor = () => undefined;
   /** Looks up nicknames so that `labelFor` can answer for the given speakers. */
   @property({ attribute: false }) refreshLabels: ((pks: AgentPubKeyB64[]) => Promise<void>) | null = null;
+  /** Open at this transcript once the list has loaded (a Moss search hit).
+   *  A transcript that no longer exists shows the list. */
+  @property({ attribute: false }) reveal: TranscriptReveal | null = null;
 
   @state() private _entries: StoredTranscript[] = [];
   @state() private _loading = true;
   @state() private _viewing: StoredTranscript | null = null;
   @state() private _confirmDelete: string | null = null;
+  @state() private _query = '';
+  /** The line the open transcript is scrolled to, from a search result. */
+  @state() private _revealLine: number | undefined = undefined;
 
   @query('dialog') private _dialog!: HTMLDialogElement | null;
 
@@ -77,7 +93,27 @@ export class TranscriptsDialog extends LitElement {
     } finally {
       this._loading = false;
     }
+    this._applyReveal();
     await this._refreshUnlabelledSpeakers(this._entries);
+  }
+
+  private _applyReveal() {
+    const reveal = this.reveal;
+    if (!reveal) return;
+    this.reveal = null;
+    if (reveal.query) this._query = reveal.query;
+    const t = this._entries.find((e) => e.id === reveal.transcript);
+    if (t) this._open(t, reveal.line);
+  }
+
+  private _open(t: StoredTranscript, line?: number) {
+    this._viewing = t;
+    this._revealLine = line;
+  }
+
+  private _back() {
+    this._viewing = null;
+    this._revealLine = undefined;
   }
 
   /**
@@ -123,7 +159,7 @@ export class TranscriptsDialog extends LitElement {
     } catch (e) {
       console.error('transcripts: delete failed', e);
     }
-    if (this._viewing?.id === id) this._viewing = null;
+    if (this._viewing?.id === id) this._back();
     await this._reload();
   }
 
@@ -156,7 +192,7 @@ export class TranscriptsDialog extends LitElement {
                 <button class="secondary" @click=${() => (this._confirmDelete = null)}>${msg('No')}</button>
               `
             : html`
-                <button class="icon" title=${msg('View')} @click=${() => (this._viewing = t)}>
+                <button class="icon" title=${msg('View')} @click=${() => this._open(t)}>
                   <sl-icon .src=${wrapPathInSvg(mdiEyeOutline)}></sl-icon>
                 </button>
                 <button class="icon" title=${msg('Download')} @click=${() => this._download(t)}>
@@ -171,10 +207,69 @@ export class TranscriptsDialog extends LitElement {
     `;
   }
 
+  private _renderSearch() {
+    return html`
+      <input
+        class="search"
+        type="search"
+        placeholder=${msg('Search transcripts')}
+        aria-label=${msg('Search transcripts')}
+        .value=${this._query}
+        @input=${(e: Event) => (this._query = (e.target as HTMLInputElement).value)}
+        @keydown=${(e: KeyboardEvent) => {
+          // Escape clears a query before it closes the dialog.
+          if (e.key === 'Escape' && this._query) {
+            e.preventDefault();
+            this._query = '';
+          }
+        }}
+      />
+    `;
+  }
+
+  private _renderMatch(t: StoredTranscript, m: LineMatch, t0: number) {
+    return html`
+      <button class="hit" @click=${() => this._open(t, m.line)}>
+        <span class="offset">[${formatOffset(m.ts - t0)}]</span>
+        <b>${m.label}:</b> ${m.before}<mark>${m.match}</mark>${m.after}
+      </button>
+    `;
+  }
+
+  private _renderResults(rows: StoredTranscript[]) {
+    const results = searchTranscripts(rows, this._query, {
+      maxMatches: MATCHES_PER_TRANSCRIPT,
+      live: this.labelFor,
+    });
+    if (results.length === 0) {
+      return html`<div class="body no-matches">${msg('No transcript of this room contains that.')}</div>`;
+    }
+    return results.map((r) => {
+      // The view's offsets count from the first line; so do these.
+      const t0 = transcriptLines(r.transcript)[0]?.ts ?? r.transcript.startedAt;
+      return html`
+        <div class="column result">
+          <div class="row result-head">
+            <span class="when">${new Date(r.transcript.startedAt).toLocaleString()}</span>
+            <span class="facts">${countMatches(r.total)}</span>
+          </div>
+          ${r.matches.map((m) => this._renderMatch(r.transcript, m, t0))}
+          ${r.total > r.matches.length
+            ? html`<button class="more" @click=${() => this._open(r.transcript)}>
+                ${msg(str`${r.total - r.matches.length} more in this transcript`)}
+              </button>`
+            : nothing}
+        </div>
+      `;
+    });
+  }
+
   private _renderList() {
     const rows = this._rows();
+    const searching = this._query.trim() !== '';
     return html`
       <div class="headline">${msg('Transcripts')}</div>
+      ${rows.length > 0 ? this._renderSearch() : nothing}
       ${this.store.degraded
         ? html`<div class="warning">${msg('Transcripts cannot be stored in this browser; they are kept only until this page closes.')}</div>`
         : nothing}
@@ -182,7 +277,9 @@ export class TranscriptsDialog extends LitElement {
         ? html`<div class="body">${msg('Loading…')}</div>`
         : rows.length === 0
           ? html`<div class="body">${msg('No transcripts yet. Start transcription during a call and it will appear here.')}</div>`
-          : rows.map((t) => this._renderRow(t))}
+          : searching
+            ? this._renderResults(rows)
+            : rows.map((t) => this._renderRow(t))}
       <div class="row actions end">
         <button class="secondary" @click=${() => this._close()}>${msg('Close')}</button>
       </div>
@@ -192,7 +289,7 @@ export class TranscriptsDialog extends LitElement {
   private _renderView(t: StoredTranscript) {
     return html`
       <div class="row center-content" style="gap: 8px;">
-        <button class="icon" title=${msg('Back')} @click=${() => (this._viewing = null)}>
+        <button class="icon back" title=${msg('Back')} @click=${() => this._back()}>
           <sl-icon .src=${wrapPathInSvg(mdiArrowLeft)}></sl-icon>
         </button>
         <div class="headline">${new Date(t.startedAt).toLocaleString()} · ${this._duration(t)}</div>
@@ -206,6 +303,8 @@ export class TranscriptsDialog extends LitElement {
         class="transcript"
         .transcript=${t}
         .labelFor=${(pk: AgentPubKeyB64) => this.labelFor(pk)}
+        .highlight=${this._query.trim() || undefined}
+        .revealLine=${this._revealLine}
       ></transcript-view>
     `;
   }
@@ -221,7 +320,7 @@ export class TranscriptsDialog extends LitElement {
         @cancel=${(e: Event) => {
           if (!this._viewing) return;
           e.preventDefault();
-          this._viewing = null;
+          this._back();
         }}
         @close=${() => this._close()}
       >
@@ -263,6 +362,20 @@ export class TranscriptsDialog extends LitElement {
     .actions.end { justify-content: flex-end; margin-top: 6px; }
     .confirm { font-size: 13px; margin-right: 4px; }
     .transcript { max-height: 60vh; overflow: auto; font-size: 14px; }
+    input.search {
+      box-sizing: border-box; width: 100%; padding: 7px 10px;
+      font-size: 14px; border: 1px solid #ccc; border-radius: 6px;
+    }
+    .result { padding: 6px 4px 10px; border-bottom: 1px solid #eee; gap: 2px; }
+    .result-head { justify-content: space-between; gap: 12px; margin-bottom: 2px; }
+    button.hit, button.more {
+      background: transparent; text-align: left; padding: 4px 6px;
+      font-size: 13px; color: #333; line-height: 1.4;
+    }
+    button.hit:hover, button.more:hover { background: #f2f2f2; }
+    button.more { color: #666; font-style: italic; }
+    .offset { color: #888; font-family: monospace; font-size: 0.85em; margin-right: 4px; }
+    mark { background: #ffe08a; color: inherit; border-radius: 2px; }
     button { border: none; border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
     button.icon { background: transparent; padding: 4px; font-size: 18px; color: #333; }
     button.icon:hover { background: #eee; }
