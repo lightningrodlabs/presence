@@ -369,6 +369,32 @@ test('a maximized circle tile fits the pane', async ({ page }) => {
 });
 
 /**
+ * Review I2 (2026-12-12): the panel takes no pointer events outside split
+ * mode, so a maximized share is clickable only through the
+ * `.screen-share-panel > * { pointer-events: auto }` rule. Without it the
+ * frame's header (minimize, hide, stop) is dead.
+ */
+test('a maximized share takes clicks', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=maximized-person&shape=circle&n=3');
+  await page.waitForFunction(() => (window as any).harness);
+  expect(await page.evaluate(() => (window as any).harness.maximizedShareTakesClicks())).toBe(true);
+});
+
+/**
+ * Review I1 (2026-12-12): with every share hidden the chips row is the
+ * panel's only child. Centred, it lay over the first people tile and took
+ * its clicks. It sits at the panel's top.
+ */
+test('with every share hidden the chips row sits at the top of the room', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=maximized-person&shape=circle&n=3');
+  await page.waitForFunction(() => (window as any).harness);
+  const offset = await page.evaluate(() => (window as any).harness.chipsRowOffset());
+  expect(offset).toBeLessThan(10);
+});
+
+/**
  * Field report 2026-12-11: hiding a share for yourself left its room
  * empty. `.screen-share-panel > *` gives every child of the panel an
  * equal part of its height, and the chips row was one such child.

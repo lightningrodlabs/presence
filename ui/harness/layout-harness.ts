@@ -728,6 +728,35 @@ function measurePeerTile(): PeerTileMeasure {
     return { panel: h(panel), chips: h(chips), visible: rest.reduce((a, f) => a + h(f), 0) };
   },
   /**
+   * mode=maximized-person, turned into "a share is maximized": the people
+   * tile goes hidden and the first share frame takes `maximized`, as
+   * idToLayout does. Returns true iff a click at the centre of the
+   * frame's maximize button lands inside the frame's header.
+   */
+  maximizedShareTakesClicks: (): boolean => {
+    const person = rvShadow.querySelector('.video-container.maximized') as HTMLElement;
+    person.classList.replace('maximized', 'hidden');
+    const frame = rvShadow.querySelector('.shared-panel-frame') as HTMLElement;
+    frame.className = 'video-container screen-share shared-panel-frame maximized';
+    const header = frame.querySelector('.share-header') as HTMLElement;
+    const r = (frame.querySelector('.share-maximize') as HTMLElement).getBoundingClientRect();
+    const hit = rvShadow.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return r.width > 0 && !!hit && header.contains(hit);
+  },
+  /**
+   * mode=maximized-person with the chips row added to the panel: the
+   * panel's geometry when every share is hidden. Returns how far below
+   * the panel's top the chips row starts.
+   */
+  chipsRowOffset: (): number => {
+    const panel = rvShadow.querySelector('.screen-share-panel') as HTMLElement;
+    const chips = document.createElement('div');
+    chips.className = 'hidden-shares';
+    chips.innerHTML = '<button class="hidden-share-chip">S1</button>';
+    panel.prepend(chips);
+    return chips.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+  },
+  /**
    * What a click at the centre of the maximized tile lands on: true iff
    * the hit element is the tile or inside it.
    */

@@ -114,7 +114,7 @@ export interface ModuleDefinition {
 
   /**
    * Custom element tag mounted into EVERY share tile, on top of the share
-   * content and under the maximize icon (room-view.ts, renderSharedPanel).
+   * content, inside .share-body (room-view.ts, renderSharedPanel).
    * It receives `.sharerPubKeyB64`, `.shareModuleId` and `.context` as
    * properties. Share annotations (room/modules/annotations.ts) is the
    * first consumer.
