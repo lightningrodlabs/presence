@@ -12,10 +12,12 @@ import { LitElement } from 'lit';
 
 vi.mock('../presence-app', () => ({}));
 vi.mock('../standalone/standalone-home', () => ({}));
-// Hot reload only works inside a weave dev context.
+// Hot reload only works inside a weave dev context. `hotReload.run` is
+// what the Moss iframe script does when it is evaluated.
+const hotReload = { run: vi.fn(async (): Promise<void> => {}) };
 vi.mock('@theweave/api', async importOriginal => ({
   ...(await importOriginal<typeof import('@theweave/api')>()),
-  initializeHotReload: async () => {},
+  initializeHotReload: () => hotReload.run(),
 }));
 const moss = {
   inMoss: false,
@@ -87,6 +89,8 @@ beforeEach(() => {
   connectStandaloneHost.mockClear();
   moss.connect.mockClear();
   moss.inMoss = false;
+  hotReload.run.mockReset();
+  hotReload.run.mockImplementation(async () => {});
   trail.length = 0;
 });
 
@@ -154,6 +158,44 @@ describe('presence-root', () => {
     const root = await mount();
     await vi.waitFor(() => expect(q(root, 'standalone-home')).not.toBeNull());
     expect(connectStandaloneHost).not.toHaveBeenCalled();
+  });
+
+  it('a dev build in Moss (served from localhost) loads the Moss API before it decides', async () => {
+    // `npm run start:moss`: no `applet:` protocol and no Moss API until
+    // the iframe script ran, so the Moss check is false at first.
+    hotReload.run.mockImplementation(async () => {
+      moss.inMoss = true;
+    });
+    const root = await mount();
+    await vi.waitFor(() => expect(q(root, 'presence-app')?.host?.kind).toBe('moss'));
+    expect(q(root, '.unsupported')).toBeNull();
+    expect(hotReload.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('the stand-alone app and a page already in Moss do not ask for the Moss iframe script', async () => {
+    bind('presence-a');
+    const root = await mount();
+    await vi.waitFor(() => expect(q(root, 'presence-app')).not.toBeNull());
+    expect(hotReload.run).not.toHaveBeenCalled();
+    root.remove();
+    delete win.__HC_TAURI_HOLOCHAIN__;
+    delete win.__TAURI_INTERNALS__;
+
+    moss.inMoss = true;
+    const inMoss = await mount();
+    await vi.waitFor(() => expect(q(inMoss, 'presence-app')?.host?.kind).toBe('moss'));
+    expect(hotReload.run).not.toHaveBeenCalled();
+  });
+
+  it('a hot reload that fails (no Moss around the page) still ends in the notice', async () => {
+    hotReload.run.mockRejectedValue(new Error('no iframe kind'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const root = await mount();
+      await vi.waitFor(() => expect(q(root, '.unsupported')).not.toBeNull());
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('with neither Moss nor the app, it says what Presence needs', async () => {

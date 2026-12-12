@@ -175,9 +175,34 @@ export class PresenceRoot extends LitElement {
     return { weaveContext: inMossContext(), tauriEnv: getTauriHolochainEnvironment() };
   }
 
+  /**
+   * A dev build served to Moss from localhost (`npm run start:moss`) has
+   * no Moss API until `initializeHotReload` fetches the applet iframe
+   * script and runs it; the page's protocol is not `applet:` either. So
+   * this runs BEFORE the host decision: `inMossContext()` is false until
+   * it did, and the decision was `unsupported` ("Presence needs Moss or
+   * the Presence app") when the call sat inside the `moss` case. Pinned in
+   * __tests__/presence-root.test.ts. Outside Moss the call rejects at once
+   * (no encoded iframe kind in the URL) and the decision goes on.
+   */
+  private async _loadDevMossApi(): Promise<void> {
+    if (!(import.meta as any).env.DEV) return;
+    const env = this._gatherEnv();
+    if (env.weaveContext || env.tauriEnv) return;
+    try {
+      await initializeHotReload();
+    } catch (e) {
+      console.warn(
+        'Could not initialize applet hot-reloading. This is only expected to work in a We context in dev mode.'
+      );
+    }
+  }
+
   private async _decide(): Promise<void> {
     const generation = ++this._generation;
     const current = () => generation === this._generation;
+    await this._loadDevMossApi();
+    if (!current()) return;
     const decision = decideHostKind(this._gatherEnv());
     /** Show a connected host, or dispose it if a newer decision won. */
     const showHost = (key: string, host: PresenceHost) => {
@@ -187,15 +212,6 @@ export class PresenceRoot extends LitElement {
     try {
       switch (decision.kind) {
         case 'moss': {
-          if ((import.meta as any).env.DEV) {
-            try {
-              await initializeHotReload();
-            } catch (e) {
-              console.warn(
-                'Could not initialize applet hot-reloading. This is only expected to work in a We context in dev mode.'
-              );
-            }
-          }
           const host = await connectMossHost(
             mossAppletServices(
               () =>
