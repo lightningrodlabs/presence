@@ -31,6 +31,10 @@ Searching transcripts of other devices (transcripts are stored only on the devic
 - The dated fields are not in the published `@theweave/api` 0.7.0-rc.6 (only on Moss `main`, PR #346). Declared parallel copy: a local `DatedSearchHit` type adds them. A `@ts-expect-error` pin fails `tsc` once the api's own `SearchHit` accepts `lastModified`, which retires the copy.
 - `TranscriptStore` gains `listAll()` for the Moss search.
 
+## Status
+
+Goals 1 to 4 landed on branch `feat/transcript-search`, 2026-12-12. Not run in Moss. Builder calls: no debounce on the field (one room's transcripts), 20 matches listed per transcript in the dialog with a link to the rest, and Escape in the field clears a query before it closes the dialog.
+
 ## Left to the builder
 
 Snippet widths, debounce, styles.
