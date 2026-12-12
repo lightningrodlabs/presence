@@ -4603,11 +4603,17 @@ export class RoomView extends LitElement {
               ? this._renderPeerTile(tile.pubkey)
               : this._renderPhantomTile(tile.pubkey)
         )}
+        <!-- In split mode the panel button belongs to the people panel, so
+             in a portrait window (share above, people below) it does not
+             cover the share's header. Pinned in host-without-assets.test.ts. -->
+        ${splitMode && !this._showAttachmentsPanel
+          ? this.renderAttachmentButton()
+          : undefined}
         </div>
       </div>
       ${this.renderToggles()}
       ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
-      ${this._showAttachmentsPanel ? undefined : this.renderAttachmentButton()}
+      ${this._showAttachmentsPanel || splitMode ? undefined : this.renderAttachmentButton()}
 
       <div
         class="error-message secondary-font"
@@ -4893,6 +4899,11 @@ export class RoomView extends LitElement {
         padding: 3px 10px;
         cursor: pointer;
         box-shadow: 0px 0px 5px 2px #0b0f28;
+      }
+
+      /* Above the tiles of the people panel it sits in (split mode). */
+      .people-panel > .attachments-btn {
+        z-index: 2;
       }
 
       .attachments-btn:hover {

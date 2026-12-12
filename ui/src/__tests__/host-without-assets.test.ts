@@ -164,6 +164,34 @@ async function openPanel(el: any) {
   };
 }
 
+/**
+ * Field report 2026-12-12: in a portrait window the share is above the
+ * people, and the panel button at the room's top right covered the
+ * share's header. In split mode the button belongs to the people panel.
+ */
+describe('the panel button in split mode', () => {
+  it('sits in the people panel while a share is shown, and at the room level otherwise', async () => {
+    const el = await mountRoomView(undefined);
+    const root: ShadowRoot = el.shadowRoot;
+    // Control: no share, the button is not in a people panel.
+    expect(root.querySelectorAll('.attachments-btn').length).toBe(1);
+    expect(root.querySelector('.people-panel')).toBeNull();
+
+    // A visible share with no share panel to render: split mode alone.
+    el._getVisibleShares = () => [{}];
+    el.requestUpdate();
+    await el.updateComplete;
+    const btns = root.querySelectorAll('.attachments-btn');
+    expect(btns.length).toBe(1);
+    expect(btns[0].parentElement?.classList.contains('people-panel')).toBe(true);
+
+    // Open panel: no button anywhere.
+    el._showAttachmentsPanel = true;
+    await el.updateComplete;
+    expect(root.querySelector('.attachments-btn')).toBeNull();
+  });
+});
+
 describe('<room-view> on a host without assets', () => {
   it('mounts with no throw and renders no asset control', async () => {
     const el = await mountRoomView(undefined);
