@@ -5584,36 +5584,79 @@ export class RoomView extends LitElement {
         max-height: 9cqh;
       }
 
-      /* People panel circle-mode: constrain width by height so
-         containers stay roughly square for circular video rendering.
-         min-width: 0 is critical here — the base circle-mode styles
-         (e.g. .video-container:not(.square-view):not(.screen-share).quartett)
-         have specificity 0-4-0 and set min-width using viewport units.
-         The .people-panel .quartett override (0-2-0) can't beat that,
-         so we must reset min-width here at 0-6-0 specificity. */
+      /* People panel, circle tiles: each circle takes the largest size
+         that some columns-by-rows arrangement of the class's tile count
+         allows in the panel (max over the arrangements of the smaller of
+         the cell's width and height), and flex-wrap then lays out that
+         arrangement. So a wide, short panel (portrait window, panel
+         under the share) puts the circles side by side and a tall one
+         stacks them. The 9px is a tile's border and margin (8px) plus
+         1px against rounding. A class that covers two counts (sextett:
+         5 and 6) uses the larger; unlimited sizes for 12 as before.
+         max-height: none takes off the generic per-count height caps
+         above, which would make an oval. min-width: 0 is needed because
+         the base circle rules set a min-width in viewport units at
+         higher specificity than the generic people-panel rules.
+         Pinned by "people-panel circles use the panel in either
+         direction" in harness/layout.spec.ts. */
       .people-panel .video-container:not(.square-view):not(.screen-share).double {
-        width: min(98cqw, 47cqh);
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc(100cqh / 2 - 9px)),
+          min(calc(100cqw / 2 - 9px), calc(100cqh / 1 - 9px))
+        );
         min-width: 0;
+        max-height: none;
       }
       .people-panel .video-container:not(.square-view):not(.screen-share).triplett {
-        width: min(98cqw, 31cqh);
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc(100cqh / 3 - 9px)),
+          min(calc(100cqw / 2 - 9px), calc(100cqh / 2 - 9px)),
+          min(calc(100cqw / 3 - 9px), calc(100cqh / 1 - 9px))
+        );
         min-width: 0;
+        max-height: none;
       }
       .people-panel .video-container:not(.square-view):not(.screen-share).quartett {
-        width: min(49cqw, 47cqh);
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc(100cqh / 4 - 9px)),
+          min(calc(100cqw / 2 - 9px), calc(100cqh / 2 - 9px)),
+          min(calc(100cqw / 4 - 9px), calc(100cqh / 1 - 9px))
+        );
         min-width: 0;
+        max-height: none;
       }
       .people-panel .video-container:not(.square-view):not(.screen-share).sextett {
-        width: min(49cqw, 31cqh);
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc(100cqh / 6 - 9px)),
+          min(calc(100cqw / 2 - 9px), calc(100cqh / 3 - 9px)),
+          min(calc(100cqw / 3 - 9px), calc(100cqh / 2 - 9px)),
+          min(calc(100cqw / 6 - 9px), calc(100cqh / 1 - 9px))
+        );
         min-width: 0;
+        max-height: none;
       }
       .people-panel .video-container:not(.square-view):not(.screen-share).octett {
-        width: min(49cqw, 24cqh);
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc(100cqh / 8 - 9px)),
+          min(calc(100cqw / 2 - 9px), calc(100cqh / 4 - 9px)),
+          min(calc(100cqw / 3 - 9px), calc(100cqh / 3 - 9px)),
+          min(calc(100cqw / 4 - 9px), calc(100cqh / 2 - 9px)),
+          min(calc(100cqw / 8 - 9px), calc(100cqh / 1 - 9px))
+        );
         min-width: 0;
+        max-height: none;
       }
       .people-panel .video-container:not(.square-view):not(.screen-share).unlimited {
-        width: min(32cqw, 24cqh);
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc(100cqh / 12 - 9px)),
+          min(calc(100cqw / 2 - 9px), calc(100cqh / 6 - 9px)),
+          min(calc(100cqw / 3 - 9px), calc(100cqh / 4 - 9px)),
+          min(calc(100cqw / 4 - 9px), calc(100cqh / 3 - 9px)),
+          min(calc(100cqw / 6 - 9px), calc(100cqh / 2 - 9px)),
+          min(calc(100cqw / 12 - 9px), calc(100cqh / 1 - 9px))
+        );
         min-width: 0;
+        max-height: none;
       }
 
       .btn-stop {

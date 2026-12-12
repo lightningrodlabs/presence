@@ -705,6 +705,18 @@ function measurePeerTile(): PeerTileMeasure {
 (window as unknown as Record<string, unknown>).harness = {
   relayout,
   measure,
+  /** The people panel's box and its tiles' boxes (split mode). */
+  peoplePanel() {
+    const box = (e: Element) => {
+      const r = e.getBoundingClientRect();
+      return { w: r.width, h: r.height, l: r.left, r: r.right, t: r.top, b: r.bottom };
+    };
+    const panel = rvShadow.querySelector('.people-panel') as HTMLElement;
+    return {
+      panel: box(panel),
+      tiles: [...panel.querySelectorAll('.video-container')].map(box),
+    };
+  },
   expectedAspect: aspect,
   /**
    * Split mode with two or more shares: hide the first one for this
