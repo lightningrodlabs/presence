@@ -129,7 +129,43 @@ describe('the tool strip', () => {
     (q(el, '.pen') as HTMLElement).click();
     await el.updateComplete;
     expect(el.hasAttribute('pen')).toBe(true);
-    expect(qa(el, '.swatch')).toHaveLength(ANNOTATION_PALETTE.length);
+    // One button for the current color; the palette opens from it.
+    expect(q(el, '.color-current')).not.toBeNull();
+    expect(qa(el, '.swatch')).toHaveLength(0);
+  });
+
+  it('the current-color button opens the palette below the header; a pick sets the color and closes it', async () => {
+    const el = await mount({ isMe: false, shareModuleId: 'wal', store: makeStore(viewerStates('wal')) });
+    expect(q(el, '.color-current')).toBeNull();
+    (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    (q(el, '.color-current') as HTMLElement).click();
+    await el.updateComplete;
+    const swatches = qa(el, '.palette .swatch') as HTMLElement[];
+    expect(swatches).toHaveLength(ANNOTATION_PALETTE.length);
+    swatches[4].click();
+    await el.updateComplete;
+    expect(qa(el, '.swatch')).toHaveLength(0);
+    expect((q(el, '.color-current .dot') as HTMLElement).style.background).not.toBe('');
+    expect((el as any)._colorIndex()).toBe(4);
+
+    // Pen off closes an open palette, and it stays closed at the next pen on.
+    (q(el, '.color-current') as HTMLElement).click();
+    await el.updateComplete;
+    (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    expect(qa(el, '.swatch')).toHaveLength(0);
+    (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    expect(qa(el, '.swatch')).toHaveLength(0);
+  });
+
+  it('the strip never shrinks its buttons, and the palette hangs below it (source pin)', () => {
+    const css = (ModuleAnnotationsShareOverlay.styles as { cssText: string }).cssText.replace(/\s+/g, ' ');
+    expect(css).not.toMatch(/\.strip \{[^}]*overflow: hidden/);
+    expect(css).not.toMatch(/\.strip \{[^}]*max-width/);
+    expect(css).toMatch(/\.tool \{[^}]*flex: none/);
+    expect(css).toMatch(/\.palette \{[^}]*top: calc\(100% \+/);
   });
 
   it('the stylesheet gates pointer capture on the pen attribute (source pin)', () => {
@@ -241,6 +277,8 @@ describe('strokes', () => {
     const store = makeStore(viewerStates('wal'));
     const el = await mount({ isMe: false, shareModuleId: 'wal', store });
     (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    (q(el, '.color-current') as HTMLElement).click();
     await el.updateComplete;
     (qa(el, '.swatch')[4] as HTMLElement).click();
     await el.updateComplete;

@@ -57,6 +57,8 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
   @property({ type: Boolean, reflect: true }) pen = false;
 
   @state() private _color: number | null = null;
+  /** The color drop-down under the strip is open (pen on only). */
+  @state() private _paletteOpen = false;
   @state() private _surface: SurfaceBox | null = null;
   @state() private _drawing: number[] | null = null;
 
@@ -115,10 +117,9 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
       position: absolute;
       bottom: calc(100% + 5px);
       left: 140px;
-      /* Stops short of the sharer's avatar at the header's right end. */
-      max-width: calc(100% - 184px);
+      /* A fixed set of full-size buttons at every frame width: nothing
+         here shrinks or clips. The colors are in .palette, below. */
       height: 26px;
-      overflow: hidden;
       display: flex;
       align-items: center;
       gap: 4px;
@@ -128,6 +129,7 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
       pointer-events: auto;
     }
     .tool {
+      flex: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -146,9 +148,35 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
       opacity: 0.4;
       cursor: default;
     }
+    .color-current .dot {
+      width: 16px;
+      height: 16px;
+      border: 2px solid #fff;
+      border-radius: 50%;
+      box-sizing: border-box;
+    }
+    /* The colors, opened from .color-current: a row hanging below the
+       header, over the share's top edge, so its swatches keep their size
+       in a narrow frame (in the strip they were squeezed to slivers). */
+    .palette {
+      position: absolute;
+      top: calc(100% + 9px);
+      left: 0;
+      z-index: 2;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      width: max-content;
+      max-width: 220px;
+      padding: 6px;
+      border-radius: 8px;
+      background: rgba(20, 20, 30, 0.92);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+    }
     .swatch {
-      width: 18px;
-      height: 18px;
+      flex: none;
+      width: 22px;
+      height: 22px;
       border: 2px solid transparent;
       border-radius: 50%;
       cursor: pointer;
@@ -295,17 +323,32 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
           class="tool pen ${this.pen ? 'on' : ''}"
           title=${this.pen ? 'Pen off' : 'Pen on'}
           ?disabled=${!canDraw}
-          @click=${() => (this.pen = !this.pen)}
+          @click=${() => {
+            this.pen = !this.pen;
+            this._paletteOpen = false;
+          }}
         >${icon(mdiPencil)}</button>
         ${this.pen
-          ? ANNOTATION_PALETTE.map(
-              (hex, i) => html`<button
-                class="swatch ${i === this._colorIndex() ? 'on' : ''}"
-                style="background: ${hex}"
-                title="Color"
-                @click=${() => (this._color = i)}
-              ></button>`,
-            )
+          ? html`<button
+              class="tool color-current ${this._paletteOpen ? 'on' : ''}"
+              title="Color"
+              @click=${() => (this._paletteOpen = !this._paletteOpen)}
+            ><span class="dot" style="background: ${ANNOTATION_PALETTE[this._colorIndex()]}"></span></button>`
+          : nothing}
+        ${this.pen && this._paletteOpen
+          ? html`<div class="palette">
+              ${ANNOTATION_PALETTE.map(
+                (hex, i) => html`<button
+                  class="swatch ${i === this._colorIndex() ? 'on' : ''}"
+                  style="background: ${hex}"
+                  title="Color"
+                  @click=${() => {
+                    this._color = i;
+                    this._paletteOpen = false;
+                  }}
+                ></button>`,
+              )}
+            </div>`
           : nothing}
         <button
           class="tool undo"
