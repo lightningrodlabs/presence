@@ -23,9 +23,9 @@ const OTHER = 'uhCAkother';
 
 function makeStore() {
   const clock = new ManualClock(1_000_000);
-  const { deps } = makeFakeDeps({ clock, myPubKey: new Uint8Array(39).fill(1) });
+  const { deps, bus } = makeFakeDeps({ clock, myPubKey: new Uint8Array(39).fill(1) });
   const logger = new FakeLogger();
-  return { store: new StreamsStore(deps, logger.asPresenceLogger()), logger };
+  return { store: new StreamsStore(deps, logger.asPresenceLogger()), logger, bus };
 }
 
 afterEach(() => {
@@ -35,7 +35,7 @@ afterEach(() => {
 
 describe('StreamsStore soft mute', () => {
   it('toggles one peer, tells the voice carrier, and sends nothing', () => {
-    const { store } = makeStore();
+    const { store, logger, bus } = makeStore();
     const spy = vi.spyOn(voiceController, 'setPeerMuted');
     expect(store.isSoftMuted(PEER)).toBe(false);
 
@@ -48,6 +48,12 @@ describe('StreamsStore soft mute', () => {
     store.toggleSoftMute(PEER);
     expect(store.isSoftMuted(PEER)).toBe(false);
     expect(spy).toHaveBeenLastCalledWith(PEER, false);
+
+    // Nothing on the wire, and nothing in the logs: custom logs and agent
+    // events are sent to any peer that requests diagnostics (review I1).
+    expect(bus.sent).toEqual([]);
+    expect(logger.customMessages).toEqual([]);
+    expect(logger.agentEvents).toEqual([]);
   });
 
   it('each toggle is a new set, so subscribers are told', () => {
@@ -86,6 +92,18 @@ describe('the mic icon on a peer tile', () => {
     expect(store.isSoftMuted(PEER)).toBe(false);
     mic = icons(store, true)[0];
     expect(mic.states[mic.currentState!].tooltip).toMatch(/^Muted —/);
+  });
+});
+
+describe('the own tile', () => {
+  it('has no mic icon to click, so nobody soft-mutes themselves', () => {
+    const { store } = makeStore();
+    const own = getModule('conversation')!.getStateIcons!(
+      'me',
+      { moduleId: 'conversation', active: true, payload: JSON.stringify({ micMuted: false }), updatedAt: 1 } as any,
+      { isMe: true, connected: true, circleView: true, streamsStore: store, myPubKeyB64: 'me' } as any,
+    );
+    expect(own.filter(i => i.onSelect)).toEqual([]);
   });
 });
 

@@ -2939,8 +2939,9 @@ export class StreamsStore {
     if (muted) next.add(peer);
     else next.delete(peer);
     voiceController.setPeerMuted(peer, muted);
+    // Deliberately NOT logged: custom logs reach peers in a
+    // DiagnosticResponse, and the peer is not to be told (soft-mute.test.ts).
     this._softMutedPeers.set(next);
-    this.logger.logCustomMessage(`SoftMute ${muted ? 'on' : 'off'} peer=${peer.slice(0, 8)}`);
   }
 
   /**
