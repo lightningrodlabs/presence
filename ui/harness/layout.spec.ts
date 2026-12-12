@@ -439,3 +439,48 @@ test('the toolbar stays on one row at every width, for any number of buttons', a
     }
   }
 });
+
+/**
+ * Field report 2026-12-12: in split mode with circle tiles, a tall narrow
+ * window (people panel under the share: wide and short) left most of the
+ * panel empty. The per-count rules sized each circle as if the tiles
+ * always stacked in one column or sat two to a row.
+ *
+ * The bar: each circle is at least 85% of the largest circle that any
+ * rows-by-columns arrangement of n tiles allows in the panel, every tile
+ * is inside the panel, and every tile is round.
+ */
+test('people-panel circles use the panel in either direction', async ({ page }) => {
+  const VPS = [
+    { width: 720, height: 1000 },
+    { width: 460, height: 1040 },
+    { width: 1400, height: 700 },
+    { width: 1000, height: 700 },
+  ];
+  for (const vp of VPS) {
+    await page.setViewportSize(vp);
+    for (const n of [2, 3, 4, 5, 6, 8, 10]) {
+      await page.goto(`/harness/layout-harness.html?mode=split&shape=circle&n=${n}&shares=1`);
+      await page.waitForFunction(() => !!(window as any).harness);
+      const r = await page.evaluate(() => (window as any).harness.peoplePanel());
+      const m = {
+        W: r.panel.w, H: r.panel.h, tiles: r.tiles,
+        pl: r.panel.l, pr: r.panel.r, pt: r.panel.t, pb: r.panel.b,
+      };
+      const at = `vp=${vp.width}x${vp.height} n=${n} panel=${Math.round(m.W)}x${Math.round(m.H)}`;
+      expect(m.tiles.length, at).toBe(n);
+      let best = 0;
+      for (let c = 1; c <= n; c += 1) {
+        best = Math.max(best, Math.min(m.W / c, m.H / Math.ceil(n / c)));
+      }
+      for (const t of m.tiles) {
+        expect(Math.abs(t.w - t.h), at).toBeLessThan(1);
+        expect(t.w, at).toBeGreaterThanOrEqual(best * 0.85 - 10);
+        expect(t.l, at).toBeGreaterThanOrEqual(m.pl - 0.5);
+        expect(t.r, at).toBeLessThanOrEqual(m.pr + 0.5);
+        expect(t.t, at).toBeGreaterThanOrEqual(m.pt - 0.5);
+        expect(t.b, at).toBeLessThanOrEqual(m.pb + 0.5);
+      }
+    }
+  }
+});
