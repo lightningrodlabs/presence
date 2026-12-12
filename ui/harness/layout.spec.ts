@@ -484,3 +484,38 @@ test('people-panel circles use the panel in either direction', async ({ page }) 
     }
   }
 });
+
+/**
+ * Field report 2026-12-12: on a narrow tile the icons, avatar and name were
+ * full size and ran over the picture, and under 200px all of it vanished
+ * (a 190px circle under a share showed no name and no icons). The chrome
+ * now drops the name first, then shrinks, and goes only on a very small
+ * tile. One rule set for both tile shapes and every panel.
+ */
+test('tile chrome drops the name, then shrinks, then goes', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+  await page.waitForFunction(() => !!(window as any).harness);
+  for (const kind of ['circle', 'square'] as const) {
+    const at = async (w: number) =>
+      page.evaluate(([w2, k]) => (window as any).harness.tileMeta(w2, k), [w, kind] as const);
+    const wide = await at(400);
+    expect(wide, kind).toMatchObject({ shown: true, nameShown: true });
+    expect(wide.scale, kind).toBeCloseTo(1, 2);
+    const mid = await at(240);
+    expect(mid, kind).toMatchObject({ shown: true, nameShown: false });
+    expect(mid.scale, kind).toBeLessThan(0.85);
+    const small = await at(190);
+    expect(small, kind).toMatchObject({ shown: true, nameShown: false });
+    expect(small.scale, kind).toBeLessThan(mid.scale);
+    expect(small.scale, kind).toBeGreaterThan(0.5);
+    // The shrunk chrome keeps its anchor: 10px from the bottom, centred
+    // in a circle, 10px from the right in a rectangle.
+    for (const m of [mid, small]) {
+      expect(m.bottomGap, kind).toBeCloseTo(12, 0);
+      if (kind === 'circle') expect(Math.abs(m.centerOff), kind).toBeLessThan(1);
+      else expect(m.rightGap, kind).toBeCloseTo(12, 0);
+    }
+    expect((await at(90)).shown, kind).toBe(false);
+  }
+});
