@@ -35,6 +35,14 @@ export class AvatarWithNickname extends LitElement {
   @property({ type: Number })
   size = 40;
 
+  /**
+   * Font size of the nickname in pixels. The default suits a tile; a
+   * share header or chip (room-view.ts) passes a smaller one so the name
+   * fits a 36px strip.
+   */
+  @property({ type: Number })
+  nicknameSize = 23;
+
   @property({ type: Boolean, attribute: 'hide-nickname' })
   hideNickname = false;
 
@@ -102,7 +110,7 @@ export class AvatarWithNickname extends LitElement {
     return html`
       <div class="row" style="align-items: center; margin: 0; padding: 0;">
         ${avatar}
-        <span style="margin-left: 10px; font-size: 23px; color: #cd9f9f;${this.hideNickname ? ' display: none;' : ''}"
+        <span style="margin-left: ${this.nicknameSize < 23 ? 6 : 10}px; font-size: ${this.nicknameSize}px; line-height: 1; white-space: nowrap; color: #cd9f9f; display: var(--nickname-display, inline);${this.hideNickname ? ' display: none;' : ''}"
           >${profile.entry.nickname}</span
         >
       </div>

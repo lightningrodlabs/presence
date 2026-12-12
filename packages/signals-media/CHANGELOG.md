@@ -16,6 +16,13 @@ All notable changes to `@lightningrodlabs/signals-media`.
   app showed the defect on 2026-12-11. Why the testbed page did not get the
   suspension is not known.
 
+### Added
+
+- `VoiceCarrier.setPeerMuted(peer, muted)` and `isPeerMuted(peer)`: stop
+  playing one peer's voice on this device. Receive, counters,
+  acknowledgements and `peerAudioLevels` are unchanged. Cleared by `unbind()`.
+  No wire change.
+
 ## 0.3.0 — prepared 2026-12-03, not published
 
 Filmstrip rate control per target.

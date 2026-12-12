@@ -8,6 +8,8 @@
  * annotation-geometry.test.ts; here we pin what the element does with
  * them: the strip, the pen gate, the SVG placement and the one write.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { writable } from '@holochain-open-dev/stores';
 import '../room/modules';
@@ -127,7 +129,46 @@ describe('the tool strip', () => {
     (q(el, '.pen') as HTMLElement).click();
     await el.updateComplete;
     expect(el.hasAttribute('pen')).toBe(true);
-    expect(qa(el, '.swatch')).toHaveLength(ANNOTATION_PALETTE.length);
+    // One button for the current color; the palette opens from it.
+    expect(q(el, '.color-current')).not.toBeNull();
+    expect(qa(el, '.swatch')).toHaveLength(0);
+  });
+
+  it('the current-color button opens the palette below the header; a pick sets the color and closes it', async () => {
+    const el = await mount({ isMe: false, shareModuleId: 'wal', store: makeStore(viewerStates('wal')) });
+    expect(q(el, '.color-current')).toBeNull();
+    (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    (q(el, '.color-current') as HTMLElement).click();
+    await el.updateComplete;
+    const swatches = qa(el, '.palette .swatch') as HTMLElement[];
+    expect(swatches).toHaveLength(ANNOTATION_PALETTE.length);
+    swatches[4].click();
+    await el.updateComplete;
+    expect(qa(el, '.swatch')).toHaveLength(0);
+    expect((q(el, '.color-current .dot') as HTMLElement).style.background).not.toBe('');
+    expect((el as any)._colorIndex()).toBe(4);
+
+    // Pen off closes an open palette, and it stays closed at the next pen on.
+    (q(el, '.color-current') as HTMLElement).click();
+    await el.updateComplete;
+    (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    expect(qa(el, '.swatch')).toHaveLength(0);
+    (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    expect(qa(el, '.swatch')).toHaveLength(0);
+  });
+
+  it('the strip never shrinks its buttons, and the palette hangs below it (source pin)', () => {
+    const css = (ModuleAnnotationsShareOverlay.styles as { cssText: string }).cssText.replace(/\s+/g, ' ');
+    expect(css).not.toMatch(/\.strip \{[^}]*overflow: hidden/);
+    expect(css).not.toMatch(/\.strip \{[^}]*max-width/);
+    expect(css).toMatch(/\.tool \{[^}]*flex: none/);
+    expect(css).toMatch(/\.palette \{[^}]*top: calc\(100% \+/);
+    // Opens leftward from the strip's right edge (review I3).
+    expect(css).toMatch(/\.palette \{[^}]*right: 0;/);
+    expect(css).not.toMatch(/\.palette \{[^}]*left: 0;/);
   });
 
   it('the stylesheet gates pointer capture on the pen attribute (source pin)', () => {
@@ -137,11 +178,16 @@ describe('the tool strip', () => {
     expect(css).toMatch(/:host\(\[pen\]\) \.canvas \{[^}]*touch-action: none/);
   });
 
-  it('the strip clears the maximize icon (source pin)', () => {
+  it('the strip sits in the share header, right of its fixed left group (source pin)', () => {
     const css = (ModuleAnnotationsShareOverlay.styles as { cssText: string }).cssText.replace(/\s+/g, ' ');
-    // room-view's .maximize-icon covers x 5-45px at the bottom-left; the strip starts at 55px.
-    expect(css).toMatch(/\.strip \{[^}]*left: 55px/);
-    expect(css).toMatch(/\.strip \{[^}]*flex-wrap: wrap/);
+    // room-view's .share-header is above this host (.share-body); its left
+    // group is 126px wide after 8px of padding, so the strip starts at 140px.
+    expect(css).toMatch(/\.strip \{[^}]*bottom: calc\(100% \+ 5px\)/);
+    expect(css).toMatch(/\.strip \{[^}]*left: 140px/);
+    const rv = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8').replace(/\s+/g, ' ');
+    expect(rv).toMatch(/\.share-header-left \{[^}]*width: 126px/);
+    expect(rv).toMatch(/\.share-header \{[^}]*height: 36px/);
+    expect(rv).toMatch(/\.share-header \{[^}]*padding: 0 8px/);
   });
 });
 
@@ -234,6 +280,8 @@ describe('strokes', () => {
     const store = makeStore(viewerStates('wal'));
     const el = await mount({ isMe: false, shareModuleId: 'wal', store });
     (q(el, '.pen') as HTMLElement).click();
+    await el.updateComplete;
+    (q(el, '.color-current') as HTMLElement).click();
     await el.updateComplete;
     (qa(el, '.swatch')[4] as HTMLElement).click();
     await el.updateComplete;

@@ -2,6 +2,7 @@ import {
   mdiMicrophone,
   mdiMicrophoneOff,
   mdiPhoneRefresh,
+  mdiVolumeOff,
   mdiVideo,
 } from '@mdi/js';
 import type { AgentPubKeyB64 } from '@holochain/client';
@@ -231,7 +232,7 @@ export function parseConversationPayload(
 // Icon indices
 // =========================================================================
 
-enum MicIcon { On = 0, Muted = 1 }
+enum MicIcon { On = 0, Muted = 1, SoftMuted = 2 }
 enum Reconnect { Available = 0 }
 
 // =========================================================================
@@ -264,10 +265,18 @@ const conversationModule: ModuleDefinition = {
     if (payload) {
       icons.push({
         states: [
-          { icon: mdiMicrophone, tooltip: 'Mic on', color: '#7adc7a' },
-          { icon: mdiMicrophoneOff, tooltip: 'Muted', color: 'red' },
+          { icon: mdiMicrophone, tooltip: 'Mic on — click to mute for yourself', color: '#7adc7a' },
+          { icon: mdiMicrophoneOff, tooltip: 'Muted — click to mute for yourself too', color: 'red' },
+          { icon: mdiVolumeOff, tooltip: 'Muted by you — click to hear again', color: '#e7a008' },
         ],
-        currentState: payload.micMuted ? MicIcon.Muted : MicIcon.On,
+        // A soft mute (StreamsStore._softMutedPeers) is this user's own
+        // choice and shows whatever the peer's microphone is doing.
+        currentState: context.streamsStore.isSoftMuted(agentPubKeyB64)
+          ? MicIcon.SoftMuted
+          : payload.micMuted
+            ? MicIcon.Muted
+            : MicIcon.On,
+        onSelect: () => context.streamsStore.toggleSoftMute(agentPubKeyB64),
       });
     }
 

@@ -1,5 +1,4 @@
 import { html } from 'lit';
-import { decodeHashFromBase64 } from '@holochain/client';
 import { mdiCubeOutline } from '@mdi/js';
 import { registerModule } from './registry';
 import type { ModuleDefinition, ModuleRenderContext, ModuleStateEnvelope } from './types';
@@ -21,29 +20,23 @@ const walModule: ModuleDefinition = {
   icon: mdiCubeOutline,
   activationControl: 'sender',
   shareWrapperClass: 'shared-wal-container',
+  shareAccentColor: '#4fd1ff',
 
   renderShare(
-    agentPubKeyB64: string,
+    _agentPubKeyB64: string,
     state: ModuleStateEnvelope | null,
-    context: ModuleRenderContext,
+    _context: ModuleRenderContext,
   ) {
+    // The sharer, and the sharer's stop button, are in the frame's header
+    // strip (room-view.ts, renderSharedPanel).
     const wal = parseWalPayload(state);
     if (!wal) return html``;
 
     return html`
       <shared-wal-embed
         .src=${wal.weaveUrl}
-        .closable=${context.isMe}
-        @close=${() => context.streamsStore.deactivateModule('wal')}
         style="flex: 1;"
       ></shared-wal-embed>
-      <div class="shared-wal-footer">
-        <avatar-with-nickname
-          .size=${36}
-          .agentPubKey=${decodeHashFromBase64(agentPubKeyB64)}
-          style="height: 36px;"
-        ></avatar-with-nickname>
-      </div>
     `;
   },
 };

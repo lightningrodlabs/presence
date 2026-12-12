@@ -316,3 +316,239 @@ test('circle tile stays 1:1 through WebRTC establishment (peer-tile content stac
   writeFileSync(join(RESULTS, 'circle-tile-oval.md'), md + '\n');
   expect(violations, `\n${violations.join('\n')}\n`).toEqual([]);
 });
+
+/**
+ * Field report 2026-12-11: with a share active, a double click on a
+ * people tile maximized it and no later click reached it, so it could not
+ * be made small again. Outside split mode `.screen-share-panel` is
+ * `position: absolute; inset: 0; z-index: 2`; with a people tile
+ * maximized every share inside it is `hidden`, and the empty panel still
+ * covered the tile and took its clicks.
+ *
+ * Negative control: without the `pointer-events` rules on
+ * `.videos-container:not(.split-mode) .screen-share-panel` this fails for
+ * both shapes.
+ */
+test('a maximized people tile takes clicks while a share is active', async ({ page }) => {
+  for (const shape of ['circle', 'rect']) {
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.goto(`/harness/layout-harness.html?mode=maximized-person&shape=${shape}&n=3`);
+    await page.waitForFunction(() => !!(window as any).harness);
+    const ok = await page.evaluate(() => (window as any).harness.maximizedTileTakesClicks());
+    expect(ok, `shape=${shape}`).toBe(true);
+  }
+});
+
+/**
+ * Field report 2026-12-11: a maximized circle tile took the pane's width
+ * as its diameter and ran off the bottom of a landscape window (a
+ * 734 px circle in a 730 x 620 window), where the rectangle fits.
+ *
+ * Negative control: without the
+ * `.video-container.maximized:not(.square-view):not(.screen-share)` rule
+ * the landscape viewport fails here.
+ */
+test('a maximized circle tile fits the pane', async ({ page }) => {
+  for (const vp of [
+    { width: 730, height: 620 },
+    { width: 500, height: 800 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto('/harness/layout-harness.html?mode=maximized-person&shape=circle&n=2');
+    await page.waitForFunction(() => !!(window as any).harness);
+    const t = await page.evaluate(() => {
+      const m = (window as any).harness.measure();
+      return m.tiles.find((x: any) => x.role === 'person' && x.width > 0);
+    });
+    const label = `${vp.width}x${vp.height}`;
+    expect(Math.abs(t.width - t.height), label).toBeLessThanOrEqual(1);
+    expect(t.windowOverflow, label).toBeLessThanOrEqual(1);
+    expect(t.left, label).toBeGreaterThanOrEqual(-1);
+    expect(t.left + t.width, label).toBeLessThanOrEqual(vp.width + 1);
+  }
+});
+
+/**
+ * Review I2 (2026-12-12): the panel takes no pointer events outside split
+ * mode, so a maximized share is clickable only through the
+ * `.screen-share-panel > * { pointer-events: auto }` rule. Without it the
+ * frame's header (minimize, hide, stop) is dead.
+ */
+test('a maximized share takes clicks', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=maximized-person&shape=circle&n=3');
+  await page.waitForFunction(() => (window as any).harness);
+  expect(await page.evaluate(() => (window as any).harness.maximizedShareTakesClicks())).toBe(true);
+});
+
+/**
+ * Review I1 (2026-12-12): with every share hidden the chips row is the
+ * panel's only child. Centred, it lay over the first people tile and took
+ * its clicks. It sits at the panel's top.
+ */
+test('with every share hidden the chips row sits at the top of the room', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=maximized-person&shape=circle&n=3');
+  await page.waitForFunction(() => (window as any).harness);
+  const offset = await page.evaluate(() => (window as any).harness.chipsRowOffset());
+  expect(offset).toBeLessThan(10);
+});
+
+/**
+ * Field report 2026-12-11: hiding a share for yourself left its room
+ * empty. `.screen-share-panel > *` gives every child of the panel an
+ * equal part of its height, and the chips row was one such child.
+ *
+ * Negative control: without the `.screen-share-panel > .hidden-shares`
+ * rule the chips row takes half the panel and this fails.
+ */
+test('a share hidden for me gives its room to the other shares', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=split&shape=circle&n=2&shares=2');
+  await page.waitForFunction(() => !!(window as any).harness);
+  const m = await page.evaluate(() => (window as any).harness.hideFirstShare());
+  expect(m.chips).toBeLessThanOrEqual(60);
+  expect(m.visible).toBeGreaterThanOrEqual(m.panel - m.chips - 20);
+});
+
+/**
+ * Field report 2026-12-12: at some window widths the toolbar wrapped with
+ * one or two buttons on a second row. Its sizes stepped down at fixed
+ * window widths chosen for an older, smaller set of buttons. The buttons
+ * now shrink to share the row, whatever their number.
+ */
+test('the toolbar stays on one row at every width, for any number of buttons', async ({ page }) => {
+  const DEFAULT = 52;
+  for (const width of [1200, 760, 640, 590, 470, 400, 330]) {
+    await page.setViewportSize({ width, height: 700 });
+    await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+    await page.waitForFunction(() => (window as any).harness);
+    for (const n of [6, 10, 13]) {
+      const t = await page.evaluate(k => (window as any).harness.toolbar(k), n);
+      const at = `width=${width} n=${n}`;
+      expect(t.rows, at).toBe(1);
+      // Edges of the buttons, not of the panel (review M1). Declared
+      // limit: a button does not go under 18px (24px with its margin),
+      // so past that the row runs out of the window on both sides.
+      if (width >= n * 24 + 40) {
+        expect(t.left, at).toBeGreaterThanOrEqual(0);
+        expect(t.right, at).toBeLessThanOrEqual(width);
+      }
+      expect(Math.abs(t.w - t.h), at).toBeLessThan(0.6);
+      expect(t.w, at).toBeLessThanOrEqual(DEFAULT + 0.1);
+      expect(t.w, at).toBeGreaterThanOrEqual(18);
+      expect(t.iconW, at).toBeLessThan(t.w);
+      expect(t.iconW, at).toBeGreaterThan(t.w * 0.5);
+      // Room for all at the default size: nothing shrinks.
+      if (width >= n * (DEFAULT + 6) + 44) expect(t.w, at).toBeCloseTo(DEFAULT, 0);
+    }
+  }
+});
+
+/**
+ * Field report 2026-12-12: in split mode with circle tiles, a tall narrow
+ * window (people panel under the share: wide and short) left most of the
+ * panel empty. The per-count rules sized each circle as if the tiles
+ * always stacked in one column or sat two to a row.
+ *
+ * The bar: each circle is at least 85% of the largest circle that any
+ * rows-by-columns arrangement of n tiles allows in the panel, every tile
+ * is inside the panel, and every tile is round.
+ */
+test('people-panel circles use the panel in either direction', async ({ page }) => {
+  const VPS = [
+    { width: 720, height: 1000 },
+    { width: 460, height: 1040 },
+    { width: 1400, height: 700 },
+    { width: 1000, height: 700 },
+  ];
+  for (const vp of VPS) {
+    await page.setViewportSize(vp);
+    for (const n of [2, 3, 4, 5, 6, 8, 10]) {
+      await page.goto(`/harness/layout-harness.html?mode=split&shape=circle&n=${n}&shares=1`);
+      await page.waitForFunction(() => !!(window as any).harness);
+      const r = await page.evaluate(() => (window as any).harness.peoplePanel());
+      const m = {
+        W: r.panel.w, H: r.panel.h, tiles: r.tiles,
+        pl: r.panel.l, pr: r.panel.r, pt: r.panel.t, pb: r.panel.b,
+      };
+      const at = `vp=${vp.width}x${vp.height} n=${n} panel=${Math.round(m.W)}x${Math.round(m.H)}`;
+      expect(m.tiles.length, at).toBe(n);
+      let best = 0;
+      for (let c = 1; c <= n; c += 1) {
+        best = Math.max(best, Math.min(m.W / c, m.H / Math.ceil(n / c)));
+      }
+      for (const t of m.tiles) {
+        expect(Math.abs(t.w - t.h), at).toBeLessThan(1);
+        expect(t.w, at).toBeGreaterThanOrEqual(best * 0.85 - 10);
+        expect(t.l, at).toBeGreaterThanOrEqual(m.pl - 0.5);
+        expect(t.r, at).toBeLessThanOrEqual(m.pr + 0.5);
+        expect(t.t, at).toBeGreaterThanOrEqual(m.pt - 0.5);
+        expect(t.b, at).toBeLessThanOrEqual(m.pb + 0.5);
+      }
+    }
+  }
+});
+
+/**
+ * Field report 2026-12-12: on a narrow tile the icons, avatar and name were
+ * full size and ran over the picture, and under 200px all of it vanished
+ * (a 190px circle under a share showed no name and no icons). The chrome
+ * now drops the name first, then shrinks, and goes only on a very small
+ * tile. One rule set for both tile shapes and every panel.
+ */
+test('tile chrome drops the name, then shrinks, then goes', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+  await page.waitForFunction(() => !!(window as any).harness);
+  for (const kind of ['circle', 'square'] as const) {
+    const at = async (w: number) =>
+      page.evaluate(([w2, k]) => (window as any).harness.tileMeta(w2, k), [w, kind] as const);
+    const wide = await at(400);
+    expect(wide, kind).toMatchObject({ shown: true, nameShown: true });
+    expect(wide.scale, kind).toBeCloseTo(1, 2);
+    const mid = await at(240);
+    expect(mid, kind).toMatchObject({ shown: true, nameShown: false });
+    expect(mid.scale, kind).toBeLessThan(0.85);
+    const small = await at(190);
+    expect(small, kind).toMatchObject({ shown: true, nameShown: false });
+    expect(small.scale, kind).toBeLessThan(mid.scale);
+    expect(small.scale, kind).toBeGreaterThan(0.5);
+    // The shrunk chrome keeps its anchor: 10px from the bottom, centred
+    // in a circle, 10px from the right in a rectangle.
+    for (const m of [mid, small]) {
+      expect(m.bottomGap, kind).toBeCloseTo(12, 0);
+      if (kind === 'circle') expect(Math.abs(m.centerOff), kind).toBeLessThan(1);
+      else expect(m.rightGap, kind).toBeCloseTo(12, 0);
+    }
+    // A menu opened from the shrunk chrome is not shrunk (review I1).
+    for (const m of [wide, mid, small]) expect(m.menuH, kind).toBeCloseTo(80, 0);
+    expect((await at(90)).shown, kind).toBe(false);
+  }
+});
+
+/**
+ * Split mode's panel button (review I2). Portrait: the button in the
+ * people panel shows, below the share. Landscape: the room-level one
+ * shows and takes the click even with the people panel dragged to its
+ * narrowest, where a button inside the panel was clipped away.
+ */
+test('the panel button shows once and takes clicks in both split directions', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 1000 });
+  await page.goto('/harness/layout-harness.html?mode=split&shape=circle&n=2&shares=1');
+  await page.waitForFunction(() => !!(window as any).harness);
+  let b = await page.evaluate(() => (window as any).harness.panelButtons());
+  expect(b.panel).toMatchObject({ shown: true, hit: true });
+  expect(b.room.shown).toBe(false);
+  expect(b.panel.top).toBeGreaterThanOrEqual(b.shareBottom);
+
+  await page.setViewportSize({ width: 1000, height: 700 });
+  for (const split of [50, 95]) {
+    await page.goto(`/harness/layout-harness.html?mode=split&shape=circle&n=2&shares=1&split=${split}`);
+    await page.waitForFunction(() => !!(window as any).harness);
+    b = await page.evaluate(() => (window as any).harness.panelButtons());
+    expect(b.room, `split=${split}`).toMatchObject({ shown: true, hit: true });
+    expect(b.panel.shown, `split=${split}`).toBe(false);
+    expect(b.room.right, `split=${split}`).toBeLessThanOrEqual(1000);
+  }
+});

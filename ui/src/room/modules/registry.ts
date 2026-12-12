@@ -21,6 +21,14 @@ export function getAgentModules(): ModuleDefinition[] {
   return getAllModules().filter(m => m.type === 'agent');
 }
 
+/** Frame and kind-icon color of a share module that names none. */
+export const SHARE_ACCENT_DEFAULT = '#b9a5ff';
+
+/** The one read of a share kind's color (types.ts, shareAccentColor). */
+export function shareAccentColor(moduleId: string): string {
+  return getModule(moduleId)?.shareAccentColor ?? SHARE_ACCENT_DEFAULT;
+}
+
 export function getShareModules(): ModuleDefinition[] {
   return getAllModules().filter(m => m.type === 'share');
 }
@@ -43,4 +51,9 @@ export function getShareModules(): ModuleDefinition[] {
  */
 export function shareMaximizeKey(moduleId: string, agentPubKeyB64: string): string {
   return `share-${moduleId}-${agentPubKeyB64}`;
+}
+
+/** True iff `key` was built by shareMaximizeKey (a people tile's key is a pubkey). */
+export function isShareMaximizeKey(key: string): boolean {
+  return key.startsWith('share-');
 }
