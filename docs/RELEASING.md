@@ -58,6 +58,17 @@ release notes.
    The build stops if `scripts/check-ui-bundle.mjs` fails: the app's CSP
    refuses a script inlined as a `data:` URL, and the voice worklet must
    be its own file in `ui/dist/assets/`.
+
+   CI builds the installers for Linux, macOS (Apple silicon and Intel) and
+   Windows.
+   After step 8, run the `standalone-desktop-build` workflow by hand from
+   the Actions tab. The workflow runs `npm run fetch:happ`
+   (`scripts/fetch-released-happ.mjs`). That script takes the happ out of
+   the release's `presence.webhapp` asset. It refuses a version with no
+   entry in `fixtures/releases.json`. It also refuses a webhapp or happ
+   whose hash differs from that entry. Each run creates an unsigned GitHub
+   prerelease tagged `standalone-v<version>-test.<run number>`. For a
+   local build with no `workdir/presence.happ`, run the same script.
 6. The hash triple. `npm run hash` (needs `ELECTRON_RUN_AS_NODE` unset —
    the weave CLI is Electron and that variable makes it run as plain node;
    if Electron aborts on `chrome-sandbox is not configured correctly`,

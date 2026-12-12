@@ -12,8 +12,11 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const dist = new URL('../ui/dist/', import.meta.url).pathname;
+// fileURLToPath, not `.pathname`: on Windows the pathname is `/D:/...`,
+// which `join` turned into `D:\D:\...` (first CI build, 2026-12-11).
+const dist = fileURLToPath(new URL('../ui/dist/', import.meta.url));
 const assets = join(dist, 'assets');
 const DATA_SCRIPT = /data:(application|text)\/(java|ecma)script/;
 

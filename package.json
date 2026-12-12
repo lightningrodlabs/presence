@@ -13,7 +13,8 @@
     "network": "hc s clean && npm run build:happ && UI_PORT=8888 concurrently \"npm start -w ui\" \"npm run launch:happ\"",
     "test": "npm run build:zomes && hc app pack workdir --recursive && npm t -w tests",
     "verify": "npm run test:unit && npm run typecheck -w packages/webrtc-peer && npm run typecheck -w packages/signals-media && npm run typecheck -w ui",
-    "test:unit": "npm run test -w packages/webrtc-peer && npm run test -w packages/signals-media && npm run build:packages && npm run test -w ui",
+    "test:unit": "npm run test:scripts && npm run test -w packages/webrtc-peer && npm run test -w packages/signals-media && npm run build:packages && npm run test -w ui",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "typecheck": "npm run build:packages && npm run typecheck -w packages/webrtc-peer && npm run typecheck -w packages/signals-media && npm run typecheck -w ui",
     "start:moss": "npm run launch:moss",
     "launch:moss": "concurrently \"UI_PORT=8888 npm run start -w ui\" \"weave --agent-idx 1 --dev-config ./weave.dev.config.ts\" \"sleep 5 && weave --agent-idx 2 --dev-config ./weave.dev.config.ts --sync-time 6000\"",
@@ -33,11 +34,13 @@
     "build:zomes": "RUSTFLAGS='--cfg getrandom_backend=\"custom\"' CARGO_TARGET_DIR=target cargo build --release --target wasm32-unknown-unknown",
     "cli-help": "weave --help",
     "release:check": "node scripts/check-release-artifacts.mjs",
+    "fetch:happ": "node scripts/fetch-released-happ.mjs",
     "hash": "weave hash-webhapp $(node -p \"require('./ui/package.json').version\") ./workdir/presence.webhapp"
   },
   "devDependencies": {
     "@holochain-playground/cli": "^0.1.1",
     "@holochain/hc-spin": "^0.700.1-rc.0",
+    "@msgpack/msgpack": "^3.1.3",
     "@theweave/cli": "^0.16.0-rc.13",
     "concurrently": "^6.2.1",
     "rimraf": "^3.0.2",
