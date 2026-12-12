@@ -52,3 +52,8 @@ export function getShareModules(): ModuleDefinition[] {
 export function shareMaximizeKey(moduleId: string, agentPubKeyB64: string): string {
   return `share-${moduleId}-${agentPubKeyB64}`;
 }
+
+/** True iff `key` was built by shareMaximizeKey (a people tile's key is a pubkey). */
+export function isShareMaximizeKey(key: string): boolean {
+  return key.startsWith('share-');
+}

@@ -162,6 +162,96 @@ describe('the share header', () => {
   });
 });
 
+describe('hidden shares and the room layout (review I3, I4)', () => {
+  const own = { 'screen-share': env('screen-share', { annotationsEpoch: 1 }) };
+  const peers = { [PEER]: { wal: env('wal', { weaveUrl: 'weave://x', annotationsEpoch: 1 }) } };
+  const PEER_WAL = 'share-wal-' + PEER;
+
+  /** A room-view whose updated() can run with no DOM. */
+  function updatable(mine: Record<string, unknown>, others: Record<string, Record<string, unknown>>): any {
+    const el = makeRoomView(mine, others);
+    el._updateGrid = vi.fn();
+    el._ensurePeerVideoStreams = vi.fn();
+    el._applyAudioOutput = vi.fn();
+    el._requestNewSpeakerLabels = vi.fn();
+    el._reapplyVideoStreams = vi.fn();
+    return el;
+  }
+
+  it('updated() forgets a hidden key whose share ended', () => {
+    const el = updatable(own, peers);
+    el.toggleShareHidden(PEER_WAL);
+    el.updated(new Map());
+    expect(el._hiddenShares.has(PEER_WAL)).toBe(true); // control: still shared
+    el._peerModuleStates = { value: {} };
+    el.updated(new Map());
+    expect(el._hiddenShares.size).toBe(0);
+  });
+
+  it('updated() ends the maximize of a share that ended, and of nothing else', () => {
+    const el = updatable(own, peers);
+    el.toggleMaximized(PEER_WAL);
+    el.updated(new Map());
+    expect(el._maximizedVideo).toBe(PEER_WAL); // control: still shared
+    el._peerModuleStates = { value: {} };
+    el.updated(new Map());
+    expect(el._maximizedVideo).toBeUndefined();
+    // A maximized people tile is not a share key and is left alone.
+    el.toggleMaximized(PEER);
+    el.updated(new Map());
+    expect(el._maximizedVideo).toBe(PEER);
+  });
+
+  it('a change of the hidden set re-applies the video streams', () => {
+    vi.useFakeTimers();
+    try {
+      const el = updatable(own, peers);
+      el.updated(new Map());
+      vi.runAllTimers();
+      expect(el._reapplyVideoStreams).not.toHaveBeenCalled();
+      el.updated(new Map([['_hiddenShares', new Set()]]));
+      vi.runAllTimers();
+      expect(el._reapplyVideoStreams).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('idToLayout sizes a share by the shares that are visible', () => {
+    const el = makeRoomView(own, peers);
+    expect(el.idToLayout('share-screen-share-me', true)).toBe('double');
+    el.toggleShareHidden(PEER_WAL);
+    expect(el.idToLayout('share-screen-share-me', true)).toBe('single');
+  });
+
+  it('_updateGrid leaves the people grid alone only while a share is visible', () => {
+    const el = makeRoomView({}, peers);
+    el._gridCols = 3;
+    el._updateGrid();
+    expect(el._gridCols).toBe(0); // a visible share: no people grid
+    el._gridCols = 3;
+    el.toggleShareHidden(PEER_WAL);
+    el._updateGrid();
+    expect(el._gridCols).toBe(3); // all hidden: not reset (no container here, so not computed)
+  });
+
+  it('no chips while a tile is maximized', () => {
+    const el = makeRoomView(own, peers);
+    el.toggleShareHidden(PEER_WAL);
+    const host = document.createElement('div');
+    render(el._renderHiddenShareChips(), host);
+    expect(host.querySelector('.hidden-share-chip')).not.toBeNull(); // control
+    el._maximizedVideo = PEER;
+    render(el._renderHiddenShareChips(), host);
+    expect(host.querySelector('.hidden-share-chip')).toBeNull();
+  });
+
+  it('split mode counts visible shares (source pin)', () => {
+    const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
+    expect(src).toMatch(/const splitMode = this\._getVisibleShares\(\)\.length > 0 && !this\._maximizedVideo;/);
+  });
+});
+
 describe('share chrome that is gone (source pins)', () => {
   const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
   it('no floating stop buttons and no floating maximize icon', () => {

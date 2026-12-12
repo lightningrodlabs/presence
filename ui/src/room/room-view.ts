@@ -101,6 +101,7 @@ import {
   getShareModules,
   shareAccentColor,
   shareMaximizeKey,
+  isShareMaximizeKey,
 } from './modules/registry';
 import type { ModuleIconDefinition, ModuleRenderContext } from './modules/types';
 import { MY_OWN_SCREEN_VIDEO_ID, peerScreenVideoId } from './modules/screen-share';
@@ -1510,6 +1511,21 @@ export class RoomView extends LitElement {
     if (kept.length !== this._hiddenShares.size) this._hiddenShares = new Set(kept);
   }
 
+  /**
+   * End the maximize of a share that ended. Without this a stopped asset
+   * or timer share left _maximizedVideo on a key no tile has, and
+   * idToLayout hid every tile (review I4). Screen share also clears it
+   * from its own store events; this covers every share kind.
+   */
+  private _pruneMaximizedShare() {
+    const id = this._maximizedVideo;
+    if (!id || !isShareMaximizeKey(id)) return;
+    const active = this._getActiveShares().some(
+      s => shareMaximizeKey(s.moduleId, s.agentPubKeyB64) === id,
+    );
+    if (!active) this._maximizedVideo = undefined;
+  }
+
   private async _stopOwnShare(moduleId: string) {
     if (moduleId === 'screen-share') {
       await this.streamsStore.stopScreenShare();
@@ -1525,6 +1541,7 @@ export class RoomView extends LitElement {
       setTimeout(() => this._reapplyVideoStreams(), MAXIMIZE_REAPPLY_DELAY_MS);
     }
     this._pruneHiddenShares();
+    this._pruneMaximizedShare();
     this._updateGrid();
     this._ensurePeerVideoStreams();
     this._applyAudioOutput();
@@ -3360,8 +3377,7 @@ export class RoomView extends LitElement {
    * Every registered module's `shareOverlayElement` (modules/types.ts),
    * mounted into one share tile. Share annotations is the first consumer
    * (modules/annotations.ts). Rendered after the share content and the
-   * diagnostics overlay and before the maximize icon, so the icon stays
-   * on top.
+   * diagnostics overlay, inside .share-body (under the share header).
    */
   private _renderShareOverlays(
     shareModuleId: string,
@@ -5260,7 +5276,12 @@ export class RoomView extends LitElement {
            Pinned by "a maximized people tile takes clicks" in
            harness/layout.spec.ts. */
         pointer-events: none;
+        /* With every share hidden the chips row is the only child: it
+           sits at the top, not centred over a people tile (review I1). */
+        justify-content: flex-start;
       }
+      /* A maximized share and the chips take their own clicks. Pinned by
+         "a maximized share takes clicks" in harness/layout.spec.ts. */
       .videos-container:not(.split-mode) .screen-share-panel > * {
         pointer-events: auto;
       }
