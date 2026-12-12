@@ -1,0 +1,514 @@
+/**
+ * The stand-alone app's home screen, shown while the window is bound to no
+ * space: the user's name, the installed spaces, joining by share code and
+ * creating a space. App calls go through the bridge (`spacesApi`,
+ * `ui/src/host/standalone-host.ts`), except opening a space, which goes
+ * through `switchSpace` (`PresenceRoot.switchSpace`, the page's one path to
+ * `open_space`). Opening binds the window, after which `<presence-root>`
+ * replaces this element.
+ *
+ * Joining is, in this order: `decodeShareCode` (a refusal calls nothing),
+ * `spaceAppId(seed)`, `decideJoin` against this app's network and its
+ * installed spaces (a refusal calls nothing), then `open_space`, or
+ * `join_space` followed by `open_space`. The copy for a refusal is
+ * `describeJoinRefusal`, for a failed join `describeJoinFailure`
+ * (`ui/src/share-code.ts`).
+ *
+ * Laid out as one column with no fixed widths, so it works on a 360 px
+ * phone screen.
+ */
+import { LitElement, css, html } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { sharedStyles } from '../sharedStyles';
+import {
+  decideJoin,
+  decodeShareCode,
+  describeJoinFailure,
+  describeJoinRefusal,
+  spaceAppId,
+  SHARE_CODE_NAME_MAX_CHARS,
+} from '../share-code';
+import { PROFILE_NICKNAME_MAX_CHARS, type PeerProfileV1 } from '../peer-profile-policy';
+import {
+  spacesApi,
+  standaloneOwnProfile,
+  type Space,
+  type StandaloneBridge,
+} from '../host/standalone-host';
+
+/** The name a new space gets unless the user types another. */
+export const DEFAULT_SPACE_NAME = 'My space';
+/** Bytes of a new space's network seed, written as hex. */
+const NEW_SPACE_SEED_BYTES = 32;
+
+function newSpaceSeed(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(NEW_SPACE_SEED_BYTES));
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+@customElement('standalone-home')
+export class StandaloneHome extends LitElement {
+  @property({ attribute: false }) bridge!: StandaloneBridge;
+  @property({ attribute: false }) storage!: Storage;
+  /** The page's one path to `open_space` (`PresenceRoot.switchSpace`). */
+  @property({ attribute: false }) switchSpace!: (appId: string | null) => Promise<void>;
+
+  @state() _loaded = false;
+  @state() _spaces: Space[] = [];
+  @state() _network: { bootstrapUrl: string; relayUrl: string } | undefined;
+  @state() _profile: PeerProfileV1 | undefined;
+  @state() _editingName = false;
+  @state() _nameDraft = '';
+  @state() _code = '';
+  @state() _newName = DEFAULT_SPACE_NAME;
+  @state() _message: string | undefined;
+  @state() _busy = false;
+  @state() _confirmRemove: string | undefined;
+
+  private _unsubProfile: (() => void) | undefined;
+
+  private get _api() {
+    return spacesApi(this.bridge);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const own = standaloneOwnProfile(this.storage);
+    this._profile = own.get();
+    this._nameDraft = this._profile?.nickname ?? '';
+    this._unsubProfile = own.subscribe(() => {
+      this._profile = own.get();
+    });
+    void this._load();
+  }
+
+  disconnectedCallback(): void {
+    this._unsubProfile?.();
+    this._unsubProfile = undefined;
+    super.disconnectedCallback();
+  }
+
+  private async _load(): Promise<void> {
+    try {
+      const [spaces, network] = await Promise.all([this._api.listSpaces(), this._api.networkUrls()]);
+      this._spaces = spaces;
+      this._network = network;
+    } catch (e) {
+      this._message = `Could not read this app's spaces: ${errorText(e)}`;
+    }
+    this._loaded = true;
+  }
+
+  /** Runs one user action; a second one waits until it is done. */
+  private async _run(action: () => Promise<void>): Promise<void> {
+    if (this._busy) return;
+    this._busy = true;
+    this._message = undefined;
+    try {
+      await action();
+    } catch (e) {
+      this._message = errorText(e);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  private _saveName(): void {
+    const saved = standaloneOwnProfile(this.storage).setNickname(this._nameDraft);
+    if (!saved) {
+      this._message = 'Type a name first.';
+      return;
+    }
+    this._message = undefined;
+    this._nameDraft = saved.nickname;
+    this._editingName = false;
+  }
+
+  private _open(appId: string): Promise<void> {
+    return this._run(() => this.switchSpace(appId));
+  }
+
+  /** Open a space this screen just installed. If the open fails, the list
+   *  is read again, so the new space shows, and the failure is shown. */
+  private async _openJoined(appId: string): Promise<void> {
+    try {
+      await this.switchSpace(appId);
+    } catch (e) {
+      try {
+        this._spaces = await this._api.listSpaces();
+      } catch {
+        // The open's failure is the one to show.
+      }
+      throw e;
+    }
+  }
+
+  private _join(): Promise<void> {
+    return this._run(async () => {
+      const decoded = decodeShareCode(this._code);
+      if (!decoded.ok) {
+        this._message = describeJoinRefusal(decoded.reason);
+        return;
+      }
+      const network = this._network;
+      if (!network) {
+        this._message = "Could not read this app's network settings.";
+        return;
+      }
+      const appId = await spaceAppId(decoded.code.seed);
+      const decision = decideJoin(
+        decoded.code,
+        { ...network, spaces: this._spaces.map(s => s.app_id) },
+        appId
+      );
+      switch (decision.action) {
+        case 'refuse':
+          this._message = describeJoinRefusal(decision.reason);
+          return;
+        case 'open':
+          await this.switchSpace(decision.appId);
+          return;
+        case 'install': {
+          const joined = await this._api.joinSpace(
+            decision.appId,
+            decoded.code.seed,
+            decoded.code.dnaHash,
+            decoded.code.name
+          );
+          if (!joined.ok) {
+            this._message = describeJoinFailure(joined.error);
+            return;
+          }
+          await this._openJoined(decision.appId);
+          return;
+        }
+        default: {
+          const unreachable: never = decision;
+          return unreachable;
+        }
+      }
+    });
+  }
+
+  private _create(): Promise<void> {
+    return this._run(async () => {
+      const name =
+        Array.from(this._newName.trim()).slice(0, SHARE_CODE_NAME_MAX_CHARS).join('') ||
+        DEFAULT_SPACE_NAME;
+      const seed = newSpaceSeed();
+      const appId = await spaceAppId(seed);
+      const joined = await this._api.joinSpace(appId, seed, null, name);
+      if (!joined.ok) {
+        this._message = describeJoinFailure(joined.error);
+        return;
+      }
+      await this._openJoined(appId);
+    });
+  }
+
+  private _remove(appId: string): Promise<void> {
+    return this._run(async () => {
+      this._confirmRemove = undefined;
+      await this._api.removeSpace(appId);
+      this._spaces = await this._api.listSpaces();
+    });
+  }
+
+  private _renderNameForm() {
+    return html`
+      <section class="card">
+        <label class="label" for="name-input">Your name</label>
+        <input
+          id="name-input"
+          type="text"
+          maxlength=${PROFILE_NICKNAME_MAX_CHARS}
+          .value=${this._nameDraft}
+          @input=${(e: InputEvent) => {
+            this._nameDraft = (e.target as HTMLInputElement).value;
+          }}
+          @keydown=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') this._saveName();
+          }}
+        />
+        <div class="hint name-limit">
+          Others in your spaces see this name. Up to ${PROFILE_NICKNAME_MAX_CHARS} characters.
+        </div>
+        <div class="actions">
+          <button id="save-name" @click=${() => this._saveName()}>Save</button>
+          ${this._profile
+            ? html`<button
+                class="secondary"
+                @click=${() => {
+                  this._editingName = false;
+                  this._nameDraft = this._profile?.nickname ?? '';
+                }}
+              >
+                Cancel
+              </button>`
+            : ''}
+        </div>
+      </section>
+    `;
+  }
+
+  private _renderSpaceRow(space: Space) {
+    const confirming = this._confirmRemove === space.app_id;
+    return html`
+      <li class="space-row">
+        <span class="space-name">${space.name}</span>
+        <div class="actions">
+          <button class="open-btn" ?disabled=${this._busy} @click=${() => this._open(space.app_id)}>
+            Open
+          </button>
+          <button
+            class="remove-btn secondary"
+            ?disabled=${this._busy}
+            @click=${() => {
+              this._confirmRemove = space.app_id;
+            }}
+          >
+            Remove
+          </button>
+        </div>
+        ${confirming
+          ? html`<div class="confirm-remove">
+              <div>
+                Remove “${space.name}” from this device? Its rooms and history here are
+                deleted. You can join again with a share code.
+              </div>
+              <div class="actions">
+                <button class="confirm-remove-btn danger" @click=${() => this._remove(space.app_id)}>
+                  Remove
+                </button>
+                <button
+                  class="cancel-remove-btn secondary"
+                  @click=${() => {
+                    this._confirmRemove = undefined;
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>`
+          : ''}
+      </li>
+    `;
+  }
+
+  private _renderSpaces() {
+    return html`
+      <section class="card">
+        <div class="row name-row">
+          <span>You are <b class="own-name">${this._profile!.nickname}</b></span>
+          <button
+            class="secondary"
+            @click=${() => {
+              this._editingName = true;
+            }}
+          >
+            Change
+          </button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="label">Your spaces</div>
+        ${this._spaces.length === 0
+          ? html`<div class="hint">No spaces yet. Join one with a share code, or create one.</div>`
+          : html`<ul class="spaces">${this._spaces.map(s => this._renderSpaceRow(s))}</ul>`}
+      </section>
+      <section class="card">
+        <label class="label" for="code-input">Join a space</label>
+        <textarea
+          id="code-input"
+          rows="3"
+          placeholder="Paste a share code (presence:…)"
+          .value=${this._code}
+          @input=${(e: InputEvent) => {
+            this._code = (e.target as HTMLTextAreaElement).value;
+          }}
+        ></textarea>
+        <div class="actions">
+          <button id="join-btn" ?disabled=${this._busy} @click=${() => this._join()}>Join</button>
+        </div>
+      </section>
+      <section class="card">
+        <label class="label" for="new-name-input">New space</label>
+        <input
+          id="new-name-input"
+          type="text"
+          maxlength=${SHARE_CODE_NAME_MAX_CHARS}
+          .value=${this._newName}
+          @input=${(e: InputEvent) => {
+            this._newName = (e.target as HTMLInputElement).value;
+          }}
+        />
+        <div class="actions">
+          <button id="create-btn" ?disabled=${this._busy} @click=${() => this._create()}>
+            Create
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  render() {
+    const needsName = !this._profile || this._editingName;
+    return html`
+      <div class="home secondary-font">
+        <header class="row">
+          <img src="icon.png" alt="" class="logo" />
+          <span class="title primary-font">presence</span>
+        </header>
+        ${this._message ? html`<div class="message" role="alert">${this._message}</div>` : ''}
+        ${!this._loaded
+          ? html`<div class="hint">loading…</div>`
+          : needsName
+            ? this._renderNameForm()
+            : this._renderSpaces()}
+      </div>
+    `;
+  }
+
+  static styles = [
+    sharedStyles,
+    css`
+      :host {
+        display: flex;
+        flex: 1;
+        min-height: 100vh;
+        width: 100%;
+        justify-content: center;
+        background: #2b304a;
+        color: #c8ddf9;
+        box-sizing: border-box;
+      }
+      .home {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        width: 100%;
+        max-width: 560px;
+        padding: 16px;
+        box-sizing: border-box;
+        font-size: 16px;
+      }
+      header {
+        align-items: center;
+        gap: 10px;
+      }
+      .logo {
+        width: 40px;
+        height: 40px;
+      }
+      .title {
+        font-family: 'Pacifico', sans-serif;
+        font-size: 30px;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        background: #383d5c;
+        border-radius: 12px;
+        padding: 12px;
+      }
+      .label {
+        font-weight: bold;
+      }
+      .hint {
+        font-size: 14px;
+        color: #a7b0d6;
+      }
+      .message {
+        background: #5a2a3a;
+        color: #f8c7c7;
+        border-radius: 8px;
+        padding: 8px 12px;
+      }
+      input,
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        background: #2a2f4e;
+        color: #c8ddf9;
+        border: 1px solid #444a6e;
+        border-radius: 6px;
+        font-size: 16px;
+        font-family: inherit;
+      }
+      textarea {
+        resize: vertical;
+        word-break: break-all;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .name-row {
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        background: linear-gradient(#2a4a8f, #1a3060);
+        color: #ffffff;
+        border: none;
+        border-radius: 20px;
+        padding: 8px 16px;
+        font-size: 16px;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button.secondary {
+        background: #4a5078;
+      }
+      button.danger {
+        background: #8f2a3a;
+      }
+      .spaces {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .space-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px;
+        border-radius: 8px;
+        background: #2f3452;
+      }
+      .space-name {
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      .confirm-remove {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        width: 100%;
+        font-size: 14px;
+      }
+    `,
+  ];
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'standalone-home': StandaloneHome;
+  }
+}

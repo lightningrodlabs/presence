@@ -29,6 +29,9 @@ function fullRecord(): PeerRecord {
     lastHeardMs: 23,
     audioSilentSince: 4_001, videoSilentSince: 4_002,
     deadTrackEscalations: 16,
+    profileSentAt: 24,
+    profileAskedAt: 25,
+    profileStoredAt: 26,
     connectionEpoch: 14,
   };
 }
@@ -66,6 +69,8 @@ describe('resetPeerRecord', () => {
       lastHeardMs: undefined,
       audioSilentSince: undefined, videoSilentSince: undefined,
       deadTrackEscalations: undefined,
+      // profileSentAt, profileAskedAt and profileStoredAt survive the leave
+      // (session survivors, like connectionEpoch; final review I1).
       // iceDisconnectedAt survives this row alone — the nested close row
       // (media-close-full, applied first by the executor) did the rest.
     });

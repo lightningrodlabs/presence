@@ -160,7 +160,32 @@ export type PeerRecord = {
    * it must outlive the close it triggers. Reset on peer-leave only.
    */
   deadTrackEscalations?: number;
-  // — session survivor: never reset
+  // — session survivors: never reset
+  /**
+   * Store-clock time we last answered this peer's profile ask
+   * (`ProfileExchange`, `profile-exchange.ts`). Input to
+   * `decideProfileAnswer`: one answer per peer per `PING_INTERVAL`,
+   * bounding what one peer can make us send. NOT liveness. A session
+   * survivor: no arm wipes it, because a leave is the peer's own message
+   * and must not reset a limit on that peer (final review I1, 2026-12-08).
+   */
+  profileSentAt?: number;
+  /**
+   * Store-clock time we last asked this peer for its profile
+   * (`ProfileExchange.onPong`). Input to `decideProfileAsk`: one ask per
+   * peer per `PING_INTERVAL`, bounding what one peer can make us send.
+   * NOT liveness. A session survivor: no arm wipes it (see
+   * `profileSentAt`).
+   */
+  profileAskedAt?: number;
+  /**
+   * Store-clock time we last stored a profile this peer sent
+   * (`ProfileExchange.onData`). Input to `decideProfileStore`: one
+   * accepted write per peer per `PING_INTERVAL`, bounding what one peer
+   * can make us write. NOT liveness. A session survivor: no arm wipes it
+   * (see `profileSentAt`).
+   */
+  profileStoredAt?: number;
   /**
    * Monotonic per-peer connection generation ("epoch"). Allocated by the
    * initiator on each new connection attempt and passed into the FSM

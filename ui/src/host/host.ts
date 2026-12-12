@@ -28,6 +28,8 @@ import type {
   ProfilesConfig,
   ProfilesStore,
 } from '@holochain-open-dev/profiles';
+import type { PeerProfileV1 } from '../peer-profile-policy';
+import type { PeerProfiles } from './peer-profiles';
 import type { ScreenAcquisition } from '../screen-share-crop';
 
 /** The host seam for system audio (spec Section 4):
@@ -55,13 +57,34 @@ export interface PresenceHost {
   /** Group name in Moss, the stored space name in the stand-alone app. */
   spaceName(): Promise<string | undefined>;
   bootstrapUrl(): Promise<string | undefined>;
+  /** The relay URL of the network, for the share code. Only the stand-alone
+   *  host knows it; absent in Moss. */
+  relayUrl?(): Promise<string | undefined>;
   requestClose?(): Promise<void>;
+  /** Leave the space this window shows, back to the host's list of
+   *  spaces. Stand-alone: unbinds the window. Absent in Moss, which has
+   *  its own group navigation; the lobby renders its back control iff
+   *  this is present. */
+  leaveSpace?(): Promise<void>;
+  /** Release what the host holds once its page tree is gone. Called once,
+   *  by `<presence-root>`, when it drops the host. */
+  dispose?(): void;
+  /** Save a text file the page produced (log exports) and return where it
+   *  went. Stand-alone only: Tauri refuses the `data:` navigation a browser
+   *  download uses. Absent in Moss, where `saveJsonFile` (`utils.ts`)
+   *  downloads through the page. */
+  saveTextFile?(filename: string, text: string): Promise<string>;
   assets?: HostAssets;
   /** The host's picker, then the capture of the chosen source. `area` is
    *  the part of it the user chose to share, null for all of it. */
   acquireScreen?(): Promise<ScreenAcquisition>;
   captureAudioSources?: CaptureAudioSourcesFn;
   localModels?: LocalModelsApi;
+  /** Our own profile as peers should see it, for the profile exchange
+   *  (`profile-exchange.ts`). Absent on a host that does not take part. */
+  ownProfile?: () => PeerProfileV1 | undefined;
+  /** The profiles peers told us. Absent with `ownProfile`. */
+  peerProfiles?: PeerProfiles;
 }
 
 /** Asset services. Absent on a host with no asset system. */

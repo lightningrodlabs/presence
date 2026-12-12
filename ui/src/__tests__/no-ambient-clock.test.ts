@@ -75,6 +75,11 @@ const PINNED_FILES: Array<{
 }> = [
   { relPath: '../streams-store.ts', patterns: FULL_PATTERNS },
   { relPath: '../passive-presence.ts', patterns: FULL_PATTERNS },
+  { relPath: '../share-code.ts', patterns: FULL_PATTERNS },
+  { relPath: '../host/host-kind.ts', patterns: FULL_PATTERNS },
+  { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
+  { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },
+  { relPath: '../peer-profile-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../screen-share-crop.ts', patterns: FULL_PATTERNS },
   { relPath: '../network-stats.ts', patterns: FULL_PATTERNS },
   { relPath: '../lobby/room-online-agents.ts', patterns: FULL_PATTERNS },

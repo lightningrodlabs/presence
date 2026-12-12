@@ -17,6 +17,7 @@ import {
 } from './presence-policy';
 import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
 import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-record';
+import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
@@ -604,6 +605,13 @@ export class StreamsStore {
    *  delegating getters/accessors, so the owner must already exist. */
   presenceLoop!: PresenceLoop;
 
+  /** Peers' profiles by a hash in pong data (`profile-exchange.ts`).
+   *  Built only when the deps carry both `ownProfile` and `peerProfiles`;
+   *  absent, the pong carries no `profileHash` and an ask gets no answer.
+   *  Reached by the `profile` module's `onData` (`room/modules/profile.ts`)
+   *  and by the presence loop's pong roster merge. */
+  readonly profileExchange: ProfileExchange | undefined;
+
   /**
    * WebRTC transports. Three instances by purpose:
    *  - mediaTransport: bidirectional mic+camera (one connection per peer).
@@ -717,6 +725,19 @@ export class StreamsStore {
       sdpBackstopRetryHeadroomMs: SDP_BACKSTOP_RETRY_HEADROOM_MS,
     });
 
+    // Built before the presence loop, whose pong roster merge calls it.
+    this.profileExchange =
+      deps.ownProfile && deps.peerProfiles
+        ? new ProfileExchange({
+            clock: this.clock,
+            ownProfile: deps.ownProfile,
+            peerProfiles: deps.peerProfiles,
+            send: (peer, chunk) => this.sendModuleData(PROFILE_MODULE_ID, chunk, [peer]),
+            peerRecord: k => this._peerRecord(k),
+            ensurePeerRecord: k => this._ensurePeerRecord(k),
+          })
+        : undefined;
+
     // Constructed immediately after `mediaLinks`, both before the derived
     // stores below: the derived `_presentPeers` callback reads/writes
     // `_signalCarrierDownSince`/`_lastComputedPresent` through delegating
@@ -750,6 +771,7 @@ export class StreamsStore {
       evaluateSignalsCadence: () => this._evaluateSignalsCadence(),
       sweepPendingInits: now => this._sweepPendingInits(now),
       mainStream: () => this.mainStream,
+      onPongProfileHash: (peer, hash) => this.profileExchange?.onPong(peer, hash),
     });
 
     this._activeAgents = derived(
@@ -1531,7 +1553,10 @@ export class StreamsStore {
     logger: PresenceLogger,
     // The host seams, each absent on a host without the feature. They
     // enter the store only through the deps record built below.
-    host: Pick<PresenceHost, 'acquireScreen' | 'captureAudioSources' | 'localModels'>,
+    host: Pick<
+      PresenceHost,
+      'acquireScreen' | 'captureAudioSources' | 'localModels' | 'ownProfile' | 'peerProfiles'
+    >,
     roomKey: string
   ): Promise<StreamsStore> {
     // The production deps record — the ONE place the ambient world is
@@ -1564,6 +1589,8 @@ export class StreamsStore {
         ? opts => host.captureAudioSources!(opts)
         : undefined,
       localModels: host.localModels,
+      ownProfile: host.ownProfile ? () => host.ownProfile!() : undefined,
+      peerProfiles: host.peerProfiles,
       transcripts: { store: getTranscriptStore(), roomKey },
       screenCrop: browserScreenCropDeps(),
     };
@@ -1627,16 +1654,25 @@ export class StreamsStore {
     return streamsStore;
   }
 
+  /** Tear the session down, synchronously, in the phase order below.
+   *  Returns the settlement of the `LeaveUi` send: it resolves when that
+   *  send has resolved or rejected, and at once when there was nobody to
+   *  notify. It never rejects. Callers that do not need delivery ignore it;
+   *  `RoomView.quitRoom` awaits it, bounded, so a space switch can wait for
+   *  the send before the window is rebound. The return type is inferred
+   *  (`Promise<void>`), because `intent-write-sites.test.ts` pins this
+   *  header line as written. */
   disconnect(reason: string = 'unknown') {
     this._applyIntent({ type: 'session-end' });
     this._teardownForensics(reason);
-    this._teardownNotifyPeers();
+    const leaveSent = this._teardownNotifyPeers();
     this._teardownTimers();
     this._teardownSubscriptions();
     this._teardownTransports();
     this._teardownEncoders();
     this._teardownCaptureAndSignals();
     this._teardownState();
+    return leaveSent;
   }
 
   /** Log disconnect forensics (caller stack + page visibility) before any
@@ -1656,15 +1692,19 @@ export class StreamsStore {
   }
 
   /** Best-effort LeaveUi notification to every known peer before we tear
-   *  anything down. */
-  private _teardownNotifyPeers(): void {
+   *  anything down. Returns the send's settlement (never rejects). */
+  private _teardownNotifyPeers(): Promise<void> {
     // Notify peers immediately before tearing down
     const agentsToNotify = Object.keys(get(this._knownAgents))
       .filter(a => a !== this.myPubKeyB64)
       .map(b64 => decodeHashFromBase64(b64));
     if (agentsToNotify.length > 0) {
-      this.deps.bus.sendMessage(agentsToNotify, 'LeaveUi').catch(() => {});
+      return this.deps.bus.sendMessage(agentsToNotify, 'LeaveUi').then(
+        () => {},
+        () => {}
+      );
     }
+    return Promise.resolve();
   }
 
   /** Clear the ping and presence-tick intervals, and the per-peer-record
@@ -3992,7 +4032,7 @@ export class StreamsStore {
       }
       const { moduleId, chunk } = parsed.value;
       const mod = getModule(moduleId);
-      mod?.onData?.(pubkeyB64, chunk);
+      mod?.onData?.(pubkeyB64, chunk, this);
     } catch (e) {
       console.warn('ModuleData handler failed:', e);
     }
@@ -4020,6 +4060,14 @@ export class StreamsStore {
   //   H E L P E R   M E T H O D S
   //
   // ********************************************************************************************
+
+  /** The pong's `profileHash` field, or no key at all without an own
+   *  profile (`ProfileExchange.ownHash`). Spread into both pong-meta
+   *  build sites. */
+  private _pongProfileHash(): { profileHash?: number } {
+    const h = this.profileExchange?.ownHash();
+    return h === undefined ? {} : { profileHash: h };
+  }
 
   /**
    * Send an immediate PongUi to all known agents. Used when connection status
@@ -4051,6 +4099,7 @@ export class StreamsStore {
             ? get(this._myModuleStates)
             : undefined,
           moduleStatesAt: this.clock.now(),
+          ...this._pongProfileHash(),
         },
       };
       try {
@@ -4497,6 +4546,7 @@ export class StreamsStore {
             ? get(this._myModuleStates)
             : undefined,
           moduleStatesAt: this.clock.now(),
+          ...this._pongProfileHash(),
         },
       };
       // Build the payload first: nothing that can throw runs between the

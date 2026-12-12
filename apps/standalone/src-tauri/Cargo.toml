@@ -1,0 +1,45 @@
+[package]
+name = "presence-standalone"
+version = "0.0.0"
+description = "Presence as a stand-alone app on an in-process Holochain conductor"
+authors = ["Lightningrod Labs"]
+edition = "2021"
+license = "CAL-1.0"
+publish = false
+
+# Its own workspace root: the repository's top-level Cargo.toml is the zome
+# workspace (wasm32, pinned hdi/hdk) and excludes this crate.
+[workspace]
+
+# A library so that Android can link it (`tauri android build` loads the
+# cdylib); `src/main.rs` is the desktop shim over the same `run()`.
+[lib]
+name = "presence_standalone_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.2.0", default-features = false , features = [] }
+
+[dependencies]
+tauri = { version = "2.11", features = [] }
+# The app always runs on the Moss Holochain fork, whose nodes reject stock
+# peers (owner's decision, 2026-12-09). The plugin comes from the runtime-tauri
+# fork's moss-0.16 branch, which tracks upstream and differs only in pointing
+# Holochain, kitsune2 and lair at the fork. Move this rev and the holochain tag
+# below together, to the tag Moss ships (moss/holochain-checksums.json).
+tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev = "051d77758e4e82e73b13ad6a14e5317f9aaf0184" }
+tauri-plugin-log = "2"
+# default-features = false as in runtime-tauri: the wasm backend is chosen per
+# target by the runtime crate; `encryption` and `schema` are what it re-adds.
+holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holochain-0.7.1-mdns.16", default-features = false, features = ["encryption", "schema"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+
+# From the tauri-plugin-holochain README: without it the conductor, wasmer and
+# lair run unoptimized in dev builds (a new cell's first zome call ~30 s instead
+# of ~3 s). This crate itself stays unoptimized, so its rebuilds stay fast.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+

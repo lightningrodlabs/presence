@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppletServices } from '@theweave/api';
 import type { RenderInfo, WAL } from '@theweave/api';
 import { ProfilesStore } from '@holochain-open-dev/profiles';
+import { encodeHashToBase64 } from '@holochain/client';
 import { connectMossHost } from '../moss-host';
 
 const NOT_IMPLEMENTED =
@@ -60,7 +61,16 @@ function fakeHostApi(extra: Record<string, unknown> = {}) {
 }
 
 const appletClient = { tag: 'applet-client' };
-const profilesClient = { tag: 'profiles-client', client: { myPubKey: hash(9) } };
+/** The agent the stub group store has a profile for. */
+const GROUP_AGENT = hash(10);
+const groupRecord = { entry: { nickname: 'from the group', fields: {} } };
+const profilesClient = {
+  tag: 'profiles-client',
+  client: { myPubKey: hash(9) },
+  getAgentProfile: vi.fn(async (agent: Uint8Array) =>
+    agent.toString() === GROUP_AGENT.toString() ? groupRecord : undefined
+  ),
+};
 
 function appletView(
   view: unknown,
@@ -179,10 +189,40 @@ describe('connectMossHost over the real WeaveClient', () => {
     expect(host.appClient).toBe(appletClient);
   });
 
-  it('profiles is a ProfilesStore over the render info profiles client', async () => {
-    const { host } = await connect();
-    expect(host.profiles).toBeInstanceOf(ProfilesStore);
-    expect((host.profiles as ProfilesStore).client).toBe(profilesClient);
+  describe('profiles: the group store over the render info profiles client, then peers\' cached profiles', () => {
+    beforeEach(() => {
+      window.localStorage.clear();
+      profilesClient.getAgentProfile.mockClear();
+    });
+
+    it('config.avatarMode is the group store\'s', async () => {
+      const { host } = await connect();
+      expect(host.profiles.config.avatarMode).toBe(
+        new ProfilesStore(profilesClient as any).config.avatarMode
+      );
+    });
+
+    it('client.getAgentProfile calls the profiles client and returns the group\'s profile', async () => {
+      const { host } = await connect();
+      await expect(host.profiles.client.getAgentProfile(GROUP_AGENT)).resolves.toBe(groupRecord);
+      expect(profilesClient.getAgentProfile.mock.calls[0][0]).toBe(GROUP_AGENT);
+    });
+
+    it('with a group profile and a cached one for the same agent, the group\'s wins', async () => {
+      const { host } = await connect();
+      host.peerProfiles!.set(encodeHashToBase64(GROUP_AGENT), { nickname: 'cached' }, 1);
+      await expect(host.profiles.client.getAgentProfile(GROUP_AGENT)).resolves.toBe(groupRecord);
+    });
+
+    it('with no group profile and a cached one, the cached one is returned', async () => {
+      const { host } = await connect();
+      const other = hash(11);
+      host.peerProfiles!.set(encodeHashToBase64(other), { nickname: 'cached' }, 1);
+      await expect(host.profiles.client.getAgentProfile(other)).resolves.toEqual({
+        entry: { nickname: 'cached', fields: {} },
+      });
+      expect(profilesClient.getAgentProfile).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('createCloneCell forwards both arguments unchanged', async () => {

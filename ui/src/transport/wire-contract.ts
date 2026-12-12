@@ -26,6 +26,8 @@
  *   3. The conversation-payload fields written and read
  *      (`CONVERSATION_PAYLOAD_WRITES` / `_READS`), completeness-checked
  *      against `ConversationPayload` at compile time.
+ *   4. The pong-meta fields (`PONG_META_FIELDS`), completeness-checked
+ *      against `PongMetaDataV1` the same way.
  *
  * `wire-contract.test.ts` snapshot-tests all of this against
  * `fixtures/wire-contract.json`. Changing the wire without updating the
@@ -39,6 +41,7 @@
  */
 
 import type { ConversationPayload } from '../room/modules/conversation';
+import type { PongMetaDataV1 } from '../types';
 
 // ---------------------------------------------------------------------------
 // Signal types
@@ -232,6 +235,42 @@ void _allPayloadFieldsDeclared;
 void _allDeclaredFieldsExist;
 
 // ---------------------------------------------------------------------------
+// Pong-meta fields
+// ---------------------------------------------------------------------------
+
+/** The fields of `PongMetaDataV1`, the `data` of a `PongUi`. Every one is
+ *  optional on receipt except `connectionStatuses`; `profileHash` was added
+ *  with the profile exchange (`profile-exchange.ts`). */
+export const PONG_META_FIELDS = [
+  'connectionStatuses',
+  'screenShareConnectionStatuses',
+  'knownAgents',
+  'peerLinks',
+  'appVersion',
+  'pingT0',
+  'streamInfo',
+  'audio',
+  'video',
+  'moduleStates',
+  'moduleStatesAt',
+  'profileHash',
+] as const;
+
+// Completeness, both directions, as for the conversation payload above.
+type UndeclaredPongField = Exclude<
+  keyof PongMetaDataV1,
+  (typeof PONG_META_FIELDS)[number]
+>;
+const _allPongFieldsDeclared: [UndeclaredPongField] extends [never]
+  ? true
+  : never = true;
+const _allDeclaredPongFieldsExist: (typeof PONG_META_FIELDS)[number] extends keyof PongMetaDataV1
+  ? true
+  : never = true;
+void _allPongFieldsDeclared;
+void _allDeclaredPongFieldsExist;
+
+// ---------------------------------------------------------------------------
 // Snapshot
 // ---------------------------------------------------------------------------
 
@@ -247,5 +286,6 @@ export function wireContractSnapshot() {
       writes: [...CONVERSATION_PAYLOAD_WRITES] as string[],
       reads: [...CONVERSATION_PAYLOAD_READS] as string[],
     },
+    pongMeta: [...PONG_META_FIELDS] as string[],
   };
 }

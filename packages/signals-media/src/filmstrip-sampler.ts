@@ -1,6 +1,6 @@
 /**
  * Portable filmstrip capture pump (design spec decision 5): camera track →
- * an off-document `<video>` element → `createImageBitmap` at the sample
+ * an unseen one-pixel `<video>` element → `createImageBitmap` at the sample
  * period. This REPLACES Presence's `MediaStreamTrackProcessor` +
  * transferred-`ReadableStream` pump (`video-filmstrip.ts`'s
  * `_sendTrackToWorker`), which WebKitGTK does not implement.
@@ -31,7 +31,7 @@ export interface SamplerTimers {
 }
 
 /**
- * How long `start` waits for the detached `<video>` to begin playing before
+ * How long `start` waits for the `<video>` to begin playing before
  * it gives up and resolves false. It serves capture start only — it is NOT
  * a liveness predicate, and nothing reads it once sampling runs.
  *
@@ -72,7 +72,7 @@ export class FilmstripSampler {
   private pendingCancel: (() => void) | null = null;
 
   /**
-   * Open the track in a detached `<video>` and start sampling it every
+   * Open the track in an unseen `<video>` and start sampling it every
    * `periodMs`. Resolves false (never rejects) when the environment cannot
    * sample, the element refuses to play, it has not started playing after
    * `FILMSTRIP_PLAY_TIMEOUT_MS`, or `stop()` (or another `start`) was called
@@ -94,6 +94,24 @@ export class FilmstripSampler {
     const v = document.createElement('video');
     v.muted = true;
     v.playsInline = true;
+    // In the page, unseen, BEFORE `play()`: WebKitGTK 2.52 suspends a muted
+    // video that is not in the viewport ("Muted video player not visible in
+    // viewport", then "Play (state change saved due to suspend)" in its
+    // GStreamer log), so a detached element's `play()` never settled and the
+    // sampler timed out on a camera that was delivering frames (stand-alone
+    // app, 2026-12-11). Becoming visible after `play()` did not resume it.
+    // One transparent pixel counts as visible; no browser this runs in
+    // refuses a muted, attached element.
+    Object.assign(v.style, {
+      position: 'fixed',
+      left: '0',
+      top: '0',
+      width: '1px',
+      height: '1px',
+      opacity: '0',
+      pointerEvents: 'none',
+    });
+    document.body?.appendChild(v);
     v.srcObject = new MediaStream([track]);
     // One settle for the four ways the wait can end. `stop()` (and so a
     // second `start`, which stops first) cancels through `pendingCancel`:
@@ -140,6 +158,7 @@ export class FilmstripSampler {
       // leave a playing <video> nobody samples.
       try { v.pause(); } catch {}
       v.srcObject = null;
+      v.remove();
       return false;
     }
     this.video = v;
@@ -176,6 +195,7 @@ export class FilmstripSampler {
     if (this.video) {
       this.video.pause();
       this.video.srcObject = null;
+      this.video.remove();
       this.video = null;
     }
     this.onSample = null;

@@ -2,6 +2,20 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## Unreleased
+
+### Fixed
+
+- On WebKitGTK, filmstrip capture no longer fails on a working camera.
+  `FilmstripSampler` put the camera track in a muted `<video>` outside the
+  page. WebKitGTK 2.52 suspends a muted video that is not in the viewport.
+  Then `play()` never settled, and capture stopped after
+  `FILMSTRIP_PLAY_TIMEOUT_MS`. Before `play()`, the sampler now puts its
+  element in the page as one transparent fixed pixel with no pointer
+  events. When the sampler stops, it removes the element. The Presence stand-alone
+  app showed the defect on 2026-12-11. Why the testbed page did not get the
+  suspension is not known.
+
 ## 0.3.0 — prepared 2026-12-03, not published
 
 Filmstrip rate control per target.

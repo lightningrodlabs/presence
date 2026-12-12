@@ -1,0 +1,201 @@
+name: standalone-desktop-build
+# Test builds of the stand-alone Presence app (apps/standalone) for Linux,
+# macOS (Apple silicon and Intel) and Windows. Unsigned, on Moss's production bootstrap
+# server and relay (a release build; network.rs), bundling the RELEASED happ of
+# ui/package.json's version (scripts/fetch-released-happ.mjs), so a share code
+# from a Moss group joins.
+#
+# Run by hand from the Actions tab ("Run workflow"): each run creates a GitHub
+# prerelease tagged standalone-v<version>-test.<run number> and uploads the
+# installers to it. GitHub shows that button only for a workflow on the
+# repository's default branch.
+#
+# A pull request that changes this file builds the three platforms too, so a
+# change to the build is tried before it is merged. It uploads workflow
+# artifacts and creates no release.
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Short note shown on the release page'
+        required: false
+        default: 'Stand-alone test build.'
+  pull_request:
+    paths:
+      - .github/workflows/standalone-desktop-build.yaml
+
+concurrency:
+  group: standalone-desktop-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  create-release:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.TAG }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute tag
+        id: tag
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./ui/package.json').version")
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TAG=standalone-v${VERSION}-test.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Create prerelease
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        shell: bash
+        run: |
+          gh release create "${{ steps.tag.outputs.TAG }}" \
+            --title "Presence stand-alone ${{ steps.tag.outputs.VERSION }} (test ${{ github.run_number }})" \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --notes "${RELEASE_NOTES}
+
+          ## Read before installing
+
+          - These builds are not signed. On macOS, open the app the first time with right-click, then Open. On Windows, SmartScreen asks first: choose More info, then Run anyway.
+          - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
+          - Each install is a new agent, not your Moss identity.
+          - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
+          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). Both are built on an Apple silicon Mac; the x64 one is cross-compiled."
+
+  build:
+    needs: [create-release]
+    # The release job is skipped on a pull request; build anyway.
+    if: ${{ !cancelled() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-22.04
+            runner: ubuntu-22.04
+            bundles: deb,appimage
+          # Both macOS builds run on the org's self-hosted Apple silicon
+          # runner (GeeksMacStudio, labels self-hosted/macOS/ARM64), because
+          # GitHub's hosted macOS runners were not acquired for capacity on
+          # most attempts on 2026-12-11, arm64 and Intel alike. Apple silicon
+          # builds natively; Intel is cross-compiled with --target and runs
+          # on Apple silicon too, through Rosetta. Both target macOS 11.0,
+          # as the Holochain fork's binaries do
+          # (bundle.macOS.minimumSystemVersion, which Tauri passes to the
+          # build as MACOSX_DEPLOYMENT_TARGET). The one runner takes the two
+          # jobs in turn.
+          - name: macos-arm64
+            runner: [self-hosted, macOS, ARM64]
+            bundles: dmg
+          - name: macos-x64
+            runner: [self-hosted, macOS, ARM64]
+            bundles: dmg
+            target: x86_64-apple-darwin
+          - name: windows-2022
+            runner: windows-2022
+            bundles: nsis
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # Tauri's WebKitGTK build deps, `file` and libfuse2 for the AppImage
+          # tools, and the GStreamer plugins the AppImage bundles
+          # (bundle.linux.appimage.bundleMediaFramework in tauri.conf.json).
+          sudo apt-get install -y \
+            build-essential libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf file libfuse2 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-pipewire gstreamer1.0-libav
+
+      - name: Windows OpenSSL build uses Strawberry Perl
+        if: runner.os == 'Windows'
+        # The vendored OpenSSL (openssl-src) runs `perl Configure`. In this
+        # bash shell `perl` is Git's msys perl, which lacks
+        # Locale::Maketext::Simple, and the configure failed (2026-12-11).
+        # openssl-src takes the perl from OPENSSL_SRC_PERL first.
+        run: |
+          P='C:\Strawberry\perl\bin\perl.exe'
+          test -f "$P"
+          echo "OPENSSL_SRC_PERL=$P" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          # No saved cache on the self-hosted runner: its npm cache stays on
+          # its disk, and uploading one holds the runner (see below).
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+
+      # The same Rust as the flake's `tauri` shell.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: ${{ matrix.target }}
+
+      # Hosted runners start empty, so they restore a saved cache.
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          workspaces: apps/standalone/src-tauri -> target
+          key: ${{ matrix.target || 'host' }}
+          cache-on-failure: true
+
+      # A self-hosted runner keeps its build directory between runs instead.
+      # Saving the cache from the self-hosted Mac uploaded for over 20
+      # minutes after a 3.5-minute build (2026-12-11), and held the runner.
+      # The directory is outside the checkout, because actions/checkout's
+      # clean step deletes ignored files such as target/.
+      - name: Persistent build directory (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: The released happ of this version
+        run: npm run fetch:happ
+
+      - name: Bundle directory
+        # With --target, cargo writes under <target dir>/<triple>/release.
+        # Old bundles are removed first: a persistent build directory still
+        # holds the installers of earlier versions.
+        run: |
+          B="${CARGO_TARGET_DIR:-apps/standalone/src-tauri/target}/${{ matrix.target && format('{0}/', matrix.target) || '' }}release/bundle"
+          rm -rf "$B"
+          echo "BUNDLE_DIR=$B" >> "$GITHUB_ENV"
+
+      - name: Build
+        # bundle.active is false in tauri.conf.json, so a local `tauri build`
+        # makes only the binary; CI turns bundling on.
+        run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      - name: Collect installers
+        id: collect
+        run: |
+          mkdir -p out
+          find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: presence-standalone-${{ matrix.name }}
+          path: out/*
+
+      - name: Upload to the prerelease
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ needs.create-release.outputs.tag }}" out/* --clobber

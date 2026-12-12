@@ -39,6 +39,7 @@
     "lodash-es": "^4.17.21",
     "nanoid": "5.0.4",
     "plotly.js-dist-min": "3.0.0",
+    "qrcode": "^1.5.4",
     "silly-password-generator": "1.0.21",
     "uuid": "9.0.1"
   },
@@ -48,6 +49,7 @@
     "@types/lodash-es": "^4.17.6",
     "@types/nanoid": "3.0.0",
     "@types/plotly.js-dist-min": "2.3.4",
+    "@types/qrcode": "^1.5.6",
     "@types/uuid": "9.0.7",
     "@typescript-eslint/eslint-plugin": "^6.16.0",
     "@typescript-eslint/parser": "^6.16.0",

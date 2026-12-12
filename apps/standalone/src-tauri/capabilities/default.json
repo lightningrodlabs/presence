@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window: the conductor's app API and the four space commands, network_in_use and save_text_file (log exports into the download directory); nothing broader.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "holochain:default",
+    "allow-list-spaces",
+    "allow-join-space",
+    "allow-open-space",
+    "allow-remove-space",
+    "allow-network-in-use",
+    "allow-save-text-file"
+  ]
+}

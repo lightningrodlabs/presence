@@ -56,6 +56,10 @@ import type { PresenceHost } from '../host/host';
 import '../room/modules/wal';
 import '../room/modules/raise-hand';
 import '../room/modules/screen-share';
+import '../room/modules/profile';
+import { PeerProfiles } from '../host/peer-profiles';
+import { profileHash, type PeerProfileV1 } from '../peer-profile-policy';
+import { PROFILE_MODULE_ID } from '../profile-exchange';
 
 /**
  * Phase 6 item 2 — the point of the phase: the wiring between the pure
@@ -5365,6 +5369,208 @@ describe('relay detection (2026-12-03 field log: one side never saw its own TURN
     media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
     await store.trackHealth.checkTrackHealth();
     expect(store.peerLinkFor(peerA)).toMatchObject({ relayed: true, relayOwnEnd: false });
+  });
+});
+
+describe('profile exchange', () => {
+  type Seat = FakeDeps & { store: StreamsStore; key: AgentPubKey; b64: string; cache: PeerProfiles; own: { p: PeerProfileV1 | undefined }; cursor: number };
+
+  function makeSeat(clock: ManualClock, key: AgentPubKey, own: PeerProfileV1 | undefined, withExchange = true): Seat {
+    const fakes = makeFakeDeps({ clock, myPubKey: key });
+    const b64 = encodeHashToBase64(key);
+    const cache = new PeerProfiles(fakes.local, b64);
+    const ownRef = { p: own };
+    if (withExchange) {
+      fakes.deps.ownProfile = () => ownRef.p;
+      fakes.deps.peerProfiles = cache;
+    }
+    const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+    store.start();
+    live.push(store);
+    return { ...fakes, store, key, b64, cache, own: ownRef, cursor: 0 };
+  }
+
+  /** Carry every message one seat sent to the other, both ways, until
+   *  nothing new is sent. */
+  async function pump(x: Seat, y: Seat): Promise<void> {
+    for (let rounds = 0; rounds < 20; rounds++) {
+      let moved = 0;
+      for (const [from, to] of [[x, y], [y, x]] as const) {
+        const fresh = from.bus.sent.slice(from.cursor);
+        from.cursor = from.bus.sent.length;
+        for (const m of fresh) {
+          if (!m.to.includes(to.b64)) continue;
+          moved++;
+          await to.bus.deliver(message(from.key, m.msgType, m.payload ?? ''));
+        }
+      }
+      await Promise.resolve();
+      if (moved === 0) return;
+    }
+    throw new Error('pump did not settle');
+  }
+
+  const profileData = (seat: Seat, since = 0) =>
+    seat.bus.sent
+      .slice(since)
+      .filter(m => m.msgType === 'ModuleData' && JSON.parse(m.payload!).moduleId === PROFILE_MODULE_ID);
+
+  function pongData(seat: Seat) {
+    const pongs = seat.bus.sentOfType('PongUi');
+    return JSON.parse(pongs[pongs.length - 1].payload!).data as Record<string, unknown>;
+  }
+
+  it('a pong built by the store carries profileHash = profileHash(ownProfile()) and no other profile field, at both build sites', async () => {
+    const clock = new ManualClock(1_000_000);
+    const own = { nickname: 'Ana', avatar: 'data:image/jpeg;base64,AA' };
+    const seat = makeSeat(clock, myPubKey, own);
+    seat.store._knownAgents.set(knownFresh(clock, peerA));
+    await seat.bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: clock.now() })));
+    const fromPing = pongData(seat);
+    expect(fromPing.profileHash).toBe(profileHash(own));
+    expect(Object.keys(fromPing).filter(k => /profile|nickname|avatar/i.test(k))).toEqual(['profileHash']);
+
+    await (seat.store as unknown as { _sendImmediatePongToAll(): Promise<void> })._sendImmediatePongToAll();
+    const immediate = pongData(seat);
+    expect(immediate.profileHash).toBe(profileHash(own));
+    expect(Object.keys(immediate).filter(k => /profile|nickname|avatar/i.test(k))).toEqual(['profileHash']);
+  });
+
+  it('two stores: after one ping round each holds the other\'s profile, and a later round sends no profile module data', async () => {
+    const clock = new ManualClock(1_000_000);
+    const ana = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    const bo = makeSeat(clock, peerAKey, { nickname: 'Bo', avatar: 'data:image/png;base64,B' });
+    ana.store._knownAgents.set(knownFresh(clock, bo.b64));
+    bo.store._knownAgents.set(knownFresh(clock, ana.b64));
+
+    await ana.store.pingAgents();
+    await bo.store.pingAgents();
+    await pump(ana, bo);
+    expect(ana.cache.get(bo.b64)).toEqual({ profile: { nickname: 'Bo', avatar: 'data:image/png;base64,B' }, hash: profileHash({ nickname: 'Bo', avatar: 'data:image/png;base64,B' }) });
+    expect(bo.cache.get(ana.b64)).toEqual({ profile: { nickname: 'Ana' }, hash: profileHash({ nickname: 'Ana' }) });
+
+    const anaMark = ana.bus.sent.length;
+    const boMark = bo.bus.sent.length;
+    clock.advance(PING_INTERVAL);
+    await ana.store.pingAgents();
+    await bo.store.pingAgents();
+    await pump(ana, bo);
+    // Negative control: the round did carry pongs both ways.
+    expect(ana.bus.sent.slice(anaMark).some(m => m.msgType === 'PongUi')).toBe(true);
+    expect(bo.bus.sent.slice(boMark).some(m => m.msgType === 'PongUi')).toBe(true);
+    expect(profileData(ana, anaMark)).toEqual([]);
+    expect(profileData(bo, boMark)).toEqual([]);
+  });
+
+  it('a changed own profile changes the next pong\'s hash and the peer fetches it again', async () => {
+    const clock = new ManualClock(1_000_000);
+    const ana = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    const bo = makeSeat(clock, peerAKey, { nickname: 'Bo' });
+    ana.store._knownAgents.set(knownFresh(clock, bo.b64));
+    bo.store._knownAgents.set(knownFresh(clock, ana.b64));
+    await bo.store.pingAgents();
+    await pump(ana, bo);
+    const firstHash = bo.cache.get(ana.b64)?.hash;
+    expect(firstHash).toBe(profileHash({ nickname: 'Ana' }));
+
+    ana.own.p = { nickname: 'Ana Renamed' };
+    clock.advance(PING_INTERVAL);
+    await bo.store.pingAgents();
+    await pump(ana, bo);
+    expect(pongData(ana).profileHash).toBe(profileHash({ nickname: 'Ana Renamed' }));
+    expect(bo.cache.get(ana.b64)).toEqual({ profile: { nickname: 'Ana Renamed' }, hash: profileHash({ nickname: 'Ana Renamed' }) });
+  });
+
+  it('with no ownProfile dep, the pong has no profileHash key and an ask gets no answer', async () => {
+    const clock = new ManualClock(1_000_000);
+    const seat = makeSeat(clock, myPubKey, undefined, false);
+    seat.store._knownAgents.set(knownFresh(clock, peerA));
+    await seat.bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: clock.now() })));
+    expect('profileHash' in pongData(seat)).toBe(false);
+    await seat.bus.deliver(
+      message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: PROFILE_MODULE_ID, chunk: JSON.stringify({ t: 'ask' }) })),
+    );
+    expect(profileData(seat)).toEqual([]);
+  });
+
+  it('with ownProfile but no peerProfiles dep, the store builds no exchange', async () => {
+    const clock = new ManualClock(1_000_000);
+    const fakes = makeFakeDeps({ clock, myPubKey });
+    fakes.deps.ownProfile = () => ({ nickname: 'Ana' });
+    const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+    store.start();
+    live.push(store);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await fakes.bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: clock.now() })));
+    const pongs = fakes.bus.sentOfType('PongUi');
+    expect('profileHash' in JSON.parse(pongs[pongs.length - 1].payload!).data).toBe(false);
+  });
+
+  it('an ask is answered with the own profile; the answer goes to the asker only', async () => {
+    const clock = new ManualClock(1_000_000);
+    const seat = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    seat.store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    await seat.bus.deliver(
+      message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: PROFILE_MODULE_ID, chunk: JSON.stringify({ t: 'ask' }) })),
+    );
+    const sent = profileData(seat);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toEqual([peerA]);
+    expect(JSON.parse(JSON.parse(sent[0].payload!).chunk)).toEqual({ t: 'profile', h: profileHash({ nickname: 'Ana' }), profile: { nickname: 'Ana' } });
+  });
+
+  it('a profile hook that throws synchronously skips neither the roster merge nor the module sweep', async () => {
+    const clock = new ManualClock(1_000_000);
+    const seat = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const exchange = seat.store.profileExchange!;
+    const hookCalls: unknown[] = [];
+    exchange.onPong = (peer, hash) => {
+      hookCalls.push([peer, hash]);
+      throw new Error('hook threw');
+    };
+    clock.advance(500);
+    const envelope = { moduleId: 'raise-hand', active: true, payload: '{}', updatedAt: clock.now() };
+    await seat.bus.deliver(
+      message(peerAKey, 'PongUi', JSON.stringify({
+        formatVersion: 1,
+        data: {
+          connectionStatuses: {},
+          pingT0: clock.now() - 20,
+          moduleStates: { 'raise-hand': envelope },
+          moduleStatesAt: clock.now(),
+          profileHash: 42,
+        },
+      })),
+    );
+    // The hook ran and threw…
+    expect(hookCalls).toEqual([[peerA, 42]]);
+    // …and the roster merge applied…
+    expect(get(seat.store._knownAgents)[peerA]).toMatchObject({ pubkey: peerA, lastSeen: clock.now() });
+    expect(get(seat.store._othersConnectionStatuses)[peerA]?.lastUpdated).toBe(clock.now());
+    // …and so did the module sweep that runs after it.
+    expect(get(seat.store._peerModuleStates)[peerA]?.['raise-hand']).toMatchObject({ active: true });
+    expect(warns.mock.calls.some(c => String(c[0]).startsWith('Profile hook failed'))).toBe(true);
+    warns.mockRestore();
+  });
+
+  it('a leave keeps the profile rate stamps: N rounds of LeaveUi, ask, profile from one peer with no clock advance give one answer and one store write', async () => {
+    const clock = new ManualClock(1_000_000);
+    const seat = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    seat.store._knownAgents.set(knownFresh(clock, peerA));
+    const writes = vi.spyOn(seat.local, 'setItem');
+    const chunk = (c: unknown) =>
+      seat.bus.deliver(message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: PROFILE_MODULE_ID, chunk: JSON.stringify(c) })));
+    for (let i = 0; i < 50; i++) {
+      await seat.bus.deliver(message(peerAKey, 'LeaveUi', ''));
+      await chunk({ t: 'ask' });
+      const profile = { nickname: `Bo ${i}` };
+      await chunk({ t: 'profile', h: profileHash(profile), profile });
+    }
+    expect(profileData(seat)).toHaveLength(1);
+    expect(writes.mock.calls.filter(([k]) => k === 'presencePeerProfiles')).toHaveLength(1);
+    // Negative control: the first round was answered and stored.
+    expect(seat.cache.get(peerA)?.profile).toEqual({ nickname: 'Bo 0' });
   });
 });
 

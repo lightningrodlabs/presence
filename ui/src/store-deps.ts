@@ -1,6 +1,8 @@
 import type { LocalModelsApi } from '@theweave/api';
 import type { CaptureAudioSourcesFn } from './host/host';
 import type { TranscriptStore } from './room/transcripts/store';
+import type { PeerProfileV1 } from './peer-profile-policy';
+import type { PeerProfiles } from './host/peer-profiles';
 import type { ScreenAcquisition, ScreenCropDeps } from './screen-share-crop';
 /**
  * StreamsStoreDeps — the ambient world `StreamsStore` runs against, as one
@@ -35,7 +37,8 @@ import type { ScreenAcquisition, ScreenCropDeps } from './screen-share-crop';
  *    ambient media-API reads — they need a real browser and are covered by
  *    the harness, not by node wiring tests (declared out of Phase 6's
  *    scope).
- *  - `acquireScreen`, `captureAudioSources` and `localModels` are the host
+ *  - `acquireScreen`, `captureAudioSources`, `localModels`, `ownProfile`
+ *    and `peerProfiles` are the host
  *    seams (`PresenceHost`, `host/host.ts`), copied in by `static connect`.
  *    Each is absent on a host without the feature. Screen acquisition is
  *    the host's: the Moss host's `getUserMedia` call lives in
@@ -113,6 +116,12 @@ export type StreamsStoreDeps = {
   /** The host's local-model surface (`PresenceHost.localModels`), when the
    *  host provides one. Consumed only by the transcription controller. */
   localModels?: LocalModelsApi;
+  /** Our own profile as peers should see it (`PresenceHost.ownProfile`).
+   *  With `peerProfiles`, the store builds a `ProfileExchange`
+   *  (`profile-exchange.ts`); with either absent it builds none. */
+  ownProfile?: () => PeerProfileV1 | undefined;
+  /** The profiles peers told us (`PresenceHost.peerProfiles`). */
+  peerProfiles?: PeerProfiles;
   /** Where this room's transcripts are kept and the key they are filed
    *  under. Absent in tests that do not exercise transcripts. */
   transcripts?: { store: TranscriptStore; roomKey: string };

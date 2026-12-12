@@ -8,6 +8,7 @@ import { WAL } from '@theweave/api';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import './room-view';
+import type { RoomView } from './room-view';
 
 import { RoomStore } from './room-store';
 import {
@@ -101,8 +102,7 @@ export class RoomContainer extends LitElement {
       } catch (e) {
         console.warn('streamsStore.disconnect failed', e);
       }
-      this._presenceLogger?.destroy();
-      this._presenceLogger = undefined;
+      this._endLogger();
       return;
     }
 
@@ -111,6 +111,14 @@ export class RoomContainer extends LitElement {
 
   private _presenceLogger: PresenceLogger | undefined;
 
+  /** Leave the room by its Leave path (`RoomView.quitRoom`, with its
+   *  finalize budget and its second-click guard). Resolves at once while
+   *  the room view is not rendered yet (the store is still connecting). */
+  async leave(): Promise<void> {
+    const view = this.renderRoot?.querySelector('room-view') as RoomView | null | undefined;
+    await view?.quitRoom();
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
     try {
@@ -118,6 +126,16 @@ export class RoomContainer extends LitElement {
     } catch (e) {
       console.warn('streamsStore.disconnect failed', e);
     }
+    this._endLogger();
+  }
+
+  /** End the logger's session and destroy it. A removal (a room switch,
+   *  a takeover, the stand-alone app rebinding the window to another
+   *  space) ends the call as Leave does (`RoomView.quitRoom`), which marks
+   *  the session ended before the element goes; a second `endSession`
+   *  after Leave only restamps the end. */
+  private _endLogger(): void {
+    this._presenceLogger?.endSession();
     this._presenceLogger?.destroy();
     this._presenceLogger = undefined;
   }

@@ -152,8 +152,10 @@ export interface ModuleDefinition {
 
   // --- Stream aspect ---
 
-  /** Called when an ephemeral data chunk arrives from a peer. */
-  onData?(agentPubKeyB64: string, chunk: string): void;
+  /** Called when an ephemeral data chunk arrives from a peer. `store` is
+   *  the store that received it, for a module whose receiver is owned by
+   *  the store rather than by the module (`profile.ts`). */
+  onData?(agentPubKeyB64: string, chunk: string, store: StreamsStore): void;
 
   // --- Lifecycle ---
 

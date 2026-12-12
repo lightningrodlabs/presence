@@ -1,0 +1,15 @@
+{
+  "name": "presence-standalone",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Presence as a stand-alone Tauri app on an in-process Holochain conductor (tauri-plugin-holochain).",
+  "scripts": {
+    "tauri": "tauri",
+    "//ui": "Run by tauri.conf.json's beforeBuildCommand/beforeDevCommand. The ui imports the two workspace packages' builds, so they are built first; ui:build then checks the bundle against the app's CSP (scripts/check-ui-bundle.mjs).",
+    "ui:build": "cd ../.. && npm run build:packages && npm run build -w ui && node scripts/check-ui-bundle.mjs",
+    "ui:dev": "cd ../.. && npm run build:packages && UI_PORT=1420 npm start -w ui"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4"
+  }
+}

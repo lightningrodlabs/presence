@@ -12,11 +12,12 @@ import '@fontsource/ubuntu/300.css';
 import '@fontsource/ubuntu/400.css';
 import '@fontsource/ubuntu/500.css';
 import '@fontsource/ubuntu/700.css';
-import { LitElement, css, html } from 'lit';
+import { LitElement, PropertyValues, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   AppClient,
+  AppInfo,
   ClonedCell,
   RoleName,
   encodeHashToBase64,
@@ -25,22 +26,17 @@ import {
   ActionHash,
 } from '@holochain/client';
 import { provide } from '@lit/context';
-import {
-  AppletServices,
-  GroupProfile,
-  NULL_HASH,
-  WAL,
-  initializeHotReload,
-} from '@theweave/api';
+import { GroupProfile, NULL_HASH, WAL } from '@theweave/api';
 import { generateSillyPassword } from 'silly-password-generator';
 import { msg } from '@lit/localize';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import {
   mdiAccountGroup,
+  mdiArrowLeft,
+  mdiQrcode,
   mdiClose,
   mdiCog,
-  mdiDoor,
   mdiLock,
   mdiLockOpenOutline,
   mdiRefresh,
@@ -57,19 +53,20 @@ import {
   type PresenceHost,
   type ProfilesView,
 } from './host/host';
-import { connectMossHost, inMossContext } from './host/moss-host';
 
 import './room/room-container';
+import type { RoomContainer } from './room/room-container';
 import './room/elements/toggle-switch';
 import './lobby/private-room-card';
 import './lobby/shared-room-card';
 import './lobby/list-online-agents';
 import './lobby/room-online-agents';
+import './lobby/share-code-dialog';
 import './room/transcripts/transcripts-button';
 import { sharedStyles } from './sharedStyles';
 import { RoomClient } from './room/room-client';
 import { exportLogs, clearAllLogs } from './logging';
-import { downloadJson, formattedDate } from './utils';
+import { saveJsonFile, formattedDate } from './utils';
 import { fetchCloudflareTurnCredentials } from './cloudflare-turn';
 import { DescendentRoom } from './types';
 import { systemClock } from './clock';
@@ -90,7 +87,7 @@ import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
 declare const __APP_VERSION__: string;
 
-enum PageView {
+export enum PageView {
   Loading,
   Home,
   Room,
@@ -112,9 +109,11 @@ export class PresenceApp extends LitElement {
   @property({ type: Object })
   client!: AppClient;
 
+  /** The host this element runs in, set by `<presence-root>` before the
+   *  element connects; the element never connects one itself. */
   @provide({ context: presenceHostContext })
-  @property({ type: Object })
-  _host!: PresenceHost;
+  @property({ attribute: false })
+  host!: PresenceHost;
 
   @provide({ context: profilesViewContext })
   @property({ type: Object })
@@ -122,6 +121,9 @@ export class PresenceApp extends LitElement {
 
   @state()
   _pageView: PageView = PageView.Loading;
+
+  @state()
+  _shareInfo: { appInfo: AppInfo | null } | undefined;
 
   @state()
   _personalRooms: ClonedCell[] = [];
@@ -424,79 +426,25 @@ export class PresenceApp extends LitElement {
     }
   }
 
+  /** The client and profiles contexts come from the host, as before the
+   *  host moved to `<presence-root>`. */
+  willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('host') && this.host) {
+      this.client = this.host.appClient;
+      this._profilesStore = this.host.profiles;
+    }
+  }
+
   async firstUpdated() {
     const start = systemClock.now();
     // Provision/refresh Cloudflare TURN credentials on load if configured.
     this._ensureCloudflareTurn();
-    if ((import.meta as any).env.DEV) {
-      try {
-        await initializeHotReload();
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.warn(
-          'Could not initialize applet hot-reloading. This is only expected to work in a We context in dev mode.'
-        );
-      }
-    }
-    if (inMossContext()) {
-      const appletServices: AppletServices = {
-        creatables: {},
-        getAssetInfo: async (appletClient, wal, _recordInfo) => {
-          // eslint-disable-next-line no-debugger
-          // debugger;
-          const appInfo = await appletClient.appInfo();
-          if (!appInfo) throw new Error('AppInfo undefined.');
-          const cellTypes = getCellTypes(appInfo as any);
-          const dnaHashB64 = encodeHashToBase64(wal.hrl[0]);
-          // alert(dnaHashB64);
-          const mainRoomCell = cellTypes.provisioned;
-          if (encodeHashToBase64(mainRoomCell.cell_id[0]) === dnaHashB64) {
-            return {
-              name: 'Main Room',
-              icon_src: wrapPathInSvg(mdiDoor),
-            };
-          }
-          // take room info from cached value if it exists
-          const maybeRoomInfo = this._groupRooms.find(
-            roomInfo =>
-              encodeHashToBase64(roomInfo.room.dna_hash) === dnaHashB64
-          );
-          if (maybeRoomInfo) {
-            return {
-              name: maybeRoomInfo.room.name,
-              icon_src: wrapPathInSvg(mdiDoor),
-            };
-          }
 
-          const maybeClonedCell = cellTypes.cloned.find(
-            cell => encodeHashToBase64(cell.cell_id[0]) === dnaHashB64
-          );
-          if (maybeClonedCell) {
-            const roomClient = new RoomClient(
-              this.client,
-              maybeClonedCell.clone_id
-            );
-            const roomInfo = await roomClient.getRoomInfo();
-            if (roomInfo)
-              return {
-                name: roomInfo.name,
-                icon_src: wrapPathInSvg(mdiDoor),
-              };
-          }
-          return Promise.resolve(undefined);
-        },
-        search: () => Promise.resolve([]),
-      };
-      const host = await connectMossHost(appletServices);
-      this._host = host;
-      this.client = host.appClient;
-      this._profilesStore = host.profiles;
-    }
-
-    const view = this._host.view;
+    const view = this.host.view;
     if (view.type === 'room') {
       this.externalWindow = true;
       const appInfo = await this.client.appInfo();
+      if (!this.isConnected) return;
       if (!appInfo) throw new Error('AppInfo is null');
 
       const cellTypes = getCellTypes(appInfo);
@@ -518,6 +466,7 @@ export class PresenceApp extends LitElement {
       }
       this._currentRoomDnaB64 = dnaHashB64;
       this._currentRoomName = await this._roomNameForRole(this._selectedRoleName);
+      if (!this.isConnected) return;
 
       // Auto-enter only when the host says so (Moss: the asset is in its own
       // window; see mossHostView). Otherwise show the enter pane, so a room
@@ -535,6 +484,10 @@ export class PresenceApp extends LitElement {
     );
 
     const cellTypes = await this.updateRoomLists();
+    // Removed while loading (the stand-alone app rebound the window, or
+    // Moss closed the view): disconnectedCallback has already run, so
+    // nothing below may arm a timer or take a subscription.
+    if (!this.isConnected) return;
 
     this._provisionedCell = cellTypes.provisioned;
 
@@ -607,6 +560,61 @@ export class PresenceApp extends LitElement {
     this._pageView = PageView.Room;
   }
 
+  /**
+   * Leave the open room the way the Leave button does (`RoomView.quitRoom`
+   * through `RoomContainer.leave`), awaited. With no room open it waits
+   * only for the LeaveUi send of a Leave just before (`_leaveInFlight`). `<presence-root>` awaits this before it rebinds the window,
+   * because after a rebind the old room's `LeaveUi` cannot be sent.
+   */
+  async leaveCurrentRoom(): Promise<void> {
+    if (this._pageView !== PageView.Room) {
+      // A plain Leave just before (the button): wait for its LeaveUi too.
+      await this._leaveInFlight;
+      return;
+    }
+    const container = this.renderRoot?.querySelector('room-container') as RoomContainer | null | undefined;
+    await container?.leave();
+  }
+
+  /**
+   * The last Leave's LeaveUi send, until it settles: `RoomView.quitRoom`'s
+   * `leaveSettled`, already bounded by its `QUIT_FINALIZE_MAX_MS`, handed
+   * over by the `quit-room` event. `leaveCurrentRoom` awaits it, so a
+   * switch started right after a Leave click does not rebind the window
+   * before the conductor took that send.
+   */
+  private _leaveInFlight: Promise<void> | undefined;
+
+  private _holdLeave(settled: Promise<void> | undefined): void {
+    if (!settled) return;
+    this._leaveInFlight = settled;
+    void settled.finally(() => {
+      if (this._leaveInFlight === settled) this._leaveInFlight = undefined;
+    });
+  }
+
+  /** Opens the share code dialog. `presence-app` is the one reader of
+   *  `PresenceHost.appClient`, so it hands the dialog the app info. */
+  private async _openShareCode(): Promise<void> {
+    let appInfo: AppInfo | null = null;
+    try {
+      appInfo = await this.client.appInfo();
+    } catch (e) {
+      console.error('share code: appInfo failed', e);
+    }
+    this._shareInfo = { appInfo };
+  }
+
+  /** Back to the host's list of spaces (`PresenceHost.leaveSpace`). The
+   *  host then replaces this element. */
+  private async _leaveSpace(): Promise<void> {
+    try {
+      await this.host.leaveSpace?.();
+    } catch (e) {
+      this.notifyError(msg('Could not go back to the spaces: ') + String(e));
+    }
+  }
+
   private _releaseRoomLock() {
     this._roomOwnership.release();
     this._roomAlreadyOpen = false;
@@ -618,7 +626,7 @@ export class PresenceApp extends LitElement {
    * in this pane, as it does when the host refuses.
    */
   private async _openRoomWindow(wal: WAL): Promise<void> {
-    const assets = this._host.assets;
+    const assets = this.host.assets;
     if (!assets) throw new Error('This host has no asset services.');
     await assets.openAsset(wal, 'window');
   }
@@ -631,7 +639,7 @@ export class PresenceApp extends LitElement {
   }
 
   async checkPermission(): Promise<void> {
-    if (!(await this._host.canCreateSharedRooms())) {
+    if (!(await this.host.canCreateSharedRooms())) {
       this.notifyError(
         'Only group Stewards are allowed to create shared rooms.'
       );
@@ -647,6 +655,10 @@ export class PresenceApp extends LitElement {
     if (!appInfo) throw new Error('AppInfo is null');
 
     const cellTypes = getCellTypes(appInfo);
+    // Removed meanwhile: a call by role name would now resolve against
+    // whatever app the client's cached app info names (after a rebind, the
+    // next space's), so stop here.
+    if (!this.isConnected) return cellTypes;
 
     this._personalRooms = cellTypes.cloned.filter(cell =>
       cell.dna_modifiers.network_seed.startsWith('privateRoom#')
@@ -675,7 +687,7 @@ export class PresenceApp extends LitElement {
         return;
       }
       const randomWords = generateSillyPassword({ wordCount: 5 });
-      const clonedCell = await this._host.createCloneCell(
+      const clonedCell = await this.host.createCloneCell(
         {
           role_name: 'presence',
           modifiers: {
@@ -684,6 +696,8 @@ export class PresenceApp extends LitElement {
         },
         false // This is a private clone
       );
+      // Removed while the clone was made: do nothing further here.
+      if (!this.isConnected) return;
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
       await this.client.appInfo();
@@ -727,7 +741,7 @@ export class PresenceApp extends LitElement {
       const appletNetworkSeed =
         this._provisionedCell.dna_modifiers.network_seed;
       const networkSeed = groupRoomNetworkSeed(appletNetworkSeed, uuid);
-      const clonedCell = await this._host.createCloneCell(
+      const clonedCell = await this.host.createCloneCell(
         {
           role_name: 'presence',
           modifiers: {
@@ -737,6 +751,8 @@ export class PresenceApp extends LitElement {
         },
         true // This is a public clone
       );
+      // Removed while the clone was made: do nothing further here.
+      if (!this.isConnected) return;
 
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
@@ -786,7 +802,7 @@ export class PresenceApp extends LitElement {
       this.notifyError('Error: Secret words must not be empty.');
       throw new Error('Secret words must not be empty.');
     }
-    const clonedCell = await this._host.createCloneCell(
+    const clonedCell = await this.host.createCloneCell(
       {
         role_name: 'presence',
         modifiers: {
@@ -795,6 +811,8 @@ export class PresenceApp extends LitElement {
       },
       false // This is a private clone
     );
+    // Removed while the clone was made: do nothing further here.
+    if (!this.isConnected) return;
     // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
     // a workaround in Moss or in the js-client)
     await this.client.appInfo();
@@ -1274,10 +1292,11 @@ export class PresenceApp extends LitElement {
             class="btn"
             style="width: auto; padding: 5px 12px; font-size: 16px;"
             @click=${() => {
-              downloadJson(
+              saveJsonFile(
+                this.host,
                 `Presence_${__APP_VERSION__}_logs_${formattedDate()}.json`,
                 JSON.stringify(exportLogs(), undefined, 2)
-              );
+              ).catch(() => {});
             }}
           >
             Export Logs
@@ -1369,14 +1388,41 @@ export class PresenceApp extends LitElement {
             >
             <div class="top-bar">
               <div class="row" style="align-items: center; gap: 12px;">
+                ${this.host.leaveSpace
+                  ? html`<button
+                      class="back-to-spaces"
+                      title=${msg('All spaces')}
+                      aria-label=${msg('All spaces')}
+                      @click=${() => this._leaveSpace()}
+                    >
+                      <sl-icon .src=${wrapPathInSvg(mdiArrowLeft)}></sl-icon>
+                    </button>`
+                  : ''}
                 <img src="icon.png" alt="presence logo" class="header-logo" />
                 <span class="header-title">presence</span>
               </div>
-              <sl-icon
-                .src=${wrapPathInSvg(mdiCog)}
-                class="header-cog"
-                @click=${() => { this._showSettings = true; }}
-              ></sl-icon>
+              <div class="row" style="align-items: center; gap: 12px;">
+                <button
+                  class="invite-btn"
+                  title=${msg('Invite to the stand-alone app')}
+                  aria-label=${msg('Invite to the stand-alone app')}
+                  @click=${() => this._openShareCode()}
+                >
+                  <sl-icon .src=${wrapPathInSvg(mdiQrcode)}></sl-icon>
+                </button>
+                <sl-icon
+                  .src=${wrapPathInSvg(mdiCog)}
+                  class="header-cog"
+                  @click=${() => { this._showSettings = true; }}
+                ></sl-icon>
+              </div>
+              ${this._shareInfo
+                ? html`<share-code-dialog
+                    .host=${this.host}
+                    .appInfo=${this._shareInfo.appInfo}
+                    @share-code-close=${() => { this._shareInfo = undefined; }}
+                  ></share-code-dialog>`
+                : ''}
               ${this._showSettings ? this.renderSettingsPanel() : ''}
             </div>
             <div class="column bottom-panel">
@@ -1455,7 +1501,7 @@ export class PresenceApp extends LitElement {
           </div>
         `;
       case PageView.Room:
-        if (!this._host) return html`loading...`;
+        if (!this.host) return html`loading...`;
         if (this._roomAlreadyOpen) {
           return html`
             <div class="room-already-open secondary-font">
@@ -1505,7 +1551,7 @@ export class PresenceApp extends LitElement {
                         @click=${async () => {
                           this._releaseRoomLock();
                           try {
-                            await this._host.requestClose?.();
+                            await this.host.requestClose?.();
                           } catch (e) {
                             console.warn('requestClose failed', e);
                           }
@@ -1533,12 +1579,13 @@ export class PresenceApp extends LitElement {
             class="room-container"
             .roleName=${this._selectedRoleName}
             .wal=${this._selectedWal}
-            @quit-room=${async () => {
+            @quit-room=${async (e: CustomEvent<{ leaveSettled?: Promise<void> }>) => {
+              this._holdLeave(e.detail?.leaveSettled);
               this._releaseRoomLock();
               if (this.externalWindow) {
                 console.log('Closing window.');
                 try {
-                  await this._host.requestClose?.();
+                  await this.host.requestClose?.();
                 } catch (e) {
                   console.warn('requestClose failed', e);
                 }
@@ -1670,6 +1717,19 @@ export class PresenceApp extends LitElement {
         box-sizing: border-box;
         position: relative;
         box-shadow: 0 0 30px 6px #1e2137;
+      }
+
+      .back-to-spaces,
+      .invite-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: none;
+        border: none;
+        color: #c8ddf9;
+        font-size: 28px;
+        padding: 4px;
+        cursor: pointer;
       }
 
       .header-logo {
