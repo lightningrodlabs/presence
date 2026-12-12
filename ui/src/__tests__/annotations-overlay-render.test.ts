@@ -166,6 +166,9 @@ describe('the tool strip', () => {
     expect(css).not.toMatch(/\.strip \{[^}]*max-width/);
     expect(css).toMatch(/\.tool \{[^}]*flex: none/);
     expect(css).toMatch(/\.palette \{[^}]*top: calc\(100% \+/);
+    // Opens leftward from the strip's right edge (review I3).
+    expect(css).toMatch(/\.palette \{[^}]*right: 0;/);
+    expect(css).not.toMatch(/\.palette \{[^}]*left: 0;/);
   });
 
   it('the stylesheet gates pointer capture on the pen attribute (source pin)', () => {

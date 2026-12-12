@@ -326,8 +326,10 @@ function buildSplit(): string {
       <div class="resize-handle"></div>
       <div class="people-panel" data-pane="people-panel">
         ${peopleTiles(n)}
+        <div class="attachments-btn panel row center-content" data-btn="panel">0 1</div>
       </div>
-    </div>`;
+    </div>
+    <div class="attachments-btn room-split row center-content" data-btn="room">0 1</div>`;
 }
 
 /**
@@ -710,7 +712,7 @@ function measurePeerTile(): PeerTileMeasure {
    * inline styles (room-view's four tile-meta sites). Reports whether the
    * chrome shows, whether the name shows, and the chrome's scale.
    */
-  tileMeta(width: number, kind: 'circle' | 'square') {
+  async tileMeta(width: number, kind: 'circle' | 'square') {
     rvShadow.querySelector('[data-meta-probe]')?.remove();
     const t = document.createElement('div');
     t.setAttribute('data-meta-probe', '');
@@ -722,8 +724,16 @@ function measurePeerTile(): PeerTileMeasure {
     t.innerHTML = `<div class="tile-meta ${kind}" style="${inline}">
       <div style="width: 36px; height: 36px;"></div>
       <span data-name style="display: var(--nickname-display, inline);">Name</span>
+      <sl-dropdown placement="top" hoist open>
+        <button slot="trigger">m</button>
+        <div data-menu style="width: 120px; height: 80px;"></div>
+      </sl-dropdown>
     </div>`;
     rvShadow.appendChild(t);
+    await customElements.whenDefined('sl-dropdown');
+    await (t.querySelector('sl-dropdown') as any).updateComplete;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const menu = t.querySelector('[data-menu]') as HTMLElement;
     const meta = t.querySelector('.tile-meta') as HTMLElement;
     const name = t.querySelector('[data-name]') as HTMLElement;
     const shown = getComputedStyle(meta).display !== 'none';
@@ -733,6 +743,8 @@ function measurePeerTile(): PeerTileMeasure {
       shown,
       nameShown: shown && getComputedStyle(name).display !== 'none',
       scale: shown ? r.height / meta.offsetHeight : 0,
+      // A menu of the chrome keeps its full size (80px tall content).
+      menuH: menu.getBoundingClientRect().height,
       // Distance of the chrome's anchor from where the inline style puts it.
       bottomGap: tr.bottom - r.bottom,
       centerOff: (r.left + r.right) / 2 - (tr.left + tr.right) / 2,
@@ -740,6 +752,23 @@ function measurePeerTile(): PeerTileMeasure {
     };
     t.remove();
     return out;
+  },
+  /**
+   * Split mode's two panel buttons: which one shows, and whether a click
+   * at its centre reaches it.
+   */
+  panelButtons() {
+    const one = (k: string) => {
+      const b = rvShadow.querySelector(`[data-btn="${k}"]`) as HTMLElement;
+      const shown = getComputedStyle(b).display !== 'none';
+      const r = b.getBoundingClientRect();
+      const hit = shown
+        ? rvShadow.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b
+        : false;
+      return { shown, hit, top: r.top, left: r.left, right: r.right };
+    };
+    const share = (rvShadow.querySelector('.screen-share-panel') as HTMLElement).getBoundingClientRect();
+    return { panel: one('panel'), room: one('room'), shareBottom: share.bottom };
   },
   /** The people panel's box and its tiles' boxes (split mode). */
   peoplePanel() {
@@ -810,7 +839,7 @@ function measurePeerTile(): PeerTileMeasure {
     const icon = (btns[0].firstElementChild as HTMLElement).getBoundingClientRect();
     const pr = panel.getBoundingClientRect();
     if (Math.abs(first.width - last.width) > 0.5) throw new Error('leave button differs in size');
-    return { rows: tops.size, w: first.width, h: first.height, iconW: icon.width, left: pr.left, right: pr.right };
+    return { rows: tops.size, w: first.width, h: first.height, iconW: icon.width, left: Math.min(pr.left, first.left), right: Math.max(pr.right, last.right) };
   },
   /**
    * mode=maximized-person, turned into "a share is maximized": the people
