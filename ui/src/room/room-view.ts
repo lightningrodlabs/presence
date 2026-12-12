@@ -5916,6 +5916,22 @@ export class RoomView extends LitElement {
         /* left: calc(50% - 150px); */
       }
 
+      /* A button inside a dropdown (the timer's start button): the
+         <sl-dropdown> is the flex item, so it takes the button's size and
+         shrink and margins, and the button fills it. Without
+         this the dropdown kept 52px while the row's other buttons shrank. */
+      .toggles-panel sl-dropdown {
+        display: block;
+        width: 52px;
+        margin: 0 3px;
+        flex: 0 1 auto;
+        min-width: 18px;
+      }
+      .toggles-panel sl-dropdown > .toggle-btn {
+        width: auto;
+        margin: 0;
+      }
+
       /*
        * Toolbar sizing. The buttons are TOOLBAR_BTN_DEFAULT wide when the
        * row has room and shrink together when it does not: the panel is
