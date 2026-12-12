@@ -732,19 +732,30 @@ function measurePeerTile(): PeerTileMeasure {
    * the production classes. Returns how many rows the buttons take, the
    * buttons' box, and the panel's horizontal extent.
    */
-  toolbar: (n: number): { rows: number; w: number; h: number; iconW: number; left: number; right: number } => {
+  toolbar: async (n: number): Promise<{ rows: number; w: number; h: number; iconW: number; left: number; right: number }> => {
     rvShadow.querySelector('.toggles-panel')?.remove();
     const panel = document.createElement('div');
     panel.className = 'toggles-panel';
-    for (let i = 0; i < n - 1; i++) {
+    for (let i = 0; i < n - 2; i++) {
       panel.insertAdjacentHTML(
         'beforeend',
         '<div class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span><div class="toggle-sub-btn"></div></div>',
       );
     }
+    // One button inside a real <sl-dropdown>, as the timer's start button
+    // is (modules/timer.ts): the dropdown is then the flex item.
+    panel.children[Math.min(2, panel.children.length - 1)]?.insertAdjacentHTML(
+      'afterend',
+      '<sl-dropdown><div slot="trigger" class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span></div></sl-dropdown>',
+    );
     panel.insertAdjacentHTML('beforeend', '<div class="btn-stop"><span class="hangup-icon" style="display:inline-block"></span></div>');
     rvShadow.appendChild(panel);
-    const btns = Array.from(panel.children) as HTMLElement[];
+    await customElements.whenDefined('sl-dropdown');
+    await (panel.querySelector('sl-dropdown') as any).updateComplete;
+    await new Promise(r => requestAnimationFrame(() => r(null)));
+    const btns = Array.from(panel.querySelectorAll('.toggle-btn, .btn-stop')) as HTMLElement[];
+    const sizes = btns.map(x => x.getBoundingClientRect().width);
+    if (Math.max(...sizes) - Math.min(...sizes) > 0.6) throw new Error('buttons differ in size: ' + sizes.map(v => v.toFixed(1)).join(' '));
     const tops = new Set(btns.map(b => Math.round(b.getBoundingClientRect().top)));
     const first = btns[0].getBoundingClientRect();
     const last = btns[btns.length - 1].getBoundingClientRect();
