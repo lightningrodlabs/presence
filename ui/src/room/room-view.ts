@@ -2206,7 +2206,7 @@ export class RoomView extends LitElement {
     `;
   }
 
-  renderAttachmentButton() {
+  renderAttachmentButton(where: 'room' | 'room-split' | 'panel' = 'room') {
     const numAttachments =
       this.assetStoreContent && this.assetStoreContent.status === 'complete'
         ? this.assetStoreContent.value.linkedFrom.length
@@ -2217,7 +2217,7 @@ export class RoomView extends LitElement {
     return html`
       <div
         tabindex="0"
-        class="attachments-btn row center-content"
+        class="attachments-btn ${where} row center-content"
         @click=${(e: MouseEvent) => {
           this._showAttachmentsPanel = true;
           e.stopPropagation();
@@ -4603,17 +4603,22 @@ export class RoomView extends LitElement {
               ? this._renderPeerTile(tile.pubkey)
               : this._renderPhantomTile(tile.pubkey)
         )}
-        <!-- In split mode the panel button belongs to the people panel, so
-             in a portrait window (share above, people below) it does not
-             cover the share's header. Pinned in host-without-assets.test.ts. -->
+        <!-- In split mode the panel button is rendered twice and CSS shows
+             one: in a portrait window (share above, people below) the one
+             in the people panel, so it does not cover the share's header;
+             in a landscape window the one at the room's top right, because
+             there the people panel can be dragged narrower than the button
+             and clips it (review I2). Pinned in host-without-assets.test.ts. -->
         ${splitMode && !this._showAttachmentsPanel
-          ? this.renderAttachmentButton()
+          ? this.renderAttachmentButton('panel')
           : undefined}
         </div>
       </div>
       ${this.renderToggles()}
       ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
-      ${this._showAttachmentsPanel || splitMode ? undefined : this.renderAttachmentButton()}
+      ${this._showAttachmentsPanel
+        ? undefined
+        : this.renderAttachmentButton(splitMode ? 'room-split' : 'room')}
 
       <div
         class="error-message secondary-font"
@@ -4901,9 +4906,18 @@ export class RoomView extends LitElement {
         box-shadow: 0px 0px 5px 2px #0b0f28;
       }
 
-      /* Above the tiles of the people panel it sits in (split mode). */
-      .people-panel > .attachments-btn {
+      /* Split mode has two panel buttons and shows one. The media
+         conditions mirror the split direction rules (.videos-container
+         .split-mode): at exactly 1/1 the later, portrait rule wins there,
+         so the panel's button shows here. */
+      .attachments-btn.panel {
         z-index: 2;
+      }
+      @media not (max-aspect-ratio: 1/1) {
+        .attachments-btn.panel { display: none; }
+      }
+      @media (max-aspect-ratio: 1/1) {
+        .attachments-btn.room-split { display: none; }
       }
 
       .attachments-btn:hover {
@@ -5034,6 +5048,7 @@ export class RoomView extends LitElement {
          a rectangle. !important because the four tile-meta sites set
          transform inline. Pinned by the tile chrome case in
          harness/layout.spec.ts. */
+      .tile-meta { --chrome-scale: 1; }
       .tile-meta.circle { transform-origin: 50% 100%; }
       .tile-meta.square { transform-origin: 100% 100%; }
       @container (max-width: 320px) {
@@ -5042,12 +5057,22 @@ export class RoomView extends LitElement {
         }
       }
       @container (max-width: 260px) {
+        .tile-meta { --chrome-scale: 0.75; }
         .tile-meta.circle { transform: translateX(-50%) scale(0.75) !important; }
         .tile-meta.square { transform: scale(0.75) !important; }
       }
       @container (max-width: 200px) {
+        .tile-meta { --chrome-scale: 0.6; }
         .tile-meta.circle { transform: translateX(-50%) scale(0.6) !important; }
         .tile-meta.square { transform: scale(0.6) !important; }
+      }
+      /* The chrome's menus and tooltips are its descendants and would
+         shrink with it: scale them back to full size (review I1). The
+         origin suits a popup that opens upward, which the chrome's do. */
+      .tile-meta sl-dropdown::part(panel),
+      .tile-meta sl-tooltip::part(body) {
+        transform: scale(calc(1 / var(--chrome-scale)));
+        transform-origin: 50% 100%;
       }
       @container (max-width: 110px) {
         .tile-meta {
@@ -6012,7 +6037,7 @@ export class RoomView extends LitElement {
       }
 
       /*
-       * Toolbar sizing. The buttons are TOOLBAR_BTN_DEFAULT wide when the
+       * Toolbar sizing. The buttons are 52px wide (.toggle-btn) when the
        * row has room and shrink together when it does not: the panel is
        * at most the window's width and never wraps, each button is a
        * shrinkable flex item, its height follows its width

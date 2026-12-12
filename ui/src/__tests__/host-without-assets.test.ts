@@ -175,15 +175,21 @@ describe('the panel button in split mode', () => {
     const root: ShadowRoot = el.shadowRoot;
     // Control: no share, the button is not in a people panel.
     expect(root.querySelectorAll('.attachments-btn').length).toBe(1);
+    expect(root.querySelector('.attachments-btn.room')).not.toBeNull();
     expect(root.querySelector('.people-panel')).toBeNull();
 
     // A visible share with no share panel to render: split mode alone.
     el._getVisibleShares = () => [{}];
     el.requestUpdate();
     await el.updateComplete;
-    const btns = root.querySelectorAll('.attachments-btn');
-    expect(btns.length).toBe(1);
-    expect(btns[0].parentElement?.classList.contains('people-panel')).toBe(true);
+    // Two buttons, one per window direction; CSS shows one of them.
+    const btns = Array.from(root.querySelectorAll(".attachments-btn"));
+    expect(btns.length).toBe(2);
+    const inPanel = btns.filter(b => b.parentElement?.classList.contains('people-panel'));
+    expect(inPanel.length).toBe(1);
+    expect(inPanel[0].classList.contains('panel')).toBe(true);
+    const atRoom = btns.find(b => !inPanel.includes(b))!;
+    expect(atRoom.classList.contains('room-split')).toBe(true);
 
     // Open panel: no button anywhere.
     el._showAttachmentsPanel = true;

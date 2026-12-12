@@ -427,8 +427,13 @@ test('the toolbar stays on one row at every width, for any number of buttons', a
       const t = await page.evaluate(k => (window as any).harness.toolbar(k), n);
       const at = `width=${width} n=${n}`;
       expect(t.rows, at).toBe(1);
-      expect(t.left, at).toBeGreaterThanOrEqual(0);
-      expect(t.right, at).toBeLessThanOrEqual(width);
+      // Edges of the buttons, not of the panel (review M1). Declared
+      // limit: a button does not go under 18px (24px with its margin),
+      // so past that the row runs out of the window on both sides.
+      if (width >= n * 24 + 40) {
+        expect(t.left, at).toBeGreaterThanOrEqual(0);
+        expect(t.right, at).toBeLessThanOrEqual(width);
+      }
       expect(Math.abs(t.w - t.h), at).toBeLessThan(0.6);
       expect(t.w, at).toBeLessThanOrEqual(DEFAULT + 0.1);
       expect(t.w, at).toBeGreaterThanOrEqual(18);
@@ -516,6 +521,34 @@ test('tile chrome drops the name, then shrinks, then goes', async ({ page }) => 
       if (kind === 'circle') expect(Math.abs(m.centerOff), kind).toBeLessThan(1);
       else expect(m.rightGap, kind).toBeCloseTo(12, 0);
     }
+    // A menu opened from the shrunk chrome is not shrunk (review I1).
+    for (const m of [wide, mid, small]) expect(m.menuH, kind).toBeCloseTo(80, 0);
     expect((await at(90)).shown, kind).toBe(false);
+  }
+});
+
+/**
+ * Split mode's panel button (review I2). Portrait: the button in the
+ * people panel shows, below the share. Landscape: the room-level one
+ * shows and takes the click even with the people panel dragged to its
+ * narrowest, where a button inside the panel was clipped away.
+ */
+test('the panel button shows once and takes clicks in both split directions', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 1000 });
+  await page.goto('/harness/layout-harness.html?mode=split&shape=circle&n=2&shares=1');
+  await page.waitForFunction(() => !!(window as any).harness);
+  let b = await page.evaluate(() => (window as any).harness.panelButtons());
+  expect(b.panel).toMatchObject({ shown: true, hit: true });
+  expect(b.room.shown).toBe(false);
+  expect(b.panel.top).toBeGreaterThanOrEqual(b.shareBottom);
+
+  await page.setViewportSize({ width: 1000, height: 700 });
+  for (const split of [50, 95]) {
+    await page.goto(`/harness/layout-harness.html?mode=split&shape=circle&n=2&shares=1&split=${split}`);
+    await page.waitForFunction(() => !!(window as any).harness);
+    b = await page.evaluate(() => (window as any).harness.panelButtons());
+    expect(b.room, `split=${split}`).toMatchObject({ shown: true, hit: true });
+    expect(b.panel.shown, `split=${split}`).toBe(false);
+    expect(b.room.right, `split=${split}`).toBeLessThanOrEqual(1000);
   }
 });

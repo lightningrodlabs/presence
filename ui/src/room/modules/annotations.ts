@@ -157,11 +157,14 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
     }
     /* The colors, opened from .color-current: a row hanging below the
        header, over the share's top edge, so its swatches keep their size
-       in a narrow frame (in the strip they were squeezed to slivers). */
+       in a narrow frame (in the strip they were squeezed to slivers).
+       It hangs from the strip's right edge and opens leftward: the strip
+       starts 140px into the frame, so a palette opening rightward ran
+       past the right edge of a narrow frame, which clips (review I3). */
     .palette {
       position: absolute;
       top: calc(100% + 9px);
-      left: 0;
+      right: 0;
       z-index: 2;
       display: flex;
       flex-wrap: wrap;
