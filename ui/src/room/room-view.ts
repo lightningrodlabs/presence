@@ -3796,7 +3796,7 @@ export class RoomView extends LitElement {
       ${this._circleView
         ? html`
             <div
-              class="tile-meta"
+              class="tile-meta circle"
               style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
             >
               <div class="row" style="margin-bottom: 4px;">
@@ -3885,7 +3885,7 @@ export class RoomView extends LitElement {
           `
         : html`
             <div
-              class="tile-meta"
+              class="tile-meta square"
               style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
             >
               ${this.renderModuleIconStrip(pubkeyB64, moduleContext)}
@@ -4520,7 +4520,7 @@ export class RoomView extends LitElement {
           ${this._circleView
             ? html`
                 <div
-                  class="tile-meta"
+                  class="tile-meta circle"
                   style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
                 >
                   <div class="row" style="margin-bottom: 4px;">
@@ -4557,7 +4557,7 @@ export class RoomView extends LitElement {
               `
             : html`
                 <div
-                  class="tile-meta"
+                  class="tile-meta square"
                   style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
                 >
                   ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
@@ -5023,8 +5023,33 @@ export class RoomView extends LitElement {
         color: #e07070;
       }
 
-      /* Hide overlay icons and names when tile is small */
+      /* Pane chrome (icons, avatar, name) on a narrow tile: the name goes
+         first, then the chrome shrinks, and only a very small tile shows
+         none. One rule set for both shapes and every panel; the query
+         reads the tile's own width (.video-container is the container).
+         The name is hidden through a custom property because it is
+         inside avatar-with-nickname's shadow root. The chrome shrinks
+         with a transform, which floating-ui (hoisted tooltips) reads,
+         and keeps its anchor: bottom centre in a circle, bottom right in
+         a rectangle. !important because the four tile-meta sites set
+         transform inline. Pinned by the tile chrome case in
+         harness/layout.spec.ts. */
+      .tile-meta.circle { transform-origin: 50% 100%; }
+      .tile-meta.square { transform-origin: 100% 100%; }
+      @container (max-width: 320px) {
+        .tile-meta {
+          --nickname-display: none;
+        }
+      }
+      @container (max-width: 260px) {
+        .tile-meta.circle { transform: translateX(-50%) scale(0.75) !important; }
+        .tile-meta.square { transform: scale(0.75) !important; }
+      }
       @container (max-width: 200px) {
+        .tile-meta.circle { transform: translateX(-50%) scale(0.6) !important; }
+        .tile-meta.square { transform: scale(0.6) !important; }
+      }
+      @container (max-width: 110px) {
         .tile-meta {
           display: none !important;
         }

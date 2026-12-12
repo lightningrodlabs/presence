@@ -267,7 +267,7 @@ function peerTileContent(): string {
     <div data-filmstrip style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; pointer-events: none;"></div>
     <video data-video class="video-el" style="display: none;" muted playsinline></video>
     <div data-status class="tile-status" style="display: none;"></div>
-    <div class="tile-meta" style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;">
+    <div class="tile-meta circle" style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;">
       <div style="height: 30px; margin-bottom: 4px; width: 60px;"></div>
       <div style="height: 36px; width: 60px;"></div>
     </div>`;
@@ -705,6 +705,42 @@ function measurePeerTile(): PeerTileMeasure {
 (window as unknown as Record<string, unknown>).harness = {
   relayout,
   measure,
+  /**
+   * One tile of the given width with the pane chrome's real classes and
+   * inline styles (room-view's four tile-meta sites). Reports whether the
+   * chrome shows, whether the name shows, and the chrome's scale.
+   */
+  tileMeta(width: number, kind: 'circle' | 'square') {
+    rvShadow.querySelector('[data-meta-probe]')?.remove();
+    const t = document.createElement('div');
+    t.setAttribute('data-meta-probe', '');
+    t.className = `video-container${kind === 'square' ? ' square-view' : ''}`;
+    t.style.cssText = `width: ${width}px; flex: none; position: fixed; top: 0; left: 0;`;
+    const inline = kind === 'circle'
+      ? 'display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;'
+      : 'display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;';
+    t.innerHTML = `<div class="tile-meta ${kind}" style="${inline}">
+      <div style="width: 36px; height: 36px;"></div>
+      <span data-name style="display: var(--nickname-display, inline);">Name</span>
+    </div>`;
+    rvShadow.appendChild(t);
+    const meta = t.querySelector('.tile-meta') as HTMLElement;
+    const name = t.querySelector('[data-name]') as HTMLElement;
+    const shown = getComputedStyle(meta).display !== 'none';
+    const r = meta.getBoundingClientRect();
+    const tr = t.getBoundingClientRect();
+    const out = {
+      shown,
+      nameShown: shown && getComputedStyle(name).display !== 'none',
+      scale: shown ? r.height / meta.offsetHeight : 0,
+      // Distance of the chrome's anchor from where the inline style puts it.
+      bottomGap: tr.bottom - r.bottom,
+      centerOff: (r.left + r.right) / 2 - (tr.left + tr.right) / 2,
+      rightGap: tr.right - r.right,
+    };
+    t.remove();
+    return out;
+  },
   /** The people panel's box and its tiles' boxes (split mode). */
   peoplePanel() {
     const box = (e: Element) => {
