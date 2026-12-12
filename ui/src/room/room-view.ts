@@ -5622,10 +5622,12 @@ export class RoomView extends LitElement {
         align-items: center;
         justify-content: center;
         background: #9c0f0f;
-        margin: 0 5px;
+        margin: 0 3px;
         border-radius: 50%;
-        height: 60px;
-        width: 60px;
+        width: 52px;
+        flex: 0 1 auto;
+        min-width: 18px;
+        aspect-ratio: 1;
         cursor: pointer;
       }
 
@@ -5641,14 +5643,16 @@ export class RoomView extends LitElement {
       }
 
       .hangup-icon {
-        height: 28px;
-        width: 28px;
+        width: 48%;
+        height: auto;
+        aspect-ratio: 1;
         color: #facece;
       }
 
       .toggle-btn-icon {
-        height: 40px;
-        width: 40px;
+        width: 66%;
+        height: auto;
+        aspect-ratio: 1;
         /* color: #e7d9aa; */
         color: #facece;
       }
@@ -5664,22 +5668,29 @@ export class RoomView extends LitElement {
         align-items: center;
         justify-content: center;
         background: #17529f;
-        margin: 0 5px;
+        margin: 0 3px;
         border-radius: 50%;
-        height: 60px;
-        width: 60px;
+        /* 52px by default, smaller when the row is short of room. */
+        width: 52px;
+        flex: 0 1 auto;
+        min-width: 18px;
+        aspect-ratio: 1;
         cursor: pointer;
       }
 
       .toggle-sub-btn {
         background: #22365c;
         border-radius: 50%;
-        width: 16px;
-        height: 16px;
+        /* Scales with the button, 16px at the default size. */
+        width: 31%;
+        height: 31%;
+        max-width: 16px;
+        max-height: 16px;
+        box-sizing: content-box;
         position: absolute;
         bottom: 0px;
         right: 0px;
-        border: 3px solid #0e142c;
+        border: 2px solid #0e142c;
         color: #6482c9;
       }
 
@@ -5895,8 +5906,9 @@ export class RoomView extends LitElement {
         font-size: 19px;
         bottom: 10px;
         right: 10px;
-        padding: 0 12px;
-        height: 74px;
+        padding: 7px 10px;
+        box-sizing: border-box;
+        max-width: calc(100vw - 20px);
         border-radius: 37px;
         background: #0e142c;
         color: #facece;
@@ -5905,86 +5917,17 @@ export class RoomView extends LitElement {
       }
 
       /*
-       * Narrow contexts (asset panes, room-in-room embeds, screen-share with a
-       * slim people column): shrink the toolbar buttons progressively so the
-       * row stays on a single line as long as possible. The panel keeps its
-       * bottom-right anchor, so wrapping to a second row grows it upward and
-       * covers the agent-name overlays at the bottom of the tiles — we avoid
-       * that by making the buttons smaller rather than letting them wrap.
-       *
-       * .btn-stop (leave call) must shrink in lock-step with .toggle-btn (it was
-       * previously left out, so it stayed full-size while the others shrank),
-       * and the icons must scale with the buttons or they overflow.
+       * Toolbar sizing. The buttons are TOOLBAR_BTN_DEFAULT wide when the
+       * row has room and shrink together when it does not: the panel is
+       * at most the window's width and never wraps, each button is a
+       * shrinkable flex item, its height follows its width
+       * (aspect-ratio), and the icons are a fraction of the button. So
+       * the size at which the row fits does not depend on how many
+       * buttons there are. This replaces three window-width steps
+       * (600/460/380px), which were chosen for fewer buttons and left one
+       * or two buttons on a second row at the widths between them.
+       * Pinned by "the toolbar stays on one row" in harness/layout.spec.ts.
        */
-      @media (max-width: 600px) {
-        .toggles-panel {
-          height: auto;
-          padding: 4px 8px;
-          border-radius: 28px;
-          flex-wrap: wrap;
-          max-width: calc(100vw - 20px);
-          row-gap: 4px;
-        }
-        .toggle-btn,
-        .btn-stop {
-          height: 44px;
-          width: 44px;
-          margin: 0 2px;
-        }
-        .toggle-btn-icon {
-          height: 30px;
-          width: 30px;
-        }
-        .hangup-icon {
-          height: 22px;
-          width: 22px;
-        }
-        .toggle-sub-btn {
-          width: 14px;
-          height: 14px;
-          border-width: 2px;
-        }
-      }
-
-      @media (max-width: 460px) {
-        .toggles-panel {
-          padding: 3px 6px;
-        }
-        .toggle-btn,
-        .btn-stop {
-          height: 36px;
-          width: 36px;
-          margin: 0 1px;
-        }
-        .toggle-btn-icon {
-          height: 24px;
-          width: 24px;
-        }
-        .hangup-icon {
-          height: 18px;
-          width: 18px;
-        }
-      }
-
-      @media (max-width: 380px) {
-        .toggles-panel {
-          padding: 2px 5px;
-        }
-        .toggle-btn,
-        .btn-stop {
-          height: 30px;
-          width: 30px;
-          margin: 0 1px;
-        }
-        .toggle-btn-icon {
-          height: 20px;
-          width: 20px;
-        }
-        .hangup-icon {
-          height: 15px;
-          width: 15px;
-        }
-      }
 
       .close-graph-btn {
         all: unset;
