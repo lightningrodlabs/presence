@@ -3825,7 +3825,7 @@ export class RoomView extends LitElement {
                   .size=${36}
                   .hideAvatar=${tile.background !== 'video'}
                   .agentPubKey=${decodeHashFromBase64(pubkeyB64)}
-                  style="height: 36px;"
+                  style="height: 36px; display: flex; align-items: center;"
                 ></avatar-with-nickname>
                 ${this.renderModuleSwitcher(pubkeyB64)}
                 ${this._renderAudioLevelMeter(pubkeyB64, tile)}
@@ -4549,7 +4549,7 @@ export class RoomView extends LitElement {
                       .size=${36}
                       .hideAvatar=${!this._cameraOn}
                       .agentPubKey=${this.roomStore.client.client.myPubKey}
-                      style="height: 36px;"
+                      style="height: 36px; display: flex; align-items: center;"
                     ></avatar-with-nickname>
                     ${this.renderModuleSwitcher(myPubKeyB64, true)}
                   </div>
