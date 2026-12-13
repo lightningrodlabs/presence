@@ -20,7 +20,11 @@
  * the live `_updateGrid`.
  *
  * URL params:
- *   mode   = grid | split        (default grid)
+ *   mode   = grid | split | maximized-person   (default grid) —
+ *            `maximized-person` is render()'s output while a share is
+ *            active and a PEOPLE tile is maximized: no split-mode, the
+ *            share tiles `hidden` inside .screen-share-panel, tile 0
+ *            `maximized`, the other people tiles `hidden`.
  *   shape  = circle | rect       (default circle)
  *   n      = people tile count   (default 2)
  *   shares = screen-share count  (default 1, split mode only)
@@ -38,7 +42,7 @@ import { bindVideoStream } from '../src/room/video-bind';
 import { describePeerTile } from '../src/peer-tile-policy';
 import type { PeerTileInputs } from '../src/peer-tile-policy';
 
-type Mode = 'grid' | 'split';
+type Mode = 'grid' | 'split' | 'maximized-person';
 
 interface PaneReport {
   role: string;
@@ -193,9 +197,25 @@ function tile(
   inner?: string
 ): string {
   const cls = ['video-container', ...classes].join(' ');
-  const body = inner ?? `<div class="harness-fill">${label}</div>`;
+  const fill = inner ?? `<div class="harness-fill">${label}</div>`;
+  // A share frame is a header strip over the content box, as in
+  // RoomView.renderSharedPanel (stand-in glyphs for the sl-icons).
+  const body =
+    role === 'share'
+      ? `<div class="share-header">
+           <div class="share-header-left">
+             <span class="share-kind-icon">▣</span>
+             <span class="share-header-btn share-maximize">⛶</span>
+             <span class="share-header-btn share-hide">◌</span>
+             <span class="share-header-btn share-stop">✕</span>
+           </div>
+           <div class="share-header-sharer">Sharer ${label}</div>
+         </div>
+         <div class="share-body">${fill}</div>`
+      : fill;
   const peerAttr = inner ? ' data-peer-tile' : '';
-  return `<div class="${cls}" data-tile data-role="${role}" data-aspect="${expectAspect}"${peerAttr}>
+  const accent = role === 'share' ? ` style="--share-accent: ${label === 'S2' ? '#4fd1ff' : '#ffe100'};"` : '';
+  return `<div class="${cls}" data-tile data-role="${role}" data-aspect="${expectAspect}"${peerAttr}${accent}>
     ${body}
   </div>`;
 }
@@ -247,7 +267,7 @@ function peerTileContent(): string {
     <div data-filmstrip style="position: absolute; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; pointer-events: none;"></div>
     <video data-video class="video-el" style="display: none;" muted playsinline></video>
     <div data-status class="tile-status" style="display: none;"></div>
-    <div class="tile-meta" style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;">
+    <div class="tile-meta circle" style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;">
       <div style="height: 30px; margin-bottom: 4px; width: 60px;"></div>
       <div style="height: 36px; width: 60px;"></div>
     </div>`;
@@ -276,7 +296,7 @@ function shareTiles(count: number): string {
   // container aspect is intentionally free; tagged 'share' to skip aspect.
   let out = '';
   for (let i = 0; i < count; i += 1) {
-    out += tile(`S${i + 1}`, ['screen-share', layout], 'share', 16 / 9);
+    out += tile(`S${i + 1}`, ['screen-share', 'shared-panel-frame', layout], 'share', 16 / 9);
   }
   return out;
 }
@@ -306,11 +326,46 @@ function buildSplit(): string {
       <div class="resize-handle"></div>
       <div class="people-panel" data-pane="people-panel">
         ${peopleTiles(n)}
+        <div class="attachments-btn panel row center-content" data-btn="panel">0 1</div>
+      </div>
+    </div>
+    <div class="attachments-btn room-split row center-content" data-btn="room">0 1</div>`;
+}
+
+/**
+ * Mirror of render() with `hasShared && _maximizedVideo === <a people
+ * tile>`: splitMode and autoGrid are both false, renderSharedPanel gives
+ * every share `idToLayout` = 'hidden', and the people tiles sit in the
+ * .layout-transparent wrapper with the maximized one first.
+ */
+function buildMaximizedPerson(): string {
+  const shapeCls = isRect ? ['square-view'] : [];
+  let people = tile('1', ['maximized', ...shapeCls], 'person', aspect);
+  for (let i = 1; i < n; i += 1) {
+    people += tile(`${i + 1}`, ['hidden', ...shapeCls], 'person', aspect);
+  }
+  let shareHtml = '';
+  for (let i = 0; i < shares; i += 1) {
+    shareHtml += tile(`S${i + 1}`, ['screen-share', 'shared-panel-frame', 'hidden'], 'share', 16 / 9);
+  }
+  return `
+    <div class="row center-content room-name">Main Room</div>
+    <div class="videos-container" data-pane="videos-container">
+      <div class="screen-share-panel" data-pane="screen-share-panel">
+        ${shareHtml}
+      </div>
+      <div class="layout-transparent">
+        ${people}
       </div>
     </div>`;
 }
 
-rvShadow.innerHTML = mode === 'split' ? buildSplit() : buildGrid();
+rvShadow.innerHTML =
+  mode === 'split'
+    ? buildSplit()
+    : mode === 'maximized-person'
+      ? buildMaximizedPerson()
+      : buildGrid();
 
 // A little fill so tiles are visible in screenshots without a real <video>.
 const fillStyle = document.createElement('style');
@@ -652,7 +707,180 @@ function measurePeerTile(): PeerTileMeasure {
 (window as unknown as Record<string, unknown>).harness = {
   relayout,
   measure,
+  /**
+   * One tile of the given width with the pane chrome's real classes and
+   * inline styles (room-view's four tile-meta sites). Reports whether the
+   * chrome shows, whether the name shows, and the chrome's scale.
+   */
+  async tileMeta(width: number, kind: 'circle' | 'square') {
+    rvShadow.querySelector('[data-meta-probe]')?.remove();
+    const t = document.createElement('div');
+    t.setAttribute('data-meta-probe', '');
+    t.className = `video-container${kind === 'square' ? ' square-view' : ''}`;
+    t.style.cssText = `width: ${width}px; flex: none; position: fixed; top: 0; left: 0;`;
+    const inline = kind === 'circle'
+      ? 'display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;'
+      : 'display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;';
+    t.innerHTML = `<div class="tile-meta ${kind}" style="${inline}">
+      <div style="width: 36px; height: 36px;"></div>
+      <span data-name style="display: var(--nickname-display, inline);">Name</span>
+      <sl-dropdown placement="top" hoist open>
+        <button slot="trigger">m</button>
+        <div data-menu style="width: 120px; height: 80px;"></div>
+      </sl-dropdown>
+    </div>`;
+    rvShadow.appendChild(t);
+    await customElements.whenDefined('sl-dropdown');
+    await (t.querySelector('sl-dropdown') as any).updateComplete;
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const menu = t.querySelector('[data-menu]') as HTMLElement;
+    const meta = t.querySelector('.tile-meta') as HTMLElement;
+    const name = t.querySelector('[data-name]') as HTMLElement;
+    const shown = getComputedStyle(meta).display !== 'none';
+    const r = meta.getBoundingClientRect();
+    const tr = t.getBoundingClientRect();
+    const out = {
+      shown,
+      nameShown: shown && getComputedStyle(name).display !== 'none',
+      scale: shown ? r.height / meta.offsetHeight : 0,
+      // A menu of the chrome keeps its full size (80px tall content).
+      menuH: menu.getBoundingClientRect().height,
+      // Distance of the chrome's anchor from where the inline style puts it.
+      bottomGap: tr.bottom - r.bottom,
+      centerOff: (r.left + r.right) / 2 - (tr.left + tr.right) / 2,
+      rightGap: tr.right - r.right,
+    };
+    t.remove();
+    return out;
+  },
+  /**
+   * Split mode's two panel buttons: which one shows, and whether a click
+   * at its centre reaches it.
+   */
+  panelButtons() {
+    const one = (k: string) => {
+      const b = rvShadow.querySelector(`[data-btn="${k}"]`) as HTMLElement;
+      const shown = getComputedStyle(b).display !== 'none';
+      const r = b.getBoundingClientRect();
+      const hit = shown
+        ? rvShadow.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b
+        : false;
+      return { shown, hit, top: r.top, left: r.left, right: r.right };
+    };
+    const share = (rvShadow.querySelector('.screen-share-panel') as HTMLElement).getBoundingClientRect();
+    return { panel: one('panel'), room: one('room'), shareBottom: share.bottom };
+  },
+  /** The people panel's box and its tiles' boxes (split mode). */
+  peoplePanel() {
+    const box = (e: Element) => {
+      const r = e.getBoundingClientRect();
+      return { w: r.width, h: r.height, l: r.left, r: r.right, t: r.top, b: r.bottom };
+    };
+    const panel = rvShadow.querySelector('.people-panel') as HTMLElement;
+    return {
+      panel: box(panel),
+      tiles: [...panel.querySelectorAll('.video-container')].map(box),
+    };
+  },
   expectedAspect: aspect,
+  /**
+   * Split mode with two or more shares: hide the first one for this
+   * user, as RoomView does (frame keeps its place with class hidden,
+   * the chips row becomes the panel's first child, the remaining shares
+   * take the layout class of the visible count). Returns the heights.
+   */
+  hideFirstShare: (): { panel: number; chips: number; visible: number } => {
+    const panel = rvShadow.querySelector('.screen-share-panel') as HTMLElement;
+    const frames = Array.from(panel.querySelectorAll('.shared-panel-frame')) as HTMLElement[];
+    const rest = frames.slice(1);
+    frames[0].className = 'video-container screen-share shared-panel-frame hidden';
+    for (const f of rest) {
+      f.className = `video-container screen-share shared-panel-frame ${layoutClass(rest.length)}`;
+    }
+    const chips = document.createElement('div');
+    chips.className = 'hidden-shares';
+    chips.innerHTML = '<button class="hidden-share-chip">S1</button>';
+    panel.prepend(chips);
+    const h = (e: Element) => e.getBoundingClientRect().height;
+    return { panel: h(panel), chips: h(chips), visible: rest.reduce((a, f) => a + h(f), 0) };
+  },
+  /**
+   * The bottom toolbar with `n` buttons (the last is Leave), built from
+   * the production classes. Returns how many rows the buttons take, the
+   * buttons' box, and the panel's horizontal extent.
+   */
+  toolbar: async (n: number): Promise<{ rows: number; w: number; h: number; iconW: number; left: number; right: number }> => {
+    rvShadow.querySelector('.toggles-panel')?.remove();
+    const panel = document.createElement('div');
+    panel.className = 'toggles-panel';
+    for (let i = 0; i < n - 2; i++) {
+      panel.insertAdjacentHTML(
+        'beforeend',
+        '<div class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span><div class="toggle-sub-btn"></div></div>',
+      );
+    }
+    // One button inside a real <sl-dropdown>, as the timer's start button
+    // is (modules/timer.ts): the dropdown is then the flex item.
+    panel.children[Math.min(2, panel.children.length - 1)]?.insertAdjacentHTML(
+      'afterend',
+      '<sl-dropdown><div slot="trigger" class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span></div></sl-dropdown>',
+    );
+    panel.insertAdjacentHTML('beforeend', '<div class="btn-stop"><span class="hangup-icon" style="display:inline-block"></span></div>');
+    rvShadow.appendChild(panel);
+    await customElements.whenDefined('sl-dropdown');
+    await (panel.querySelector('sl-dropdown') as any).updateComplete;
+    await new Promise(r => requestAnimationFrame(() => r(null)));
+    const btns = Array.from(panel.querySelectorAll('.toggle-btn, .btn-stop')) as HTMLElement[];
+    const sizes = btns.map(x => x.getBoundingClientRect().width);
+    if (Math.max(...sizes) - Math.min(...sizes) > 0.6) throw new Error('buttons differ in size: ' + sizes.map(v => v.toFixed(1)).join(' '));
+    const tops = new Set(btns.map(b => Math.round(b.getBoundingClientRect().top)));
+    const first = btns[0].getBoundingClientRect();
+    const last = btns[btns.length - 1].getBoundingClientRect();
+    const icon = (btns[0].firstElementChild as HTMLElement).getBoundingClientRect();
+    const pr = panel.getBoundingClientRect();
+    if (Math.abs(first.width - last.width) > 0.5) throw new Error('leave button differs in size');
+    return { rows: tops.size, w: first.width, h: first.height, iconW: icon.width, left: Math.min(pr.left, first.left), right: Math.max(pr.right, last.right) };
+  },
+  /**
+   * mode=maximized-person, turned into "a share is maximized": the people
+   * tile goes hidden and the first share frame takes `maximized`, as
+   * idToLayout does. Returns true iff a click at the centre of the
+   * frame's maximize button lands inside the frame's header.
+   */
+  maximizedShareTakesClicks: (): boolean => {
+    const person = rvShadow.querySelector('.video-container.maximized') as HTMLElement;
+    person.classList.replace('maximized', 'hidden');
+    const frame = rvShadow.querySelector('.shared-panel-frame') as HTMLElement;
+    frame.className = 'video-container screen-share shared-panel-frame maximized';
+    const header = frame.querySelector('.share-header') as HTMLElement;
+    const r = (frame.querySelector('.share-maximize') as HTMLElement).getBoundingClientRect();
+    const hit = rvShadow.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return r.width > 0 && !!hit && header.contains(hit);
+  },
+  /**
+   * mode=maximized-person with the chips row added to the panel: the
+   * panel's geometry when every share is hidden. Returns how far below
+   * the panel's top the chips row starts.
+   */
+  chipsRowOffset: (): number => {
+    const panel = rvShadow.querySelector('.screen-share-panel') as HTMLElement;
+    const chips = document.createElement('div');
+    chips.className = 'hidden-shares';
+    chips.innerHTML = '<button class="hidden-share-chip">S1</button>';
+    panel.prepend(chips);
+    return chips.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+  },
+  /**
+   * What a click at the centre of the maximized tile lands on: true iff
+   * the hit element is the tile or inside it.
+   */
+  maximizedTileTakesClicks: (): boolean => {
+    const t = rvShadow.querySelector('.video-container.maximized');
+    if (!t) throw new Error('no maximized tile');
+    const r = t.getBoundingClientRect();
+    const hit = rvShadow.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && t.contains(hit);
+  },
   peerTile:
     content === 'peer'
       ? { setState: setPeerTileState, measure: measurePeerTile, states: Object.keys(PEER_STATES) }
