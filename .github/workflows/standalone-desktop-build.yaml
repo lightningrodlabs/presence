@@ -101,7 +101,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
     permissions:
-      contents: write
+      contents: read
     defaults:
       run:
         shell: bash
@@ -194,8 +194,25 @@ jobs:
           name: presence-standalone-${{ matrix.name }}
           path: out/*
 
+  # One hosted job attaches every platform's installers to the prerelease,
+  # because the self-hosted Mac has no `gh` (the upload step failed there
+  # with exit 127 on 2026-12-12, run 11). It also runs when one build
+  # failed, so the others are still published.
+  upload-release:
+    needs: [create-release, build]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: presence-standalone-*
+          path: out
+          merge-multiple: true
       - name: Upload to the prerelease
-        if: github.event_name == 'workflow_dispatch'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ needs.create-release.outputs.tag }}" out/* --clobber
+        run: |
+          ls -l out
+          gh release upload "${{ needs.create-release.outputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
