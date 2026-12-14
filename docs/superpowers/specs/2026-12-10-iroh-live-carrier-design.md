@@ -1,0 +1,247 @@
+# iroh-live as a third media carrier: design
+
+Date: 2026-12-10. Line: `main-0.7`. Size: a project of several stages, each with its own plan and branch.
+
+Sources: the iroh-live documentation at `https://iroh.live/docs/` as read on 2026-12-10, and the Presence code on `main-0.7` at `3d50e8e`. Section 12 lists every claim about iroh-live that nobody checked against its code.
+
+## 1. Intent
+
+Presence carries audio and video in two ways today. If its negotiation succeeds, WebRTC carries full media. The signals carrier (Opus voice and JPEG clips over Holochain direct signals) carries the rest.
+
+The owner wants a third carrier, iroh-live. iroh-live is a Rust library that sends live media over QUIC between iroh endpoints. The owner gave these reasons:
+
+1. WebRTC hole punching fails in many situations where iroh and its relays connect.
+2. A Holochain app already depends on iroh and its relay servers. A carrier on iroh needs no STUN or TURN servers and no configuration for them.
+3. The owner expects iroh-live to give a much better picture and sound than the signals carrier.
+4. If measurements show that it works better than WebRTC, a call can hold more peers before it needs another solution for fan-out.
+
+Reasons 3 and 4 are assumptions. This design treats them as questions that Stage 6b answers with measurements.
+
+## 2. Goals
+
+- G1. Two Presence seats exchange camera video and microphone audio over iroh-live, in Moss and in the stand-alone app, on Linux, macOS and Windows.
+- G2. One Rust wrapper crate serves both hosts. Presence sees one host seam.
+- G3. Encoding and decoding use hardware codecs where the platform has them.
+- G4. The page stays the one owner of capture. `MicSource`, mute, the system-audio mix, transcription and the capture reconciler do not change.
+- G5. A measurement method and a report compare the three carriers on the same links. Every public claim cites the report.
+- G6. The design does not block a later dynamic SFU. An SFU (selective forwarding unit) is a node that receives a stream once and forwards it to many viewers. Section 9 lists what this round does for it.
+
+## 3. Non-goals
+
+- N1. Screen share over iroh-live. It stays on WebRTC. Trigger to revisit: Stage 6b shows iroh-live video is at least as good as WebRTC video.
+- N2. The SFU itself, and any forwarding of one peer's media by another peer.
+- N3. Browser seats through a media relay. No Presence host is a plain browser today.
+- N4. Removal of WebRTC or of the signals carrier. That decision follows the Stage 6b report.
+- N5. Interop with builds that do not have the carrier. Such a peer is reached by WebRTC or signals as before.
+- N6. iOS. The iroh-live documentation says nobody built it there.
+
+## 4. Anti-goals
+
+- A second owner of the microphone or the camera.
+- A carrier that works on only some hosts. If Stage 0 shows that the Linux stand-alone app cannot use it, the round stops and the owner decides.
+- A claim of benefit without a measurement behind it.
+- A fourth parallel liveness model. The carrier reuses the present predicate and the existing clocks.
+
+## 5. Constraints
+
+- C1. iroh-live is a preview. Its API and wire protocol can change. It is not on crates.io, so the wrapper pins a git revision. The owner accepted this for Presence.
+- C2. A web page cannot be an iroh endpoint. The carrier runs in host code.
+- C3. The wrapper needs its own iroh endpoint. In Moss the conductor is a separate process, and its endpoint is not reachable. In the stand-alone app the conductor is in process, but kitsune2 does not expose its endpoint. What the carrier shares with Holochain is the relay servers and their addresses.
+- C4. The stand-alone app links the Moss Holochain fork. The wrapper's iroh version and the fork's iroh version must build into one binary.
+- C5. Repository rules: replace or declare, no threshold without a named predicate, decisions in pure functions, one authority per concept, adversarial review per stage.
+
+## 6. Approaches
+
+Three approaches were put to the owner on 2026-12-10.
+
+- A, local relay. The wrapper runs iroh-live's media relay on loopback, and the page uses the `@moq/publish` and `@moq/watch` elements over WebTransport. Least code. Rejected for two reasons. It depends on WebTransport, which the documentation says Safari lacks, so the Linux stand-alone app (WebKitGTK) is unlikely to work. The documented certificate pinning also needs an `http:` page.
+- B, native engine. The page captures and pushes raw audio and video across the seam. The wrapper encodes, sends, receives and decodes. The page draws and plays what comes back. Works on every host and uses hardware codecs. Cost: raw frames cross a process boundary.
+- C, transport only. The wrapper carries frames that the page encodes with WebCodecs. Rejected: no hardware codec guarantee, and WebCodecs is weak on WebKitGTK.
+
+The owner chose B: hardware codecs are the source of the benefit, and a carrier that does not work on all platforms has no use.
+
+## 7. Design
+
+### 7.1 Parts
+
+```
+Presence page (ui/)                Host process                         Network
+-------------------                ------------                         -------
+MicSource, CameraSource  --raw-->  host binding  -->  weave-live crate  --iroh/QUIC-->  peer
+canvas, AudioContext    <--raw--   (Tauri plugin        (iroh-live node,
+LiveLinks, decideCarrier            or Moss addon)       codecs, ladder)
+        |
+   PresenceHost.liveMedia  (the one seam)
+```
+
+1. `weave-live`, a Rust crate (name is the builder's call). It owns one iroh endpoint and one iroh-live node per session, which is one room visit. The endpoint key is new for each session and is not stored (the design's call). So an endpoint id does not link a user across rooms, groups or Tools, and two sessions in one host process share nothing. The crate has no knowledge of Presence, Tauri or Electron.
+2. Two bindings over the crate: a Tauri plugin for `apps/standalone`, and a Moss binding. Stage 0 picks the form of the Moss binding: a native Node addon or a sidecar process. The design's call is an addon, following `@lightningrodlabs/flexaudio`.
+3. The seam: `LiveMediaApi` in `@theweave/api`. If the binding did not load, Moss does not attach it. `PresenceHost.liveMedia?` (`ui/src/host/host.ts`) carries it, and the stand-alone host implements the same interface over the Tauri plugin.
+4. The Presence carrier: an owner object `LiveLinks` (`ui/src/live-links.ts`), built on the pattern of `MediaLinks`, plus pure policies.
+
+### 7.2 The seam
+
+The seam speaks about broadcasts and origins, not about connections. That choice is for Section 9.
+
+```ts
+interface LiveMediaApi {
+  /** One session per room visit. */
+  open(opts: { roomKey: string }): Promise<LiveSession>;
+}
+interface LiveSession {
+  /** This node's iroh endpoint id. Presence announces it to peers. */
+  endpointId: string;
+  /** Protocol version string of the linked iroh-live revision. */
+  protocol: string;
+  /** Who can read our broadcast. Replaces the previous list. */
+  setAudience(endpointIds: string[]): Promise<void>;
+  /** 48 kHz mono PCM, 20 ms blocks. */
+  pushAudio(block: Float32Array, captureTs: number): void;
+  /** One raw video frame. Format fixed by Stage 0 (I420 or RGBA). */
+  pushVideo(frame: RawVideoFrame): void;
+  setPublishing(kinds: { audio: boolean; video: boolean }): Promise<void>;
+  /** Read one origin's broadcast. `via` is absent in this round. */
+  subscribe(origin: string, opts: { maxHeight: number }): LiveSubscription;
+  stats(): Promise<LiveStats>;
+  close(): Promise<void>;
+}
+interface LiveSubscription {
+  on(event: 'state' | 'video' | 'audio' | 'stats', cb): void;
+  setMaxHeight(h: number): void;   // the tile's size picks the rendition
+  close(): void;
+}
+```
+
+Rules for the seam:
+
+- The page pushes audio from `MicSource`'s output track, through the same `AudioWorklet` capture that the signals voice carrier uses. So mute, the system-audio mix and device changes need no new code path.
+- The page pushes video from the camera track. The sampler is the builder's call after Stage 0 (`MediaStreamTrackProcessor` where it exists, the signals-media sampler elsewhere).
+- The wrapper returns decoded video frames at or under `maxHeight`, and decoded PCM. The page draws frames on a canvas and plays PCM through the shared `AudioContext`. Playing through the page keeps the audio output selection (`applyAudioSink`), the level meters, and the browser's echo cancellation reference.
+- The wrapper encodes only while a subscriber exists (iroh-live does this itself).
+- Target picture (the design's call): the top rendition is 1280x720 at 30 fps, with lower renditions at 360 and 180 lines. This matches what WebRTC sends from a typical camera, so the Stage 6b comparison is fair.
+- Declared host optimization, not in this round: on a Chromium host the wrapper can hand encoded frames to a WebCodecs decoder in the page. Trigger: Stage 0 or Stage 6b shows that returning decoded frames for many peers costs too much.
+
+### 7.3 Addressing and admission
+
+- Each seat announces its `endpointId` and the `protocol` string in its conversation payload: additive field `liveEndpoint`, and capability `iroh-live:<protocol>` in `caps`. Both go through `CONVERSATION_PAYLOAD_WRITES` and the wire-contract fixture. The conductor stamps the sender of every direct signal, so the mapping from agent to endpoint id is authenticated by Holochain.
+- Presence does not use iroh-live's gossip rooms or tickets. The roster stays Presence's own. Each seat publishes one broadcast at a path derived from its endpoint id and the room key.
+- The audience of a seat's broadcast is the set of endpoint ids announced by present peers. On each change of that set, `LiveLinks` calls `setAudience`. A node outside the audience cannot read the broadcast.
+- The host gives the wrapper the relay addresses. Stage 0 tests the iroh relays that the Holochain network configuration already names. If they are compatible, both hosts pass those. If they are not, the wrapper uses its own relay configuration and the design declares the extra server.
+
+### 7.4 Carrier decision
+
+`carrierFor` (`ui/src/transport/carrier-coverage.ts`) decides today between WebRTC and signals. This design replaces it with `decideCarrier`, in the same file, with one more arm. `carrierFor` is deleted.
+
+```
+decideCarrier({ webrtcSlot, liveLink, preference }) →
+  | { carrier: 'live',    reason: 'live-connected' }
+  | { carrier: 'webrtc',  reason: 'webrtc-connected' }
+  | { carrier: 'signals', reason: 'no-attempt' | 'not-yet-connected' }
+```
+
+- The invariant does not change: signals carries every present peer that has no connected media carrier. Handover is make-before-break in both directions.
+- `decideLiveEligibility` (new, beside `decideWebrtcEligibility`) is the one answer to "can this link use iroh-live". Its conditions: the host has the seam, the peer announced the same `protocol`, and the user did not turn the carrier off.
+- `preference` is a user setting in `LocalIntent`, written through `_applyIntent`, and announced in the conversation payload. Its values are `webrtc-first` and `live-first`. The default is `webrtc-first` until the Stage 6b report exists (the design's call).
+- `decideMediaAttempt` (new, pure) picks which media carrier a link attempts. Both seats compute the same answer from the two announced preferences. If the two preferences differ, `live-first` wins, because it is the choice a user made by hand.
+- Fallback: if the first carrier's attempt ends without a connection, the link attempts the other carrier. For WebRTC the end is the FSM's `failed` phase. For iroh-live the end is the wrapper's subscription failure. No new timeout. With the default, a link where WebRTC fails moves to iroh-live, which is the case of reason 1.
+- On a host without WebRTC the only media carrier is iroh-live. Presence never runs both media carriers to one peer at once, except during a handover.
+- `LiveLinks` keeps per-peer state on `PeerRecord`, with its own `resetPeerRecord` arm and its own rows in `closeCleanupPlan`.
+- Liveness. A live link is two independent subscriptions, one per direction, where a WebRTC slot is one two-way connection. So "connected" has two halves, and the design's call is:
+  - Receive half: the wrapper reports that our subscription to the peer holds a session and read the peer's catalog (the list of its tracks). This does not depend on media bytes, so a muted peer with its camera off is still connected.
+  - Send half: the peer reports its receive half for our broadcast in its pong, as an additive field of `PeerLinkSnapshot`.
+  - `decideCarrier` returns `live` for a peer only if both halves are true. Until then signals carries the peer. This prevents the one-way audio that `_signalsTargets` had before Phase 1.
+  - The frozen-link rule applies only while the peer's payload says its microphone or camera is on. It reuses the media-flowing predicate and the track-health poll clock. No new liveness window.
+
+iroh-live is not a `PeerTransport`. That interface is shaped for SDP signals and `MediaStream`s. The header comment of `ui/src/transport/types.ts`, which says a QUIC carrier can slot in, gets corrected.
+
+### 7.5 What the user sees
+
+- The tile renders live video through the same canvas path as the filmstrip, and `describePeerTile` gains no carrier names in its copy.
+- The details overlay names the carrier and the iroh path type (direct or relayed).
+- The connection menu gains the carrier preference.
+- `statsFor` and the `CarrierStats` log record gain a `live` part: rendition, bitrate, frame rate, delay, path type, and codec with hardware or software.
+
+### 7.6 Measurement (Stages 6a and 6b)
+
+The method is part of the design, because claims depend on it.
+
+- Each carrier reports the same measures per peer in the `CarrierStats` record. The host adds CPU use of the page and of the wrapper. The measures:
+  - time from join to first audio and to first video frame
+  - setup success, or failure with its reason
+  - end-to-end delay
+  - frame rate and frame height shown
+  - audio lost, in milliseconds
+  - upload and download rate
+- End-to-end delay is measured the same way for all three carriers, with no change to WebRTC or to the signals carrier. The synthetic camera draws a time code into each frame and the synthetic microphone emits a click on a known schedule. The receiving page reads the time code from the drawn frame and detects the click at playout. The two machines' clocks are compared before each run.
+- The rig runs on a host that has all three carriers. That host is a development build of Moss on Linux (Electron). The Linux stand-alone app has no WebRTC, so it gives the iroh-live and signals numbers for WebKitGTK only.
+- A script drives two or more seats with the synthetic sources, under shaped links (`tc netem`: rate, delay, loss) and under a matrix of NAT types. The same script runs each carrier in turn.
+- The rig reads CPU use from the operating system, per process. No host seam member is added for it.
+- The instrumentation (synthetic sources, time code reader, click detector, the script) is its own stage.
+- Room size runs: 2, 4, 6, 8, 12 seats, to find where each carrier's upload and CPU per seat pass a stated limit.
+- The report is `docs/measurements/<date>-carrier-comparison.md`. It states the build, the machines, the links, the numbers, and what was not measured.
+
+One fact for claim 4 in Section 1: iroh-live rooms are full mesh, as WebRTC is. Each seat still sends to every other seat. The expected gain is that iroh-live encodes each rendition once for all viewers and each viewer picks a size, where browser WebRTC encodes per connection. The report shows if that gain exists and how large it is.
+
+## 8. Stages
+
+Each stage is one or more branches with its own plan, review and doc sync.
+
+- Stage 0, spikes (throwaway code, a written result per spike). The round continues only if S1 to S3 pass.
+  - S1. Build iroh-live at a pinned revision in the nix shell. Two nodes exchange media. Build it into the same binary as the fork's Holochain. Test the Holochain iroh relays with it.
+  - S2. Cost of raw frames across the seam, both directions, in Tauri on WebKitGTK and in Electron: 1280x720 at 30 fps out, and 8 decoded streams at tile size in. Pass means under one CPU core and under 20 ms added delay. These two limits are spike bars, not product thresholds.
+  - S3. Hardware codec use on the three desktop systems, and the cost of the software fallback.
+  - S4. For Section 9: can a node forward a broadcast it subscribed to, without decoding? Result is recorded, not gating.
+  - S5. Moss binding form: addon or sidecar, and how frames reach a Tool frame.
+- Stage 1, `weave-live` crate with tests against two in-process nodes.
+- Stage 2, Tauri plugin and the stand-alone host's `liveMedia`.
+- Stage 3, Presence carrier: `decideCarrier`, `decideLiveEligibility`, `LiveLinks`, tile, stats, wire fields. Built against a fake host in the wiring suite, then run on Stage 2.
+- Stage 4, Moss binding, `LiveMediaApi` in `@theweave/api`, Moss release.
+- Stage 5, field run by the owner on two seats per host.
+- Stage 6a, measurement instrumentation and rig (Section 7.6).
+- Stage 6b, measurement run and report. Then the owner decides the default preference and N1 and N4.
+
+Stages 2 and 3 can run at the same time. Stage 6a can start after Stage 3. Stage 6b needs the Moss binding of Stage 4 in a development build of Moss. It does not need a Moss release.
+
+Base branch. Every stage branches from `main-0.7`. `apps/standalone` is on that line since PR #30 (observed 2026-12-14), so S1 and Stage 2 build on it directly. S2 runs in a throwaway Tauri shell.
+
+## 9. Prepared for a dynamic SFU
+
+The long-term plan is that nodes with spare bandwidth and CPU volunteer to forward media as a room grows, for all carriers. This round does not build that. It makes these choices so that the SFU round adds to the design without reshaping it:
+
+1. Media is named by origin, not by link. The seam's `subscribe(origin)` and the path of a broadcast name the agent whose media it is. Tiles, stats and `PeerRecord` state key on the origin agent. A later `via` option on `subscribe` selects a forwarder without a change to any consumer.
+2. Audience is separate from viewers. A seat lists who can read its broadcast. In the SFU round that list can hold one forwarder in place of every peer. This is what cuts the fan-out.
+3. One encode per rendition. The ladder is what lets a forwarder serve viewers of different capacity without transcoding.
+4. The carrier decision is one function per peer. The SFU round extends `decideCarrier`'s result with the route (direct or through a named forwarder). The route arm is not added now, because nothing would use it.
+5. Capabilities are declared in the payload. A volunteer forwarder announces a capability there, as the carrier does.
+6. The measurements of Stage 6b give the room size at which each carrier needs a forwarder, which is the input the SFU round's selection policy needs.
+
+Recorded for the SFU round, not decided here: MoQ has no end-to-end encryption, so a forwarder can read the media it forwards. iroh-live's route table already lets a subscription move between a direct session and a relay link without a break, which is the mechanism a forwarder would use. A WebRTC SFU is a separate build with the same route decision above it.
+
+## 10. Declared changes
+
+- A parallel carrier is added (working agreement 1). Reason: Section 1. What retires the parallelism: the owner's decision after the Stage 6b report (N4).
+- `carrierFor` is replaced by `decideCarrier`.
+- Additive wire fields: `ConversationPayload.liveEndpoint`, `ConversationPayload.mediaPreference`, capability `iroh-live:<protocol>`, and the live receive state in `PeerLinkSnapshot`. Older builds ignore all four.
+- A seat's iroh endpoint id is visible to the room's peers, and the seat's IP address is visible to peers it connects to directly. The same is true for WebRTC today.
+- Two seats on different iroh-live protocol versions do not use the carrier with each other.
+
+## 11. Left to the builder
+
+- Crate, package and file names.
+- Raw frame format and the IPC mechanism per host, from S2.
+- Moss binding form, from S5.
+- Where the crate lives (own repository is the design's call, because Moss and Presence both consume it).
+- Test layout, inside the repository's rules.
+
+## 12. Not verified
+
+These come from the documentation or from inference. Stage 0 checks each one.
+
+- That WebKitGTK can move raw frames fast enough (S2).
+- That the Holochain iroh relays work with iroh-live's iroh version (S1).
+- That iroh-live and the fork's Holochain build into one binary (S1).
+- Which hardware codecs load on each system (S3). The documentation describes Linux VA-API and macOS VideoToolbox, and gives no detail for Windows.
+- That the browser's echo cancellation covers audio played through the page's `AudioContext` on each host.
+- That iroh-live lets the application push PCM audio. The documentation shows `VideoSource::push` for video only.
+- That the audience of a broadcast can change while it is published.
+- That iroh connects where WebRTC hole punching fails (reason 1). Stage 6b measures it.
