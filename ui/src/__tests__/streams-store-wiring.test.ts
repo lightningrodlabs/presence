@@ -5994,3 +5994,120 @@ describe('module broadcasts go to present peers (2026-12-11 call)', () => {
     });
   });
 });
+
+describe('a blocked peer (block cuts both directions)', () => {
+  const pongWithCaps = (from: AgentPubKey, clock: ManualClock) =>
+    message(
+      from,
+      'PongUi',
+      JSON.stringify({
+        formatVersion: 1,
+        data: {
+          connectionStatuses: {},
+          moduleStatesAt: clock.now(),
+          moduleStates: {
+            conversation: {
+              moduleId: 'conversation',
+              active: true,
+              updatedAt: clock.now(),
+              payload: JSON.stringify({
+                micMuted: false,
+                cameraOn: true,
+                webrtcDisabled: false,
+                disableWebrtcWith: [],
+                webrtcImpl: 'fsm',
+                peerImpl: {},
+                caps: ['sdp-fsm', 'sdp-fsm-screen'],
+              }),
+            },
+          },
+        },
+      }),
+    );
+
+  /** We share our screen, and `peer` is present and receives it. */
+  async function sharingWith(peerKey: AgentPubKey, peer: string) {
+    const started = makeStarted();
+    started.store._knownAgents.set(knownFresh(started.clock, peer));
+    await started.store.activateModule('conversation');
+    started.store.screenShareStream = {
+      getTracks: () => [],
+      getVideoTracks: () => [],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+    await started.bus.deliver(pongWithCaps(peerKey, started.clock));
+    const shareOut = started.transports['screen-share-out']!;
+    // Control: the share really reached the peer before the block.
+    expect(shareOut.hasConnection(peer)).toBe(true);
+    return { ...started, shareOut };
+  }
+
+  it('our outgoing screen share to them closes', async () => {
+    const { store, shareOut } = await sharingWith(peerAKey, peerA);
+    store.blockAgent(peerA);
+    expect(shareOut.closeCalls).toEqual([{ peer: peerA, reason: 'block' }]);
+    expect(get(store._screenShareConnectionsOutgoing)[peerA]).toBeUndefined();
+  });
+
+  it('our outgoing screen share to somebody else stays up', async () => {
+    const { store, bus, clock, shareOut } = await sharingWith(peerAKey, peerA);
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    await bus.deliver(pongWithCaps(peerBKey, clock));
+    store.blockAgent(peerA);
+    expect(shareOut.hasConnection(peerB)).toBe(true);
+  });
+
+  it('a late pong starts neither a share nor a video link, until the unblock', async () => {
+    const { store, bus, clock, shareOut } = await sharingWith(peerLowerKey, peerLower);
+    store.blockAgent(peerLower);
+    clock.advance(20_000);
+    const shares = shareOut.ensureCalls.length;
+    const inits = bus.sentOfType('InitRequest').length;
+    await bus.deliver(pongWithCaps(peerLowerKey, clock));
+    expect(shareOut.ensureCalls).toHaveLength(shares);
+    expect(bus.sentOfType('InitRequest')).toHaveLength(inits);
+
+    store.unblockAgent(peerLower);
+    await bus.deliver(pongWithCaps(peerLowerKey, clock));
+    expect(shareOut.ensureCalls).toHaveLength(shares + 1);
+    expect(bus.sentOfType('InitRequest')).toHaveLength(inits + 1);
+  });
+
+  it('their InitRequest, SDP and voice are dropped', async () => {
+    const { store, bus, transports } = await sharingWith(peerAKey, peerA);
+    const receive = vi.spyOn(voiceController, 'receiveFrame').mockImplementation(() => {});
+    try {
+      const deliverAll = async () => {
+        await bus.deliver(
+          message(peerAKey, 'InitRequest', JSON.stringify({ connection_id: 'x', connection_type: 'video' })),
+        );
+        await bus.deliver(
+          message(peerAKey, 'SdpFsm', JSON.stringify({ connection_id: 'x', data: { type: 'offer', sdp: '' } })),
+        );
+        await bus.deliver(
+          message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: 'voice', chunk: 'x' })),
+        );
+      };
+      const counts = () => [
+        bus.sentOfType('InitAccept').length,
+        transports.media!.processedSignals.length,
+        receive.mock.calls.length,
+      ];
+      await deliverAll();
+      expect(counts()).toEqual([1, 1, 1]); // control: all three land before the block
+      store.blockAgent(peerA);
+      await deliverAll();
+      expect(counts()).toEqual([1, 1, 1]);
+    } finally {
+      receive.mockRestore();
+    }
+  });
+
+  it('their leave notice is still processed', async () => {
+    const { store, bus } = await sharingWith(peerAKey, peerA);
+    store.blockAgent(peerA);
+    expect(get(store._knownAgents)[peerA]?.lastSeen).toBeDefined(); // control
+    await bus.deliver(message(peerAKey, 'LeaveUi', ''));
+    expect(get(store._knownAgents)[peerA]?.lastSeen).toBeUndefined();
+  });
+});

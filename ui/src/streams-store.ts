@@ -2582,6 +2582,12 @@ export class StreamsStore {
     this.screenShareLinks.disconnectFromPeerScreen(pubKeyB64);
   }
 
+  /**
+   * Cut off one peer in both directions: close the media link and both
+   * screen-share directions here; `_presentPeers` drops them from every
+   * signals send, `_sendPings` skips them, and `_processSignal` drops
+   * what they send. The peer is not told: to them we stop answering.
+   */
   blockAgent(pubKey64: AgentPubKeyB64) {
     const currentlyBlockedAgents = get(this.blockedAgents);
     if (!currentlyBlockedAgents.includes(pubKey64)) {
@@ -2598,6 +2604,7 @@ export class StreamsStore {
       );
     this.disconnectFromPeerVideo(pubKey64, 'block');
     this.disconnectFromPeerScreen(pubKey64);
+    this.screenShareLinks.closeOutgoingScreenShare(pubKey64, 'block');
     this.clock.setTimeout(() => {
       this._connectionStatuses.update(currentValue => {
         const connectionStatuses = currentValue;
@@ -4493,6 +4500,16 @@ export class StreamsStore {
           console.warn('Unknown msg_type:', msgType);
           break;
         }
+        // The ONE inbound gate for a blocked peer: nothing they send is
+        // handled, so no voice plays, no handshake is answered and a late
+        // pong restarts no link. Their leave notice still counts, so the
+        // roster stays true.
+        if (
+          msgType !== 'LeaveUi' &&
+          get(this.blockedAgents).includes(encodeHashToBase64(signal.from_agent))
+        ) {
+          break;
+        }
         switch (msgType) {
           case 'PingUi':
             await this.handlePingUi(signal);
@@ -4570,7 +4587,6 @@ export class StreamsStore {
    */
   async handlePingUi(signal: Extract<RoomSignal, { type: 'Message' }>) {
     const pubkeyB64 = encodeHashToBase64(signal.from_agent);
-    if (get(this.blockedAgents).includes(pubkeyB64)) return;
     // console.log(`Got PingUi from ${pubkeyB64}: `, signal);
 
     const streamInfo = getStreamInfo(this._peerRecords.get(pubkeyB64)?.videoStream);
