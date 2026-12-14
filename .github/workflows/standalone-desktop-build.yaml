@@ -61,7 +61,7 @@ jobs:
 
           ## Read before installing
 
-          - These builds are not signed. On macOS, open the app the first time with right-click, then Open. On Windows, SmartScreen asks first: choose More info, then Run anyway.
+          - These builds are not signed with a developer certificate. On macOS, move Presence to Applications, open it once, then choose Open Anyway in System Settings, Privacy & Security. If macOS says the app is damaged, run \`xattr -dr com.apple.quarantine /Applications/Presence.app\` in Terminal. On Windows, SmartScreen asks first: choose More info, then Run anyway.
           - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
           - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
