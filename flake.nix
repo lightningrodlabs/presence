@@ -39,6 +39,26 @@
         '';
       };
 
+      # Throwaway: the iroh-live spikes (spikes/iroh-live). The tauri shell plus
+      # the system libraries iroh-live's capture and hardware codecs link.
+      devShells.irohLiveSpike = pkgs.mkShell {
+        inputsFrom = [ self'.devShells.tauri ];
+        packages = with rpkgs; [
+          pipewire
+          alsa-lib
+          libva
+          libdrm
+          libgbm
+          nasm
+          clang
+          sysstat
+        ];
+        LIBCLANG_PATH = "${rpkgs.libclang.lib}/lib";
+        shellHook = ''
+          export GST_PLUGIN_PATH_1_0=''${GST_PLUGIN_PATH_1_0:+$GST_PLUGIN_PATH_1_0:}${gstExtraPluginPath}
+        '';
+      };
+
       devShells.tauriAndroid = pkgs.mkShell {
         inputsFrom = [ inputs'.runtime-tauri.devShells.tauriAndroidDev self'.devShells.default ];
       };

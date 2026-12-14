@@ -1,0 +1,23 @@
+# Throwaway spike. Its own workspace root, like apps/standalone/src-tauri.
+[package]
+name = "ilspike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+default = ["devices"]
+# Camera and microphone capture. Off for a build with fewer system libraries.
+devices = ["iroh-live/capture", "iroh-live/pipewire"]
+vaapi = ["iroh-live/vaapi"]
+
+[dependencies]
+iroh = { version = "1.7", default-features = false }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", rev = "87e698e4270fb387bc92ee43e0bab2c2857b1104", features = ["media"] }
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+debug = false
