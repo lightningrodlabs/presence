@@ -1,0 +1,197 @@
+# Screen share over the signals carrier: design
+
+Date: 2026-12-14. Branch `feat/screen-share-signals`, worktree `presence-screen-share-signals`, off `main-0.7` at `ff04e4d` (v0.17.5). Status: draft, not approved, nothing landed.
+
+Sources read for this document: the Presence code at `ff04e4d`, and `packages/signals-media` 0.3.0 at the same commit. Also the unmerged branch `fix/standalone-webkit-fixes` (commit `6283dd1`). Also the iroh-live design `docs/superpowers/specs/2026-12-10-iroh-live-carrier-design.md` and `packages/signals-media/docs/webkitgtk-probe/FINDINGS.md`.
+
+Terms. The signals carrier is the Holochain direct-signal message channel. A filmstrip is low-rate JPEG video sent over that channel. A target is a peer we send media to.
+
+## 1. Intent
+
+Screen share runs only on WebRTC today. `ScreenShareLinks.ensureOutgoingScreenShare` (`ui/src/screen-share-links.ts`) opens a connection only toward a peer that holds the `sdp-fsm-screen` capability. Nothing else carries the screen. WebKitGTK has no `RTCPeerConnection`. So the stand-alone app on Linux cannot share a screen or see one, although its host offers `acquireScreen`.
+
+The owner gave three reasons on 2026-12-14. WebKit has no WebRTC, and Presence has to work on Tauri. The two candidates for that are this round and the iroh-live carrier. And every carrier is to carry every feature in general, so this round is worth doing for Moss too.
+
+After this round, a sharer sends the screen to every present peer that does not receive it over WebRTC. The screen goes as paced JPEG frames over the message channel, through a second instance of the package's `FilmstripCarrier`. A viewer sees it in the same share frame that a WebRTC share uses.
+
+## 2. Goals
+
+- G1. A sharer on any host sends the screen to every present peer whose incoming WebRTC screen link is not connected. The hosts are Moss and the stand-alone app on Linux, macOS and Windows.
+- G2. A viewer sees the share in the share frame with maximize, hide, the header and annotations, whichever carrier delivers the pixels.
+- G3. Screen frames add no more than a bounded delay to our outgoing voice on the shared ordered stream (D4).
+- G4. Each target is paced on its own with the package's existing per-target rate control. One slow viewer does not set the rate for the others.
+- G5. Every new decision is a pure function with a table test (working agreement 4).
+
+## 3. Non-goals
+
+- N1. Audio in the share. Where a platform offers an audio track with the capture, it is not sent. Trigger to revisit: a field request.
+- N2. Screen share over iroh-live. That carrier is at Stage 0 (two Rust spikes), and its own design names screen share a non-goal.
+- N3. Interop with 0.17.x receivers. Such a receiver registers no module for the new data and ignores it. The capability gate (D5) means it is never sent the frames.
+- N4. A settings row for the screen rate. The screen carrier runs in Auto mode only. Trigger: a field report that Auto chose wrong.
+- N5. Sending only the changed region of a frame. Trigger: measurements after landing show that a static screen still costs most of a slow link.
+- N6. An area choice in the stand-alone app. Its host has no area picker, so the whole source is shared, as today.
+
+## 4. Anti-goals
+
+- A second implementation of sampling, encoding, pacing or playback beside the package's. The package is the one home (working agreement 1).
+- A second owner of the screen stream. `StreamsStore.screenShareStream` stays the one owner. The carrier borrows its track.
+- A new presence or liveness predicate. Screen frames feed the existing media-flowing input of `computePresentPeers` and nothing else.
+- A design that works only where WebRTC is absent. A Moss peer whose screen WebRTC link fails gets the same path.
+
+## 5. Constraints
+
+- C1. Every direct signal from one seat to one peer rides one ordered QUIC stream (kitsune2 `transport_iroh`). A large frame queued ahead of a voice batch delays that voice by the frame's own transmit time. The filmstrip backpressure and rate ceiling rounds were built against this constraint. It is why the package caps clips at `FILMSTRIP_CLIP_DELAY_BUDGET_MS` (60 ms) of transmit time while voice is sent.
+- C2. A readable screen frame is about ten times a camera clip. Measured camera clips are 6.4 KB at 192 px. A 960 px long-edge JPEG of a text screen at quality 0.6 is in the tens of kilobytes. No frame of that size fits C1 whole.
+- C3. The package is a separate published library. Its changes are additive to the public API, except one rename (D3). They ship as 0.4.0 through the tag workflow.
+- C4. The unmerged branch `fix/standalone-webkit-fixes` adds `StreamsStoreDeps.webrtcSupported`. It drops the two `sdp-fsm` capabilities from a WebKit seat's first conversation payload. It also makes `canShareScreen` false without WebRTC. This round needs the first two changes and reverses the third. Section 9 says how the branches relate.
+- C5. On WebKitGTK the probe recorded `getDisplayMedia` as present and untested. Whether it returns frames is unknown. Stage 0 (section 8) settles it before the package work starts.
+- C6. Repository rules: replace or declare, no threshold without a named predicate and its clock, decisions in pure functions, one authority per concept, adversarial review per task.
+
+## 6. Approaches
+
+Three were put to the owner on 2026-12-14. The owner picked the first.
+
+- A. A second `FilmstripCarrier` instance for the screen. The package gains a profile that keeps the capture's aspect ratio and uses larger sizes and lower frame rates. The profile also splits a frame into chunks for the stream. The host hands it the share track instead of the camera. The viewer side of the screen-share module paints clips on a canvas through `FilmstripPlayback`. All per-target pacing, feedback and acknowledgements come along. Cost: a package change with a version bump, and two carrier instances on one upload, which needs a declared priority rule (D7). Picked.
+- B. One carrier with two streams under one upload budget and one per-target ledger. This has the cleanest bandwidth story. The carrier is 1,400 lines whose ledgers are per target, and the refactor is several times the size of A. Not picked.
+- C. A small slideshow module in the ui with no package change. This is a parallel copy of the filmstrip pipeline with none of its backpressure. That is the failure the backpressure spec documents. Rejected.
+
+## 7. Design
+
+### D1. The package gains a filmstrip profile
+
+`FilmstripCarrier` takes a `FilmstripProfile` at construction. The default is `CAMERA_FILMSTRIP_PROFILE`, which reproduces the 0.3.0 behavior exactly, so Presence's camera carrier does not change. `SCREEN_FILMSTRIP_PROFILE` is the second profile.
+
+A profile holds these members.
+
+- `geometry`: `'square'` or `'fit'`. Square is today's worker: a center crop to `side` by `side`. Fit scales the whole frame so that its long edge is `side`, keeps the aspect ratio, and rounds each edge down to even.
+- `sides`: the size ladder for Auto mode, in long-edge pixels. Camera: `FILMSTRIP_AUTO_SIDES`, as today. Screen: `[480, 640, 800, 960, 1280]`.
+- `fpsSteps` and `start`: the frame-rate ladder and the start level. Camera: as today. Screen: `[0.5, 1, 2, 3, 5]` and `{ fps: 1, side: 800 }`.
+- `maxFps` and `maxSide` for Auto. Screen: 5 and 1280.
+- `bytesModel`: the reference `{ side, bytes, exponent }` that `clipBytesModel` uses before a measurement. Camera: today's 6400 bytes at 192 px with exponent 1.32. Screen: a value measured in Stage 0 on a text screen. The task that lands the profile writes the value in and records the measurement in the profile's comment.
+- `jpegQuality`: 0.6 for both at landing.
+- `contentHint`: `'motion'` for the camera (today), `'detail'` for the screen.
+- `chunkBytes`: `null` for the camera (whole clips, today's wire), `SCREEN_CHUNK_BYTES` for the screen (D4).
+
+`FilmstripFps` and `FilmstripCaptureSize` stay the camera's literal unions for the Fixed menu. The rate policy and the encode level chooser take their ladders from the profile instead of the module constants, typed as `number`. `largestAtMost`, `chooseEncodeLevel` and `decideFilmstripRate` read the profile. Pinned: the existing policy tests pass unchanged with the camera profile, and a new table runs the same cases with the screen profile.
+
+`_applyRate` computes the period as `Math.round(1000 / fps)`, so 0.5 fps is a 2000 ms period. The claim that nothing in the carrier assumes `fps >= 1` is unverified. The task checks it against `feedbackStaleMs(this._sendingFps)` and every other read of `_sendingFps`, and fixes any read that does assume it.
+
+### D2. The worker and the sampler handle `fit`
+
+The frame message to the worker carries `geometry` beside `captureSide`. In `fit`, the worker computes the target width and height from the bitmap's own dimensions and `side`. It sizes its `OffscreenCanvas` to them, draws the whole bitmap, and reports the real `w` and `h` in the clip message. The clip payload already carries `w` and `h` on the wire, and the receiver already reads them. So a non-square clip is legal today. The sampler is unchanged. It samples whatever track it is given.
+
+### D3. `FilmstripHost.acquireCamera` becomes `acquireVideo`
+
+The host seam member names the camera, but the screen host returns the share stream's video track. The package renames the member to `acquireVideo(onTrackChanged)` with the same signature. One name, no alias (one authority). Presence's camera host, the package's testbed and the examples update in the same task. The changelog gets a row under 0.4.0 as a breaking rename.
+
+The screen host's `acquireVideo` returns `{ track, release }`. `track` is `screenShareStream.getVideoTracks()[0]`. `release` is a no-op, because the store owns the stream. `onTrackChanged` is never called. A share's sent track does not change for its life, whether it is the cropper's generator track or the capture's own.
+
+### D4. A screen frame is sent in chunks
+
+This is the one new mechanism. It is what makes a readable frame compatible with C1.
+
+Wire. `FilmstripClipPayload` gains two optional members, `part` (0-based) and `parts` (count). A payload without them is a whole clip, which is today's wire. The camera profile never emits them. A chunk carries the clip's `seq`, `ts`, `w`, `h`, `n`, `p` and `t0` on every part. `data` holds that part's slice of the base64 JPEG. The package's wire fixture gains a `filmstripChunk` case, and `wire-fixture.test.ts` pins it.
+
+Sender. `chunkClip(body, chunkBytes)` (pure, in `packages/signals-media/src/filmstrip-chunking.ts`) splits one clip's base64 into parts of at most `chunkBytes` characters. The carrier sends the parts in order, one in flight, through the existing in-flight cap. So a voice batch can be written to the stream between any two parts. A frame is admitted per target as one unit by its whole byte count. The admission goes through the existing `decideTargetAdmission` and the acknowledgement ledger keyed by `seq`. The per-target window and the feedback are unchanged. A new frame sampled while a frame's parts are still being sent is dropped, not queued, like today's cap. The bitrate that the rate policy measures is the sum of the parts.
+
+`SCREEN_CHUNK_BYTES` is 8192 characters of base64, which is about 6 KB of JPEG, or 64 kbit on the wire. At 1 Mbps a part takes 64 ms, which is the camera clip budget. At 300 kbps it takes about 210 ms. The constant serves our outgoing voice delay on the send-await clock (C1) and is declared NOT liveness (working agreement 2). It is a constant and not a measured budget, because the chunk size is the voice delay bound and must not move with the link.
+
+Receiver. `assembleChunks` (same file, pure over a per-peer, per-`seq` map) collects parts. When all `parts` arrived, the clip is complete. Its `data` is the parts joined in order, and it then enters `receiveFrame`'s existing path at the geometry check. An incomplete clip is dropped after `FILMSTRIP_ASSEMBLY_TTL_MS` (10 s). When a newer `seq` completes, the incomplete clip is dropped too. That constant is display, NOT liveness. It bounds the memory an incomplete frame holds. At most `FILMSTRIP_ASSEMBLY_MAX_CLIPS` (4) incomplete clips are held per peer, oldest dropped first. Limits on remote input, in `receiveFrame`'s existing check: `parts` in `1..FILMSTRIP_MAX_PARTS` (64), `part < parts`, and `w` and `h` each at most `FILMSTRIP_MAX_EDGE` (2048). A payload that fails is dropped before any state is touched, as today.
+
+Why not one frame per message with a small frame: at 300 kbps a 60 ms budget is 2.2 KB per frame, which is unreadable for a screen. Why not raise the per-clip budget for the screen profile: a 40 KB frame at 300 kbps holds voice for over a second, which the backpressure round measured as the failure to avoid.
+
+### D5. Targets, capability and the carrier complement
+
+`computeScreenSignalsTargets` (`ui/src/transport/carrier-coverage.ts`, beside `computeSignalsTargets`, table-pinned) returns the screen targets. A screen target is a present peer whose outgoing screen-share slot in `_screenShareConnectionsOutgoing` is not `connected` and whose capabilities include `CAP_SCREEN_FILMSTRIP`. The store derives `_screenSignalsTargets` from `_presentPeers`, `_screenShareConnectionsOutgoing` and `_peerModuleStates`, the same way `_signalsTargets` is derived.
+
+`CAP_SCREEN_FILMSTRIP` is `'screen-filmstrip-v1'`. It is added to `WIRE_CAPS` in `ui/src/transport/wire-contract.ts`, and so to `fixtures/wire-contract.json` and the compat corpus. It gates the target set, not the parse. A receiver parses the module data whether or not it declared the capability. The gate exists for the sender's link, not for the old build. Without it, a 0.17.x peer on a slow link is sent frames that it discards.
+
+Not connected means the complement of WebRTC carrying the screen, the same rule the media carrier uses (`carrierFor`). During WebRTC establishment a Moss peer receives a few frames over signals. When the link connects, the peer leaves the set. That is the existing camera behavior, and it is intended.
+
+`ScreenShareLinks.ensureOutgoingScreenShare` gains one conjunct. When `webrtcGloballyDisabled` is true, it returns at once. Today nothing stops a WebKit sharer from calling `ensureConnection` toward a Moss viewer that holds the screen capability. With `fix/standalone-webkit-fixes` the WebKit seat's own payload lacks the capability, so a Moss sharer never offers toward it. The reverse direction had no guard. Pinned in the wiring suite.
+
+### D6. The screen carrier, its host and its reconciler
+
+`ui/src/room/modules/screen-filmstrip.ts` exports `screenFilmstripController = new FilmstripCarrier(SCREEN_FILMSTRIP_PROFILE)` and `screenFilmstripHostFor(store)`. It registers two receive-only modules, `screen-filmstrip` and `screen-filmstrip-rx`, that route data to the carrier. `MODULE_ID_BY_KIND` (`signals-media-host.ts`) stays the one mapping for the camera and voice kinds. The screen host maps the same two package kinds to the screen module ids in its own `send`. The kinds are the package's, and the module ids are Presence's. The host record:
+
+- `targets`: `_screenSignalsTargets`.
+- `cadence`: `signalsCadence().mode`, as the camera. `voice-only` and `paused` stop screen frames too. When voice is at risk, the screen gives way, like the camera.
+- `send`: `sendModuleData` on the screen module ids.
+- `acquireVideo`: D3.
+- `videoExpected(peer)`: true for a present peer with an active `screen-share` module state and an incoming screen slot that is not connected.
+- `sendTimings`: D7.
+- `clock`, `log` and `heardFromAgoMs`: as the camera host.
+
+The store binds the carrier in `_startMediaControllers` and unbinds it in `_teardownEncoders`, beside the camera carrier. When `localIntent.screenShare.wanted` is true, `screenShareStream` is set and the target set is not empty, `_reconcileSignalsScreen()` starts capture. Otherwise it stops capture. Three sites call it. The `_signalsTargets` subscription calls it on every presence tick, which is the encoder retry cadence. `screenShareOn` calls it after the module activates. `screenShareOff` calls it. Its running flag follows the camera reconciler's failure contract: reset on a resolved false or a rejection.
+
+Presence. `computePresentPeers` gains the input `lastScreenMs`, the screen carrier's `peerLastRecvMs`. The media-flowing predicate reads it with the same `MEDIA_LIVE_WINDOW_MS`. A peer whose screen frames arrive is present. No new window.
+
+### D7. Priority between camera and screen, and the shared send timings
+
+Two filmstrip carriers share one upload and one `SendTimings`. Two rules follow.
+
+Priority. `decideSignalsVideoPriority` (`ui/src/transport/signals-video-priority.ts`, pure, table-pinned) returns the camera carrier's rate mode. When the screen carrier is capturing, the camera carrier is set to Fixed at the camera ladder's lowest level (1 fps, 128 px). Otherwise it gets the user's own setting. The store applies the result in `_reconcileSignalsScreen` through `filmstripController.setRateMode`. When the screen capture stops, the store restores the user's setting. The user's setting stays the one record (wherever the rate row writes it today). The rule reads it and never writes it. Reason: the screen is what the user chose to show. The face is secondary while the screen shows.
+
+Timings. `SendTimings.drain()` is destructive. If two carriers drain one record, each loses the other's samples. The voice samples that the rate policy reads then go to whichever carrier drained first. The package adds `teeSendTimings(...records)`, a `SendTimings` whose `timeSend` records into every record and whose `drain` throws, because it is a write-side object. The voice host's `sendTimings` returns the tee over the camera record and the screen record. Each filmstrip host returns its own record. Each filmstrip carrier then sees its own clips and every voice send, and never the other carrier's clips. The other carrier's clips appear as per-send cost and capacity in its own estimate. That is the correct model, because they are foreign load on the same link.
+
+### D8. The viewer
+
+The `screen-share` module's `renderShare` for a peer chooses the element by carrier. When the incoming screen slot is `connected`, it renders the `<video>` (today's path). Otherwise it renders `<peer-screen-filmstrip>`, a new element in `ui/src/room/elements/` built like `peer-filmstrip.ts` over the screen carrier. The element holds a `FilmstripPlayback` with `decode`, `paint` and `depth` sinks, and a `<canvas>` whose pixel size is the frame's. The canvas CSS is `max-width: 100%; max-height: 100%; object-fit: contain`. A held frame is dimmed. There is no size slider. The "establishing connection..." line shows until the first painted frame or the WebRTC connect, whichever comes first. The sharer's own tile is unchanged.
+
+Annotations. The overlay (`ui/src/room/modules/annotations.ts`) finds the surface with `querySelector('video')`. It now finds `'video, canvas.share-canvas'`. It reads a canvas's `width` and `height` where it reads a video's `videoWidth` and `videoHeight`. When the canvas size changes, the overlay measures again. The element dispatches a `frame-size` event on resize, and the overlay listens for it beside the video's `loadedmetadata` and `resize`. `surfaceBox('contained-video', ...)` is unchanged. Strokes land on the same share pixels on a WebRTC viewer and on a signals viewer. Pinned in `annotation-geometry.test.ts` (no change) and a render pin for the canvas lookup.
+
+Carrier handover for a viewer. When WebRTC connects, the sharer's target set drops the peer and frames stop. The viewer's `<video>` renders at once because the slot is `connected`, and the render unmounts the canvas element. When a WebRTC screen link closes, the render shows the canvas, and frames resume within a presence tick when the sharer's set regains the peer.
+
+### D9. What the sharer sees
+
+`StreamsStore.canShareScreen` is `deps.acquireScreen !== undefined` again. This round removes the webkit branch's `webrtcSupported` conjunct, so the button renders on WebKit. `screenShareOn` keeps its acquisition, intent and activation order, and it calls `_reconcileSignalsScreen()` after `activateModule`. `screenShareOff` calls it after clearing the stream, which stops the capture and sends the carrier's stop payload to the last targets. The stats record gains a `stx` and `srx` part only while the screen carrier is capturing or receiving. In the common case the part is absent, so the diagnostic budget is unchanged.
+
+### D10. Logging
+
+The screen carrier logs through the same host `log`. Its `FilmstripRateChange` and `FilmstripTarget` lines appear in exports. The host prefixes them with `screen ` so that the two carriers' lines are told apart. No new taxonomy event is added. The existing custom lines are enough.
+
+## 8. Stages and order
+
+- Stage 0, the WebKitGTK check (owner-run, before any package work). In the stand-alone dev build on Linux, open the web inspector and run `navigator.mediaDevices.getDisplayMedia({ video: true })`. Attach the stream to a `<video>` and make sure that frames arrive. Also measure one JPEG of a text screen at 960 px long edge and quality 0.6 through `createImageBitmap` and `convertToBlob`, for D1's `bytesModel`. Stop rule: if `getDisplayMedia` is absent or returns no frames on WebKitGTK, the Linux motivation fails. The round still serves Moss peers without a screen WebRTC link, and the owner decides whether to continue.
+- Stage 1, package 0.4.0: D1, D2, D3, D4 and D7's tee. Unit tests, the fixture case, a link simulation with the screen profile, and the changelog.
+- Stage 2, Presence: D5, D6, D7's rule, D9 and D10. Wiring tests.
+- Stage 3, the viewer: D8. Render pins and the annotation pin.
+- Stage 4, validation. A Chromium Playwright spec under `ui/harness/`. It builds two real stores over the fake bus, with `webrtcSupported: false` on the sharer. A canvas `captureStream` track is the screen. The spec asserts that frames arrive and paint on the viewer. Then a two-seat run in Moss, and a Linux stand-alone seat against a Moss seat, in both directions.
+- Stage 5, publish 0.4.0 and the doc sync.
+
+## 9. The branch and `fix/standalone-webkit-fixes`
+
+This round needs `webrtcSupported` and the capability filter from that branch (C4). Two ways exist. Stack this branch on that branch's tip, or wait for it to merge and rebase. The owner decides (section 11). Until then, the design is written against that branch's tip as the base.
+
+## 10. Testing and enforcement
+
+- Package: table tests for the profile-driven ladders (camera cases unchanged, screen cases added). A `fit` geometry test in the worker that feeds a 1600 by 900 bitmap and asserts 800 by 450 at side 800. `chunkClip` and `assembleChunks` tables that cover out-of-order parts, a missing part, the TTL, the per-peer cap and the limits. The fixture case. `teeSendTimings`. A screen-profile run of the target-link simulation with the chunked send, so that the per-target window is checked against parts.
+- Presence: a `computeScreenSignalsTargets` table, and wiring tests for each of these. The derived set from real slot writes and capability payloads. The reconciler's start and stop on intent and targets. The priority rule applied and restored. `ensureOutgoingScreenShare`'s new guard, with a WebKit sharer toward a capable viewer as the negative control. `canShareScreen` on a host with `acquireScreen` and no WebRTC. The presence input. The stop payload on `screenShareOff`.
+- Viewer: the module's element choice by slot state, the canvas lookup in the annotations overlay, and teardown symmetry for the new element's subscription.
+- Browser: Stage 4's spec in `test:harness`.
+- Pins to extend: both `no-ambient-clock.test.ts` lists (the new policy files), `wire-contract.json` and the compat corpus for the capability. `intent-write-sites.test.ts` is unchanged, because there is no new `_applyIntent` site.
+
+## 11. Decisions for the owner
+
+- Base branch: stack on `fix/standalone-webkit-fixes` now, or wait for it to merge.
+
+## 12. The builder's calls
+
+- The exact shape of the frame message to the worker, and how the worker reports `w` and `h`.
+- Where the user's camera rate setting lives today, and how the priority rule reads it without a second record.
+- The `<peer-screen-filmstrip>` element's internals, within D8.
+- The `stx` and `srx` record format, within the diagnostic budget test.
+- The screen profile's `bytesModel` numbers, from Stage 0's measurement.
+
+## 13. Declared behavior changes
+
+- A screen share reaches peers that have no WebRTC screen link, over signals, at a low frame rate.
+- While a screen share goes over signals, the sharer's camera filmstrip runs at its lowest level.
+- The conversation payload declares one more capability.
+- The screen-share button renders on a host with `acquireScreen` and no WebRTC.
+- A peer's screen frames count as media flowing for presence.
+- `@lightningrodlabs/signals-media` 0.4.0 renames `FilmstripHost.acquireCamera` to `acquireVideo`. The clip payload gains optional `part` and `parts`.
+
+## 14. Definition of done
+
+Stages 1 to 4 landed and reviewed per task (working agreement 9). The Playwright spec is green in Chromium. A Linux stand-alone seat showed a Moss seat's screen, and the reverse. 0.4.0 is published and checked against the registry the way 0.3.0 was. This document marks each item landed or not. The CLAUDE.md facts bullet is written in the doc sync.
