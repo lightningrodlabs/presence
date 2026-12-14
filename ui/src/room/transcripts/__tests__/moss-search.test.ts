@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { decodeHashFromBase64, encodeHashToBase64 } from '@holochain/client';
-import { NULL_HASH, type SearchHit, type WAL } from '@theweave/api';
+import { NULL_HASH, type WAL } from '@theweave/api';
 import { MemoryTranscriptStore, roomTranscriptKey, type StoredTranscript } from '../store';
 import { revealOf } from '../reveal';
 import {
@@ -100,19 +100,6 @@ describe('searchTranscriptAssets', () => {
     expect(decodeHashFromBase64(DNA)).toHaveLength(39);
   });
 });
-
-/**
- * Retirement pin for the declared copy `DatedSearchHit` (`moss-search.ts`):
- * the published `@theweave/api` SearchHit has no `lastModified` yet. Once
- * the api is bumped to a version that has it, this directive is unused and
- * `tsc` fails: delete `DatedSearchHit` and use the api's own type.
- */
-export const RETIREMENT_PIN: SearchHit = {
-  wal: { hrl: [NULL_HASH, NULL_HASH] },
-  assetInfo: { name: 'x', icon_src: 'x' },
-  // @ts-expect-error -- see the comment above.
-  lastModified: 1,
-};
 
 describe('transcriptAppletServices', () => {
   const store = new MemoryTranscriptStore();

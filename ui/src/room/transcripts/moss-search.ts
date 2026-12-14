@@ -3,7 +3,6 @@ import {
   NULL_HASH,
   type AssetInfo,
   type SearchHit,
-  type SearchMatch,
   type SearchOptions,
   type WAL,
 } from '@theweave/api';
@@ -22,23 +21,6 @@ import { lastModifiedOf, searchTranscripts } from './search';
  * match's `openContext` adds the line and the query.
  */
 
-/**
- * DECLARED PARALLEL COPY (working agreement 1): the dated fields of the
- * Weave API's search types, which Moss `main` has (PR #346) and the
- * published `@theweave/api` 0.7.0-rc.6 does not. Retired by the bump to a
- * version that has them: the `@ts-expect-error` pin in
- * `__tests__/moss-search.test.ts` then fails `tsc`.
- */
-export type DatedSearchMatch = SearchMatch & {
-  /** When the matched line was said, ms since the epoch. */
-  timestamp?: number;
-};
-export type DatedSearchHit = Omit<SearchHit, 'matches'> & {
-  matches?: DatedSearchMatch[];
-  /** When the transcript last changed, ms since the epoch. */
-  lastModified?: number;
-};
-
 /** The DNA hash part of `roomTranscriptKey`. */
 export function roomDnaOfKey(roomKey: string): string {
   const hash = roomKey.lastIndexOf('#');
@@ -56,14 +38,14 @@ export function searchTranscriptAssets(
   list: StoredTranscript[],
   query: string,
   options: SearchOptions,
-): DatedSearchHit[] {
+): SearchHit[] {
   const found = searchTranscripts(list, query, { maxMatches: options.maxMatchesPerHit })
     .map((r) => ({ r, lastModified: lastModifiedOf(r.transcript) }))
     .sort((a, b) => b.lastModified - a.lastModified)
     .slice(0, options.limit);
   return found.map(({ r, lastModified }) => {
     const t = r.transcript;
-    const hit: DatedSearchHit = {
+    const hit: SearchHit = {
       wal: {
         hrl: [decodeHashFromBase64(roomDnaOfKey(t.roomKey)), NULL_HASH],
         context: { transcript: t.id } satisfies TranscriptReveal,
@@ -99,7 +81,7 @@ export function transcriptAppletServices(store: () => TranscriptStore) {
         limit: LEGACY_SEARCH_LIMIT,
         maxMatchesPerHit: 0,
       }).map((h) => h.wal),
-    searchAssets: async (query: string, options: SearchOptions): Promise<DatedSearchHit[]> =>
+    searchAssets: async (query: string, options: SearchOptions): Promise<SearchHit[]> =>
       searchTranscriptAssets(await store().listAll(), query, options),
     assetInfo: async (wal: WAL): Promise<AssetInfo | undefined> => {
       const reveal = revealOf(wal.context);

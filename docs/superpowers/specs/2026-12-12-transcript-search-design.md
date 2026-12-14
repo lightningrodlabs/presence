@@ -28,7 +28,7 @@ Searching transcripts of other devices (transcripts are stored only on the devic
 - Matching is case-insensitive substring over each line's text, as `findHits` in Notebooks.
 - `mossHostView` reads a transcript reveal from the WAL context (shape-checked, since it comes from outside). A room view with a reveal never auto-enters, even in its own window.
 - `getAssetInfo` names a WAL with a transcript context "Transcript: <room>, <date>".
-- The dated fields are not in the published `@theweave/api` 0.7.0-rc.6 (only on Moss `main`, PR #346). Declared parallel copy: a local `DatedSearchHit` type adds them. A `@ts-expect-error` pin fails `tsc` once the api's own `SearchHit` accepts `lastModified`, which retires the copy.
+- The dated fields (`SearchHit.lastModified`, `SearchMatch.timestamp`) come from `@theweave/api` ^0.7.0-rc.7. The first cut carried a local `DatedSearchHit` copy because rc.6 lacked them; the bump on 2026-12-14 deleted the copy and its `@ts-expect-error` retirement pin.
 - `TranscriptStore` gains `listAll()` for the Moss search.
 
 ## Status
