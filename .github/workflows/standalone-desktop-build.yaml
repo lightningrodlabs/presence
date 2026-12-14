@@ -189,7 +189,21 @@ jobs:
         env:
           P12_BASE64: ${{ secrets.HBE_APPLE_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.HBE_APPLE_CERTIFICATE_PASS }}
-        run: bash ./scripts/macos-signing-keychain.sh create
+          # Notarization needs these too. APPLE_ID_EMAIL and APPLE_ID_PASSWORD
+          # were repository secrets of Moss only, so this repository saw them
+          # empty and Apple refused the notarization with a 401 after the
+          # build (2026-12-14, run 49349817119).
+          APPLE_ID_EMAIL: ${{ secrets.APPLE_ID_EMAIL }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for name in APPLE_ID_EMAIL APPLE_ID_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret $name is not available to this repository; notarization needs it."
+              exit 1
+            fi
+          done
+          bash ./scripts/macos-signing-keychain.sh create
 
       - name: Build
         # bundle.active is false in tauri.conf.json, so a local `tauri build`
