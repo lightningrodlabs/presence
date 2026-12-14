@@ -2,3 +2,5 @@ target/
 build.log
 node_modules/
 gen/
+*.log
+.iroh-live-relaxed/
