@@ -31,6 +31,7 @@ import './standalone/standalone-home';
 import type { GroupRoomInfo, PresenceApp } from './presence-app';
 import type { PresenceHost } from './host/host';
 import { decideHostKind } from './host/host-kind';
+import { warmMediaEngine } from './host/media-engine-warmup';
 import { connectMossHost, inMossContext } from './host/moss-host';
 import {
   connectStandaloneHost,
@@ -222,12 +223,16 @@ export class PresenceRoot extends LitElement {
           return;
         }
         case 'standalone-home': {
+          // GStreamer's plugin scan, off the main thread and before a room
+          // needs a device (`host/media-engine-warmup.ts`). Once per page.
+          warmMediaEngine();
           const bridge = tauriBridge();
           if (!bridge) throw new Error('The Presence app bridge is missing.');
           this._setView({ kind: 'home', bridge });
           return;
         }
         case 'standalone-space': {
+          warmMediaEngine();
           const bridge = tauriBridge();
           if (!bridge) throw new Error('The Presence app bridge is missing.');
           // Already showing this space: nothing to replace.
