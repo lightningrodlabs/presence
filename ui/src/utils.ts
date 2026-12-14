@@ -259,11 +259,36 @@ export async function saveJsonFile(
   }
   try {
     const path = await host.saveTextFile(filename, text);
-    window.alert(`Saved ${path}`);
+    showSaveNotice(`Saved ${path}`, false);
   } catch (e) {
-    window.alert(`Could not save ${filename}: ${e}`);
+    showSaveNotice(`Could not save ${filename}: ${e}`, true);
     throw e;
   }
+}
+
+/** How long a save notice stays: a paint timer, not a liveness window. */
+const SAVE_NOTICE_MS = 8000;
+
+/**
+ * A notice at the bottom of the page that does not block it, removed on a
+ * click or after `SAVE_NOTICE_MS`. Not `window.alert`: in the stand-alone
+ * app's webview the dialog never showed and the page waited on it forever
+ * (2026-12-14).
+ */
+function showSaveNotice(text: string, isError: boolean): void {
+  const el = document.createElement('div');
+  el.setAttribute('data-save-notice', '');
+  el.setAttribute('role', isError ? 'alert' : 'status');
+  el.textContent = text;
+  el.style.cssText = [
+    'position:fixed', 'left:50%', 'bottom:24px', 'transform:translateX(-50%)',
+    'z-index:2147483647', 'max-width:80vw', 'padding:10px 16px', 'border-radius:8px',
+    'font:14px sans-serif', 'color:#fff', 'cursor:pointer', 'overflow-wrap:anywhere',
+    `background:${isError ? '#b3261e' : '#333'}`, 'box-shadow:0 2px 8px rgba(0,0,0,.3)',
+  ].join(';');
+  el.addEventListener('click', () => el.remove());
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), SAVE_NOTICE_MS);
 }
 
 export function formattedDate(): string {
