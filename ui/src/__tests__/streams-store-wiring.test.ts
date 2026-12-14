@@ -33,7 +33,7 @@ import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_COLLAPSED_MS,
   SIGNALS_RTT_DEGRADED_MS,
 } from '@lightningrodlabs/signals-media';
-import { CAP_VOICE_BATCH } from '../transport/wire-contract';
+import { CAP_SDP_FSM, CAP_SDP_FSM_SCREEN, CAP_VOICE_BATCH } from '../transport/wire-contract';
 import { encodeRtcAction } from '../rtc-message-policy';
 import { DEAD_TRACK_REFRESH_BUDGET, deadTrackRefreshBudget } from '../transport/track-health-policy';
 import { SIGNALS_LEVEL_HOLD_MS } from '../transport/carrier-stats-policy';
@@ -4087,6 +4087,8 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     vi.stubGlobal('navigator', {
       mediaDevices: { enumerateDevices: async () => [], ondevicechange: null },
     });
+    // A browser with WebRTC; the case below removes it.
+    vi.stubGlobal('RTCPeerConnection', class {});
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -4111,6 +4113,23 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       },
     } as unknown as RoomStore;
   }
+
+  it('connect reads WebRTC support from RTCPeerConnection (WebKitGTK has none)', async () => {
+    vi.stubGlobal('RTCPeerConnection', undefined);
+    const store = await StreamsStore.connect(
+      fakeRoomStore(),
+      new FakeLogger().asPresenceLogger(),
+      { acquireScreen: async () => ({ stream: {} as MediaStream, area: null }) },
+      'room-key'
+    );
+    try {
+      expect(store.webrtcSupported).toBe(false);
+      expect(store.webrtcGloballyDisabled).toBe(true);
+      expect(store.canShareScreen).toBe(false);
+    } finally {
+      store.disconnect('wiring-test-connect-no-webrtc');
+    }
+  });
 
   it('connect(roomStore, logger, host, roomKey) exposes every host seam on the store', async () => {
     const fakeCaptureAudioSources = async () => null;
@@ -5035,6 +5054,63 @@ describe('a join with WebRTC already off announces it (field run 2026-11-30)', (
     const { store } = makeStarted();
     await store.activateModule('conversation');
     expect(myConversation(store)?.webrtcDisabled).toBe(false);
+  });
+});
+
+/**
+ * A build without RTCPeerConnection (WebKitGTK, the stand-alone app on
+ * Linux). It advertised the sdp-fsm capabilities and WebRTC on, so a
+ * WebRTC-capable peer tried to connect, and its own screen share started a
+ * WebRTC link that failed with "Can't find variable: RTCPeerConnection"
+ * (2026-12-14 log).
+ */
+describe('a build without RTCPeerConnection', () => {
+  const myConversation = (store: StreamsStore) =>
+    parseConversationPayload(get(store._myModuleStates)['conversation']);
+
+  it('announces WebRTC off and does not declare the sdp-fsm capabilities', async () => {
+    const { store } = makeStarted(f => {
+      f.deps.webrtcSupported = false;
+    });
+    await store.activateModule('conversation');
+    const payload = myConversation(store);
+    expect(payload?.webrtcDisabled).toBe(true);
+    expect(payload?.caps).not.toContain(CAP_SDP_FSM);
+    expect(payload?.caps).not.toContain(CAP_SDP_FSM_SCREEN);
+    expect(payload?.caps).toContain(CAP_VOICE_BATCH);
+  });
+
+  it('treats WebRTC as off for its own decisions', () => {
+    const { store } = makeStarted(f => {
+      f.deps.webrtcSupported = false;
+    });
+    expect(store.webrtcGloballyDisabled).toBe(true);
+    expect(store.carrierMode()).toBe('signals');
+  });
+
+  it('offers no screen share, which only WebRTC carries', () => {
+    const { store } = makeStarted(f => {
+      f.deps.webrtcSupported = false;
+      f.deps.acquireScreen = async () => {
+        throw new Error('not called');
+      };
+    });
+    expect(store.canShareScreen).toBe(false);
+  });
+
+  it('negative control: with WebRTC supported, the join declares it', async () => {
+    const { store } = makeStarted(f => {
+      f.deps.acquireScreen = async () => {
+        throw new Error('not called');
+      };
+    });
+    await store.activateModule('conversation');
+    const payload = myConversation(store);
+    expect(payload?.webrtcDisabled).toBe(false);
+    expect(payload?.caps).toContain(CAP_SDP_FSM);
+    expect(payload?.caps).toContain(CAP_SDP_FSM_SCREEN);
+    expect(store.webrtcGloballyDisabled).toBe(false);
+    expect(store.canShareScreen).toBe(true);
   });
 });
 

@@ -113,6 +113,10 @@ export type StreamsStoreDeps = {
    *  spec Section 4). Absent on a host without the feature;
    *  `StreamsStore.canCaptureAudioSources` reads it. */
   captureAudioSources?: CaptureAudioSourcesFn;
+  /** Whether this browser has `RTCPeerConnection`. False in WebKitGTK (the
+   *  stand-alone app on Linux), where every link is signals only. Absent
+   *  reads as true; `StreamsStore.connect` sets it. */
+  webrtcSupported?: boolean;
   /** The host's local-model surface (`PresenceHost.localModels`), when the
    *  host provides one. Consumed only by the transcription controller. */
   localModels?: LocalModelsApi;

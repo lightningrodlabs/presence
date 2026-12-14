@@ -86,6 +86,7 @@ import {
 } from './room/modules/conversation';
 import {
   CAP_SDP_FSM,
+  CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
   isSignalMsgType,
 } from './transport/wire-contract';
@@ -348,7 +349,16 @@ export class StreamsStore {
   /** True iff the host offered `acquireScreen` — the screen-share button
    *  renders only then. */
   get canShareScreen(): boolean {
-    return this.deps.acquireScreen !== undefined;
+    return this.deps.acquireScreen !== undefined && this.webrtcSupported;
+  }
+
+  /** Whether this browser can do WebRTC at all (`deps.webrtcSupported`,
+   *  absent = true). Without it the store acts as if the kill switch were
+   *  on (`webrtcGloballyDisabled`), declares no `sdp-fsm` capabilities
+   *  (`_initialConversationPayload`) and offers no screen share, which
+   *  only WebRTC carries. */
+  get webrtcSupported(): boolean {
+    return this.deps.webrtcSupported !== false;
   }
 
   /**
@@ -443,7 +453,7 @@ export class StreamsStore {
    * construction), but there is no second place this flips.
    */
   get webrtcGloballyDisabled(): boolean {
-    return !get(this._localIntent).webrtc.enabled;
+    return !this.webrtcSupported || !get(this._localIntent).webrtc.enabled;
   }
 
   /**
@@ -1580,6 +1590,7 @@ export class StreamsStore {
       transportFactory: (_purpose, options) => new FsmTransport(options),
       mediaDevices: navigator.mediaDevices,
       network: roomClient.networkSource(),
+      webrtcSupported: typeof globalThis.RTCPeerConnection === 'function',
       // Both capture seams are called through the host, so an
       // implementation's `this` survives; an absent seam stays undefined.
       acquireScreen: host.acquireScreen
@@ -2196,6 +2207,12 @@ export class StreamsStore {
     return {
       ...DEFAULT_CONVERSATION_PAYLOAD,
       webrtcDisabled: this.webrtcGloballyDisabled,
+      // A build without RTCPeerConnection must not invite a WebRTC link.
+      caps: this.webrtcSupported
+        ? DEFAULT_CONVERSATION_PAYLOAD.caps
+        : DEFAULT_CONVERSATION_PAYLOAD.caps.filter(
+            c => c !== CAP_SDP_FSM && c !== CAP_SDP_FSM_SCREEN,
+          ),
     };
   }
 
