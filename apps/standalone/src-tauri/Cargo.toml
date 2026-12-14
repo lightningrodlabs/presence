@@ -21,7 +21,10 @@ crate-type = ["lib", "cdylib", "staticlib"]
 tauri-build = { version = "2.2.0", default-features = false , features = [] }
 
 [dependencies]
-tauri = { version = "2.11", features = [] }
+# devtools: keep the web inspector in release builds, so testers of the CI
+# installers can open the console (right-click, Inspect Element). Tauri 2
+# leaves it out of release builds without this feature.
+tauri = { version = "2.11", features = ["devtools"] }
 # The app always runs on the Moss Holochain fork, whose nodes reject stock
 # peers (owner's decision, 2026-12-09). The plugin comes from the runtime-tauri
 # fork's moss-0.16 branch, which tracks upstream and differs only in pointing
