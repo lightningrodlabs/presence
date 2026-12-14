@@ -116,3 +116,78 @@ Command: `ilspike audience --first <id1> --second <id2>` with two `ilspike watch
 - First watcher, in the audience from the start: first frame at 0.6 s. Removed at 20.0 s: no frame after that (the 2 s read timeout fired at 21.9 s), and every later subscribe failed.
 - Second watcher, outside the audience: ten subscribes failed, one per second. Added at 10.0 s: first frame at 10.7 s.
 - The broadcast kept running for the watcher that stayed. So `setAudience` maps onto the public API.
+
+## S2 Frame transport
+
+The boundary is measured alone: neither shell links iroh-live. Commands, inside the spike shell:
+
+```
+cd spikes/iroh-live/shell-tauri/src-tauri && cargo build --release
+../../run-shell.sh <test> target/release/ilspike-shell-tauri
+cd spikes/iroh-live/shell-electron && npm install
+../run-shell.sh <test> timeout 70 env -u LD_LIBRARY_PATH node_modules/.bin/electron .
+```
+
+Test names: `out-<rgba|i420>`, `in-<rgba|i420>-<streams>-<w>x<h>`, a `ws` prefix for the WebSocket variant (Tauri only), and a `-hidden` suffix. Each test runs 30 s at 30 fps, and the first 5 s are left out. CPU is the 12 s mean of `pidstat` over the app and every descendant process, where 100 is one core. Versions: tauri 2.13.1, wry 0.58.2, WebKitGTK 2.54.3, Electron 42.11.18 (the version in `../moss/package.json`).
+
+Out: the page draws a 1280x720 canvas, reads it with `getImageData`, and sends it. "Send" is from the send call to the host's answer, which is the plan's added delay. "Total" adds the read and the I420 conversion.
+
+In: the host makes N streams. The delay is from the host's send to the page's message handler. The page paints each frame with `putImageData` in the handler.
+
+Bars: CPU under 100, delay p99 under 20 ms.
+
+| Shell | Path | Test | CPU | Send p50 / p99 | Total p99 | Bar |
+|---|---|---|---|---|---|---|
+| Tauri | `invoke` with a raw body | out rgba | 44 (page 33, host 11) | 7 / 9 ms | 16 ms | pass |
+| Tauri | `invoke` with a raw body | out i420 | 41 (page 33, host 8) | 4 / 6 ms | 12 ms | pass |
+| Tauri | WebSocket | out rgba | 56 | 10 / 12 ms | 16 ms | pass |
+| Tauri | WebSocket | out i420 | 43 | 4 / 5 ms | 11 ms | pass |
+| Electron | `MessagePort` to a utility process | out rgba | 86 (renderer 57) | 12.5 / 18.1 ms | 23.4 ms | pass on send, by 2 ms |
+| Electron | `MessagePort` to a utility process | out i420 | 74 (renderer 59) | 4.9 / 11.3 ms | 21.4 ms | pass on send |
+
+| Shell | Path | Test | CPU | Delay p50 / p99 | Bar |
+|---|---|---|---|---|---|
+| Tauri | `Channel` | 1 x 320x180 rgba | 21 | 1.6 / 3.4 ms | pass |
+| Tauri | `Channel` | 4 x 320x180 rgba | 62 | 4.4 / 8.0 ms | pass |
+| Tauri | `Channel` | 8 x 320x180 rgba | 110 | 14.8 / 23.8 ms | fail |
+| Tauri | `Channel` | 8 x 320x180 i420 | 84 | 5.0 / 10.6 ms | pass |
+| Tauri | `Channel` | 8 x 640x360 rgba | 274 | 43.9 / 167.7 ms | fail |
+| Tauri | `Channel` | 8 x 640x360 i420 | 172 | 29.7 / 56.2 ms | fail |
+| Tauri | WebSocket | 8 x 320x180 rgba | 63 | 5.1 / 12.3 ms | pass |
+| Tauri | WebSocket | 8 x 320x180 i420 | 56 | 2.0 / 14.3 ms | pass |
+| Tauri | WebSocket | 8 x 640x360 rgba | 120 | 7.6 / 11.4 ms | fail on CPU |
+| Tauri | WebSocket | 8 x 640x360 i420 | 100 | 6.2 / 13.0 ms | at the bar |
+| Electron | `MessagePort` | 1 x 320x180 rgba | 10 | 1.0 / 1.0 ms | pass |
+| Electron | `MessagePort` | 4 x 320x180 rgba | 23 | 1.0 / 1.0 ms | pass |
+| Electron | `MessagePort` | 8 x 320x180 rgba | 38 | 1.0 / 2.0 ms | pass |
+| Electron | `MessagePort` | 8 x 320x180 i420 | 38 | 2.0 / 4.0 ms | pass |
+| Electron | `MessagePort` | 8 x 640x360 rgba | 97 | 3.0 / 16.0 ms | pass, at the bar |
+| Electron | `MessagePort` | 8 x 640x360 i420 | 98 | 7.0 / 16.0 ms | pass, at the bar |
+
+What the rows say:
+
+- One 720p stream out passes in both shells.
+- Eight streams in pass at 320x180 in both shells. At 640x360 they are at or over one core everywhere. Eight tiles of 360 lines is about 5.5 megapixels of paint per 1/30 s.
+- Tauri's `Channel` is the expensive path for received frames: the host process alone used 117% for eight 640x360 RGBA streams. A localhost WebSocket halves the total. The plan did not ask for the WebSocket rows (ledger ruling).
+- I420 costs the same or less than RGBA in every row, though the page converts in a plain loop. Its payload is 3/8 of the size. For the out direction the native side also takes I420 without a conversion (S3: 0.16 ms against 0.84 ms).
+- Electron: a renderer cannot transfer an `ArrayBuffer` to a utility process through a `MessagePortMain`. The message arrives as `null`. The frame is copied.
+
+Limits of these numbers:
+
+- WebKitGTK ran without GPU acceleration here ("Disabled hardware acceleration because GTK failed to initialize GL"), and Electron logged `MESA-LOADER: failed to open dri`. Both paint paths are software paths on this machine in the nix shell. A machine with working GL can paint for less. Not measured.
+- The out page reads a canvas. A product page that reads a camera has a different read cost (`createImageBitmap` on WebKitGTK, `MediaStreamTrackProcessor` on Chromium). Not measured.
+- No decode, encode or network ran in the same process. S3 measured those alone. The sum for eight 320x180 software decodes plus this transport was not run as one test.
+- WebKit rounds `performance.now()` to 1 ms.
+
+Hidden page (window minimized from 12 s to 32 s, counted from 14 s to 30 s):
+
+| Shell | Test | Rate while minimized |
+|---|---|---|
+| Tauri | out rgba, `invoke` | 30.0 fps at the host (`_NET_WM_STATE_HIDDEN` confirmed with `xprop`) |
+| Tauri | out i420, WebSocket | 30.0 fps |
+| Tauri | in 8 x 320x180 i420, `Channel` and WebSocket | 30.0 fps per stream |
+| Electron, `backgroundThrottling: false` (as Moss) | out i420 | 30.2 fps |
+| Electron, `backgroundThrottling: true` | out i420 | 29.9 to 30.2 fps (window state `Iconic` confirmed) |
+| Electron, both | in 8 x 320x180 i420 | 30.0 fps per stream |
+
+A minimized window on X11 did not slow the page's timers in either shell. Not tested: a window covered by another, a locked screen, macOS, Windows, and Android, where a background page is treated differently.

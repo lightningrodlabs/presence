@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ilspike frame transport</title>
+<body style="margin:0;background:#fff">
+<pre id="log"></pre>
+<div id="stage"></div>
+<script src="../shell-tauri/dist/page.js"></script>
+<script>
+  window.addEventListener('message', (e) => {
+    if (!e.data || e.data.type !== 'port') return;
+    const port = e.ports[0];
+    const waiting = new Map();
+    let nextId = 0;
+    let onFrame = null;
+    port.onmessage = (event) => {
+      const m = event.data;
+      if (m.type === 'ack') { waiting.get(m.id)(m.bytes); waiting.delete(m.id); }
+      else if (m.type === 'in' && onFrame) onFrame(m.buf);
+    };
+    runSpike({
+      testName: async () => e.data.test,
+      ready: async () => window.host.ready(),
+      // Not transferred: a transferred ArrayBuffer arrives as null in the utility process.
+      sendFrame: (u8) => new Promise((resolve) => {
+        const id = nextId++;
+        waiting.set(id, resolve);
+        const buf = u8.byteLength === u8.buffer.byteLength ? u8.buffer : u8.slice().buffer;
+        port.postMessage({ type: 'frame', id, buf });
+      }),
+      startIn: async (opts, cb) => { onFrame = cb; port.postMessage({ type: 'startIn', ...opts }); },
+      report: async (line) => window.host.report(line),
+      quit: async () => window.host.quit(),
+    });
+  });
+</script>
