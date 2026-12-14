@@ -24,6 +24,9 @@ struct Cli {
     /// publisher's address from the ticket's endpoint id and the relay URL.
     #[arg(long, global = true)]
     no_n0: bool,
+    /// Watch through this media relay (its endpoint id) and never dial the publisher.
+    #[arg(long, global = true)]
+    via: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -89,7 +92,7 @@ enum Cmd {
 async fn main() -> Res {
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_max_level(tracing_subscriber::filter::LevelFilter::WARN).init();
     let cli = Cli::parse();
-    let relay = Net { relay_only: cli.relay_only, no_n0: cli.no_n0 };
+    let relay = Net { relay_only: cli.relay_only, no_n0: cli.no_n0, via: cli.via };
     match cli.cmd {
         Cmd::Publish { camera } => publish(relay, camera).await,
         Cmd::Push { width, height, fps, seconds, i420, ladder, no_audio } => {
@@ -112,6 +115,7 @@ async fn main() -> Res {
 struct Net {
     relay_only: Option<String>,
     no_n0: bool,
+    via: Option<String>,
 }
 
 /// Binds the endpoint. `peer` is the ticket of the endpoint a watcher will dial.
@@ -426,10 +430,21 @@ async fn watch(
     convert: Option<String>,
     no_stamp: bool,
 ) -> Res {
+    let via = relay.via.clone();
     let endpoint = bind(relay, Some(&ticket)).await?;
-    let ticket: BroadcastTicket = ticket.parse()?;
-    let node = Node::new(endpoint.clone(), NodeConfig::default());
-    let subscription = node.subscribe_ticket(&ticket).await?;
+    let node = Node::new(endpoint.clone(), LiveLayout::default().config());
+    // Held for the whole watch: dropping the link detaches from the media relay.
+    let mut _link = None;
+    let subscription = match via {
+        Some(id) => {
+            use iroh_live::node::{Reach, RelayConfig};
+            // The relay pulls the ticket that the link URL names as its path.
+            _link = Some(node.attach_relay(RelayConfig::new(format!("iroh://{id}/{ticket}").parse()?))?);
+            // The media relay pulls a name that parses as a ticket.
+            node.subscribe(&ticket, Reach::Relays).await?
+        }
+        None => node.subscribe_ticket(&ticket.parse::<BroadcastTicket>()?).await?,
+    };
     let mut config = PlayerConfig::default().with_latency(Delay {
         min: Some(Duration::from_millis(60)),
         max: Some(Duration::from_millis(100)),

@@ -5,3 +5,4 @@ gen/
 *.log
 .iroh-live-relaxed/
 with-holochain/permissions/
+target-hw/

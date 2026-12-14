@@ -191,3 +191,25 @@ Hidden page (window minimized from 12 s to 32 s, counted from 14 s to 30 s):
 | Electron, both | in 8 x 320x180 i420 | 30.0 fps per stream |
 
 A minimized window on X11 did not slow the page's timers in either shell. Not tested: a window covered by another, a locked screen, macOS, Windows, and Android, where a background page is treated differently.
+
+## S4 Forwarding
+
+Not a gate. Question: can a node pass a broadcast on without decoding it? Answer: yes, with the public API of the pinned revision.
+
+The forwarding node was the library's own `iroh-live-relay` binary (built from the pinned revision, 4 min 15 s). Command: `spikes/iroh-live/run-via.sh <path to iroh-live-relay>`. The script starts the relay with `--auth-open --open-pulls`, starts `ilspike push` (1280x720, 30 fps, software H.264), and runs two watchers at the same time. One watcher is direct. The other uses `ilspike --via <relay endpoint id> watch <ticket>`.
+
+How the watcher asks (in `node/src/main.rs`, `watch`): `node.attach_relay(RelayConfig::new("iroh://<relay id>/<ticket>"))`, then `node.subscribe(<ticket>, Reach::Relays)`. The relay pulls the ticket that the link URL names. A link made with `RelayConfig::iroh(<relay id>)` and no ticket in the URL connected, but the relay pulled nothing and the watcher received no frame.
+
+| Measure | Through the relay | Direct |
+| --- | --- | --- |
+| Frames received | 900 | 900 |
+| Frames per second | 27.9 | 27.9 |
+| Delay p50 | 69.0 ms | 68.8 ms |
+| Delay p99 | 100.6 ms | 100.6 ms |
+| Delay max | 101.2 ms | 101.2 ms |
+
+Relay CPU: 1.75% of one core (`pidstat`, 20 s mean) for one 1.86 Mbit/s broadcast and one watcher. The relay log shows `pulling remote broadcast` and no decoder.
+
+Limits of this run. All three processes were on one machine, so the added network hop cost nothing. One broadcast and one watcher only. The second form in the library's tests, where the publisher attaches to the relay and watchers subscribe by path, was not run. The relay ran with open access, which is not a configuration for production.
+
+What it means for the SFU plan: a volunteer node needs no codec. It can run the relay code, and a watcher chooses the route per subscription (`Reach::Relays` or direct), so the route can change without a change to the publisher.
