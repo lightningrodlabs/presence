@@ -145,6 +145,18 @@ describe('room-view binds video only through the authority', () => {
     expect(offenders).toEqual([]);
   });
 
+  it("the own camera rebinds with 'restore' on my-video-on (WebKit)", () => {
+    // mainStream is one MediaStream for the call: camera off removes its
+    // video track and camera on adds a new one to the same stream, so the
+    // hidden own <video> still holds that stream. 'ensure' skipped the
+    // bind, and WebKitGTK kept painting the removed track's last frame
+    // (stand-alone app on Linux, 2026-12-14). Chromium follows the added
+    // track, which is why Moss never showed it.
+    const arm = src.slice(src.indexOf("case 'my-video-on':"));
+    const call = arm.slice(0, arm.indexOf('break;'));
+    expect(call).toMatch(/bindVideoStream\(myVideo, this\.streamsStore\.mainStream, 'restore'\)/);
+  });
+
   it('calls bindVideoStream at every bind family', () => {
     const calls = src.match(/bindVideoStream\(/g) ?? [];
     // my-video-on, my-screen-share-on, peer-stream,

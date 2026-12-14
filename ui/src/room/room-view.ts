@@ -1246,7 +1246,7 @@ export class RoomView extends LitElement {
           const myVideo = this.shadowRoot?.getElementById(
             'my-own-stream'
           ) as HTMLVideoElement | null;
-          bindVideoStream(myVideo, this.streamsStore.mainStream, 'ensure');
+          bindVideoStream(myVideo, this.streamsStore.mainStream, 'restore');
           break;
         }
         case 'my-screen-share-on': {
