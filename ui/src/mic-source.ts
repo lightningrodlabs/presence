@@ -897,14 +897,18 @@ export class MicSource {
   }
 
   private _audioConstraints(deviceId: string | undefined): MediaTrackConstraints {
-    // Matches the voice module's constraints (the tightest in the tree) so
-    // both WebRTC and the voice encoder see the same shape.
+    // One shape for WebRTC and the voice encoder. No `sampleRate`: the
+    // 48 kHz rate is the AudioContext's (`ensureAudioContext`), which
+    // resamples the track, and WebKitGTK 2.50 with GStreamer 1.20 (the
+    // Linux AppImage) takes any sampleRate constraint, even an ideal one,
+    // as a reason to open another input: on 2026-12-14 it chose an empty
+    // analog jack over the default microphone and peers heard silence.
+    // Pinned in mic-source-mixin.test.ts ("MicSource device request").
     return {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: 1,
-      sampleRate: 48000,
       ...(deviceId ? { deviceId } : {}),
     };
   }
