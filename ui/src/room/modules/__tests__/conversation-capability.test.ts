@@ -208,3 +208,12 @@ describe('cameraOn on the conversation payload (peer-tile spec decision 7)', () 
     expect(parseConversationPayload(envelope({ cameraOn: 1 }))!.cameraOn).toBe(true);
   });
 });
+
+describe('receiveVideo on the conversation payload', () => {
+  it('only an explicit false declines video; a payload without the field receives it', () => {
+    expect(DEFAULT_CONVERSATION_PAYLOAD.receiveVideo).toBe(true);
+    expect(parseConversationPayload(envelope({ micMuted: true }))!.receiveVideo).toBe(true);
+    expect(parseConversationPayload(envelope({ receiveVideo: true }))!.receiveVideo).toBe(true);
+    expect(parseConversationPayload(envelope({ receiveVideo: false }))!.receiveVideo).toBe(false);
+  });
+});

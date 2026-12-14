@@ -6111,3 +6111,148 @@ describe('a blocked peer (block cuts both directions)', () => {
     expect(get(store._knownAgents)[peerA]?.lastSeen).toBeUndefined();
   });
 });
+
+describe('receive-video switch: a peer that asks for no video gets none from us', () => {
+  const PAYLOAD = { micMuted: false, cameraOn: true, caps: ['sdp-fsm'] };
+  const push = (from: AgentPubKey, clock: ManualClock, patch: Record<string, unknown>) =>
+    message(
+      from,
+      'ModuleState',
+      JSON.stringify({
+        moduleId: 'conversation',
+        active: true,
+        updatedAt: clock.now(),
+        payload: JSON.stringify({ ...PAYLOAD, ...patch }),
+      }),
+    );
+  const myConversation = (store: StreamsStore) =>
+    JSON.parse(get(store._myModuleStates)['conversation'].payload);
+
+  function connected() {
+    const started = makeStarted();
+    const { store, clock, transports } = started;
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    const media = transports.media!;
+    for (const [peer, id] of [[peerA, 'conn-a'], [peerB, 'conn-b']]) {
+      media.emitPhase(peer, id, 'signaling');
+      media.emitPhase(peer, id, 'connected', 'connecting');
+    }
+    return { ...started, media };
+  }
+
+  it('the switch is on at join, broadcasts both ways, and session-end resets it', async () => {
+    const { store } = makeStarted();
+    await store.activateModule('conversation');
+    expect(myConversation(store).receiveVideo).toBe(true);
+    await store.setReceiveVideo(false);
+    expect(get(store.localIntent).receiveVideo).toBe(false);
+    expect(myConversation(store).receiveVideo).toBe(false);
+    await store.setReceiveVideo(true);
+    expect(myConversation(store).receiveVideo).toBe(true);
+    await store.setReceiveVideo(false);
+    store.disconnect('test');
+    expect(get(store.localIntent).receiveVideo).toBe(true);
+  });
+
+  it('WebRTC: pauses video to that peer alone, at once, and resumes it', async () => {
+    const { bus, clock, media } = connected();
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+    expect(media.videoSending.get(peerA)).toBe(false);
+    expect(media.videoSending.get(peerB)).not.toBe(false);
+    clock.advance(1);
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: true }));
+    expect(media.videoSending.get(peerA)).toBe(true);
+  });
+
+  it('WebRTC: the presence tick re-applies it, so a new link or sender is covered', async () => {
+    const { store, bus, clock, media } = connected();
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+    media.videoSending.clear();
+    store._presenceTick.update(n => n + 1);
+    expect(media.videoSending.get(peerA)).toBe(false);
+    expect(media.videoSending.get(peerB)).toBe(true);
+  });
+
+  it('signals: the filmstrip leaves that peer out and voice does not', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+    expect([...filmstripHostFor(store).targets()]).toEqual([peerB]);
+    expect([...voiceHostFor(store).targets()].sort()).toEqual([peerA, peerB].sort());
+  });
+
+  it('signals: the camera encoder does not run when nobody wants video', async () => {
+    const start = vi.spyOn(filmstripController, 'startCapture').mockResolvedValue(true);
+    const stop = vi.spyOn(filmstripController, 'stopCapture').mockResolvedValue(undefined);
+    try {
+      const { store, bus, clock } = makeStarted();
+      store._knownAgents.set(knownFresh(clock, peerA));
+      // No camera in node: keep the capture reconciler from turning it off.
+      vi.spyOn(store.captureReconciler, 'tick').mockResolvedValue(undefined);
+      (store as any)._localIntent.update((i: any) => ({ ...i, camera: { wanted: true } }));
+      store._presenceTick.update(n => n + 1);
+      expect(start).toHaveBeenCalledTimes(1); // control
+      await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+      store._presenceTick.update(n => n + 1);
+      expect(stop).toHaveBeenCalled();
+      expect(start).toHaveBeenCalledTimes(1);
+    } finally {
+      start.mockRestore();
+      stop.mockRestore();
+    }
+  });
+
+  it('our own switch off: their tile says so and no video is waited for', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await bus.deliver(push(peerAKey, clock, {}));
+    store._presenceTick.update(n => n + 1);
+    expect(store._peerRecord(peerA)?.videoSilentSince).toBeDefined(); // control
+    expect(store.filmstripVideoExpected(peerA)).toBe(true); // control
+    await store.setReceiveVideo(false);
+    store._presenceTick.update(n => n + 1);
+    expect(store._peerRecord(peerA)?.videoSilentSince).toBeUndefined();
+    expect(store.filmstripVideoExpected(peerA)).toBe(false);
+    expect(store.peerReceivesVideo(peerA)).toBe(true); // ours, not theirs
+  });
+
+  it('our own switch off: frozen video bytes do not close a working link', async () => {
+    const run = async (receive: boolean) => {
+      const { store, bus, clock, media } = connected();
+      let audio = 1000;
+      media.getStats = async () => {
+        audio += 1000;
+        return {
+          raw: new Map([
+            ['a', { type: 'inbound-rtp', kind: 'audio', bytesReceived: audio, packetsReceived: 1 }],
+            ['v', { type: 'inbound-rtp', kind: 'video', bytesReceived: 50_000, packetsReceived: 1 }],
+          ]) as unknown as RTCStatsReport,
+        };
+      };
+      const slot = get(store._openConnections)[peerA];
+      slot.audio = true;
+      slot.video = true;
+      await bus.deliver(push(peerAKey, clock, {}));
+      await store.setReceiveVideo(receive);
+      for (let i = 0; i < 12; i += 1) await store.trackHealth.checkTrackHealth();
+      return media.closeCalls.some(c => c.peer === peerA);
+    };
+    expect(await run(true)).toBe(true); // control: this link would be closed
+    expect(await run(false)).toBe(false);
+  });
+
+  it('a peer that reports our paused video track as muted triggers no recovery', async () => {
+    const { store, bus, clock, logger } = connected();
+    (store as any).mainStream = {
+      getTracks: () => [],
+      getAudioTracks: () => [],
+      getVideoTracks: () => [{ kind: 'video', readyState: 'live' }],
+    };
+    const report = { stream: { active: true }, tracks: [{ kind: 'video', enabled: true, muted: true }] } as any;
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+    store.trackHealth.reconcileVideoStreamState(peerA, report);
+    expect(logger.eventsNamed('ReconcileVideo')).toHaveLength(0);
+    store.trackHealth.reconcileVideoStreamState(peerB, report);
+    expect(logger.eventsNamed('ReconcileVideo')).toHaveLength(1); // control
+  });
+});

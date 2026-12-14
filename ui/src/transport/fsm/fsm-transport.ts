@@ -507,12 +507,55 @@ export class FsmTransport implements PeerTransport {
     return this._pcFor(peer)?.iceConnectionState;
   }
 
+  /**
+   * One writer of sender parameters at a time per pc: `getParameters` +
+   * `setParameters` is a read-modify-write, and two that overlap lose
+   * one side's fields (or reject).
+   */
+  private _withSenderParams<T>(pc: RTCPeerConnection, write: () => Promise<T>): Promise<T> {
+    const run = (this._senderParamWrites.get(pc) ?? Promise.resolve()).then(write, write);
+    this._senderParamWrites.set(pc, run);
+    return run;
+  }
+
+  private _senderParamWrites = new WeakMap<RTCPeerConnection, Promise<unknown>>();
+
+  async setVideoSending(peer: AgentPubKeyB64, sending: boolean): Promise<boolean> {
+    const pc = this._pcFor(peer);
+    if (!pc) return false;
+    return this._withSenderParams(pc, async () => {
+      let changed = false;
+      for (const sender of pc.getSenders()) {
+        if (sender.track?.kind !== 'video') continue;
+        try {
+          const params = sender.getParameters();
+          const stale = params.encodings?.filter(e => (e.active ?? true) !== sending) ?? [];
+          if (stale.length === 0) continue;
+          for (const e of stale) e.active = sending;
+          await sender.setParameters(params);
+          changed = true;
+        } catch (e) {
+          // The caller repeats this on its tick.
+          console.warn(`FsmTransport.setVideoSending failed for ${peer}:`, e);
+        }
+      }
+      return changed;
+    });
+  }
+
   async prioritizeAudio(
     peer: AgentPubKeyB64,
     opts: { videoMaxBitrateBps: number | null }
   ): Promise<SenderPriorityOutcome[]> {
     const pc = this._pcFor(peer);
     if (!pc) return [];
+    return this._withSenderParams(pc, () => this._prioritizeAudio(pc, opts));
+  }
+
+  private async _prioritizeAudio(
+    pc: RTCPeerConnection,
+    opts: { videoMaxBitrateBps: number | null }
+  ): Promise<SenderPriorityOutcome[]> {
     const outcomes: SenderPriorityOutcome[] = [];
     for (const sender of pc.getSenders()) {
       const kind = sender.track?.kind;

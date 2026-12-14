@@ -845,3 +845,55 @@ describe('FsmTransport — symmetric union via direct two-peer roundtrip', () =>
     bTransport.destroy();
   });
 });
+
+describe('FsmTransport — setVideoSending (a peer that wants no video)', () => {
+  async function linked() {
+    const ctx = setup({ localStream: createMockStream(true, true) });
+    ctx.transport.ensureConnection(PEER_B);
+    await waitFor(() => ctx.pcs.length > 0 && ctx.pcs[0].getSenders().length >= 2);
+    const sender = (kind: string) =>
+      ctx.pcs[0].getSenders().find(s => s.track?.kind === kind)! as unknown as RTCRtpSender;
+    const active = (kind: string) => sender(kind).getParameters().encodings[0].active ?? true;
+    return { ...ctx, sender, active };
+  }
+
+  it('turns the video encoding off and on, leaves audio alone, and is idempotent', async () => {
+    const { transport, active } = await linked();
+    expect(await transport.setVideoSending(PEER_B, true)).toBe(false);
+    expect(await transport.setVideoSending(PEER_B, false)).toBe(true);
+    expect([active('video'), active('audio')]).toEqual([false, true]);
+    expect(await transport.setVideoSending(PEER_B, false)).toBe(false);
+    expect(await transport.setVideoSending(PEER_B, true)).toBe(true);
+    expect(active('video')).toBe(true);
+  });
+
+  it('an overlapping prioritizeAudio loses neither write', async () => {
+    const { transport, sender } = await linked();
+    // A browser applies setParameters later than the call: hold each one
+    // a turn so an unserialized second read would see the old values.
+    for (const kind of ['audio', 'video']) {
+      const s = sender(kind);
+      const apply = s.setParameters.bind(s);
+      s.setParameters = async p => {
+        const copy = structuredClone(p);
+        await new Promise(r => setTimeout(r, 5));
+        return apply(copy);
+      };
+      const read = s.getParameters.bind(s);
+      s.getParameters = () => structuredClone(read());
+    }
+    await Promise.all([
+      transport.prioritizeAudio(PEER_B, { videoMaxBitrateBps: 500_000 }),
+      transport.setVideoSending(PEER_B, false),
+    ]);
+    expect(sender('video').getParameters().encodings[0]).toMatchObject({
+      active: false,
+      maxBitrate: 500_000,
+    });
+  });
+
+  it('a peer with no connection changes nothing', async () => {
+    const { transport } = setup();
+    expect(await transport.setVideoSending(PEER_B, false)).toBe(false);
+  });
+});

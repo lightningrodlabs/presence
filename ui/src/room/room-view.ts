@@ -1965,6 +1965,7 @@ export class RoomView extends LitElement {
           ${this._renderCarrierSelector()}
 
           <div class="cp-section">Video</div>
+          ${this._renderReceiveVideoRow()}
           ${this._renderFilmstripRateControls()}
 
           <div class="cp-section">Logging</div>
@@ -1980,6 +1981,46 @@ export class RoomView extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
+
+  /** The receive-video switch (`StreamsStore.setReceiveVideo`). */
+  private _renderReceiveVideoRow() {
+    const on = this._localIntent.value.receiveVideo;
+    return html`
+      <label
+        class="cp-row receive-video-row"
+        title="Off asks everyone to stop sending you camera video, which saves incoming bandwidth. Audio and screen shares continue."
+      >
+        <span class="cp-label">Receive</span>
+        <input
+          type="checkbox"
+          .checked=${on}
+          @change=${(e: Event) => {
+            void this.streamsStore.setReceiveVideo((e.target as HTMLInputElement).checked);
+          }}
+        />
+        video from others
+      </label>
+    `;
+  }
+
+  /** In the connection details: this peer asked to be sent no video. */
+  private _renderNoVideoMarker(pubkeyB64: AgentPubKeyB64) {
+    if (this.streamsStore.peerReceivesVideo(pubkeyB64)) return html``;
+    return html`
+      <sl-tooltip
+        hoist
+        class="tooltip-filled"
+        placement="top"
+        content="Not receiving video: this person turned off incoming video"
+      >
+        <sl-icon
+          class="no-video-marker"
+          style="color: #e7a008; height: 24px; width: 24px;"
+          .src=${wrapPathInSvg(mdiVideoOff)}
+        ></sl-icon>
+      </sl-tooltip>
     `;
   }
 
@@ -3780,6 +3821,7 @@ export class RoomView extends LitElement {
                   </sl-tooltip>`
                 : html``}
               ${this._renderCarrierToggle(pubkeyB64)}
+              ${this._renderNoVideoMarker(pubkeyB64)}
               ${this._renderTranscribingIcon(this._peerModuleStates.value?.[pubkeyB64])}
             </div>
             <peer-stats-panel
