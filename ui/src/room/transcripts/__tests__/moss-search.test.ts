@@ -83,6 +83,18 @@ describe('searchTranscriptAssets', () => {
     expect(hits[0].matchCount).toBe(2);
   });
 
+  it('keeps the most recent hits under limit, whatever the list order, and sets matchCount only past matches', () => {
+    const hits = searchTranscriptAssets([older, newer], 'budget', { limit: 1, maxMatchesPerHit: 5 });
+    expect(hits.map((h) => h.lastModified)).toEqual([120_000]);
+    expect(hits[0].matchCount).toBeUndefined();
+  });
+
+  it('skips a transcript whose room key is no DNA hash and keeps the other hits', () => {
+    const bad = { ...transcript(300_000, 'budget'), roomKey: '%%%#clone', id: 'bad' };
+    const hits = searchTranscriptAssets([bad, newer], 'budget', { limit: 10, maxMatchesPerHit: 5 });
+    expect(hits.map((h) => h.wal.context)).toEqual([{ transcript: newer.id }]);
+  });
+
   it('leaves matches out when Moss asks for none', () => {
     const [hit] = searchTranscriptAssets([newer], 'budget', { limit: 5, maxMatchesPerHit: 0 });
     expect(hit.matches).toBeUndefined();

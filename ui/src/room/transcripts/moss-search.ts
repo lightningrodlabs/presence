@@ -1,4 +1,4 @@
-import { decodeHashFromBase64 } from '@holochain/client';
+import { decodeHashFromBase64, type DnaHash } from '@holochain/client';
 import {
   NULL_HASH,
   type AssetInfo,
@@ -27,6 +27,16 @@ export function roomDnaOfKey(roomKey: string): string {
   return hash === -1 ? roomKey : roomKey.slice(0, hash);
 }
 
+/** The room's DNA hash, or undefined when the key holds none. */
+function roomDnaHash(roomKey: string): DnaHash | undefined {
+  try {
+    const hash = decodeHashFromBase64(roomDnaOfKey(roomKey));
+    return hash.length === 39 ? hash : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The name Moss shows for a transcript. */
 export function transcriptAssetName(t: StoredTranscript): string {
   return `Transcript: ${t.roomName}, ${new Date(t.startedAt).toLocaleString()}`;
@@ -40,14 +50,19 @@ export function searchTranscriptAssets(
   options: SearchOptions,
 ): SearchHit[] {
   const found = searchTranscripts(list, query, { maxMatches: options.maxMatchesPerHit })
-    .map((r) => ({ r, lastModified: lastModifiedOf(r.transcript) }))
+    .flatMap((r) => {
+      // A stored key that is no DNA hash is left out, so one bad record
+      // cannot fail the answer for every other hit.
+      const dna = roomDnaHash(r.transcript.roomKey);
+      return dna ? [{ r, dna, lastModified: lastModifiedOf(r.transcript) }] : [];
+    })
     .sort((a, b) => b.lastModified - a.lastModified)
     .slice(0, options.limit);
-  return found.map(({ r, lastModified }) => {
+  return found.map(({ r, dna, lastModified }) => {
     const t = r.transcript;
     const hit: SearchHit = {
       wal: {
-        hrl: [decodeHashFromBase64(roomDnaOfKey(t.roomKey)), NULL_HASH],
+        hrl: [dna, NULL_HASH],
         context: { transcript: t.id } satisfies TranscriptReveal,
       },
       assetInfo: { name: transcriptAssetName(t), icon_src: TRANSCRIPT_ICON },

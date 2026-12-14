@@ -4,12 +4,13 @@ import { localized, msg } from '@lit/localize';
 
 import type { StoredTranscript } from './store';
 import { formatOffset, transcriptLines, type LabelFor } from './export';
+import { foldCase } from './search';
 
 /** `text` with every case-insensitive occurrence of `query` in a `<mark>`. */
 export function markedText(text: string, query: string | undefined) {
-  const q = query?.trim().toLowerCase();
+  const q = query ? foldCase(query.trim()) : '';
   if (!q) return text;
-  const lower = text.toLowerCase();
+  const lower = foldCase(text);
   const parts: unknown[] = [];
   let from = 0;
   for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, i + q.length)) {

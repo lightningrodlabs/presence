@@ -78,3 +78,11 @@ describe('lastModifiedOf', () => {
     expect(lastModifiedOf(transcript('e', []))).toBe(1000);
   });
 });
+
+describe('a line whose lowercase form has another length', () => {
+  it('cuts the match at the right characters', () => {
+    const t = transcript('i', [frame('alice', 0, 10_000, '\u0130\u0130\u0130\u0130 Budget here')]);
+    const [r] = searchTranscripts([t], 'budget', { maxMatches: 5 });
+    expect(r.matches[0]).toMatchObject({ before: '\u0130\u0130\u0130\u0130 ', match: 'Budget', after: ' here' });
+  });
+});

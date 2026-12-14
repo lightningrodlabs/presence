@@ -11,6 +11,23 @@ import { describeDuration } from './dialog-policy';
  * not match.
  */
 
+/**
+ * `text` in lower case with every index kept: a character whose lower
+ * case has another length (U+0130) stays as it is, so an index found in
+ * the result is an index into `text`. The one case fold of the search
+ * and of the view's marks.
+ */
+export function foldCase(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.length === text.length) return lower;
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const l = text[i].toLowerCase();
+    out += l.length === 1 ? l : text[i];
+  }
+  return out;
+}
+
 /** One occurrence of the query in a transcript line. */
 export interface LineMatch {
   /** Index into `transcriptLines(transcript)`. */
@@ -51,14 +68,14 @@ export function searchTranscripts(
   query: string,
   opts: { maxMatches: number; live?: LabelFor },
 ): TranscriptMatches[] {
-  const q = query.trim().toLowerCase();
+  const q = foldCase(query.trim());
   if (!q) return [];
   const out: TranscriptMatches[] = [];
   for (const transcript of list) {
     const matches: LineMatch[] = [];
     let total = 0;
     transcriptLines(transcript, opts.live).forEach((l, line) => {
-      const lower = l.text.toLowerCase();
+      const lower = foldCase(l.text);
       for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, i + q.length)) {
         total += 1;
         if (matches.length < opts.maxMatches) {
