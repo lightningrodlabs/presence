@@ -208,8 +208,42 @@ How the watcher asks (in `node/src/main.rs`, `watch`): `node.attach_relay(RelayC
 | Delay p99 | 100.6 ms | 100.6 ms |
 | Delay max | 101.2 ms | 101.2 ms |
 
-Relay CPU: 1.75% of one core (`pidstat`, 20 s mean) for one 1.86 Mbit/s broadcast and one watcher. The relay log shows `pulling remote broadcast` and no decoder.
+Relay CPU: 1.75% of one core (`pidstat`, 20 s mean) for one 1.86 Mbit/s broadcast and one watcher. The relay log shows `pulling remote broadcast` and no decoder. The relay crate depends on no codec crate (`iroh-live-relay/Cargo.toml`: the `moq-*` crates and `iroh-live-node`). The watcher did not dial the publisher: `Reach::Relays` gives the subscription no peer to dial (`iroh-live-node/src/route.rs`, `Reach::Relays => (None, true)`). The plan asked for a publisher audience that holds only the relay. That was not done.
 
 Limits of this run. All three processes were on one machine, so the added network hop cost nothing. One broadcast and one watcher only. The second form in the library's tests, where the publisher attaches to the relay and watchers subscribe by path, was not run. The relay ran with open access, which is not a configuration for production.
 
 What it means for the SFU plan: a volunteer node needs no codec. It can run the relay code, and a watcher chooses the route per subscription (`Reach::Relays` or direct), so the route can change without a change to the publisher.
+
+## S5 Moss binding
+
+Read in the Moss checkout at `3ae5522c`. No Moss code was changed or run. Paths are in the Moss repository.
+
+The existing native seam, `captureAudioSources`, hop by hop:
+
+1. The Tool frame asks the host page with a message (`iframes/applet-iframe/src/index.ts`, the `captureAudioSources` attach and `postMessageWithPorts`).
+2. The host page handles it (`src/renderer/src/applets/applet-host.ts`, `appletMessageHandler`) and calls the main process (`src/preload/admin.ts`, `request-audio-sources`).
+3. The main process opens a channel, `new MessageChannelMain()` (`src/main/index.ts:1623`), and starts the capture addon, `backend.openStream` (`src/main/audioSourceGrants.ts:345`).
+4. The main process posts `port2` to the host page (`src/main/index.ts:1632`). The preload passes it into the page with `window.postMessage(..., event.ports)` (`src/preload/admin.ts:360`). The host page transfers it to the Tool frame (`applet-host.ts:131`).
+5. Audio data then goes from the main process straight to the Tool frame on that port: `grant.port1.postMessage(mixToInt16(inputs))` (`src/main/audioSourceGrants.ts:431`). The frame turns it into a `MediaStreamTrack` (`libs/api/src/audio-source-capture.ts`).
+
+Three answers:
+
+- Can Moss hand a `MessagePort` from the main process to a Tool frame? Yes. Step 4 is that hand-over, in production today.
+- How is the native addon packaged? `@lightningrodlabs/flexaudio` is a dependency (`package.json:108`) with one prebuilt package per platform. The main process loads it with a lazy `require` and treats a failed load as "not supported" (`src/main/audioCapture.ts:33-42`). `electron-builder.yml` has `asarUnpack: resources/**` and `npmRebuild: false`, and no rule for the addon. Not determined: how the `.node` file ends up outside the archive in a packaged build.
+- How does Moss run child processes? `childProcess.spawn` for the conductor (`src/main/holochainManager.ts:161`) and lair (`src/main/lairKeystore.ts:16`, `:78`). The speech-to-text server is a third spawned binary (`src/main/asr/whisperServer.ts`). Binaries are in `resources/bins`, fetched with checksum checks. A quit handler stops them, and a detached watchdog stops them if Moss dies. Moss does not use `utilityProcess` (one mention, in a comment in `src/main/asr/broker.ts`, as a future plan).
+
+Comparison:
+
+| | addon in the main process | sidecar process |
+| --- | --- | --- |
+| Hops for a frame | engine to main-process JS, then one `MessagePort` to the Tool frame | engine to the Tool frame over a localhost WebSocket, or through the main process and then a port |
+| Measured | `MessagePort`, 8 tiles at 640x360: 97% CPU, p99 16 ms (S2, Electron) | WebSocket in Electron: not measured. WebSocket in Tauri, 8 tiles at 640x360: 100 to 120% CPU, p99 11 to 13 ms (S2) |
+| Crash | takes Moss down | Moss stays up and can restart it |
+| Packaging | one N-API build per platform, plus the unanswered archive question | one binary per platform, same as the conductor |
+| Same artifact in the stand-alone app | no. The app needs the crate in its own binary, which fails to build as published (S1 One binary) | yes. The Tauri app can start the same binary |
+
+Recommendation: `sidecar`.
+
+The fact that decided it: iroh-live and the fork's Holochain do not build into one binary as published (S1 One binary, the `serde` pin). A sidecar is the only form that is the same artifact in Moss and in the stand-alone app, and it removes that conflict. Moss already runs three binaries this way. A Tool frame already connects to a localhost WebSocket for the conductor (`iframes/applet-iframe/src/index.ts`, `ws://127.0.0.1:${appPort}`).
+
+Cost of the recommendation: the frame path in Moss becomes a WebSocket, and that path was measured in Tauri only. Measure it in Electron before Stage 1 fixes the frame path. A port in a process other than the main process cannot take a transferred `ArrayBuffer` (S2, Electron: it arrived as `null`), so a relay of frames through the main process costs a copy.
