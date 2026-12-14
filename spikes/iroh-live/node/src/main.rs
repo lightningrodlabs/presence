@@ -87,6 +87,7 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> Res {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_max_level(tracing_subscriber::filter::LevelFilter::WARN).init();
     let cli = Cli::parse();
     let relay = Net { relay_only: cli.relay_only, no_n0: cli.no_n0 };
     match cli.cmd {

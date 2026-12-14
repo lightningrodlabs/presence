@@ -70,3 +70,49 @@ Command: `spikes/iroh-live/run-pair.sh "--relay-only https://bootstrap-relay.mos
 - The watcher received 27.6 to 28.1 frames per second of the 30 pushed, on every path. The cause was not looked for.
 - The default endpoint preset publishes and resolves addresses through n0's DNS service (`MoqPreset`, `iroh-live-node/src/preset.rs`). `--no-n0` clears it: the watcher builds the publisher's address from the endpoint id and the relay URL. That run shows the carrier needs no n0 service when each seat announces its endpoint id and relay URL, which the design's `liveEndpoint` payload field can carry.
 - A ticket holds the endpoint id and the path, not an address.
+
+## S3 Codecs
+
+Commands: `spikes/iroh-live/run-pair.sh "" "<push args>" "<watch args>" [binary]`. `ilspike push` hands over 1280x720 frames at 30 fps and 20 ms blocks of 48 kHz mono PCM. One `ilspike watch` reads 900 frames on the same machine. CPU is the 20 s mean of `pidstat -u -p <pid> 1 20`, where 100 is one core, and each process's figure includes its network and audio work.
+
+- Software build: `cargo build --release` (openh264).
+- Hardware build: `cargo build --release --features nvidia,vaapi --target-dir target-hw`, run with the driver's `libnvidia-encode.so.1` and `libnvcuvid.so.1` on `LD_LIBRARY_PATH` (driver 580.178.04).
+
+| Build | Encoder | `push` CPU | Decoder | `watch` CPU | `watch` CPU with RGBA conversion | Frames per second received | Median delay |
+|---|---|---|---|---|---|---|---|
+| Software | openh264 | 20% (17% with I420 in) | openh264 | 7.6% | 8.8% | 27.1 to 27.7 | 69 ms |
+| Hardware | nvenc | 6.1 to 6.4% | nvdec | 3.0% | 6.0% | 30.0 | 88 ms and 125 ms (two runs) |
+
+- The software encoder reports 4.2 ms per frame (`EncodeStats.encode_time`) at 1.86 Mbit/s.
+- On this CPU the software codec is inside the one-core bar by a factor of five on the send side. This is a desktop CPU from 2020. No laptop or phone was measured.
+- The hardware path had more delay than the software path in both runs. The first hardware run had a p99 of 274 ms and a largest delay of 563 ms. The cause was not looked for.
+- Without the driver libraries on the library path, the hardware build falls back to openh264 and logs one warning. The publisher status names the encoder that runs (`PublishStatus.renditions`), and the player status names the decoder (`PlayerStatus.decoder`).
+- VA-API: not measurable on this machine (NVIDIA GPU with the proprietary driver). `not run`.
+- RGBA in costs 0.84 ms per frame at hand-over (`Surface::rgba`, which converts to I420). I420 in costs 0.16 ms.
+
+macOS and Windows, `not run`. The codec backends there need no feature (VideoToolbox, Media Foundation). On each system, in a checkout of this branch with Rust installed:
+
+```
+cd spikes/iroh-live/node
+cargo build --release --no-default-features
+./target/release/ilspike push --seconds 40          # terminal 1, prints a ticket
+./target/release/ilspike watch <ticket> --frames 900 # terminal 2
+```
+
+Record from terminal 1 the `status` line (the encoder name) and the process's CPU from Activity Monitor or Task Manager. Record from terminal 2 the `summary` line (decoder, frames per second, delay). On Windows, `Surface::to_i420` of a GPU frame is not known to work, so add `--no-stamp` if `watch` fails.
+
+## Audio push
+
+`AudioSource::push(AudioFormat { sample_rate: 48_000, layout: audio::Layout::Mono })` returns a `FrameSender<audio::Frame>`. A frame is `audio::Frame::new(timestamp, bytes)` with interleaved little-endian `f32` samples. `ilspike push` sends 960-sample blocks, and `watch --audio` (`AudioMode::Decode`, `player.audio_frames()`) received 1613 to 1652 decoded audio frames in the time of 900 video frames. `AudioSource::ring(format)` is the same thing for a real-time callback: it never allocates or blocks. Encoding is Opus (`AudioEncoding::voice()`, 32 kbit/s by the stats).
+
+Video: `VideoSource::push(VideoFormat { size, rate })` returns a `FrameSender<video::Frame>`. A frame is `video::Frame::new(timestamp, surface)`, and the surface is `Surface::rgba(&bytes, size)` or `Surface::I420(I420::new(size, bytes))`. The source keeps only the newest frame.
+
+The broadcast re-anchors pushed timestamps: a wall-clock timestamp does not come out of the player. The spike carries the capture time as a time code in the picture. Stage 6a planned the same method.
+
+## Audience change
+
+Command: `ilspike audience --first <id1> --second <id2>` with two `ilspike watch <ticket> --retry` processes that hold those ids (`IROH_SECRET`). The audience is a filter on the layout's policy (`LiveLayout::policy().filter(..)`, `NodeConfig::with_policy`), and `Node::reauthorize(peer)` applies a change.
+
+- First watcher, in the audience from the start: first frame at 0.6 s. Removed at 20.0 s: no frame after that (the 2 s read timeout fired at 21.9 s), and every later subscribe failed.
+- Second watcher, outside the audience: ten subscribes failed, one per second. Added at 10.0 s: first frame at 10.7 s.
+- The broadcast kept running for the watcher that stayed. So `setAudience` maps onto the public API.

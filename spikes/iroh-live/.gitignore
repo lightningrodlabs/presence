@@ -4,3 +4,4 @@ node_modules/
 gen/
 *.log
 .iroh-live-relaxed/
+with-holochain/permissions/
