@@ -1,5 +1,26 @@
 # iroh-live Stage 0 results
 
+## Summary
+
+| Spike | Bar | Measured on Linux, 2026-12-14 | Result |
+| --- | --- | --- | --- |
+| S1 build and exchange | builds in the nix shell, two nodes exchange media | builds in the new `irohLiveSpike` shell, 900 frames of 1280x720, delay p50 76 ms | pass |
+| S1 one binary | builds into the stand-alone app's binary with the fork's Holochain | as published: no, `serde` version conflict. With the `serde` floor of iroh-live lowered by one patch version: builds, and both endpoints run in one process | fail as published |
+| S1 relay | the Holochain iroh relay carries iroh-live | Moss production relay only, no IP path, no n0 lookup: 900 frames, delay p50 76 ms, p99 102 ms | pass |
+| S2 out, 1280x720 at 30 fps | under one core, under 20 ms p99 | Tauri: 41 to 56% CPU, 11 to 16 ms with the canvas read. Electron: 74 to 86% CPU, send 11 to 18 ms, 21 to 23 ms with the canvas read | pass. Electron passes on the send alone |
+| S2 in, 8 streams at 320x180 | same | Tauri WebSocket: 56 to 63%, 12 to 14 ms. Tauri Channel with RGBA: 110%, 24 ms. Electron port: 38%, 2 to 4 ms | pass, but not with the Tauri Channel and RGBA |
+| S2 in, 8 streams at 640x360 | same | Tauri WebSocket: 100 to 120%, 11 to 13 ms. Electron port: 97 to 98%, 16 ms | at the CPU bar |
+| S3 hardware codec | loads on the three desktop systems | Linux NVIDIA (NVENC, NVDEC): loads, encode side 6% of one core. VA-API, macOS, Windows: not run | Linux pass. Others not run |
+| S3 software fallback | cost recorded | encode 20% of one core, decode 8%, at 1280x720 30 fps on a desktop CPU | recorded |
+| S4 forwarding | not a gate | relay forwards without a codec at 1.75% of one core, no added delay on one machine | works |
+| S5 Moss binding | not a gate | Moss already hands a main-process `MessagePort` to a Tool frame | recommendation: `sidecar` |
+
+Gate (S1, S2, S3): not passed as written. S1 fails on one item: iroh-live does not build into one binary with the fork's Holochain as published. The item does not apply if the engine runs as a sidecar process (S5), and it passes with a one-line change to a fork of iroh-live. S2 passes at tile size 320x180 and is at the bar at 640x360. S3 is proven on one Linux machine with an NVIDIA card. macOS and Windows were not run.
+
+Three facts change the design. The raw frame format is I420. The Tauri frame path is a localhost WebSocket, because the Tauri `Channel` fails the bar at 8 streams. The Electron out path passes on the send alone (p99 11 to 18 ms) and is at 21 to 23 ms with the canvas read that stands in for the camera, so it has no margin.
+
+One measured fact goes against an assumption of the round. On this desktop CPU the software codec costs 20% of one core to encode and 8% to decode at 1280x720. Hardware codecs are not what makes this carrier possible on such a machine. No laptop or phone was measured.
+
 ## Revision
 
 iroh-live `87e698e4270fb387bc92ee43e0bab2c2857b1104` (newest commit of the default branch on 2026-12-14).
