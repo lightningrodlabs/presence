@@ -82,6 +82,7 @@ import {
 } from './passive-presence';
 import { RoomStore } from './room/room-store';
 import { roomTranscriptKey } from './room/transcripts/store';
+import type { TranscriptReveal } from './room/transcripts/reveal';
 import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
@@ -157,6 +158,11 @@ export class PresenceApp extends LitElement {
 
   @state()
   _currentRoomName: string | undefined;
+
+  /** The transcript a Moss search hit opened this room's page at; the
+   *  enter pane opens its transcripts dialog there. Cleared on close. */
+  @state()
+  _transcriptReveal: TranscriptReveal | null = null;
 
   @state()
   _takingOver = false;
@@ -454,6 +460,7 @@ export class PresenceApp extends LitElement {
       const dnaHashB64 = encodeHashToBase64(dnaHash);
 
       this._selectedWal = wal;
+      this._transcriptReveal = view.transcript ?? null;
 
       if (encodeHashToBase64(cellTypes.provisioned.cell_id[0]) === dnaHashB64) {
         this._selectedRoleName = 'presence';
@@ -1640,6 +1647,8 @@ export class PresenceApp extends LitElement {
                         this._selectedRoleName
                       )}
                       .roomName=${this._currentRoomName ?? msg('this room')}
+                      .reveal=${this._transcriptReveal}
+                      @transcripts-close=${() => (this._transcriptReveal = null)}
                     ></transcripts-button>`
                   : ''}
               </div>

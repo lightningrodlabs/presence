@@ -31,6 +31,7 @@ import type {
 import type { PeerProfileV1 } from '../peer-profile-policy';
 import type { PeerProfiles } from './peer-profiles';
 import type { ScreenAcquisition } from '../screen-share-crop';
+import type { TranscriptReveal } from '../room/transcripts/reveal';
 
 /** The host seam for system audio (spec Section 4):
  *  `PresenceHost.captureAudioSources`, absent on hosts without the feature. */
@@ -41,7 +42,14 @@ export type CaptureAudioSourcesFn = (
 /** What the host asked Presence to show at load. */
 export type HostView =
   | { type: 'main' }
-  | { type: 'room'; wal: WAL; autoEnter: boolean };
+  | {
+      type: 'room';
+      wal: WAL;
+      autoEnter: boolean;
+      /** Open the room's transcripts dialog at this transcript (a Moss
+       *  search hit). Never set together with `autoEnter`. */
+      transcript?: TranscriptReveal;
+    };
 
 export interface PresenceHost {
   kind: 'moss' | 'standalone';

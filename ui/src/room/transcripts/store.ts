@@ -24,6 +24,8 @@ export interface TranscriptStore {
   readonly degraded: boolean;
   /** Newest `startedAt` first. */
   listForRoom(roomKey: string): Promise<StoredTranscript[]>;
+  /** Every room's transcripts, newest `startedAt` first. */
+  listAll(): Promise<StoredTranscript[]>;
   get(id: string): Promise<StoredTranscript | undefined>;
   put(t: StoredTranscript): Promise<void>;
   delete(id: string): Promise<void>;
@@ -63,6 +65,10 @@ export class MemoryTranscriptStore implements TranscriptStore {
     return newestFirst(
       [...this.entries.values()].filter((t) => t.roomKey === roomKey).map(clone),
     );
+  }
+
+  async listAll(): Promise<StoredTranscript[]> {
+    return newestFirst([...this.entries.values()].map(clone));
   }
 
   async get(id: string): Promise<StoredTranscript | undefined> {
@@ -131,6 +137,10 @@ export class IndexedDbTranscriptStore implements TranscriptStore {
     return newestFirst(all);
   }
 
+  async listAll(): Promise<StoredTranscript[]> {
+    return newestFirst(await this.run<StoredTranscript[]>('readonly', (os) => os.getAll()));
+  }
+
   async get(id: string): Promise<StoredTranscript | undefined> {
     return this.run<StoredTranscript | undefined>('readonly', (os) => os.get(id));
   }
@@ -176,6 +186,9 @@ export class FallbackTranscriptStore implements TranscriptStore {
 
   listForRoom(roomKey: string): Promise<StoredTranscript[]> {
     return this.via((s) => s.listForRoom(roomKey));
+  }
+  listAll(): Promise<StoredTranscript[]> {
+    return this.via((s) => s.listAll());
   }
   get(id: string): Promise<StoredTranscript | undefined> {
     return this.via((s) => s.get(id));
