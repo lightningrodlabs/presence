@@ -4,7 +4,7 @@ Date: 2026-12-10. Line: `main-0.7`. Size: a project of several stages, each with
 
 Sources: the iroh-live documentation at `https://iroh.live/docs/` as read on 2026-12-10, and the Presence code on `main-0.7` at `3d50e8e`. Section 12 lists every claim about iroh-live and says which ones Stage 0 checked.
 
-Stage 0 ran on 2026-12-14 on one Linux machine, with iroh-live at `87e698e`. Its record is `spikes/iroh-live/RESULTS.md`. The gate did not pass as written. See Section 8.
+Stage 0 ran on 2026-12-14 on one Linux machine, with iroh-live at `87e698e`. Its record is `spikes/iroh-live/RESULTS.md`. The gate failed. See Section 8.
 
 ## 1. Intent
 
@@ -60,7 +60,7 @@ Three approaches were put to the owner on 2026-12-10.
 - B, native engine. The page captures and pushes raw audio and video across the seam. The wrapper encodes, sends, receives and decodes. The page draws and plays what comes back. Works on every host and uses hardware codecs. Cost: raw frames cross a process boundary.
 - C, transport only. The wrapper carries frames that the page encodes with WebCodecs. Rejected: no hardware codec guarantee, and WebCodecs is weak on WebKitGTK.
 
-The owner chose B: hardware codecs are the source of the benefit, and a carrier that does not work on all platforms has no use.
+The owner chose B: hardware codecs are the source of the benefit, and a carrier that does not work on all platforms has no use. Stage 0 measured the software codec on one desktop CPU at 20% of one core for a 1280x720 encode, at 27 to 28 fps delivered (`spikes/iroh-live/RESULTS.md`, Summary). The choice of B does not rest on hardware codecs alone on such a machine.
 
 ## 7. Design
 
@@ -77,7 +77,7 @@ LiveLinks, decideCarrier            or Moss addon)       codecs, ladder)
 ```
 
 1. `weave-live`, a Rust crate (name is the builder's call). It owns one iroh endpoint and one iroh-live node per session, which is one room visit. The endpoint key is new for each session and is not stored (the design's call). So an endpoint id does not link a user across rooms, groups or Tools, and two sessions in one host process share nothing. The crate has no knowledge of Presence, Tauri or Electron.
-2. Two bindings over the crate: a Tauri plugin for `apps/standalone`, and a Moss binding. Stage 0 picks the form of the Moss binding: a native Node addon or a sidecar process. The design's call is an addon, following `@lightningrodlabs/flexaudio`. Stage 0 recommends a sidecar process instead, used by both hosts, because the crate does not build into the stand-alone app's binary as published (`spikes/iroh-live/RESULTS.md`, S5 Moss binding). The owner decides.
+2. Two bindings over the crate: a Tauri plugin for `apps/standalone`, and a Moss binding. Stage 0 picks the form of the Moss binding: a native Node addon or a sidecar process. The design's call is an addon, following `@lightningrodlabs/flexaudio`. Stage 0 recommends a sidecar process instead, used by both hosts, because the crate does not build into the stand-alone app's binary as published. If the owner accepts it, the diagram above, goal G2 and Stages 2 and 4 change (`spikes/iroh-live/RESULTS.md`, S5 Moss binding). The owner decides.
 3. The seam: `LiveMediaApi` in `@theweave/api`. If the binding did not load, Moss does not attach it. `PresenceHost.liveMedia?` (`ui/src/host/host.ts`) carries it, and the stand-alone host implements the same interface over the Tauri plugin.
 4. The Presence carrier: an owner object `LiveLinks` (`ui/src/live-links.ts`), built on the pattern of `MediaLinks`, plus pure policies.
 
@@ -121,15 +121,15 @@ Rules for the seam:
 - The wrapper returns decoded video frames at or under `maxHeight`, and decoded PCM. The page draws frames on a canvas and plays PCM through the shared `AudioContext`. Playing through the page keeps the audio output selection (`applyAudioSink`), the level meters, and the browser's echo cancellation reference.
 - The wrapper encodes only while a subscriber exists (iroh-live does this itself).
 - Target picture (the design's call): the top rendition is 1280x720 at 30 fps, with lower renditions at 360 and 180 lines. This matches what WebRTC sends from a typical camera, so the Stage 6b comparison is fair.
-- Declared host optimization, not in this round: on a Chromium host the wrapper can hand encoded frames to a WebCodecs decoder in the page. Trigger: Stage 0 or Stage 6b shows that returning decoded frames for many peers costs too much. Stage 0 did not fire it: 8 decoded streams at 320x180 cost 38% of one core in Electron. At 640x360 they cost 97% of one core, so a call with large tiles for 8 peers fires it (`spikes/iroh-live/RESULTS.md`, S2 Frame transport).
-- Frame format and path, from Stage 0 (`spikes/iroh-live/RESULTS.md`, S2 Frame transport). The format is I420 in both directions: it is 2.7 times smaller than RGBA and the encoder takes it with no conversion. In Tauri the path is a localhost WebSocket: the Tauri `Channel` fails the S2 bar at 8 streams. In Electron a `MessagePort` passes. A `MessagePort` path from a sidecar process to a Tool frame was not measured.
+- Declared host optimization, not in this round: on a Chromium host the wrapper can hand encoded frames to a WebCodecs decoder in the page. Trigger: Stage 0 or Stage 6b shows that returning decoded frames for many peers costs too much. Stage 0 did not fire it at small tiles: moving and painting 8 streams at 320x180 cost 38% of one core in Electron and 56% in Tauri, with no decoder in the process. At 640x360 the same cost 97 to 100% of one core, so a call with large tiles for 8 peers fires it (`spikes/iroh-live/RESULTS.md`, S2 Frame transport).
+- Frame format and path, from Stage 0 (`spikes/iroh-live/RESULTS.md`, S2 Frame transport). The format is I420 in both directions: it is 2.7 times smaller than RGBA and the encoder takes it with no conversion. In Tauri the path is a localhost WebSocket. It has more headroom than the Tauri `Channel` (56% of one core against 84% at 8 streams of 320x180), and the `Channel` fails the S2 bar at 640x360. In Electron a `MessagePort` passes. A `MessagePort` path from a sidecar process to a Tool frame was not measured.
 
 ### 7.3 Addressing and admission
 
 - Each seat announces its `endpointId` and the `protocol` string in its conversation payload: additive field `liveEndpoint`, and capability `iroh-live:<protocol>` in `caps`. Both go through `CONVERSATION_PAYLOAD_WRITES` and the wire-contract fixture. The conductor stamps the sender of every direct signal, so the mapping from agent to endpoint id is authenticated by Holochain.
 - Presence does not use iroh-live's gossip rooms or tickets. The roster stays Presence's own. Each seat publishes one broadcast at a path derived from its endpoint id and the room key.
 - The audience of a seat's broadcast is the set of endpoint ids announced by present peers. On each change of that set, `LiveLinks` calls `setAudience`. A node outside the audience cannot read the broadcast.
-- The host gives the wrapper the relay addresses. Verified 2026-12-14: the Moss production iroh relay carries iroh-live media with no IP path and no n0 address lookup (`spikes/iroh-live/RESULTS.md`, S1 Relay). Both hosts pass the relay URL of the Holochain network configuration. The wrapper builds its endpoint with that relay only and turns the n0 DNS lookup off. Because no lookup service is used, `liveEndpoint` carries the endpoint id and the relay URL.
+- The host gives the wrapper the relay addresses. Verified 2026-12-14: the Moss production iroh relay carries iroh-live media with no IP path and no n0 address lookup (`spikes/iroh-live/RESULTS.md`, S1 Relay). Both hosts pass the relay URL of the Holochain network configuration. The wrapper names that relay as its only relay and turns the n0 DNS lookup off. Direct paths stay on. The spike showed the lookup-free case only with direct paths off. Because no lookup service is used, `liveEndpoint` carries the endpoint id and the relay URL.
 
 ### 7.4 Carrier decision
 
@@ -190,7 +190,7 @@ One fact for claim 4 in Section 1: iroh-live rooms are full mesh, as WebRTC is. 
 Each stage is one or more branches with its own plan, review and doc sync.
 
 - Stage 0, spikes (throwaway code, a written result per spike). The round continues only if S1 to S3 pass.
-  - Result, 2026-12-14 (`spikes/iroh-live/RESULTS.md`, Summary): S1 passes for the build, the exchange and the relay, and fails for one binary as published. S2 passes at 320x180 tiles and is at the CPU bar at 640x360. S3 passes on Linux with an NVIDIA card, and macOS and Windows were not run. S4 works. S5 recommends a sidecar process. The owner decides whether the round continues.
+  - Result, 2026-12-14 (`spikes/iroh-live/RESULTS.md`, Summary): the gate fails. S1 passes for the build, the exchange and the relay, and fails for one binary as published. S2 passes per direction at 320x180 tiles and is at the CPU bar at 640x360. Both directions in one run were not measured. S3 is proven on one of the three systems (Linux with an NVIDIA card). S4 works. S5 recommends a sidecar process, provisionally. Anti-goal 2 applies: the owner decides whether the round continues, and on what change.
   - S1. Build iroh-live at a pinned revision in the nix shell. Two nodes exchange media. Build it into the same binary as the fork's Holochain. Test the Holochain iroh relays with it.
   - S2. Cost of raw frames across the seam, both directions, in Tauri on WebKitGTK and in Electron: 1280x720 at 30 fps out, and 8 decoded streams at tile size in. Pass means under one CPU core and under 20 ms added delay. These two limits are spike bars, not product thresholds.
   - S3. Hardware codec use on the three desktop systems, and the cost of the software fallback.
@@ -241,7 +241,7 @@ Recorded for the SFU round, not decided here: MoQ has no end-to-end encryption, 
 
 These come from the documentation or from inference. Stage 0 checks each one.
 
-- That WebKitGTK can move raw frames fast enough. Verified 2026-12-14 for a localhost WebSocket at 8 streams of 320x180. Not true for the Tauri `Channel` at 8 streams (S2 Frame transport). WebKitGTK ran without GPU acceleration in that run.
+- That WebKitGTK can move raw frames fast enough. Verified 2026-12-14 for a localhost WebSocket at 8 streams of 320x180. The Tauri `Channel` passes at 320x180 with I420 and fails with RGBA and at 640x360 (S2 Frame transport). Each row is one run. WebKitGTK ran without GPU acceleration in that run.
 - That the Holochain iroh relays work with iroh-live's iroh version. Verified 2026-12-14 (S1 Relay).
 - That iroh-live and the fork's Holochain build into one binary. Not true as published: `holochain_serialized_bytes` pins `serde` to 1.0.228 and iroh-live asks for 1.0.229 or newer. With that one floor lowered in a copy of iroh-live, the binary builds on iroh 1.7.0 and both endpoints run in one process (S1 One binary). Holochain network traffic on iroh 1.7.0 was not checked.
 - Which hardware codecs load on each system. Verified 2026-12-14 for Linux with NVIDIA (NVENC and NVDEC, and only with the driver libraries on the library path). Linux VA-API, macOS and Windows: not checked (S3 Codecs).

@@ -2,24 +2,32 @@
 
 ## Summary
 
-| Spike | Bar | Measured on Linux, 2026-12-14 | Result |
+Every row is one run on one Linux machine on 2026-12-14, unless its section says otherwise. No raw output was stored. A value within a few percent of a bar is "at the bar", not a pass.
+
+| Spike | Bar | Measured | Result |
 | --- | --- | --- | --- |
-| S1 build and exchange | builds in the nix shell, two nodes exchange media | builds in the new `irohLiveSpike` shell, 900 frames of 1280x720, delay p50 76 ms | pass |
-| S1 one binary | builds into the stand-alone app's binary with the fork's Holochain | as published: no, `serde` version conflict. With the `serde` floor of iroh-live lowered by one patch version: builds, and both endpoints run in one process | fail as published |
+| S1 build and exchange | builds in the nix shell, two nodes exchange media | builds in the new `irohLiveSpike` shell, 100 frames of 1280x720 received | pass |
+| S1 one binary | builds into the stand-alone app's binary with the fork's Holochain, and both work | as published: no, `serde` version conflict. With the `serde` floor of iroh-live lowered by one patch version: builds, and iroh-live works beside a started conductor. Holochain network traffic on iroh 1.7.0 was not shown | fail |
 | S1 relay | the Holochain iroh relay carries iroh-live | Moss production relay only, no IP path, no n0 lookup: 900 frames, delay p50 76 ms, p99 102 ms | pass |
-| S2 out, 1280x720 at 30 fps | under one core, under 20 ms p99 | Tauri: 41 to 56% CPU, 11 to 16 ms with the canvas read. Electron: 74 to 86% CPU, send 11 to 18 ms, 21 to 23 ms with the canvas read | pass. Electron passes on the send alone |
-| S2 in, 8 streams at 320x180 | same | Tauri WebSocket: 56 to 63%, 12 to 14 ms. Tauri Channel with RGBA: 110%, 24 ms. Electron port: 38%, 2 to 4 ms | pass, but not with the Tauri Channel and RGBA |
-| S2 in, 8 streams at 640x360 | same | Tauri WebSocket: 100 to 120%, 11 to 13 ms. Electron port: 97 to 98%, 16 ms | at the CPU bar |
-| S3 hardware codec | loads on the three desktop systems | Linux NVIDIA (NVENC, NVDEC): loads, encode side 6% of one core. VA-API, macOS, Windows: not run | Linux pass. Others not run |
-| S3 software fallback | cost recorded | encode 20% of one core, decode 8%, at 1280x720 30 fps on a desktop CPU | recorded |
-| S4 forwarding | not a gate | relay forwards without a codec at 1.75% of one core, no added delay on one machine | works |
-| S5 Moss binding | not a gate | Moss already hands a main-process `MessagePort` to a Tool frame | recommendation: `sidecar` |
+| S2 out, 1280x720 at 30 fps | under one core, under 20 ms p99 | Tauri: 41 to 56% CPU, 11 to 16 ms with the canvas read. Electron: 74 to 86% CPU, send 11 to 18 ms, 21 to 23 ms with the canvas read | Tauri pass. Electron at the bar |
+| S2 in, 8 streams at 320x180 | same | I420: Tauri WebSocket 56%, Tauri Channel 84%, Electron port 38%. RGBA: Tauri Channel 110%, p99 24 ms | pass with I420. Tauri Channel fails with RGBA |
+| S2 in, 8 streams at 640x360 | same | Tauri WebSocket: 100% (I420), 120% (RGBA). Tauri Channel: 172 to 274%. Electron port: 97 to 98%, 16 ms | at the bar or over it |
+| S2, both directions in one run | not in the plan | not run. The rows add up to 99% (Tauri) and 112% (Electron) at 320x180, before any codec | open |
+| S3 hardware codec | loads on the three desktop systems | Linux NVIDIA (NVENC, NVDEC): loads, encode side 6% of one core, 30.0 fps received. VA-API, macOS, Windows: not run | one of three systems |
+| S3 software fallback | cost recorded | encode 20% of one core, decode 8%, at 1280x720. The watcher received 27.1 to 28.1 fps of 30 on every software run. Cause not looked for | recorded |
+| Hidden window | media continues | 30 fps with the window minimized in both shells. `document.visibilityState` was not logged, so the run does not show that the engine treated the page as hidden. Audio was not tested | open |
+| S4 forwarding | not a gate | the library's relay forwards without a codec at 1.75% of one core | works |
+| S5 Moss binding | not a gate | Moss already hands a main-process `MessagePort` to a Tool frame | recommendation: `sidecar`, provisional |
 
-Gate (S1, S2, S3): not passed as written. S1 fails on one item: iroh-live does not build into one binary with the fork's Holochain as published. The item does not apply if the engine runs as a sidecar process (S5), and it passes with a one-line change to a fork of iroh-live. S2 passes at tile size 320x180 and is at the bar at 640x360. S3 is proven on one Linux machine with an NVIDIA card. macOS and Windows were not run.
+Gate (S1, S2, S3): fail. S1 one binary fails as published. S3 is unproven on two of the three desktop systems. The spec's anti-goal 2 (Section 4) is the rule that applies.
 
-Three facts change the design. The raw frame format is I420. The Tauri frame path is a localhost WebSocket, because the Tauri `Channel` fails the bar at 8 streams. The Electron out path passes on the send alone (p99 11 to 18 ms) and is at 21 to 23 ms with the canvas read that stands in for the camera, so it has no margin.
+What can change that, each a decision for the owner. The S1 item passes with a one-line change in a fork of iroh-live, and it does not apply to a sidecar process. S3 needs a run on macOS and on Windows (commands in S3 Codecs).
 
-One measured fact goes against an assumption of the round. On this desktop CPU the software codec costs 20% of one core to encode and 8% to decode at 1280x720. Hardware codecs are not what makes this carrier possible on such a machine. No laptop or phone was measured.
+Facts for the design. The raw frame format is I420. In Tauri the WebSocket has more headroom than the `Channel` (56% against 84% at 8 streams of 320x180), and the `Channel` fails at 640x360. The Electron out path has no margin.
+
+Delay figures have a floor. The player holds each frame 60 to 100 ms (`node/src/main.rs`, `with_latency`), so a path delay inside that hold does not show. The figures rule out delays of seconds. They do not show that a relay or a forwarding node adds nothing.
+
+One measured fact goes against an assumption of the round, with two limits. On this desktop CPU the software codec costs 20% of one core to encode one 1280x720 rendition. Limit one: that path delivered 27 to 28 fps, not 30. Limit two: the design has three renditions. A run with `--ladder` and one watcher cost 19%, because iroh-live encodes only the rendition that a watcher reads (status: `180p: Idle, 360p: Idle, 720p: Encoding`). Watchers on different renditions were not run. No laptop or phone was measured.
 
 ## Revision
 
@@ -263,8 +271,28 @@ Comparison:
 | Packaging | one N-API build per platform, plus the unanswered archive question | one binary per platform, same as the conductor |
 | Same artifact in the stand-alone app | no. The app needs the crate in its own binary, which fails to build as published (S1 One binary) | yes. The Tauri app can start the same binary |
 
-Recommendation: `sidecar`.
+Recommendation: `sidecar`, provisional.
 
 The fact that decided it: iroh-live and the fork's Holochain do not build into one binary as published (S1 One binary, the `serde` pin). A sidecar is the only form that is the same artifact in Moss and in the stand-alone app, and it removes that conflict. Moss already runs three binaries this way. A Tool frame already connects to a localhost WebSocket for the conductor (`iframes/applet-iframe/src/index.ts`, `ws://127.0.0.1:${appPort}`).
 
+Limits of the deciding fact. The `serde` conflict exists only in the stand-alone app's binary. An addon in Moss never links Holochain. A third form, an addon in Moss plus a patched iroh-live in the stand-alone app, also works and keeps the measured `MessagePort` path. It costs a fork of iroh-live to maintain.
+
+Costs of a sidecar that the table does not show:
+
+- A localhost socket that carries decoded camera and microphone data needs authentication and an origin check, against other local processes and other Tool frames.
+- The stand-alone app's CSP `connect-src` needs a new entry.
+- One more binary per platform to sign, notarize, fetch with a checksum, start, stop and watch, in two hosts.
+
 Cost of the recommendation: the frame path in Moss becomes a WebSocket, and that path was measured in Tauri only. Measure it in Electron before Stage 1 fixes the frame path. A port in a process other than the main process cannot take a transferred `ArrayBuffer` (S2, Electron: it arrived as `null`), so a relay of frames through the main process costs a copy.
+
+## Limits found in review
+
+A session that did not write the spikes reviewed the branch on 2026-12-14. These limits apply to the sections above.
+
+- S1 relay: `--no-n0` acts only together with `--relay-only` (`node/src/main.rs`, `bind`). "No n0 lookup" was shown only with no IP transport.
+- S1 one binary: the two sockets not owned by iroh-live are assumed to be the conductor's. The committed `with-holochain/Cargo.toml` points at the relaxed copy. To see the published failure, point `iroh-live` at the git revision. The build needs `workdir/presence.happ` (`npm run build:happ`).
+- S2: every row is one run. The in-test delay uses `Date.now()` in both shells, so its resolution is 1 ms in Electron too. The frame rate of the visible runs was not recorded. Rows have no codec in the same process.
+- S2 hidden window: the Electron rate was the same with `backgroundThrottling` true and false. That fits a page that the engine never treated as hidden. The run does not tell the two cases apart.
+- S3: the hardware delay was 88 ms in one run and 125 ms in a second, so run-to-run spread is large.
+- S4: `iroh-live-relay` was built with `cargo build --release -p iroh-live-relay` in a clone of the pinned revision, inside the `irohLiveSpike` shell.
+- Commands not recorded: the two-endpoint run, the exact arguments of each S3 row, how the audience test's keys were made, and the `ILTHROTTLE=1` Electron run. `shell-electron` has no lock file, so `^42.11.18` can resolve to a newer Electron.
