@@ -1,6 +1,7 @@
 name: standalone-desktop-build
 # Test builds of the stand-alone Presence app (apps/standalone) for Linux,
-# macOS (Apple silicon and Intel) and Windows. Unsigned, on Moss's production bootstrap
+# macOS (Apple silicon and Intel) and Windows. A run by hand signs and notarizes
+# the macOS builds (Windows is unsigned), on Moss's production bootstrap
 # server and relay (a release build; network.rs), bundling the RELEASED happ of
 # ui/package.json's version (scripts/fetch-released-happ.mjs), so a share code
 # from a Moss group joins.
@@ -61,7 +62,7 @@ jobs:
 
           ## Read before installing
 
-          - These builds are not signed with a developer certificate. On macOS, move Presence to Applications, open it once, then choose Open Anyway in System Settings, Privacy & Security. If macOS says the app is damaged, run \`xattr -dr com.apple.quarantine /Applications/Presence.app\` in Terminal. On Windows, SmartScreen asks first: choose More info, then Run anyway.
+          - The macOS builds are signed and notarized. The Windows build is not signed: SmartScreen asks first, choose More info, then Run anyway.
           - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
           - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
@@ -176,9 +177,30 @@ jobs:
           rm -rf "$B"
           echo "BUNDLE_DIR=$B" >> "$GITHUB_ENV"
 
+      # Developer ID signing and notarization of the macOS builds, as Moss
+      # does on the same Mac (scripts/macos-signing-keychain.sh, copied from
+      # Moss): the certificate goes into a keychain that exists for this job
+      # only, and codesign uses it with no dialog. Only a run by hand signs;
+      # a pull request build keeps the ad-hoc signature (signingIdentity "-").
+      # Without the secrets, the run fails here rather than shipping an
+      # ad-hoc build under a release that says it is signed.
+      - name: Import the macOS signing certificate
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        env:
+          P12_BASE64: ${{ secrets.HBE_APPLE_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.HBE_APPLE_CERTIFICATE_PASS }}
+        run: bash ./scripts/macos-signing-keychain.sh create
+
       - name: Build
         # bundle.active is false in tauri.conf.json, so a local `tauri build`
         # makes only the binary; CI turns bundling on.
+        env:
+          # Tauri notarizes and staples the app when these are set. They are
+          # empty on a pull request and on the other platforms, where Tauri
+          # does not notarize.
+          APPLE_ID: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'macOS' && secrets.APPLE_ID_EMAIL || '' }}
+          APPLE_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'macOS' && secrets.APPLE_ID_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 
       - name: Collect installers
@@ -188,6 +210,10 @@ jobs:
           find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
           ls -l out
           test -n "$(ls out)"
+
+      - name: Remove the macOS signing keychain
+        if: always() && github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        run: bash ./scripts/macos-signing-keychain.sh delete
 
       - uses: actions/upload-artifact@v4
         with:
