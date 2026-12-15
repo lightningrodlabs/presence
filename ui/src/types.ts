@@ -1,5 +1,6 @@
 import { AgentPubKey, DnaHash, AgentPubKeyB64, Timestamp } from '@holochain/client';
 import { ActionCommittedSignal } from '@holochain-open-dev/utils';
+import type { LiveRxState } from './live-endpoint';
 
 /**
  * Frontend
@@ -134,6 +135,11 @@ export type PeerLinkSnapshot = {
   relayOwnEnd?: boolean;
   /** The observer's connection to this peer was built with force TURN. */
   forcedTurn?: boolean;
+  /**
+   * The observer's receive state of this peer's iroh-live broadcast.
+   * Additive. Nothing writes it yet.
+   */
+  liveRx?: LiveRxState;
 };
 
 /**

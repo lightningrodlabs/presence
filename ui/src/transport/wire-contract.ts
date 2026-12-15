@@ -206,6 +206,8 @@ export const CONVERSATION_PAYLOAD_WRITES = [
   'webrtcImpl',
   'peerImpl',
   'caps',
+  'liveEndpoint',
+  'mediaPreference',
 ] as const;
 
 /** Fields this build reads from a peer's conversation payload — the writes
