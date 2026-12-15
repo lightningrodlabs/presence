@@ -12,10 +12,11 @@ import { HEARTH_PING_INTERVAL_MS, HEARTH_REACHABLE_MS } from './hearth-reach-pol
 import type { HearthMessage, HearthStream } from './hearth-stream.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
-/** How many days a Hearth message stays on this computer after it was received. */
+/** How many days a Hearth message stays on this computer after it was received. Storage retention, NOT liveness. */
 export const DEFAULT_RETENTION_DAYS = 1;
+/** The longest retention the menu offers. Storage retention, NOT liveness. */
 export const MAX_RETENTION_DAYS = 30;
-/** Limits that keep one busy room from filling the browser storage all settings share. */
+/** Limits that keep one busy room from filling the browser storage all settings share. Storage bounds, NOT liveness. */
 export const MAX_STORED_MESSAGES = 500;
 export const MAX_STORED_CHARACTERS = 200_000;
 export const MAX_STORED_IMAGES = 100;

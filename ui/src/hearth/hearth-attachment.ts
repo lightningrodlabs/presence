@@ -29,16 +29,18 @@ const MAX_FILE_NAME_BYTES = 200;
 /** The longest extension kept at a cut, in bytes after the dot. Same predicate. */
 const MAX_FILE_EXTENSION_BYTES = 20;
 
+/** The longest image data URL accepted from a peer. Signal size, NOT liveness. */
 export const MAX_IMAGE_DATA_URL_LENGTH = 500_000;
-/** The longest side of an image, in pixels. */
+/** The longest side of an image, in pixels. Signal size, NOT liveness. */
 export const MAX_IMAGE_SIDE = 1280;
 /**
  * The largest image we send, in bytes of the encoded WebP (`hearth-image-scale.ts`
  * compares the encoded blob's size). Signal size, NOT liveness.
  */
 export const HEARTH_IMAGE_MAX_BYTES = 300_000;
-/** The same when a target is on the signals-media carrier. */
+/** The same when a target is on the signals-media carrier. Signal size, NOT liveness. */
 export const HEARTH_IMAGE_SIGNALS_MAX_BYTES = 60_000;
+/** The longest image side when a target is on the signals-media carrier. Signal size, NOT liveness. */
 export const HEARTH_IMAGE_SIGNALS_MAX_SIDE = 640;
 /** Moss sends every image as WebP. */
 const IMAGE_DATA_URL = /^data:image\/webp;base64,([A-Za-z0-9+/]+={0,2})$/;

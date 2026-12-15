@@ -7,8 +7,9 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
 import type { Clock } from '../clock.js';
 
-/** How long a peer has to confirm a message before it is sent again. Doubles with each attempt. */
+/** How long a peer has to confirm a message before it is sent again. Doubles with each attempt. Resend pacing, NOT liveness. */
 export const RESEND_AFTER_MS = 5000;
+/** The longest wait between two resends. Resend pacing, NOT liveness. */
 export const MAX_RESEND_AFTER_MS = 5 * 60 * 1000;
 
 type Entry = { created: number; lastSent: number; attempts: number; wanted: boolean };

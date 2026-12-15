@@ -12,11 +12,11 @@ import {
 
 /** The ModuleData module id of Hearth traffic. */
 export const HEARTH_MODULE_ID = 'hearth';
-/** The longest text that this Presence sends. */
+/** The longest text that this Presence sends. Signal size, NOT liveness. */
 export const MAX_MESSAGE_CHARACTERS = 2000;
-/** Higher, because older versions have no limit. */
+/** The longest text accepted; higher, because older versions have no limit. Signal size, NOT liveness. */
 export const MAX_RECEIVED_CHARACTERS = 10_000;
-/** The clocks of members can differ, also by a wrong time zone. */
+/** How far a message's `created` may be from our clock (clocks can differ, also by a wrong time zone). Message validity, NOT liveness. */
 export const MAX_CLOCK_DIFFERENCE_MS = 24 * 60 * 60 * 1000;
 
 export type HearthChunk =
