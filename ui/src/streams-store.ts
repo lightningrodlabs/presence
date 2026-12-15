@@ -362,9 +362,10 @@ export class StreamsStore {
 
   /** Whether this browser can do WebRTC at all (`deps.webrtcSupported`,
    *  absent = true). Without it the store acts as if the kill switch were
-   *  on (`webrtcGloballyDisabled`), declares no `sdp-fsm` capabilities
-   *  (`_initialConversationPayload`) and offers no screen share, which
-   *  only WebRTC carries. */
+   *  on (`webrtcGloballyDisabled`) and declares no `sdp-fsm` capabilities
+   *  (`_initialConversationPayload`). It still offers screen share when
+   *  the host has `acquireScreen` (`canShareScreen`): the share goes over
+   *  signals (spec 2026-12-14-screen-share-over-signals-design.md, D9). */
   get webrtcSupported(): boolean {
     return this.deps.webrtcSupported !== false;
   }

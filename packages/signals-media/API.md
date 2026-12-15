@@ -2091,7 +2091,8 @@ const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as co
 ```
 
 Sender capture resolutions in px per (square) frame for the Fixed rate mode.
-Auto uses `FILMSTRIP_AUTO_SIDES`.
+Auto uses the carrier profile's `sides` (`FILMSTRIP_AUTO_SIDES` for the
+camera profile).
 
 ### `FilmstripCaptureSize`
 

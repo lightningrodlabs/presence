@@ -53,6 +53,8 @@ export class SendTimings {
  * record's promise; `drain()` throws.
  */
 export function teeSendTimings(...records: SendTimings[]): SendTimings {
+  // No constructor runs: only `timeSend` and `drain` are overridden, so a
+  // method added to SendTimings later runs on a tee with no `samples`.
   const tee = Object.create(SendTimings.prototype) as SendTimings;
   tee.timeSend = (kind, bytes, now, p) => {
     const settled = records.map(r => r.timeSend(kind, bytes, now, p));

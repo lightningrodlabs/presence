@@ -3,9 +3,14 @@
  * `__tests__/profiles.ts`; spec
  * `docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`)
  * over the link model of `link-sim.ts`, which runs the functions that
- * ship. A screen clip goes out in parts of `SCREEN_CHUNK_BYTES`
+ * ship. A screen clip goes out in parts of `SCREEN_TEST.chunkBytes`
  * characters, and the receiver reports a clip's seq only when its last
  * part arrives (`filmstrip-chunking.ts`).
+ *
+ * `measure` (`sim-metrics.ts`) caps the link at the camera's `MAX_BPS`
+ * (about 1.92 Mbps) when it computes `share`, so a screen run on a link
+ * faster than that would not be measured against its whole link. Every
+ * run here is under it.
  *
  * The shape follows `filmstrip-target-link-sim.test.ts`: a `test.fails`
  * case holds a bound a user expects and the policy does not meet, with

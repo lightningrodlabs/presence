@@ -109,18 +109,16 @@ writing.
   with one warning per peer. An honest camera clip is never over 384.
 - A link simulation of the screen profile
   (`__tests__/filmstrip-screen-link-sim.test.ts`; `__tests__/link-sim.ts`
-  takes a `profile`). Measured: 78% of a steady 1 Mbps link at 1280 px, never
-  over 1.6 s behind; 39% of a 300 kbps link, under the wanted 50%
-  (`test.fails`), never over 1.6 s behind.
+  takes a `profile`). Its measured results are recorded in the Presence
+  design spec (section 8, Stage 1).
 
 ### Interop
 
-A 0.3.0 receiver knows no `part`/`parts`. It drops a chunked part at its
-geometry test, or accepts it and paints the part's slice of the JPEG as a
-broken image. Read against the `signals-media-v0.3.0` tag: every part repeats
-the clip's `n` and `p`, so the geometry test passes; the first part of a seq to
-arrive is painted broken, and the other parts of that seq are dropped as not
-newer. A camera carrier never sends parts, so camera video between
+A 0.3.0 receiver knows no `part`/`parts`, and reads a chunked part as a whole
+clip. Read against the `signals-media-v0.3.0` tag: every part repeats the
+clip's `n` and `p`, so its geometry test passes; the first part of a seq to
+arrive is painted as a broken image (it holds only a slice of the JPEG), and
+the other parts of that seq are dropped as not newer. A camera carrier never sends parts, so camera video between
 0.3.0 and 0.4.0 is unchanged. Presence keeps parts off such a peer with a
 capability gate: a screen target must declare the screen-filmstrip capability
 (spec D5).

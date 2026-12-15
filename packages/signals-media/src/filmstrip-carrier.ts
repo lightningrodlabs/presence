@@ -116,7 +116,8 @@ export type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number];
 
 /**
  * Sender capture resolutions (square, in pixels per frame) for the
- * Fixed menu. Auto uses `FILMSTRIP_AUTO_SIDES`, from 128 px up. The
+ * Fixed menu. Auto uses the carrier profile's `sides`
+ * (`FILMSTRIP_AUTO_SIDES`, from 128 px up, for the camera profile). The
  * receiver's size slider interpolates display size between the capture
  * size and the full pane, so larger captures stay crisp when scaled up.
  */
@@ -509,6 +510,8 @@ export class FilmstripCarrier {
     this._rxWindows.clear();
     this._targets = emptyTargets();
     this._lastLoggedBps.clear();
+    // Cleared without re-applying the rate: `getSendingRate()` reads the
+    // capped level while unbound, and the next `startCapture` re-applies.
     this._levelCeiling = null;
     this._resetLogState();
     for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
@@ -582,7 +585,9 @@ export class FilmstripCarrier {
 
     // The profile's hint: the camera's 'motion' biases the pipeline toward
     // smooth frame rate over per-frame quality; the screen's 'detail'
-    // toward sharp text. Default is unset.
+    // toward sharp text. Default is unset. Declared: the track is the
+    // host's, so a host that also sends it over WebRTC (Presence's screen
+    // share) gets the hint on that sender too.
     try { (handle.track as any).contentHint = this.profile.contentHint; } catch {}
 
     // Diagnostic — what did the camera negotiate?
@@ -1024,7 +1029,8 @@ export class FilmstripCarrier {
     // Reports of the previous capture can arrive after its stop
     // (`receiveFeedback` takes them whenever the peer is a target): the
     // new capture starts every target in search at the start rate, with
-    // no acks and no ceiling.
+    // no acks and no known rate (`ceilingBps`, the rate a target is known
+    // to take; not the host's level cap, `_levelCeiling`, which stays).
     this._targets = emptyTargets();
     this._lastLoggedBps.clear();
     if (this._rateMode.mode === 'auto') {
@@ -1044,7 +1050,9 @@ export class FilmstripCarrier {
 
   /**
    * Caps the level at `level` until it is set to null, whatever the rate
-   * mode; `getRateMode()` still reads the user's mode. A lower ceiling
+   * mode; `getRateMode()` still reads the user's mode. This level cap
+   * (`_levelCeiling`) is the host's; it is not a target's `ceilingBps`
+   * (the rate that target is known to take). A lower ceiling
    * applies at once; null restores a Fixed level at once and lets Auto
    * step up again. `unbind()` clears it. Pinned in
    * `__tests__/filmstrip-level-ceiling.test.ts`.

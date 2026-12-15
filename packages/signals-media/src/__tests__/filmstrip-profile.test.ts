@@ -141,6 +141,9 @@ describe('chooseByEstimate with the screen profile', () => {
     const r = chooseByEstimate({ ...estimate, capacityBytesPerSec: 150_000 }, true, 5, 1280, SCREEN_TEST)!;
     expect([r.fps, r.side]).toEqual([1, 1280]);
   });
+  // All or nothing: every screen side's clip is over one part, so the
+  // budget unit is the same 8192 characters at every side and the chunk
+  // test passes or fails for all sides at once.
   it('at 1 Mbps one chunk takes 65.5 ms, over the 60 ms voice budget: the smallest side', () => {
     const r = chooseByEstimate(estimate, true, 5, 1280, SCREEN_TEST)!;
     expect(r.side).toBe(480);
