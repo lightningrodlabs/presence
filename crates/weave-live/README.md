@@ -52,6 +52,7 @@ session.close().await;
 - An origin that removes a reader from its audience ends that subscription with `Failed`. If the origin admits the reader again, the host must subscribe again. The same is true after the origin closes. The reason text does not tell these cases apart.
 - A slow reader loses media. The event queue holds 8 events, and a video frame or audio block that finds it full is dropped and counted (`video_frames_dropped`, `audio_blocks_dropped`). State events are never dropped.
 - A lower rung keeps the source's shape. A 640x480 source is published at 240x180, 480x360 and 640x480.
+- Every received audio block has 960 samples of 48 kHz mono. The decoder's first frame is shorter, so the crate cuts the stream into whole blocks (`src/reblock.rs`). Audio in another format is dropped and counted.
 - Received frames and blocks carry `capture_micros` 0. The broadcast re-anchors timestamps, so the sender's capture time does not arrive.
 
 ## Constants

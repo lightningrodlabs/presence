@@ -14,7 +14,8 @@ use iroh_live::{
 };
 use tokio::sync::{mpsc, watch};
 
-use crate::{path_kind, pick_rendition, AudioBlock, I420Frame, PathKind};
+use iroh_live::media::{audio, AudioFormat};
+use crate::{path_kind, pick_rendition, AudioBlock, I420Frame, PathKind, AUDIO_BLOCK_SAMPLES, AUDIO_SAMPLE_RATE};
 
 /// The player's hold. Not liveness: it trades delay for smooth playout, and
 /// 60 to 100 ms are the values of every Stage 0 run.
@@ -220,6 +221,7 @@ async fn run(
     let mut video = player.video_frames();
     let mut audio = player.audio_frames();
     let mut seen = 0u64;
+    let mut reblock = crate::reblock::Reblock::default();
     loop {
         tokio::select! {
             changed = max_height.changed() => {
@@ -257,13 +259,21 @@ async fn run(
             }
             block = audio.next() => {
                 let Some(block) = block else { return Ok(()) };
-                let out = AudioBlock { samples: block.samples.to_vec(), capture_micros: 0 };
-                // Never wait for a slow reader: waiting delivers this audio late
-                // and stops the video arm from running, so it drops nothing.
-                match tx.try_send(SubscriptionEvent::Audio(out)) {
-                    Ok(()) => { shared.audio_blocks.fetch_add(1, Ordering::Relaxed); }
-                    Err(mpsc::error::TrySendError::Full(_)) => { shared.audio_blocks_dropped.fetch_add(1, Ordering::Relaxed); }
-                    Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
+                // A reader plays 960-sample blocks of 48 kHz mono. Another format is not played.
+                let mono_48k = AudioFormat { sample_rate: AUDIO_SAMPLE_RATE, layout: audio::Layout::Mono };
+                if block.format != mono_48k {
+                    shared.audio_blocks_dropped.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                for samples in reblock.push(&block.samples, AUDIO_BLOCK_SAMPLES) {
+                    let out = AudioBlock { samples, capture_micros: 0 };
+                    // Never wait for a slow reader: waiting delivers this audio late
+                    // and stops the video arm from running, so it drops nothing.
+                    match tx.try_send(SubscriptionEvent::Audio(out)) {
+                        Ok(()) => { shared.audio_blocks.fetch_add(1, Ordering::Relaxed); }
+                        Err(mpsc::error::TrySendError::Full(_)) => { shared.audio_blocks_dropped.fetch_add(1, Ordering::Relaxed); }
+                        Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
+                    }
                 }
             }
         }

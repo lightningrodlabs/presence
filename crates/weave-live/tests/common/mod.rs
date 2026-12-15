@@ -86,6 +86,8 @@ pub struct Seen {
     pub states: Vec<SubscriptionState>,
     pub frames: Vec<I420Frame>,
     pub audio: usize,
+    /// The sample count of each audio block.
+    pub audio_lens: Vec<usize>,
 }
 
 impl Seen {
@@ -105,7 +107,10 @@ pub async fn until(sub: &mut Subscription, done: impl Fn(&Seen) -> bool) -> Seen
         match tokio::time::timeout_at(end, sub.next()).await {
             Ok(Some(SubscriptionEvent::State(s))) => seen.states.push(s),
             Ok(Some(SubscriptionEvent::Video(f))) => seen.frames.push(f),
-            Ok(Some(SubscriptionEvent::Audio(_))) => seen.audio += 1,
+            Ok(Some(SubscriptionEvent::Audio(block))) => {
+                seen.audio += 1;
+                seen.audio_lens.push(block.samples.len());
+            }
             Ok(None) | Err(_) => panic!(
                 "the condition was not met: states {:?}, {} frames, {} audio blocks",
                 seen.states,

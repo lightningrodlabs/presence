@@ -3,6 +3,7 @@ mod audience;
 mod endpoint_plan;
 mod ladder;
 mod path_kind;
+mod reblock;
 mod rendition;
 mod session;
 mod subscription;

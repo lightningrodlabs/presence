@@ -30,6 +30,7 @@ async fn b_receives_the_video_and_audio_that_a_pushes() {
     let seen = common::until(&mut sub, |s| s.frames.len() >= 45 && s.audio >= 100).await;
     assert_eq!(seen.states, [SubscriptionState::Connecting, SubscriptionState::Connected]);
     assert!(seen.frames.iter().all(|f| (f.width, f.height) == (320, 180) && f.data.len() == 320 * 180 * 3 / 2));
+    assert!(seen.audio_lens.iter().all(|n| *n == 960), "every block is 20 ms: {:?}", seen.audio_lens);
     pump.abort();
     a.close().await;
     b.close().await;
