@@ -242,7 +242,10 @@ Each stage is one or more branches with its own plan, review and doc sync.
 
   Stage 2 was reviewed on 2026-12-15 by a session that did not write it. It found no Critical and three Important findings.
 
-  Merge gate, not passed: two seats of the stand-alone app on the new lock, and one seat against a Moss node. The lock moves every build of the app to iroh 1.7.0, and the plan made this run a condition of the stage. Do not merge the branch before the run is recorded here.
+  Merge gate, half passed: two seats of the stand-alone app on the new lock, and one seat against a Moss node. The lock moves every build of the app to iroh 1.7.0, and the plan made this run a condition of the stage.
+
+  - Two seats with each other: passed. The owner ran two dev seats with the `live` feature on one machine on 2026-12-15, on a local `kitsune2-bootstrap-srv`. The seats connected to each other in a room. The owner's report does not say which carrier each direction used.
+  - One seat against a Moss node on the production network: not run. Do not merge the branch before this run is recorded here.
 
   Fixed on the branch, each with a test that failed first, and not re-reviewed:
 
@@ -332,7 +335,7 @@ These come from the documentation or from inference. Stage 0 checks each one.
 
 Not run for Stage 2, observed 2026-12-15:
 
-- Two seats of the stand-alone app on the new lock. So Holochain network traffic on iroh 1.7.0 is still not checked, in a `live` build or in a default one.
+- One seat of the stand-alone app against a Moss node, on the new lock. Two dev seats connected to each other on 2026-12-15 (Section 8, Stage 2). So Holochain traffic between two iroh 1.7.0 nodes on a local relay is checked once. Traffic between an iroh 1.7.0 node and a Moss node, and on the production relay, is not checked. A build without the `live` feature was not run.
 - The app with the `live` feature in a window. Run by the owner on 2026-12-15 in one dev seat (`npm run start:standalone:live`, Linux, WebKitGTK): from the page's console, `live_endpoint` named the bridge, the page opened the socket, and `hello` and `open` were answered with a 64-character endpoint id and an origin on the dev relay. So the dev page's `Origin` is admitted and the dev build lets the page open `ws://127.0.0.1`. Not run: the page's own client (`liveMediaOver`) in a window, media through the socket in a window, and any release build.
 - The release CSP with the bridge. The conf was read by a test (`ui/src/__tests__/standalone-csp.test.ts`). No release build was started.
 - The bridge on a relay. Every test runs two bridges on one machine with no relay.
