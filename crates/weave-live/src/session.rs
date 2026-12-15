@@ -159,6 +159,7 @@ impl Session {
         let publish = |e: &dyn std::fmt::Display| Error::Publish(e.to_string());
         let inner = &self.inner;
         let mut now = inner.publishing.lock().unwrap();
+        let video_was_on = now.video.is_some();
         match (video, now.video.is_some()) {
             (true, false) => {
                 let c = inner.config.video;
@@ -187,7 +188,14 @@ impl Session {
             (true, false) => {
                 let format = AudioFormat { sample_rate: AUDIO_SAMPLE_RATE, layout: audio::Layout::Mono };
                 let (tx, source) = AudioSource::push(format);
-                inner.broadcast.set_audio(source, AudioEncoding::voice()).map_err(|e| publish(&e))?;
+                if let Err(e) = inner.broadcast.set_audio(source, AudioEncoding::voice()) {
+                    // Both kinds or neither: video that this call turned on goes off again.
+                    if video && !video_was_on {
+                        inner.broadcast.clear_video();
+                        now.video = None;
+                    }
+                    return Err(publish(&e));
+                }
                 now.audio = Some(tx);
             }
             (false, true) => {
@@ -309,9 +317,27 @@ impl Session {
         if self.inner.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.inner.node.shutdown().await;
-        let _ = self.inner.router.shutdown().await;
-        self.inner.endpoint.close().await;
+        let i = &self.inner;
+        shutdown(i.node.clone(), i.router.clone(), i.endpoint.clone()).await;
+    }
+}
+
+async fn shutdown(node: Node, router: Router, endpoint: Endpoint) {
+    node.shutdown().await;
+    let _ = router.shutdown().await;
+    endpoint.close().await;
+}
+
+/// A session that is dropped without `close()` closes the same way. Its
+/// subscriptions hold the node, so without this they keep the endpoint alive.
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(shutdown(self.node.clone(), self.router.clone(), self.endpoint.clone()));
+        }
     }
 }
 

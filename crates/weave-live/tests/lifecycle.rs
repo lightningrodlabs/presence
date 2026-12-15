@@ -175,3 +175,29 @@ async fn an_origin_that_names_another_relay_is_refused() {
     a.close().await;
     b.close().await;
 }
+
+#[tokio::test]
+async fn a_dropped_session_closes_like_a_closed_one() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    a.set_publishing(true, true).await.unwrap();
+    b.set_publishing(true, true).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
+    b.set_audience(&[a.endpoint_id()]).unwrap();
+    let pump = common::pump(&a, 320, 180, 15);
+    let mut reads_a = b.subscribe(a.origin(), 180);
+    // a's own subscription stays alive after the drop.
+    let mut reads_b = a.subscribe(b.origin(), 180);
+    let (states, _, _) = common::collect(&mut reads_a, 4000).await;
+    assert!(states.contains(&SubscriptionState::Connected), "{states:?}");
+    common::collect(&mut reads_b, 500).await;
+
+    pump.abort();
+    let _ = pump.await;
+    drop(a);
+    let (states, _, _) = common::collect(&mut reads_a, 15_000).await;
+    assert!(states.last().is_some_and(failed), "b's subscription ends: {states:?}");
+    let (states, _, _) = common::collect(&mut reads_b, 5000).await;
+    assert!(states.last().is_some_and(failed), "the dropped session's own subscription ends: {states:?}");
+    b.close().await;
+}

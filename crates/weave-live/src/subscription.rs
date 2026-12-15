@@ -57,6 +57,8 @@ pub struct SubscriptionStats {
     pub video_frames: u64,
     /// Frames dropped because the reader was slow.
     pub video_frames_dropped: u64,
+    /// Frames lost because they did not convert to I420.
+    pub video_frames_failed: u64,
     pub audio_blocks: u64,
     /// Blocks dropped because the reader was slow.
     pub audio_blocks_dropped: u64,
@@ -82,6 +84,7 @@ pub(crate) struct Shared {
     pub(crate) max_height: watch::Sender<u32>,
     pub(crate) video_frames: AtomicU64,
     pub(crate) video_frames_dropped: AtomicU64,
+    pub(crate) video_frames_failed: AtomicU64,
     pub(crate) audio_blocks: AtomicU64,
     pub(crate) audio_blocks_dropped: AtomicU64,
     report: watch::Sender<PlayerReport>,
@@ -104,6 +107,7 @@ impl Subscription {
             max_height: watch::Sender::new(max_height),
             video_frames: AtomicU64::new(0),
             video_frames_dropped: AtomicU64::new(0),
+            video_frames_failed: AtomicU64::new(0),
             audio_blocks: AtomicU64::new(0),
             audio_blocks_dropped: AtomicU64::new(0),
             report: watch::Sender::new((None, None, None)),
@@ -162,6 +166,7 @@ impl Subscription {
             decoder,
             video_frames: self.shared.video_frames.load(Ordering::Relaxed),
             video_frames_dropped: self.shared.video_frames_dropped.load(Ordering::Relaxed),
+            video_frames_failed: self.shared.video_frames_failed.load(Ordering::Relaxed),
             audio_blocks: self.shared.audio_blocks.load(Ordering::Relaxed),
             audio_blocks_dropped: self.shared.audio_blocks_dropped.load(Ordering::Relaxed),
             playout_delay_ms,
@@ -233,7 +238,11 @@ async fn run(
                     let delay = player.stats().latency.as_secs_f64() * 1000.0;
                     shared.report.send_replace((status.rendition, status.decoder, Some(delay)));
                 }
-                let i420 = frame.surface.to_i420().map_err(|x| e(&x))?;
+                // One frame that does not convert is lost. The subscription goes on.
+                let Ok(i420) = frame.surface.to_i420() else {
+                    shared.video_frames_failed.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
                 let out = I420Frame {
                     width: i420.width(),
                     height: i420.height(),
