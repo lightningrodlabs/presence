@@ -15,6 +15,7 @@ import { parseSignalPayload } from '../signal-payload.js';
 import type { KeyValueStore } from '../store-deps.js';
 import type { RoomSignal } from '../types.js';
 import type { ProfilesView } from '../host/host.js';
+import type { HearthDictation } from './hearth-dictation.js';
 import type { HearthHistoryStorage } from './hearth-history.js';
 import { IndexedDbHearthImageStore } from './hearth-image-store.js';
 import { HEARTH_MODULE_ID, type HearthChunk } from './hearth-payload.js';
@@ -45,6 +46,8 @@ export interface HearthHost {
   /** Ticks when a nickname arrives or changes, so a view reads them again. */
   nicknameChanges: Readable<number>;
   saveFile?(name: string, bytes: Uint8Array): Promise<void>;
+  /** Dictation into the input; absent where the host has no local models. */
+  dictation?: HearthDictation;
   /** Counts and states only: never message text, file names or nicknames. */
   log(line: string): void;
 }
@@ -148,6 +151,7 @@ export function hearthHostFor(input: {
   myNickname: HearthHost['myNickname'];
   nicknameOf: HearthHost['nicknameOf'];
   nicknameChanges: HearthHost['nicknameChanges'];
+  dictation?: HearthDictation;
   log: (line: string) => void;
 }): { host: HearthHost; slots: HearthHostSlots; dispose(): void } {
   const { roomClient, roomKey, local, session } = input;
@@ -189,6 +193,7 @@ export function hearthHostFor(input: {
     myNickname: input.myNickname,
     nicknameOf: input.nicknameOf,
     nicknameChanges: input.nicknameChanges,
+    ...(input.dictation ? { dictation: input.dictation } : {}),
     log: input.log,
   };
 

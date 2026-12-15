@@ -8,6 +8,7 @@ import { readable } from '@holochain-open-dev/stores';
 import { ManualClock } from '../clock.testing.js';
 import { FakeKeyValueStore } from '../store-deps.testing.js';
 import type { ImageAttachment } from './hearth-attachment.js';
+import type { HearthDictation } from './hearth-dictation.js';
 import type { HearthHost } from './hearth-host.js';
 import type { HearthImageStore } from './hearth-image-store.js';
 import type { HearthChunk } from './hearth-payload.js';
@@ -48,6 +49,7 @@ export type FakeHearthHostOverrides = {
   clock?: ManualClock;
   kv?: FakeKeyValueStore;
   agents?: AgentPubKeyB64[];
+  dictation?: HearthDictation;
 };
 
 class MemoryImageStore implements HearthImageStore {
@@ -86,6 +88,7 @@ export function makeFakeHearthHost(overrides: FakeHearthHostOverrides = {}): Fak
     myNickname: () => undefined,
     nicknameOf: agent => host.nicknames[agent],
     nicknameChanges: readable(0),
+    ...(overrides.dictation ? { dictation: overrides.dictation } : {}),
     afterSend: [],
     send(to, chunk) {
       const record: FakeSend = { to: [...to], chunk, at: clock.now() };

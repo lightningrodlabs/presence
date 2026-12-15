@@ -2,7 +2,7 @@
 // network: `send` is given by the panel. Behavior follows Moss
 // `src/renderer/src/groups/elements/foyer-input.ts` at 3ae5522c (Enter sends,
 // Shift+Enter is a new line, an unsent draft is given back); not a copy: a
-// native textarea, text only (dictation comes in a later task), plus a pasted image (`hearth-image-scale.ts`). The `@` popup follows the same file: `hearth-mentions.ts`
+// native textarea, plus dictation (`hearth-dictation.ts`) and a pasted image (`hearth-image-scale.ts`). The `@` popup follows the same file: `hearth-mentions.ts`
 // finds the query, `hearth-mention-popup.ts` shows the candidates.
 
 import { css, html, LitElement } from 'lit';
@@ -24,6 +24,8 @@ import {
 } from '../hearth-mentions.js';
 import { canEncodeWebp, scaleImage } from './hearth-image-scale.js';
 import { inputKeyAction } from './hearth-input-keys.js';
+import { insertAtCaret, type HearthDictation } from '../hearth-dictation.js';
+import type { DictationState } from './hearth-attach-menu.js';
 import './hearth-attach-menu.js';
 import './hearth-mention-popup.js';
 
@@ -45,6 +47,10 @@ export class HearthInput extends LitElement {
   /** Offers a file to the room; rejects for a file that cannot be sent. */
   @property({ attribute: false })
   offerFile: ((file: File) => Promise<void>) | undefined;
+
+  /** Dictation into this input; absent where the host has no local models. */
+  @property({ attribute: false })
+  dictation: HearthDictation | undefined;
 
   /** Injected so tests need no canvas; the defaults are the browser's. */
   @property({ attribute: false })
@@ -78,8 +84,108 @@ export class HearthInput extends LitElement {
   @state()
   private _selectedCandidate = 0;
 
+  @state()
+  private _dictationState: DictationState = 'idle';
+
+  /** What is being said now: shown apart from the message, never part of it. */
+  @state()
+  private _interim = '';
+
+  @state()
+  private _dictationError: string | undefined;
+
+  /** The running session; undefined while idle or while a start is pending. */
+  private _dictationHandle: { stop(): Promise<void> } | undefined;
+  /** Bumped when the element leaves, so a start still pending stops what it gets. */
+  private _dictationRun = 0;
+
   /** The `@` whose popup the user closed with Escape. */
   private _dismissedMention: number | undefined;
+
+  disconnectedCallback() {
+    this._dictationRun += 1;
+    void this._endDictation();
+    super.disconnectedCallback();
+  }
+
+  private async _endDictation() {
+    const handle = this._dictationHandle;
+    this._dictationHandle = undefined;
+    this._dictationState = 'idle';
+    this._interim = '';
+    await handle?.stop().catch(() => undefined);
+  }
+
+  private async _toggleDictation() {
+    const dictation = this.dictation;
+    if (!dictation) return;
+    if (this._dictationState === 'listening') {
+      const handle = this._dictationHandle;
+      this._dictationState = 'stopping';
+      this._interim = '';
+      // Finals still in flight land in the text before the stop resolves.
+      await handle?.stop().catch(() => undefined);
+      this._dictationHandle = undefined;
+      this._dictationState = 'idle';
+      return;
+    }
+    if (this._dictationState !== 'idle' || dictation.blocked()) return;
+    this._dictationError = undefined;
+    this._dictationState = 'starting';
+    const run = ++this._dictationRun;
+    const current = () => run === this._dictationRun && this.isConnected;
+    try {
+      const handle = await dictation.start({
+        interim: text => {
+          if (current()) this._interim = text;
+        },
+        final: text => {
+          if (!this.isConnected || run !== this._dictationRun) return;
+          this._interim = '';
+          this._insertDictated(text);
+        },
+        error: e => {
+          if (!current()) return;
+          this._dictationHandle = undefined;
+          this._dictationState = 'idle';
+          this._interim = '';
+          this._dictationError = msg(
+            str`Dictation stopped: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        },
+      });
+      if (!current()) {
+        await handle.stop().catch(() => undefined);
+        return;
+      }
+      // An error that fired while the start was settling has already ended it.
+      if (this._dictationState === 'starting') {
+        this._dictationHandle = handle;
+        this._dictationState = 'listening';
+      } else {
+        await handle.stop().catch(() => undefined);
+      }
+    } catch (e) {
+      if (!current()) return;
+      this._dictationState = 'idle';
+      this._dictationError = msg(
+        str`Dictation did not start: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  private _insertDictated(text: string) {
+    const textarea = this._textarea;
+    if (!textarea) return;
+    const { text: next, caret } = insertAtCaret(
+      textarea.value,
+      textarea.selectionStart ?? textarea.value.length,
+      textarea.selectionEnd ?? textarea.value.length,
+      text,
+    );
+    this._setText(next);
+    textarea.setSelectionRange(caret, caret);
+  }
 
   focusInput() {
     this._textarea?.focus();
@@ -244,8 +350,17 @@ export class HearthInput extends LitElement {
           </div>`
         : ''}
       ${this._renderAttachment()}
+      ${this._dictationError
+        ? html`<div class="dictation-error" role="status">${this._dictationError}</div>`
+        : ''}
+      ${this._interim
+        ? html`<div class="interim" role="status" aria-live="polite">${this._interim}</div>`
+        : ''}
       <div class="row">
         <hearth-attach-menu
+          .dictation=${this.dictation}
+          .dictationState=${this._dictationState}
+          @dictate-toggle=${() => void this._toggleDictation()}
           @file-chosen=${(e: CustomEvent<File>) => void this._onFileChosen(e.detail)}
         ></hearth-attach-menu>
         <textarea
@@ -352,8 +467,15 @@ export class HearthInput extends LitElement {
     .remove-attachment:focus-visible {
       outline: 2px solid currentColor;
     }
+    .interim {
+      font-size: 13px;
+      font-style: italic;
+      opacity: 0.7;
+      margin-bottom: 4px;
+    }
     .image-error,
     .file-error,
+    .dictation-error,
     .too-long {
       font-size: 12px;
       color: #ffb4b4;

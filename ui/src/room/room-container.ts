@@ -31,10 +31,12 @@ import { PresenceLogger } from '../logging';
 import { roomTranscriptKey } from './transcripts/store';
 import { systemClock } from '../clock';
 import { hearthEnabled } from '../hearth/hearth-enabled';
+import { hearthDictationFor } from '../hearth/hearth-dictation';
 import { hearthHostFor, nicknameReaders, type HearthHostSlots } from '../hearth/hearth-host';
 import { IndexedDbHearthImageStore } from '../hearth/hearth-image-store';
 import { removeExpiredHearthHistories } from '../hearth/hearth-storage';
 import { RoomHearth } from '../hearth/room-hearth';
+import { parseTranscriptionPayload, transcriptionController } from './modules/transcription';
 
 @localized()
 @customElement('room-container')
@@ -174,6 +176,7 @@ export class RoomContainer extends LitElement {
       myNickname: nicknames.myNickname,
       nicknameOf: nicknames.nicknameOf,
       nicknameChanges: nicknames.nicknameChanges,
+      dictation: this._hearthDictation(),
       log: line => this._presenceLogger?.logCustomMessage(line),
     });
     this._hearthSlots = slots;
@@ -184,6 +187,40 @@ export class RoomContainer extends LitElement {
     };
     this.roomHearth = new RoomHearth(host);
     this.roomHearth.start();
+  }
+
+  /** Dictation into the Hearth input; undefined where the host has no local
+   *  models. It reads the call's microphone track when a call has one open
+   *  (never stopping or replacing it) and opens its own microphone otherwise,
+   *  so the closures look the call up when they run: the Hearth is built
+   *  before the call's store exists. */
+  private _hearthDictation() {
+    return hearthDictationFor({
+      localModels: this._host.localModels,
+      micDeviceTrack: () => {
+        const track = this.streamsStore?.micSource?.deviceTrack;
+        return track && track.readyState === 'live' ? track : undefined;
+      },
+      openMic: async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const track = stream.getAudioTracks()[0];
+        if (!track) {
+          stream.getTracks().forEach(t => t.stop());
+          throw new Error('No microphone was found');
+        }
+        return { track, release: () => stream.getTracks().forEach(t => t.stop()) };
+      },
+      // Our own live transcript: its session, or its capture, is running.
+      transcriptionRunning: () => {
+        const store = this.streamsStore;
+        if (!store) return false;
+        return (
+          get(transcriptionController.isCapturing) ||
+          get(transcriptionController.isStarting) ||
+          !!parseTranscriptionPayload(get(store._myModuleStates)['transcription'] ?? null)?.enabled
+        );
+      },
+    });
   }
 
   /** Idempotent. */

@@ -79,6 +79,7 @@ beforeEach(() => {
   storeDisconnect = vi.fn();
   connect = vi.spyOn(StreamsStore, 'connect').mockResolvedValue({
     _signalsTargets: readable(new Set<string>()),
+    _myModuleStates: readable({}),
     disconnect: storeDisconnect,
   } as unknown as StreamsStore);
 });
@@ -94,6 +95,7 @@ afterEach(() => {
 async function mountContainer(
   kind: 'moss' | 'standalone',
   beforeAppInfo?: (el: any) => void,
+  hostExtra: Record<string, unknown> = {},
 ) {
   let open!: () => void;
   const gate = new Promise<void>(r => (open = r));
@@ -101,7 +103,7 @@ async function mountContainer(
   const el = document.createElement('room-container') as any;
   el.client = fake.client;
   const pending = readable({ status: 'pending' } as const);
-  el._host = { kind, profiles: { myProfile: pending, profiles: { get: () => pending } } };
+  el._host = { kind, profiles: { myProfile: pending, profiles: { get: () => pending } }, ...hostExtra };
   el.roleName = 'presence';
   el.render = () => html``;
   document.body.appendChild(el);
@@ -183,5 +185,50 @@ describe('room-container and the Hearth', () => {
     await vi.advanceTimersByTimeAsync(HEARTH_PING_INTERVAL_MS * 3);
     expect(hearthSends(sent).length).toBe(before);
     expect(storeDisconnect).toHaveBeenCalled();
+  });
+
+  it('(e) dictation exists only where the host has local models', async () => {
+    const without = await mountContainer('standalone');
+    expect(without.el.roomHearth.dictation).toBeUndefined();
+    without.el.remove();
+    const withModels = await mountContainer('standalone', undefined, {
+      localModels: { capabilities: async () => ({}), asr: {} },
+    });
+    expect(withModels.el.roomHearth.dictation).toBeDefined();
+  });
+
+  it('(f) dictation reads the call\'s live device track and opens no mic of its own', async () => {
+    const getUserMedia = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true });
+    const { el } = await mountContainer('standalone', undefined, {
+      localModels: { capabilities: async () => ({ asr: { available: true } }), asr: { openSession: async () => { throw new Error('stop here'); } } },
+    });
+    const track = { readyState: 'live' } as unknown as MediaStreamTrack;
+    el.streamsStore = { micSource: { deviceTrack: track }, _myModuleStates: readable({}), disconnect: vi.fn() };
+    (globalThis as any).MediaStreamTrackProcessor = class {
+      readable = { getReader: () => ({ cancel: async () => {} }) };
+    };
+    try {
+      await expect(
+        el.roomHearth.dictation.start({ interim() {}, final() {}, error() {} }),
+      ).rejects.toThrow();
+    } finally {
+      delete (globalThis as any).MediaStreamTrackProcessor;
+    }
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('(g) dictation is blocked while this user\'s own transcription is enabled in the call', async () => {
+    const { el } = await mountContainer('standalone', undefined, {
+      localModels: { capabilities: async () => ({}), asr: {} },
+    });
+    expect(el.roomHearth.dictation.blocked()).toBeUndefined();
+    el.streamsStore = {
+      disconnect: vi.fn(),
+      _myModuleStates: readable({
+        transcription: { active: true, payload: JSON.stringify({ enabled: true, requested: false }) },
+      }),
+    };
+    expect(el.roomHearth.dictation.blocked()).toBe('transcription-running');
   });
 });

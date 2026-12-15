@@ -53,10 +53,13 @@ export class RoomHearth {
   readonly retention: HearthHost['retention'];
   /** Ours: the stream view tells our messages from the others' by it. */
   readonly myPubKey: AgentPubKeyB64;
+  /** Dictation into the input; undefined where the host has no local models. */
+  readonly dictation: HearthHost['dictation'];
 
   constructor(private host: HearthHost) {
     this.retention = host.retention;
     this.myPubKey = host.myPubKey;
+    this.dictation = host.dictation;
     this.history = new HearthHistory(this.stream, host.storage, host.clock.now());
     this.unconfirmed = new UnconfirmedMessages(host.clock, (peer, created) =>
       this.resend(peer, created),

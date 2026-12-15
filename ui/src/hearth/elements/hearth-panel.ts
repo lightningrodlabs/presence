@@ -126,6 +126,7 @@ export class HearthPanel extends LitElement {
         .anyTargetOnSignalsMedia=${() => this.hearth?.anyTargetOnSignalsMedia() ?? false}
         .members=${() => this.hearth?.mentionMembers() ?? []}
         .offerFile=${(file: File) => this.hearth?.offerFile(file) ?? Promise.resolve()}
+        .dictation=${this.hearth?.dictation}
       ></hearth-input>
     `;
   }
