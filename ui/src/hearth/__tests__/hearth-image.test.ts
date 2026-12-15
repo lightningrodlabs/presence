@@ -5,12 +5,12 @@
  * `<img>` only after `parseAttachment`. The `fitWithin` block is copied from
  * Moss `src/renderer/src/groups/foyer-attachment.test.ts` at 3ae5522c.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContextProvider } from '@lit/context';
 import { readable } from '@holochain-open-dev/stores';
 import { profilesViewContext, type ProfilesView } from '../../host/host';
 import '../elements/hearth-panel';
-import { fitWithin } from '../elements/hearth-image-scale';
+import { fitWithin, scaleImage } from '../elements/hearth-image-scale';
 import type { ImageAttachment } from '../hearth-attachment';
 import { decideImageLimits } from '../hearth-attachment';
 import { makeFakeHearthHost } from '../hearth-host.testing';
@@ -240,5 +240,70 @@ describe('fitWithin', () => {
 
   it('keeps at least one pixel', () => {
     expect(fitWithin(5000, 2, 1280)).toEqual({ width: 1280, height: 1 });
+  });
+});
+
+describe('scaleImage', () => {
+  const LIMITS = { maxSide: 100, maxBytes: 300 };
+  let ctx: object | null;
+  let encoded: Array<{ size: number; type: string }>;
+  let sizes: Array<[number, number]>;
+  const close = vi.fn();
+
+  beforeEach(() => {
+    ctx = { drawImage: () => {} };
+    encoded = [];
+    sizes = [];
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 200, close }));
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => ctx) as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (
+      this: HTMLCanvasElement,
+      cb: BlobCallback,
+    ) {
+      sizes.push([this.width, this.height]);
+      const next = encoded.shift() ?? { size: 1, type: 'image/webp' };
+      cb(new Blob(['a'.repeat(next.size)], { type: next.type }));
+    } as never);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('accepts a blob exactly at maxBytes even though its data URL has more characters', async () => {
+    encoded = [{ size: 300, type: 'image/webp' }];
+    const image = await scaleImage(new Blob(['x']), LIMITS);
+    expect(image?.dataUrl.length).toBeGreaterThan(LIMITS.maxBytes);
+    expect(image).toMatchObject({ kind: 'image', width: 100, height: 50 });
+  });
+
+  it('steps quality and then size down while the blob is over the limit', async () => {
+    // Five qualities at 100 px all too large, then the next size fits.
+    encoded = [
+      ...Array.from({ length: 5 }, () => ({ size: 301, type: 'image/webp' })),
+      { size: 10, type: 'image/webp' },
+    ];
+    const image = await scaleImage(new Blob(['x']), LIMITS);
+    expect(sizes).toHaveLength(6);
+    expect(sizes[0]).toEqual([100, 50]);
+    expect(sizes[5]).toEqual([50, 25]);
+    expect(image).toMatchObject({ width: 50, height: 25 });
+  });
+
+  it('returns undefined for a result that is not WebP', async () => {
+    encoded = [{ size: 10, type: 'image/png' }];
+    expect(await scaleImage(new Blob(['x']), LIMITS)).toBeUndefined();
+  });
+
+  it('returns undefined when the canvas has no 2d context', async () => {
+    ctx = null;
+    expect(await scaleImage(new Blob(['x']), LIMITS)).toBeUndefined();
+    expect(sizes).toHaveLength(0);
+  });
+
+  it('returns undefined and closes the bitmap when nothing fits', async () => {
+    encoded = Array.from({ length: 200 }, () => ({ size: 301, type: 'image/webp' }));
+    expect(await scaleImage(new Blob(['x']), LIMITS)).toBeUndefined();
+    expect(close).toHaveBeenCalled();
   });
 });

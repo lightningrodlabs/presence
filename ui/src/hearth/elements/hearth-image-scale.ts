@@ -1,7 +1,8 @@
 // Adapted from Moss `src/renderer/src/groups/elements/scale-image.ts` at
 // 3ae5522c. Changes: `scaleImage` takes the limits from `decideImageLimits`
 // and returns undefined where Moss threw; it encodes through a canvas
-// `toBlob` (not `OffscreenCanvas`) and checks that the result is WebP;
+// `toBlob` (not `OffscreenCanvas`), checks that the result is WebP and
+// returns undefined when the canvas has no 2d context;
 // `canEncodeWebp` is new; `fitWithin` is exported and unchanged.
 
 import type { ImageAttachment } from '../hearth-attachment.js';
@@ -60,13 +61,15 @@ export async function scaleImage(
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
-      canvas.getContext('2d')?.drawImage(bitmap, 0, 0, width, height);
+      const context = canvas.getContext('2d');
+      if (!context) return undefined;
+      context.drawImage(bitmap, 0, 0, width, height);
       for (const quality of QUALITIES) {
         const encoded = await encodeWebp(canvas, quality);
         if (!encoded) return undefined;
-        const dataUrl = await toDataUrl(encoded);
-        if (dataUrl.length <= limits.maxBytes) {
-          return { kind: 'image', dataUrl, width, height };
+        // The real bytes, as Moss compares them; the data URL is about a third longer.
+        if (encoded.size <= limits.maxBytes) {
+          return { kind: 'image', dataUrl: await toDataUrl(encoded), width, height };
         }
       }
     }
