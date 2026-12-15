@@ -88,6 +88,12 @@ impl Bridge {
         Ok(Bridge { port, token, accept, sessions })
     }
 
+    /// The registry, for a test that registers a session without a connection.
+    #[cfg(test)]
+    fn sessions(&self) -> Sessions {
+        self.sessions.clone()
+    }
+
     pub fn url(&self) -> String {
         format!("ws://127.0.0.1:{}", self.port)
     }
@@ -135,11 +141,20 @@ mod tests {
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].endpoint_id(), left.endpoint_id());
         assert!(sessions.take_all().is_empty());
-        // What `stop` does with each: after it, the session refuses media.
-        let block = || AudioBlock { samples: vec![0.0; 960], capture_micros: 0 };
-        assert!(taken[0].push_audio(block()).is_ok());
-        taken[0].close().await;
-        assert!(matches!(left.push_audio(block()), Err(Error::Closed)));
         ended.close().await;
+        left.close().await;
+    }
+
+    /// Pins that `Bridge::stop` closes the sessions itself: with the close loop
+    /// removed from `stop`, this fails.
+    #[tokio::test]
+    async fn stop_closes_a_registered_session_before_it_returns() {
+        let bridge = Bridge::start(BridgeConfig::default()).await.unwrap();
+        let session = open().await;
+        bridge.sessions().add(&session);
+        let block = || AudioBlock { samples: vec![0.0; 960], capture_micros: 0 };
+        assert!(session.push_audio(block()).is_ok());
+        bridge.stop().await;
+        assert!(matches!(session.push_audio(block()), Err(Error::Closed)));
     }
 }

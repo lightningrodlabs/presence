@@ -79,7 +79,7 @@ Before the hello, one connection can make the bridge hold one message of up to `
 
 - A message above `SOCKET_MESSAGE_LIMIT`. The library ends the socket, and with it the session.
 - The `Origin` header that the app's page sends on macOS and Windows. If a webview sends `null` for the app's page, the bridge refuses the app. On Linux (WebKitGTK) a dev build and a `tauri build --debug` binary were admitted, in one run by hand each on 2026-12-15.
-- A bridge that is dropped without `stop()`. `stop()` closes every session (`stop_closes_sessions_so_a_reader_fails_at_once`), and a reader failed about 3.8 s after it on 2026-12-15, with or without the explicit close.
+- A bridge that is dropped without `stop()`. That `stop()` closes every session is pinned by `stop_closes_a_registered_session_before_it_returns` (`src/server.rs`). `a_reader_fails_soon_after_stop` only checks the outcome: a reader failed about 3.8 s after `stop` on 2026-12-15, with or without the close.
 - The order of control before media in the writer. No test fails if it is removed.
 - A page that pushes faster than the bridge reads. The page's client does not bound its send buffer.
 - The `vaapi` and `nvidia` features. The tests run the software codec.

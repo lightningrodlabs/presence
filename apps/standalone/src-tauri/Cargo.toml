@@ -45,6 +45,7 @@ holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holo
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+tokio = { version = "1", features = ["time"] }
 weave-live-bridge = { path = "../../../crates/weave-live-bridge", optional = true }
 
 # iroh-live asks for serde ^1.0.229 and Holochain pins serde =1.0.228

@@ -83,12 +83,13 @@ async fn a_new_connection_after_a_drop_gets_a_new_endpoint() {
     a.stop().await;
 }
 
-/// The reader fails within 5 s of `stop`. Observed 2026-12-15: it fails about
-/// 3.8 s after `stop` with or without the registry, because the connection
-/// task's abort already drops its session. So this pins the outcome and the
-/// registry test in `server.rs` pins that `stop` closes the sessions itself.
+/// An outcome check only: the reader fails within 5 s of `stop`. Observed
+/// 2026-12-15: it fails about 3.8 s after `stop` with or without the close loop
+/// in `stop`, because the connection task's abort already drops its session. So
+/// this does not separate the two. `stop_closes_a_registered_session_before_it_returns`
+/// in `src/server.rs` pins that `stop` closes the sessions itself.
 #[tokio::test]
-async fn stop_closes_sessions_so_a_reader_fails_at_once() {
+async fn a_reader_fails_soon_after_stop() {
     use weave_live::{Session, SessionConfig, SubscriptionEvent, SubscriptionState, VideoConfig};
     use weave_live_bridge::control::{origin_of, OriginJson};
 

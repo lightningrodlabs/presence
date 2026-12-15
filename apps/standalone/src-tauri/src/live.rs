@@ -10,6 +10,18 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::State;
 
+/// How long the app waits at exit for the bridge to close its sessions. An
+/// exit budget so that a close that hangs cannot hang the app. Not a liveness
+/// threshold.
+#[cfg_attr(not(feature = "live"), allow(dead_code))]
+pub const BRIDGE_EXIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The output of `work`, or `None` if it did not finish within `budget`.
+#[cfg_attr(not(feature = "live"), allow(dead_code))]
+pub async fn within<F: std::future::Future>(budget: std::time::Duration, work: F) -> Option<F::Output> {
+    tokio::time::timeout(budget, work).await.ok()
+}
+
 /// Where the page reaches the bridge, and the token its first message carries.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LiveEndpoint {
@@ -75,6 +87,15 @@ mod tests {
         ] {
             assert_eq!(bridge_relay(relay_url).as_deref(), expected, "{relay_url:?}");
         }
+    }
+
+    #[test]
+    fn work_that_outlasts_its_budget_is_cut_off_and_work_within_it_is_kept() {
+        tauri::async_runtime::block_on(async {
+            let short = std::time::Duration::from_millis(20);
+            assert_eq!(within(short, async { 7 }).await, Some(7));
+            assert_eq!(within(short, std::future::pending::<()>()).await, None);
+        });
     }
 
     #[cfg(feature = "live")]

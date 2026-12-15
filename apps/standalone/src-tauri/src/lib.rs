@@ -117,7 +117,10 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 use tauri::Manager;
                 if let Some(bridge) = app.try_state::<live::LiveBridge>().and_then(|state| state.take()) {
-                    tauri::async_runtime::block_on(bridge.stop());
+                    let stopped = tauri::async_runtime::block_on(live::within(live::BRIDGE_EXIT_BUDGET, bridge.stop()));
+                    if stopped.is_none() {
+                        log::warn!("the live media bridge did not close its sessions within {:?}", live::BRIDGE_EXIT_BUDGET);
+                    }
                 }
             }
             #[cfg(not(feature = "live"))]
