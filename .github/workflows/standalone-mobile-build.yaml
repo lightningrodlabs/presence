@@ -209,7 +209,8 @@ jobs:
   #   APPLE_API_KEY_ID   the API key id
   #   APPLE_API_KEY_P8   the AuthKey_<key id>.p8 file, as text or as base64
   # With the key, Xcode creates the certificate and the provisioning profile
-  # itself (automatic signing). Never run with secrets present at this writing.
+  # itself (automatic signing), which Apple allows only for an Admin-role key.
+  # This repository's own secrets override the org's for that reason.
   ios-testflight:
     if: github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, macOS, ARM64]

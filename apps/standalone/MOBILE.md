@@ -70,7 +70,7 @@ The Xcode project is committed in `src-tauri/gen/apple`. The `ios-simulator` job
 
 ### What was observed
 
-On 2026-12-15 the `ios-simulator` job built the app for the simulator on the self-hosted Mac. Nobody started that app. No build for a phone was run.
+On 2026-12-15 the `ios-simulator` job built the app for the simulator on the self-hosted Mac. Nobody started that app. On the same day the `ios-testflight` job built the app for phones, signed it, and uploaded it to TestFlight as version 0.17.5, build 12. The app was not started on a phone at this writing.
 
 ### Signing
 
@@ -92,9 +92,9 @@ CI reads four secrets of the `lightningrodlabs` organization, the ones the Moss 
 - `APPLE_API_KEY_ID`: the key id.
 - `APPLE_API_KEY_P8`: the `.p8` file, as text or as base64.
 
-Steps 4 to 6 are needed only if that key cannot upload apps. The key must belong to the team that owns the app record, with the App Manager or Admin role.
+A secret of the same name in this repository overrides the organization's. This repository has its own key, because Xcode signs a TestFlight build with a certificate that Apple holds, and Apple allows that only for a key with the Admin role. The key must belong to the team that owns the app record.
 
-Then run the `standalone-mobile-build` workflow by hand. The `ios-testflight` job builds the app, signs it with the key, and uploads it to TestFlight. GitHub shows the run button only for a workflow on the default branch. That job was never run with the secrets present.
+Then run the `standalone-mobile-build` workflow by hand. The `ios-testflight` job builds the app, signs it with the key, and uploads it to TestFlight. GitHub shows the run button only for a workflow on the default branch. Enter the bundle id with no team id in front of it when you register the App ID.
 
 To build on a Mac instead, run these commands in the repository. The Mac needs Xcode, Rust with the `aarch64-apple-ios` target, and Node 22.
 
@@ -109,7 +109,7 @@ npm run tauri -w apps/standalone -- ios build --export-method app-store-connect 
 xcrun altool --upload-app --type ios --file apps/standalone/src-tauri/gen/apple/build/arm64/Presence.ipa --apiKey $APPLE_API_KEY --apiIssuer $APPLE_API_ISSUER
 ```
 
-Use a higher build number for each upload of one version. The `.ipa` path is the one Tauri documents and was not observed here.
+Use a higher build number for each upload of one version. The CI run produced the `.ipa` at that path.
 
 For one phone on a cable, no upload is needed. Run `npm run tauri -w apps/standalone -- ios dev` with `APPLE_DEVELOPMENT_TEAM` set, and trust the developer on the phone under Settings, General, VPN and Device Management. That build runs on the dev network, so it does not meet Moss peers.
 
