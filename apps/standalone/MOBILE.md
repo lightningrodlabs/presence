@@ -1,6 +1,6 @@
 # Presence stand-alone app on Android and iOS
 
-Status on 2026-12-15: an Android debug build runs in an emulator with a local fix to the runtime (see "The launch fix"). No iOS build exists.
+Status on 2026-12-15: an Android debug build runs in an emulator. No iOS build exists.
 
 ## Android
 
@@ -19,9 +19,12 @@ The APK is at `apps/standalone/src-tauri/gen/android/app/build/outputs/apk/unive
 
 The workflow `.github/workflows/standalone-mobile-build.yaml` runs the same build. A run by hand creates a prerelease `standalone-mobile-v<version>-test.<run number>` with the APK. No run of that workflow was observed at this writing.
 
-### The launch fix
+### The runtime revision
 
-An APK built from the pinned runtime revision (`051d777` in `src-tauri/Cargo.toml`) aborts at launch. The plugin's `JNI_OnLoad` initializes `ndk_context`, then tao 0.37 initializes it again in `onCreate` and asserts that it was empty. The fix removes the plugin's `JNI_OnLoad`. It is commit `dcc0eea` on branch `fix/android-context-double-init` of the `zippy/runtime-tauri` checkout, and it is not pushed at this writing. After the push, set `rev` in `src-tauri/Cargo.toml` to that commit and update `Cargo.lock`.
+`src-tauri/Cargo.toml` pins `tauri-plugin-holochain` at `e238fc0` on branch `fix/android-context-double-init` of `zippy/runtime-tauri`. That branch has two commits on top of `moss-0.16`:
+
+- `dcc0eea` removes the plugin's `JNI_OnLoad`. The plugin and tao 0.37 both initialized `ndk_context`, and tao asserts that it was empty, so every APK aborted at launch.
+- `e238fc0` moves to the Moss Holochain fork tag `holochain-0.7.2-mdns.17`, with lair 0.9.0.
 
 ### Install
 
@@ -42,7 +45,7 @@ Rust panics go to logcat under the tag `presence`: `adb logcat -s presence`. The
 
 ### What was observed
 
-These were observed in an Android 14 x86_64 emulator, with the launch fix:
+These were observed in an Android 14 x86_64 emulator on the earlier fork tag (0.7.1), with the launch fix. On the 0.7.2 tag only the first item was observed.
 
 - The conductor starts and the home screen shows.
 - A name persists across a cold start.
@@ -54,8 +57,7 @@ Not observed: a scan, a second peer, media between peers, the app in the backgro
 
 ## iOS: what is missing
 
-1. The keystore. The Moss Holochain fork tag `holochain-0.7.1-mdns.16` runs lair as a server on a unix socket. The iOS container path is longer than a socket path allows, so the app panics at launch. Commit `62e90831c` on `holochain/holochain` branch `fix/lair-inproc-no-unix-socket` fixes it in one file, `crates/holochain_keystore/src/lair_keystore.rs`. That file is identical at the Moss tag. The fix needs a new Moss fork tag and a runtime fork commit that names it.
-2. The Xcode project. `tauri ios init` runs only on macOS. The `ios-simulator` job of the mobile workflow generates `gen/apple` and uploads it. That job was never run.
-3. Signing. An install on a phone needs an Apple team, an app record for `org.lightningrodlabs.presence`, and a provisioning profile or TestFlight.
+1. The Xcode project. `tauri ios init` runs only on macOS. The `ios-simulator` job of the mobile workflow generates `gen/apple` and uploads it. That job was never run.
+2. Signing. An install on a phone needs an Apple team, an app record for `org.lightningrodlabs.presence`, and a provisioning profile or TestFlight.
 
-Already in place: `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text, and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.
+Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text, and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.
