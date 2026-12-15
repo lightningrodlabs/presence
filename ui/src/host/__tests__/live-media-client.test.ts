@@ -235,6 +235,42 @@ describe('liveMediaOver: subscriptions', () => {
   });
 });
 
+describe('liveMediaOver: numbers the bridge reads as whole', () => {
+  // The bridge parses these as unsigned integers and refuses the whole
+  // request otherwise. A camera reports 29.97 fps, and a tile's height times
+  // the pixel ratio is seldom whole.
+  it('open sends a whole size and rate', async () => {
+    const { api, sockets } = start();
+    void api.open({ roomKey: 'room', video: { width: 640.4, height: 359.6, fps: 29.97 } }).catch(() => {});
+    sockets[0].deliverOpen();
+    await settle();
+    sockets[0].ok('hello');
+    await settle();
+    expect(sockets[0].last('open').video).toEqual({ width: 640, height: 360, fps: 30 });
+  });
+
+  it('subscribe and setMaxHeight send a whole height of at least 1', async () => {
+    const { session, socket } = await opened();
+    const sub = session.subscribe(ORIGIN, { maxHeight: 202.5 });
+    expect(socket.last('subscribe').maxHeight).toBe(203);
+    sub.setMaxHeight(0.2);
+    expect(socket.last('setMaxHeight').maxHeight).toBe(1);
+    sub.setMaxHeight(359.4);
+    expect(socket.last('setMaxHeight').maxHeight).toBe(359);
+  });
+
+  it('open rejects a size or rate that is not a number, and opens no socket', async () => {
+    const { api, sockets } = start();
+    await expect(api.open({ roomKey: 'room', video: { width: NaN, height: 360, fps: 15 } })).rejects.toMatchObject({
+      code: 'bad-request',
+    });
+    await expect(api.open({ roomKey: 'room', video: { width: 640, height: 360, fps: 0 } })).rejects.toMatchObject({
+      code: 'bad-request',
+    });
+    expect(sockets).toEqual([]);
+  });
+});
+
 describe('liveMediaOver: media out', () => {
   it('sends one binary message for each push, in the wire format', async () => {
     const { session, socket } = await opened();

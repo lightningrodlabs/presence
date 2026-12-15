@@ -44,11 +44,12 @@ export function liveMediaOver(args: {
 }): LiveMediaApi {
   return {
     async open(opts) {
+      const video = videoOf(opts.video);
       const link = new Link(args.openSocket(args.url));
       try {
         await link.opened;
         await link.call('hello', { token: args.token });
-        const opened = (await link.call('open', { roomKey: opts.roomKey, video: videoOf(opts.video) })) as {
+        const opened = (await link.call('open', { roomKey: opts.roomKey, video })) as {
           endpointId: string;
           protocol: string;
         };
@@ -61,7 +62,24 @@ export function liveMediaOver(args: {
   };
 }
 
-const videoOf = (v: LiveVideoConfig) => ({ width: v.width, height: v.height, fps: v.fps });
+/**
+ * The bridge reads sizes, rates and heights as unsigned integers and refuses
+ * a request that holds any other number. A camera reports 29.97 fps, and a
+ * tile's height times the pixel ratio is seldom whole, so the client rounds.
+ */
+function videoOf(v: LiveVideoConfig): LiveVideoConfig {
+  const video = { width: Math.round(v.width), height: Math.round(v.height), fps: Math.round(v.fps) };
+  for (const [name, value] of Object.entries(video)) {
+    if (!Number.isFinite(value) || value < 1) throw new LiveError('bad-request', `video ${name} is not a size or rate`);
+  }
+  return video;
+}
+
+/** A height limit as the bridge reads it: whole, from 1 to 65535. */
+function heightOf(maxHeight: number): number {
+  const whole = Math.round(maxHeight);
+  return Number.isNaN(whole) ? 1 : Math.min(0xffff, Math.max(1, whole));
+}
 
 type Waiting = { resolve: (value: unknown) => void; reject: (error: LiveError) => void };
 
@@ -85,7 +103,7 @@ class Sub implements LiveSubscription {
 
   setMaxHeight(height: number): void {
     if (this.final) return;
-    this.link.call('setMaxHeight', { sub: this.id, maxHeight: height }).catch(() => {});
+    this.link.call('setMaxHeight', { sub: this.id, maxHeight: heightOf(height) }).catch(() => {});
   }
 
   stats(): Promise<LiveSubscriptionStats> {
@@ -174,7 +192,7 @@ class Link {
     const sub = new Sub(this, id);
     this.subs.set(id, sub);
     // The state is reported after the caller attached its callbacks.
-    this.call('subscribe', { sub: id, origin, maxHeight }).catch((e: LiveError) =>
+    this.call('subscribe', { sub: id, origin, maxHeight: heightOf(maxHeight) }).catch((e: LiveError) =>
       sub.state({ state: 'failed', reason: e.message }),
     );
     return sub;

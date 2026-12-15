@@ -15,7 +15,7 @@
 /** A seat whose broadcast can be read, as that seat announces itself. */
 export interface LiveOrigin {
   endpointId: string;
-  /** Used only if it is the reader's own relay. */
+  /** The origin's relay. A reader on another relay cannot subscribe: it gets `failed`. */
   relayUrl?: string;
   /** `ip:port` strings. */
   directAddrs: string[];
@@ -68,7 +68,8 @@ export interface LiveSubscriptionStats {
 /** One origin's broadcast, as it is read. */
 export interface LiveSubscription {
   /** `connecting` first. `failed` and `closed` are final. A subscription that
-   *  failed is not retried: subscribe again. */
+   *  failed is not retried: subscribe again. `closed` comes only from the
+   *  session's `close()`. After its own `close()` a subscription reports nothing. */
   on(event: 'state', cb: (state: LiveState) => void): void;
   /** A frame at or under the height limit. The data is valid only during the call. */
   on(event: 'video', cb: (frame: RawVideoFrame) => void): void;
