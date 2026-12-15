@@ -49,6 +49,8 @@ writing.
   `chunkBytes` and which of size or frame rate gives way first.
   `CAMERA_FILMSTRIP_PROFILE` holds the 0.3.0 values; `SCREEN_FILMSTRIP_PROFILE`
   is 480 to 1280 px at 0.5 to 5 fps, starting at 800 px and 1 fps.
+  The screen profile's bytes model is an estimate (40 000 bytes at 960 px),
+  not a measurement; a measured value would change no test.
   `new FilmstripCarrier(profile?)` takes one (default the camera). The rate
   policy and `targetLinkParamsFor(profile)` read it. Pinned in
   `__tests__/filmstrip-profile.test.ts` and
@@ -57,6 +59,9 @@ writing.
   at the capture side (`fitDimensions`), and the clip's `w`/`h` report the real
   size. `square` is the camera's centre crop, as before. Pinned in
   `__tests__/filmstrip-worker-geometry.test.ts`.
+  Known at this writing: `fit` scales a source smaller than the side up to
+  the side (a 640 by 360 source went out as 1280 by 720 in the Presence
+  harness).
 - Chunked clips (`filmstrip-chunking.ts`): a profile with `chunkBytes` sends a
   clip larger than one part as parts of at most that many base64 characters
   (`SCREEN_CHUNK_BYTES`, 8192), one in flight, so voice can go out between two
@@ -69,6 +74,14 @@ writing.
   (`budgetUnitBytes`). Pinned in `__tests__/filmstrip-chunking.test.ts`,
   `__tests__/filmstrip-chunk-carrier.test.ts` and the `filmstripChunk` case of
   `__tests__/fixtures/wire.json`.
+- While a chunked clip's parts are still going out, the carrier encodes no
+  new sample, and a sample that meets them is skipped, not dropped: a drop
+  counts as congestion, and at 1 fps a frame of several parts fills most of
+  the period. `getSendLogState()` gains a `skipped` count beside `dropped`.
+  A camera profile never skips. Pinned in
+  `__tests__/filmstrip-chunk-carrier.test.ts`.
+- The wire payload types `FilmstripClipPayload` and `FilmstripStopPayload` are
+  exported from the package root.
 - `FilmstripCarrier.setLevelCeiling(level | null)` and `getLevelCeiling()`: a
   host cap on the level, whatever the rate mode; `getRateMode()` still reads
   the user's mode, and `unbind()` clears it. Pinned in

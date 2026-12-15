@@ -88,7 +88,8 @@ export const SCREEN_FILMSTRIP_PROFILE: FilmstripProfile = {
   start: { fps: 1, side: 800 },
   maxFps: 5,
   maxSide: 1280,
-  // estimate from spec C2, replaced by the Stage 0 measurement
+  // estimate from spec C2, replaced by the Stage 0 measurement; Stage 0
+  // was not run when this profile landed
   bytesModel: { side: 960, bytes: 40_000, exponent: 1.32 },
   jpegQuality: 0.6,
   contentHint: 'detail',

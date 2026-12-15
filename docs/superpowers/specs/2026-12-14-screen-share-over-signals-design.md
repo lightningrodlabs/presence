@@ -1,6 +1,6 @@
 # Screen share over the signals carrier: design
 
-Date: 2026-12-14. Branch `feat/screen-share-signals`, worktree `presence-screen-share-signals`, off `main-0.7` at `ff04e4d` (v0.17.5). Status: draft, not approved, nothing landed.
+Date: 2026-12-14. Branch `feat/screen-share-signals`, worktree `presence-screen-share-signals`, off `main-0.7` at `ff04e4d` (v0.17.5). Status: approved by the owner 2026-12-14. Landed on `feat/screen-share-signals` 2026-12-15 (commits `5bc6e80..18525fa` after the plan commit `0862e0f`), stacked on the unmerged `fix/standalone-webkit-fixes`; not merged at this writing. `@lightningrodlabs/signals-media` 0.4.0 is prepared in the workspace and NOT published. Each numbered decision below carries a landed, landed-with-amendment or not-landed marker. The implementation plan is `docs/superpowers/plans/2026-12-14-screen-share-over-signals.md`. Whether the branch has reached a given line is checked with `git merge-base --is-ancestor <branch tip> <line>`, never trusted from this line.
 
 Sources read for this document: the Presence code at `ff04e4d`, and `packages/signals-media` 0.3.0 at the same commit. Also the unmerged branch `fix/standalone-webkit-fixes` (commit `6283dd1`). Also the iroh-live design `docs/superpowers/specs/2026-12-10-iroh-live-carrier-design.md` and `packages/signals-media/docs/webkitgtk-probe/FINDINGS.md`.
 
@@ -80,15 +80,27 @@ The profile also carries the level preference. `prefer` is `'fps'` for the camer
 
 For a profile with `chunkBytes`, the transmit-time budgets measure the chunk, not the clip. That covers `chooseByEstimate`'s `FILMSTRIP_CLIP_DELAY_BUDGET_MS` and the `over-budget` arm of `decideFilmstripRate`, and rule 1 of `chooseEncodeLevel` (`FILMSTRIP_CLIP_BLOCK_MAX_MS` at each target's ceiling). The chunk is what voice waits behind (C1), so the chunk is the unit the budgets exist for. A whole frame's cost reaches the policy through the allowed rate per target, which bounds fps times size. Without this change, both rules pick the smallest side on every link, and the screen ladder is dead.
 
+**Marker D1: landed with amendment** (`5bc6e80`, `38567c4`, `897e57c`). `FilmstripProfile`, `CAMERA_FILMSTRIP_PROFILE`, `SCREEN_FILMSTRIP_PROFILE`, `budgetUnitBytes` and `targetLinkParamsFor` live in `packages/signals-media/src/filmstrip-profile.ts`; pinned in `packages/signals-media/src/__tests__/filmstrip-profile.test.ts` and `filmstrip-profile-carrier.test.ts`. What changed against the text above, and why:
+
+- The budget unit is `budgetUnitBytes(profile, clipBytes)`, which is `min(clipBytes, chunkBytes)` in wire characters, because the rate policy measures the base64 body's length, not JPEG bytes. The plan's Interfaces block said `chunkBytes * 3 / 4` JPEG bytes, which measured a different quantity than the policy; `38567c4` corrected it. A clip under one chunk is sent whole and is its own budget unit.
+- `setRateMode`'s Auto fallback is `profile.fpsSteps[0]`, not `profile.start.fps` (a plan deviation). It equals the previous literal `1` for the camera, so the camera does not change, and it is the screen ladder's floor. The camera's `start.fps` is 6, in a branch the camera cannot reach.
+- Under `prefer: 'size'`, a step UP in side keeps the `FILMSTRIP_SIZE_CHANGE_MIN_MS` hold when no target is searching, as the fps-preferring chooser does (a plan deviation), so a rate near a size limit does not move the size on every report.
+- `targetLinkParamsFor(profile)` reaches `tickTargets` and `applyReport` as well as `syncTargets`, because every per-target rule reads the profile's parameters (a ruling during Task 3).
+- `bytesModel`: Stage 0 was not run at this round's landing, so `SCREEN_FILMSTRIP_PROFILE.bytesModel` carries the spec C2 estimate `{ side: 960, bytes: 40_000, exponent: 1.32 }`, and its comment says so. Tests that depend on the model use their own test profile, so the measured value, when it lands, changes no test.
+
 ### D2. The worker and the sampler handle `fit`
 
 The frame message to the worker carries `geometry` beside `captureSide`. In `fit`, the worker computes the target width and height from the bitmap's own dimensions and `side`. It sizes its `OffscreenCanvas` to them, draws the whole bitmap, and reports the real `w` and `h` in the clip message. The clip payload already carries `w` and `h` on the wire, and the receiver already reads them. So a non-square clip is legal today. The sampler is unchanged. It samples whatever track it is given.
+
+**Marker D2: landed** (`e5abdc6`). `fitDimensions` (`packages/signals-media/src/filmstrip-worker.ts`), pinned in `packages/signals-media/src/__tests__/filmstrip-worker-geometry.test.ts` (1600 by 900 at side 800 gives 800 by 450). Open, triaged by the final review: `fit` picks the profile's side whatever the source's size, so a source smaller than the chosen side is upscaled. In the Stage 4 harness a 640 by 360 source went out as 1280 by 720 clips.
 
 ### D3. `FilmstripHost.acquireCamera` becomes `acquireVideo`
 
 The host seam member names the camera, but the screen host returns the share stream's video track. The package renames the member to `acquireVideo(onTrackChanged)` with the same signature. One name, no alias (one authority). Presence's camera host, the package's testbed and the examples update in the same task. The changelog gets a row under 0.4.0 as a breaking rename.
 
 The screen host's `acquireVideo` returns `{ track, release }`. `track` is `screenShareStream.getVideoTracks()[0]`. `release` is a no-op, because the store owns the stream. `onTrackChanged` is never called. A share's sent track does not change for its life, whether it is the cropper's generator track or the capture's own.
+
+**Marker D3: landed** (`cb6d9f6`). The member is `FilmstripHost.acquireVideo` (`packages/signals-media/src/types.ts`); Presence's camera host (`ui/src/room/modules/video-filmstrip.ts`), the testbed, the two examples, `API.md` and `GUIDE.md` use the new name, and the changelog's 0.4.0 section lists the rename as breaking. Not updated: `packages/signals-media/docs/design.md`, the package's copy of the extraction spec, still names `acquireCamera`.
 
 ### D4. A screen frame is sent in chunks
 
@@ -102,6 +114,14 @@ Sender. `chunkClip(body, chunkBytes)` (pure, in `packages/signals-media/src/film
 
 Receiver. `assembleChunks` (same file, pure over a per-peer, per-`seq` map) collects parts. When all `parts` arrived, the clip is complete. Its `data` is the parts joined in order, and it then enters `receiveFrame`'s existing path at the geometry check. An incomplete clip is dropped after `FILMSTRIP_ASSEMBLY_TTL_MS` (10 s). When a newer `seq` completes, the incomplete clip is dropped too. That constant is display, NOT liveness. It bounds the memory an incomplete frame holds. At most `FILMSTRIP_ASSEMBLY_MAX_CLIPS` (4) incomplete clips are held per peer, oldest dropped first. Limits on remote input, in `receiveFrame`'s existing check: `parts` in `1..FILMSTRIP_MAX_PARTS` (64), `part < parts`, and `w` and `h` each at most `FILMSTRIP_MAX_EDGE` (2048). A payload that fails is dropped before any state is touched, as today.
 
+**Marker D4: landed with amendment** (`9027467`, `e61b63c`). `chunkClip`, `assembleChunks`, `validEdges` and the constants live in `packages/signals-media/src/filmstrip-chunking.ts`; pinned in `packages/signals-media/src/__tests__/filmstrip-chunking.test.ts`, `filmstrip-chunk-carrier.test.ts` and the `filmstripChunk` case of `__tests__/fixtures/wire.json` (read by `wire-fixture.test.ts`). What changed against the text above, and why:
+
+- An incomplete clip's part records its bytes and transit for the receiver's feedback but no `seq`; the clip's `seq` is recorded only when its last part arrives. The plan passed `payload.seq` with every part, which advanced the acknowledged seq before the frame was complete; `e61b63c` corrected it.
+- The plan's limits row for `part 0` of `parts 2` called it invalid. It is valid. The pinned rows are `[1, 1]` invalid, `[0, 2.5]` invalid and `[0, 2]` valid.
+- For a chunked profile the skip rule covers any frame in flight, including a single-part one (a declared ruling during Task 5).
+- The limit on `w` and `h` (`FILMSTRIP_MAX_EDGE`) applies to every clip, chunked or whole (a plan deviation). The camera's largest side is 384, so an honest camera clip is never refused.
+- Declared gap: a multi-part frame re-arms the receive inactivity timer and stamps the carrier's `peerLastRecvMs` only when it completes, not on each part.
+
 Why not one frame per message with a small frame: at 300 kbps a 60 ms budget is 2.2 KB per frame, which is unreadable for a screen. Why not raise the per-clip budget for the screen profile: a 40 KB frame at 300 kbps holds voice for over a second, which the backpressure round measured as the failure to avoid.
 
 ### D5. Targets, capability and the carrier complement
@@ -113,6 +133,8 @@ Why not one frame per message with a small frame: at 300 kbps a 60 ms budget is 
 Not connected means the complement of WebRTC carrying the screen, the same rule the media carrier uses (`carrierFor`). During WebRTC establishment a Moss peer receives a few frames over signals. When the link connects, the peer leaves the set. That is the existing camera behavior, and it is intended.
 
 `ScreenShareLinks.ensureOutgoingScreenShare` gains one conjunct. When `webrtcGloballyDisabled` is true, it returns at once. Today nothing stops a WebKit sharer from calling `ensureConnection` toward a Moss viewer that holds the screen capability. With `fix/standalone-webkit-fixes` the WebKit seat's own payload lacks the capability, so a Moss sharer never offers toward it. The reverse direction had no guard. Pinned in the wiring suite.
+
+**Marker D5: landed with amendment** (`8f4134c`, `d93b7ef`). `computeScreenSignalsTargets` is in `ui/src/transport/carrier-coverage.ts`, table-pinned in `ui/src/transport/__tests__/carrier-coverage.test.ts`; `CAP_SCREEN_FILMSTRIP` is in `WIRE_CAPS` (`ui/src/transport/wire-contract.ts`) and `fixtures/wire-contract.json`. The guard in `ScreenShareLinks.ensureOutgoingScreenShare` reads `webrtcGloballyDisabled`, so it covers a seat with the WebRTC kill switch on as well as a seat without WebRTC: such a seat no longer offers a WebRTC screen link (a declared behavior change; before, screen share ignored the kill switch). Pinned in the `a build without RTCPeerConnection` block of `streams-store-wiring.test.ts`, with a negative control. Not landed: the per-release compat corpus (`fixtures/compat/`) gains the capability at the next release ceremony; `0.17.5.json` predates it.
 
 ### D6. The screen carrier, its host and its reconciler
 
@@ -130,6 +152,8 @@ The store binds the carrier in `_startMediaControllers` and unbinds it in `_tear
 
 Presence. `computePresentPeers` gains the input `lastScreenMs`, the screen carrier's `peerLastRecvMs`. The media-flowing predicate reads it with the same `MEDIA_LIVE_WINDOW_MS`. A peer whose screen frames arrive is present. No new window.
 
+**Marker D6: landed** (`efbf5a8`, `9aa339c`). `ui/src/room/modules/screen-filmstrip.ts` holds the carrier, `screenFilmstripHostFor` and the two module registrations; `StreamsStore._screenSignalsTargets`, `_reconcileSignalsScreen` and `screenFilmstripVideoExpected` are in `ui/src/streams-store.ts`; `lastScreenMs` is an input of `computePresentPeers` (`ui/src/presence-policy.ts`, pinned in `ui/src/presence-policy.test.ts`). Pinned in the `screen share over signals (spec 2026-12-14)` block of `streams-store-wiring.test.ts`. Declared gap: `cadence` is computed over the camera's `_signalsTargets`, as written above. With every media link on WebRTC and only the screen on signals, that set is empty and the cadence stays `full`, so the screen targets' round trip and silence never pace the screen; only the per-target rate control does.
+
 ### D7. Priority between camera and screen, and the shared send timings
 
 Two filmstrip carriers share one upload and one `SendTimings`. Two rules follow.
@@ -138,11 +162,22 @@ Priority. The user's rate setting has one record today, `FilmstripCarrier._rateM
 
 Timings. `SendTimings.drain()` is destructive. If two carriers drain one record, each loses the other's samples. The voice samples that the rate policy reads then go to whichever carrier drained first. The package adds `teeSendTimings(...records)`, a `SendTimings` whose `timeSend` records into every record and whose `drain` throws, because it is a write-side object. The voice host's `sendTimings` returns the tee over the camera record and the screen record. Each filmstrip host returns its own record. Each filmstrip carrier then sees its own clips and every voice send, and never the other carrier's clips. The other carrier's clips appear as per-send cost and capacity in its own estimate. That is the correct model, because they are foreign load on the same link.
 
+**Marker D7: landed with amendment** (`0ce3d83`, `748c151`). `setLevelCeiling` and `teeSendTimings` are in the package (pinned in `packages/signals-media/src/__tests__/filmstrip-level-ceiling.test.ts` and `send-timing-tee.test.ts`); `decideSignalsVideoPriority` and `CAMERA_LOW_LEVEL` are in `ui/src/transport/signals-video-priority.ts` (pinned in `ui/src/transport/__tests__/signals-video-priority.test.ts`); the voice host's timings are the tee over `signalsSendTimings` and `screenSendTimings` (`ui/src/room/modules/voice.ts`). Amendment: the store writes the ceiling through `_applyCameraCeiling`, which `_reconcileSignalsScreen` calls and which the two start-failure handlers (resolved false and rejection) also call, so a failed screen start frees the camera at once rather than on the next tick (a ruling during Task 12). Declared gap: a stale start's failure handler can free the camera for up to one presence tick while a newer start runs.
+
 ### D8. The viewer
 
 The `screen-share` module's `renderShare` for a peer keeps the peer `<video>` mounted at all times, as today. Room-view binds the WebRTC stream to it by element id on `peer-screen-share-stream`, which fires before `connected`, and nothing binds again on connect. So the `<video>` cannot be conditional. It stays `display: none` until the incoming screen slot is `connected`, as today. Beside it, the module renders `<peer-screen-filmstrip>` only while the slot is not `connected`. That is a new element in `ui/src/room/elements/` built like `peer-filmstrip.ts` over the screen carrier. The element holds a `FilmstripPlayback` with `decode`, `paint` and `depth` sinks, and a `<canvas class="share-canvas">` whose pixel size is the frame's. The element renders into the light DOM (no shadow root), so the annotations overlay can find the canvas. The canvas CSS is `max-width: 100%; max-height: 100%; object-fit: contain`. A held frame is dimmed. There is no size slider. The "establishing connection..." line shows until the first painted frame or the WebRTC connect, whichever comes first. The sharer's own tile is unchanged.
 
+**Marker D8, the element: landed with amendment** (`d41d82d`, `c54fa81`). `<peer-screen-filmstrip>` is `ui/src/room/elements/peer-screen-filmstrip.ts`, pinned in `ui/src/__tests__/peer-screen-filmstrip.test.ts`; the module's element choice by slot state is pinned in `ui/src/__tests__/screen-share-render.test.ts`, and the element's teardown in the `PeerScreenFilmstrip teardown` block of `view-teardown-symmetry.test.ts`. What changed against the text above, and why:
+
+- The establishing line is the element's, not the module's: it shows until the `painted` attribute is set.
+- The canvas's hide rule (`:not([painted])`) carries the `.video-container.screen-share` prefix in `room-view.ts`. The plan's CSS let the `display: block` rule (specificity 0,3,0) beat the hide rule (0,2,1). The element is a bounded flex box (`flex: 1; min-height: 0`) so the canvas fits the share body. Both are source-pinned in `screen-share-render.test.ts`, and the fit was checked in Chromium by the Stage 4 spec.
+- `frame-size` fires on the first paint and on a same-size restart after a stop, not only on a size change, and `painted` is set synchronously before the dispatch.
+- Declared gap: `held` uses `>` where `peer-tile-policy.ts` uses `>=` at the boundary of `FILMSTRIP_HELD_NOTICE_MS`.
+
 Annotations. The overlay (`ui/src/room/modules/annotations.ts`) finds the surface once, in `connectedCallback`, with `parentElement.querySelector('video')`. The overlay stays mounted across a carrier handover, because the share frame is `repeat()`-keyed, so a reference taken once goes stale. It now queries the surface at each measure, and it queries `'video, canvas.share-canvas'`. The visible one of the two is the surface. It reads a canvas's `width` and `height` where it reads a video's `videoWidth` and `videoHeight`. When the canvas size changes, the overlay measures again. The element dispatches a `frame-size` event on resize, and the overlay listens for it beside the video's `loadedmetadata` and `resize`. `surfaceBox('contained-video', ...)` is unchanged. Strokes land on the same share pixels on a WebRTC viewer and on a signals viewer. Pinned in `annotation-geometry.test.ts` (no change) and a render pin for the canvas lookup.
+
+**Marker D8, annotations: landed with amendment** (`3cb7af3`, `0f4958e`). The overlay's `_surfaceElement` (`ui/src/room/modules/annotations.ts`) queries `'video, canvas.share-canvas'` at each measure; pinned in `ui/src/__tests__/annotations-overlay-render.test.ts`. Amendment: the `frame-size` listener's target is stored at connect (`_frameTarget`) and released from that reference on disconnect, because a removed element's `parentElement` is already null when `disconnectedCallback` runs.
 
 Carrier handover for a viewer. When WebRTC connects, the sharer's target set drops the peer and frames stop. The viewer's `<video>` shows at once because the slot is `connected`, and the render unmounts the canvas element. When a WebRTC screen link closes, the render shows the canvas, and frames resume within a presence tick when the sharer's set regains the peer.
 
@@ -150,9 +185,13 @@ Carrier handover for a viewer. When WebRTC connects, the sharer's target set dro
 
 `StreamsStore.canShareScreen` is `deps.acquireScreen !== undefined` again. This round removes the webkit branch's `webrtcSupported` conjunct, so the button renders on WebKit. `screenShareOn` keeps its acquisition, intent and activation order, and it calls `_reconcileSignalsScreen()` after `activateModule`. `screenShareOff` calls it after clearing the stream, which stops the capture and sends the carrier's stop payload to the last targets. The stats record gains a `stx` and `srx` part only while the screen carrier is capturing or receiving. In the common case the part is absent, so the diagnostic budget is unchanged.
 
+**Marker D9: landed with amendment** (`d93b7ef`, `17331d2`, `aef661a`). `canShareScreen` reads `deps.acquireScreen` alone (`ui/src/streams-store.ts`). The record parts are formatted in `ui/src/carrier-stats-log.ts`, documented on the type in `ui/src/logging.ts` and pinned in `ui/src/__tests__/carrier-stats-log.test.ts`. Amendment: `stx` is gated on the screen carrier running (`_screenFilmstripRunning`) alone, not on the peer's media carrier being `signals`; the first cut dropped `stx` for a peer with media on WebRTC and the screen on signals.
+
 ### D10. Logging
 
 The screen carrier logs through the same host `log`. Its `FilmstripRateChange` and `FilmstripTarget` lines appear in exports. The host prefixes them with `screen ` so that the two carriers' lines are told apart. No new taxonomy event is added. The existing custom lines are enough.
+
+**Marker D10: landed** (`efbf5a8`). The screen host's `log` prefixes `screen ` (`screenFilmstripHostFor`, `ui/src/room/modules/screen-filmstrip.ts`); pinned in the host test of the `screen share over signals (spec 2026-12-14)` block of `streams-store-wiring.test.ts`.
 
 ## 8. Stages and order
 
@@ -162,6 +201,14 @@ The screen carrier logs through the same host `log`. Its `FilmstripRateChange` a
 - Stage 3, the viewer: D8. Render pins and the annotation pin.
 - Stage 4, validation. A Chromium Playwright spec under `ui/harness/`. It builds two real stores over the fake bus, with `webrtcSupported: false` on the sharer. A canvas `captureStream` track is the screen. The spec asserts that frames arrive and paint on the viewer. Then a two-seat run in Moss, and a Linux stand-alone seat against a Moss seat, in both directions.
 - Stage 5, publish 0.4.0 and the doc sync.
+
+Stage status at the doc sync (2026-12-15):
+
+- Stage 0: not run. `getDisplayMedia` on WebKitGTK is still untested, and the screen `bytesModel` is the C2 estimate (D1 marker).
+- Stage 1: landed. The link simulation of the screen profile (`packages/signals-media/src/__tests__/filmstrip-screen-link-sim.test.ts`) measured, on a steady 1 Mbps link, 78% of the link taken, a peak delay of 1544 ms, and 1280 px from the first second at 0.5 to 3 fps. On a steady 300 kbps link it measured 39% of the link (the wanted 50% is a `test.fails` case; the passing bound is 35%), a peak delay of 1559 ms, 1280 px at 0.5 fps for the whole run, and the target never left `search`. That is a declared limit and a question for the owner: `prefer: 'size'` gives one 1280 px frame about every 2.5 s at 300 kbps.
+- Stages 2 and 3: landed.
+- Stage 4: the Chromium spec landed (`18525fa`, `ui/harness/screen-share-signals.spec.ts`, in `test:harness`). Measured over two runs on one machine: the first frame painted on the viewer 1117 and 1127 ms after `screenShareOn()`, then 2.1 to 2.2 clips per second, one frame each, from a 10 fps 640 by 360 source on loopback. The positive case runs inside the command sandbox; the negative control (WebRTC on both seats) needs loopback ICE and ran outside it, by hand. The owner-run two-seat Moss run and the Linux stand-alone seat against a Moss seat: not observed at this writing.
+- Stage 5: the doc sync landed; 0.4.0 is not published.
 
 ## 9. The branch and `fix/standalone-webkit-fixes`
 
@@ -184,7 +231,7 @@ This round needs `webrtcSupported` and the capability filter from that branch (C
 - The exact shape of the frame message to the worker, and how the worker reports `w` and `h`.
 - The `<peer-screen-filmstrip>` element's internals, within D8.
 - The `stx` and `srx` record format, within the diagnostic budget test.
-- The screen profile's `bytesModel` numbers, from Stage 0's measurement.
+- The screen profile's `bytesModel` numbers, from Stage 0's measurement. (Not done: Stage 0 was not run; see the D1 marker.)
 
 ## 13. Declared behavior changes
 
@@ -194,7 +241,11 @@ This round needs `webrtcSupported` and the capability filter from that branch (C
 - The screen-share button renders on a host with `acquireScreen` and no WebRTC.
 - A peer's screen frames count as media flowing for presence.
 - `@lightningrodlabs/signals-media` 0.4.0 renames `FilmstripHost.acquireCamera` to `acquireVideo`. The clip payload gains optional `part` and `parts`. `FilmstripCarrier` gains a profile argument and `setLevelCeiling`.
+- Added at landing (D5 marker): a seat with the WebRTC kill switch on no longer offers a WebRTC screen link.
+- Added at landing (D4 marker): every received clip, chunked or whole, must have `w` and `h` integers in 1 to `FILMSTRIP_MAX_EDGE`.
 
 ## 14. Definition of done
 
 Stages 1 to 4 landed and reviewed per task (working agreement 9). The Playwright spec is green in Chromium. A Linux stand-alone seat showed a Moss seat's screen, and the reverse. 0.4.0 is published and checked against the registry the way 0.3.0 was. This document marks each item landed or not. The CLAUDE.md facts bullet is written in the doc sync.
+
+At the doc sync (2026-12-15) the round is NOT done by this definition: the owner-run Stage 4 runs are not observed, and 0.4.0 is not published.
