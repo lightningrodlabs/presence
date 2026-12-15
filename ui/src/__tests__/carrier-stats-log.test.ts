@@ -50,6 +50,24 @@ describe('formatPeerStats', () => {
     );
   });
 
+  it('a record with both screen parts formats srx and stx after vtx', () => {
+    expect(
+      formatPeerStats({
+        ...signalsFull,
+        screenRx: { fps: 1, kbps: 180, transitMs: 400, lateClips: 0, bufferDepth: 1 },
+        screenTx: { unackedBytes: 12_000, windowBytes: 40_000, acking: true, allowedBps: 250_000, ceilingBps: null, phase: 'search' },
+      }),
+    ).toContain(
+      ' | vtx unacked=12000/64000 allow=812345 ceil=900000 ph=search | srx fps=1 kbps=180 transit=400 late=0 buf=1 | stx unacked=12000/40000 allow=250000 ceil=- ph=search | bytes',
+    );
+  });
+
+  it('a record without screen parts has no srx or stx text', () => {
+    const text = formatPeerStats(signalsFull);
+    expect(text).not.toContain('srx');
+    expect(text).not.toContain('stx');
+  });
+
   it('a round trip that is an unanswered ping\'s age is marked +', () => {
     expect(formatPeerStats({ ...base, rttMs: 4200, rttAtLeast: true })).toContain('rtt=4200+ ');
   });

@@ -3968,6 +3968,7 @@ export class StreamsStore {
     const rxPeaks = signals ? voiceController.takeReceivePeaks(peer) : null;
     const txCounters = signals ? voiceController.getSendCounters(peer) : null;
     const vrx = signals ? filmstripController.signalsVideoStats.get(peer) : undefined;
+    const srx = signals ? screenFilmstripController.signalsVideoStats.get(peer) : undefined;
     const rtc = this.webrtcSendFor(peer);
     return {
       carrier: stats.carrier,
@@ -3993,6 +3994,18 @@ export class StreamsStore {
             }
           : null,
       videoTx: signals ? filmstripController.getAckState(peer) : null,
+      screenRx:
+        srx && srx.fpsActual !== null
+          ? {
+              fps: srx.fpsActual,
+              kbps: srx.kbps ?? 0,
+              transitMs: srx.transitMs ?? 0,
+              lateClips: screenFilmstripController.getLateClips(peer) ?? 0,
+              bufferDepth: srx.bufferDepth,
+            }
+          : null,
+      screenTx:
+        signals && this._screenFilmstripRunning ? screenFilmstripController.getAckState(peer) : null,
       rtc: rtc
         ? {
             kbps: rtc.kbps,

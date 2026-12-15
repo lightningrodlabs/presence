@@ -56,6 +56,8 @@ export function carrierStatsLogIntervalMs(peers: number): number {
  *     2026-11-24).
  *   - `videoRx` / `videoTx`: the filmstrip they send us, and what we have
  *     queued to them against their ack window.
+ *   - `screenRx` / `screenTx` (`srx` / `stx`): the same two, for the
+ *     screen filmstrip; present only while a screen goes over signals.
  * WebRTC section (carrier `webrtc` only): `rtc`, what we send them.
  * `bytes`: signals characters to and from them, cumulative; pings and
  * module state ride signals on either carrier.
@@ -90,6 +92,12 @@ export type PeerStatsRecord = {
     ceilingBps: number | null;
     phase: TargetLinkPhase;
   } | null;
+  /** The screen filmstrip they send us; same shape as `videoRx`. Absent
+   *  unless a screen goes over signals. */
+  screenRx?: PeerStatsRecord['videoRx'];
+  /** Our screen filmstrip toward them; same shape as `videoTx`. Absent
+   *  unless we are sharing over signals. */
+  screenTx?: PeerStatsRecord['videoTx'];
   rtc: {
     kbps: number | null;
     video: { width: number; height: number; fps: number | null } | null;
@@ -177,6 +185,19 @@ export function formatPeerStats(r: PeerStatsRecord): string {
     const x = r.videoTx;
     parts.push(
       `vtx unacked=${Math.round(x.unackedBytes)}/${Math.round(x.windowBytes)} allow=${Math.round(x.allowedBps)}` +
+      ` ceil=${x.ceilingBps === null ? '-' : Math.round(x.ceilingBps)} ph=${x.phase}${x.acking ? '' : ' noack'}`,
+    );
+  }
+  if (r.screenRx) {
+    const x = r.screenRx;
+    parts.push(
+      `srx fps=${x.fps} kbps=${x.kbps} transit=${x.transitMs} late=${x.lateClips} buf=${v(x.bufferDepth)}`,
+    );
+  }
+  if (r.screenTx) {
+    const x = r.screenTx;
+    parts.push(
+      `stx unacked=${Math.round(x.unackedBytes)}/${Math.round(x.windowBytes)} allow=${Math.round(x.allowedBps)}` +
       ` ceil=${x.ceilingBps === null ? '-' : Math.round(x.ceilingBps)} ph=${x.phase}${x.acking ? '' : ' noack'}`,
     );
   }
