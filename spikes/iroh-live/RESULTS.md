@@ -18,6 +18,7 @@ Every row is one run on one Linux machine on 2026-12-14, unless its section says
 | Hidden window | media continues | 30 fps with the window minimized in both shells. `document.visibilityState` was not logged, so the run does not show that the engine treated the page as hidden. Audio was not tested | open |
 | S2b page codec, encoded frames across the boundary | not in the plan | Electron: out 48% with the encode included, in 8 x 640x360 33% with the decode included. iroh-live published Chromium's H.264 as it is, and a native watcher decoded it. WebKitGTK: 90% out, worse than the raw path | solves the cost in Electron. Receive side end to end not run |
 | Whole call, Tauri on Linux, 4 people | not in the plan | 640x360 at 15 fps: 49% of one core with the page as the source, 38% with the engine as the source, all frames arrive. 1280x720 at 30 fps on every stream: 162 to 202%, rates missed | viable at call quality. Not at 720p and 30 fps for every tile |
+| Two machines | not in the plan | LAN and a cell hotspot, 1280x720 at 30 fps with audio: connects, direct path after the first second, 26.0 to 27.1 fps, median delay 68 to 131 ms. Moss relay only, 640x360 at 15 fps: 15.0 fps, median 100 ms, p99 199 ms | works on these two network pairs. A network where hole punching fails was forced, not found |
 | S4 forwarding | not a gate | the library's relay forwards without a codec at 1.75% of one core | works |
 | S5 Moss binding | not a gate | Moss already hands a main-process `MessagePort` to a Tool frame | recommendation: `sidecar`, provisional |
 
@@ -350,6 +351,25 @@ Costs of a sidecar that the table does not show:
 - One more binary per platform to sign, notarize, fetch with a checksum, start, stop and watch, in two hosts.
 
 Cost of the recommendation: the frame path in Moss becomes a WebSocket, and that path was measured in Tauri only. Measure it in Electron before Stage 1 fixes the frame path. A port in a process other than the main process cannot take a transferred `ArrayBuffer` (S2, Electron: it arrived as `null`), so a relay of frames through the main process costs a copy.
+
+## Two machines
+
+Run by the owner on 2026-12-15. One end is this desktop on cable on a home network. The other end is a laptop, first on the same network by wifi, then on a phone hotspot on a cell network. Commands: `ilspike push --width <w> --height <h> --fps <f> --i420 --seconds 120` on one end and `ilspike watch <ticket> --frames <n>` on the other. Software codec. One run per row. The delay includes any difference between the two machines' clocks, and the player's hold is 60 to 100 ms.
+
+| Networks | Publisher | Stream | Frames per second | Delay p50 / p99 / largest | Audio frames | Path samples |
+| --- | --- | --- | --- | --- | --- | --- |
+| Same LAN | desktop | 1280x720 at 30, no audio | 26.8 | 70 / 107 / 107 ms | not sent | not recorded |
+| Same LAN | laptop | 1280x720 at 30, no audio | 27.1 | 68 / 110 / 110 ms | not sent | not recorded |
+| Home and cell | desktop | 1280x720 at 30, audio | 26.8 | 104 / 317 / 405 ms | 1685 | not recorded |
+| Home and cell | laptop | 1280x720 at 30, audio | 26.0 | 131 / 635 / 835 ms | 1735 | direct 29, relay 1 |
+| Home and cell, Moss relay only (`--relay-only https://bootstrap-relay.moss.social./ --no-n0` on both ends) | laptop | 640x360 at 15, audio | 15.0 | 100 / 199 / 241 ms | 1514 | relay 15 |
+
+- Every publisher reported all its frames handed over (3600 video frames, 6000 audio blocks, mean hand-over 0.16 to 0.21 ms).
+- Path samples: `watch` reads `Endpoint::remote_info` every 30 frames and counts whether an active address is an IP address or a relay. The one relay sample was the first.
+- Watcher CPU on the desktop (`top`, one sample per second): mean 8.7% of one core for 1280x720 on the LAN, 12.1% from the cell network, 5.8% for 640x360 through the relay.
+- The 1280x720 runs received 26.0 to 27.1 fps of 30. The same-machine software runs in S3 received 27.1 to 28.1, so the network is not the cause. The watcher's CPU is low, so decode load is not the cause. Frames arrived 300 to 800 ms late and were still shown, so the player's 100 ms limit is not the cause. The whole-call watchers, which ran with `--no-stamp`, received 30.0. Cause not found.
+- The home and cell pair allowed a direct path, and Moss connected directly on the same pair. A WebRTC call was not run on it. The relay-only row forces the case where hole punching fails. It does not show a network where it fails.
+- Not run: 640x360 at 15 fps on a direct path between two machines, audio delay, more than one stream.
 
 ## Limits found in review
 
