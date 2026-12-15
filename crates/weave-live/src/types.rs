@@ -28,6 +28,24 @@ pub struct VideoConfig {
     pub fps: u32,
 }
 
+/// What a host gives to open a session.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// Names the room. Seats with the same key read each other's broadcasts.
+    pub room_key: String,
+    /// The one iroh relay to use, as the Holochain network configuration names it.
+    pub relay_url: Option<String>,
+    pub video: VideoConfig,
+}
+
+/// A seat whose broadcast can be read, as that seat announces itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub endpoint_id: String,
+    pub relay_url: Option<String>,
+    pub direct_addrs: Vec<std::net::SocketAddr>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the session is closed")]
