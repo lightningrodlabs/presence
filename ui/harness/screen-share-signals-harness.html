@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Screen share over signals harness</title>
+    <style>
+      body { font: 13px/1.4 monospace; margin: 1rem; }
+      #state { white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <h3>Screen share over signals harness</h3>
+    <p>
+      Open as <code>?me=A&amp;peer=B&amp;role=sharer</code> in one page and
+      <code>?me=B&amp;peer=A</code> in another (same origin: signals ride a
+      BroadcastChannel). <code>role=sharer</code> builds a store with no
+      WebRTC, so its share can only cross as filmstrip clips. Driven by
+      <code>screen-share-signals.spec.ts</code>. Console:
+      <code>screenHarness.start()</code>, <code>screenHarness.connect()</code>,
+      <code>screenHarness.share()</code>, <code>screenHarness.stop()</code>.
+    </p>
+    <div id="frame-host"></div>
+    <div id="state">loading…</div>
+    <script type="module" src="./screen-share-signals-harness.ts"></script>
+  </body>
+</html>
