@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ilspike-call-tauri",
+  "version": "0.0.0",
+  "identifier": "org.lightningrodlabs.ilspike.call",
+  "build": { "frontendDist": "../../shell-tauri/dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "label": "main", "title": "ilspike call", "url": "call.html", "width": 1320, "height": 820 }],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": false, "icon": ["../../../../apps/standalone/src-tauri/icons/icon.png"] }
+}

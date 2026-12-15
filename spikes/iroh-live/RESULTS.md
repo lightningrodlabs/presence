@@ -17,6 +17,7 @@ Every row is one run on one Linux machine on 2026-12-14, unless its section says
 | S3 software fallback | cost recorded | encode 20% of one core, decode 8%, at 1280x720. The watcher received 27.1 to 28.1 fps of 30 on every software run. Cause not looked for | recorded |
 | Hidden window | media continues | 30 fps with the window minimized in both shells. `document.visibilityState` was not logged, so the run does not show that the engine treated the page as hidden. Audio was not tested | open |
 | S2b page codec, encoded frames across the boundary | not in the plan | Electron: out 48% with the encode included, in 8 x 640x360 33% with the decode included. iroh-live published Chromium's H.264 as it is, and a native watcher decoded it. WebKitGTK: 90% out, worse than the raw path | solves the cost in Electron. Receive side end to end not run |
+| Whole call, Tauri on Linux, 4 people | not in the plan | 640x360 at 15 fps: 49% of one core with the page as the source, 38% with the engine as the source, all frames arrive. 1280x720 at 30 fps on every stream: 162 to 202%, rates missed | viable at call quality. Not at 720p and 30 fps for every tile |
 | S4 forwarding | not a gate | the library's relay forwards without a codec at 1.75% of one core | works |
 | S5 Moss binding | not a gate | Moss already hands a main-process `MessagePort` to a Tool frame | recommendation: `sidecar`, provisional |
 
@@ -256,6 +257,35 @@ Not done:
 - A rendition ladder. The page then runs one encoder per rendition.
 
 What this means for the design: in Chromium hosts (Moss, and WebView2 on Windows) the codec belongs in the page and the engine is a transport. In WebKitGTK the raw I420 path with the native codec is the cheaper one. The spec's Section 7.2 names WebCodecs as a later option, and this result moves it to the first choice for Electron.
+
+## Whole call in one process
+
+Run 2026-12-15, after the owner asked whether the approach is viable for the stand-alone app on Linux. Not in the plan. One run per row.
+
+`call-tauri` is a Tauri shell that links iroh-live (no Holochain). It publishes one stream to three watchers and plays three remote streams, in one process tree. Command, inside the spike shell: `./run-call.sh <w>x<h> <fps> <page|native>`.
+
+- `page`: the page draws a canvas, reads it, converts to I420 and hands each frame to the host with `invoke`. The host pushes it into iroh-live, which encodes with `openh264`.
+- `native`: a host thread makes the frames. Nothing crosses from the page. This stands for a camera that the engine reads itself. The camera read itself is not in the number.
+- In both: the host decodes three remote streams of the same size and rate (`openh264`), converts each frame to I420 and sends it to the page over a localhost WebSocket. The page converts to RGBA in a plain loop and paints with `putImageData`.
+- The three remote publishers and the three watchers of our stream are `ilspike` processes on the same machine. Their CPU is not counted. No audio.
+
+CPU is the 20 s mean over the app and all its processes, where 100 is one core (AMD Ryzen 7 5800X, software paint, see S2 limits).
+
+| Call | Out | CPU total | Host | Web process | Network process | Rates |
+|---|---|---|---|---|---|---|
+| 4 people, 640x360 at 15 fps | page | 49 | 14 | 31 | 4 | all 15.0 fps |
+| 4 people, 640x360 at 15 fps | native | 38 | 13 | 21 | 4 | all 15.0 fps |
+| 4 people, 1280x720 at 30 fps | page | 202 | 62 | 111 | 29 | out 27.6 fps, watchers got 24.4, in 27 |
+| 4 people, 1280x720 at 30 fps | native | 162 | 48 | 86 | 28 | watchers got 30.0, in 27 |
+
+What the rows say:
+
+- A four-person call at 640x360 and 15 fps costs half of one core with the page as the source, and under 40% with the engine as the source. Every frame arrived.
+- The same call at 1280x720 and 30 fps on every stream costs two cores and misses its rates. The page side is the larger part: 86% of one core only to receive and paint three 720p streams.
+- The host part (one encode, three decodes, iroh-live, the WebSocket) is 13% at call quality.
+- The page's part is JavaScript colour conversion and a software paint. A GPU paint path (WebGL with the I420 planes as textures) removes the conversion loop. Not measured.
+
+Not measured: the signals carrier on the same machine as a baseline. The camera of this machine is one that WebKitGTK cannot read (see `packages/signals-media/testbed/README.md`), so the signals testbed does not run video here.
 
 ## S4 Forwarding
 

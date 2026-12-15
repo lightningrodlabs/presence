@@ -243,6 +243,16 @@ async fn watch_retry(relay: Net, ticket: String) -> Res {
 }
 
 fn encoding(ladder: bool) -> VideoEncoding {
+    encoding_for(ladder, 1280)
+}
+
+/// A source that is not 1280 wide gets one rendition at its own size.
+fn encoding_for(ladder: bool, width: u32) -> VideoEncoding {
+    if width != 1280 {
+        let mut own = VideoRendition::new("src");
+        own.config.join = Duration::from_secs(1);
+        return VideoEncoding::single(own);
+    }
     let mut high = VideoRendition::p720();
     high.config.join = Duration::from_secs(1);
     if !ladder {
@@ -296,7 +306,7 @@ async fn push(
     let size = video::Size::new(width, height);
     let format = VideoFormat { size, rate: video::FrameRate::new(fps, 1).expect("a rate") };
     let (video_tx, video_source) = VideoSource::push(format);
-    broadcast.set_video(video_source, encoding(ladder))?;
+    broadcast.set_video(video_source, encoding_for(ladder, width))?;
 
     let audio_tx = if with_audio {
         let format = AudioFormat { sample_rate: 48_000, layout: audio::Layout::Mono };
