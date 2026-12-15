@@ -326,10 +326,113 @@ describe('a chunked profile: receive', () => {
     expect(frames).toHaveLength(1);
   });
 
-  it('_resetPeerReceiveState empties the assembly', () => {
+  it('_clearPeerDisplay empties the assembly; the hold reset keeps it', () => {
     carrier.receiveFrame(PEER, JSON.stringify(chunkClip(header(1), jpeg, 30)[0]));
     expect((carrier as any).peers.get(PEER).assembly.size).toBe(1);
     (carrier as any)._resetPeerReceiveState(PEER);
+    expect((carrier as any).peers.get(PEER).assembly.size).toBe(1);
+    (carrier as any)._clearPeerDisplay(PEER);
     expect((carrier as any).peers.get(PEER).assembly.size).toBe(0);
+  });
+});
+
+/**
+ * A frame whose parts take longer than the receive inactivity TTL (5 s)
+ * to cross: a slow link, or a text screen far above the size estimate.
+ * The TTL is a `globalThis.setTimeout`, so these run on fake timers with
+ * the host clock moved alongside.
+ */
+describe('a frame whose parts span the inactivity TTL', () => {
+  const TTL_MS = 5000;
+  let carrier: FilmstripCarrier;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:fake');
+    (URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn();
+    carrier = new FilmstripCarrier(CHUNKED);
+  });
+
+  afterEach(() => {
+    carrier.unbind();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const header = (seq: number): ClipHeader => ({ seq, ts: Date.now(), w: 800, h: 450, n: 1, p: 1000, t0: Date.now() });
+  const jpeg = btoa(String.fromCharCode(...new Uint8Array(60).fill(0xd8)));
+  const partsOf = (seq: number) => chunkClip(header(seq), jpeg, 30).map(p => JSON.stringify(p));
+
+  function bound(videoExpected: boolean) {
+    const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
+    carrier.bind({ ...f.host, videoExpected: () => videoExpected });
+    const seen: unknown[] = [];
+    carrier.subscribe(PEER, frame => seen.push(frame));
+    const wait = (ms: number) => {
+      vi.advanceTimersByTime(ms);
+      f.clock.advance(ms);
+    };
+    return { seen, wait };
+  }
+
+  for (const expected of [true, false]) {
+    it(`parts 4 s apart complete the frame (videoExpected ${expected})`, () => {
+      const { seen, wait } = bound(expected);
+      // Every frame's three parts arrive 4 s apart: 12 s for a frame, each
+      // gap under the TTL. Both frames cross equally slowly, so the second
+      // is no slower than the first and the stale-display rule shows it.
+      const slowly = (parts: string[]) => {
+        for (const part of parts) {
+          wait(4000);
+          carrier.receiveFrame(PEER, part);
+        }
+      };
+      slowly(partsOf(1));
+      expect(seen).toHaveLength(1);
+      slowly(partsOf(2));
+      expect(seen.filter(f => f !== null)).toHaveLength(2);
+      expect(seen).not.toContain(null);
+    });
+  }
+
+  it('a hold that fires between two parts keeps the half-assembled frame', () => {
+    const { seen, wait } = bound(true);
+    for (const part of partsOf(1)) carrier.receiveFrame(PEER, part);
+    const two = partsOf(2);
+    carrier.receiveFrame(PEER, two[0]);
+    wait(TTL_MS + 500); // the hold fires: the frame stays, the receive state resets
+    expect(seen).not.toContain(null);
+    carrier.receiveFrame(PEER, two[1]);
+    carrier.receiveFrame(PEER, two[2]);
+    expect(seen.filter(f => f !== null)).toHaveLength(2);
+  });
+
+  it('a frame is judged stale by when its first part arrived, not its last', () => {
+    const { seen, wait } = bound(true);
+    for (const part of partsOf(1)) carrier.receiveFrame(PEER, part);
+    // Frame 2 starts arriving at once, and its parts take 3 s: shown.
+    const two = partsOf(2);
+    for (const part of two) {
+      carrier.receiveFrame(PEER, part);
+      wait(1500);
+    }
+    expect(seen.filter(f => f !== null)).toHaveLength(2);
+    // Control: frame 3's first part arrives 3 s after its capture (a
+    // queue), its parts at once: stale, not shown.
+    const three = partsOf(3);
+    wait(3000);
+    for (const part of three) carrier.receiveFrame(PEER, part);
+    expect(seen.filter(f => f !== null)).toHaveLength(2);
+  });
+
+  it('a stale part (of a frame older than the one shown) does not re-arm the TTL', () => {
+    const { seen, wait } = bound(false);
+    const one = partsOf(1);
+    for (const part of partsOf(2)) carrier.receiveFrame(PEER, part);
+    wait(TTL_MS - 1000);
+    carrier.receiveFrame(PEER, one[0]);
+    wait(1000);
+    expect(seen[seen.length - 1]).toBeNull();
   });
 });

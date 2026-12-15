@@ -32,6 +32,15 @@ writing.
   events. When the sampler stops, it removes the element. The Presence stand-alone
   app showed the defect on 2026-12-11. Why the testbed page did not get the
   suspension is not known.
+- A chunked frame whose parts take longer than the receive inactivity TTL
+  (5 s) to cross now completes and is shown. Before, the TTL fired mid-frame
+  and its reset threw the half-assembled frame away, and a frame whose parts
+  took over `FILMSTRIP_STALE_DISPLAY_MS` (2 s) was judged stale against its
+  own first part: on a link where one frame takes that long, no frame was
+  shown after the first. Now each part the assembly takes re-arms the TTL,
+  the held-frame reset keeps the assembly (its own TTL and cap bound it), and
+  an assembled frame is judged stale by when its first part arrived. Pinned
+  in `__tests__/filmstrip-chunk-carrier.test.ts`.
 
 ### Added
 

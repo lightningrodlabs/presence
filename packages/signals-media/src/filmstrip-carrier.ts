@@ -1302,13 +1302,30 @@ export class FilmstripCarrier {
     // nothing of an incomplete clip; the complete clip goes on down the
     // path below as a whole clip, where the final part's bytes are
     // recorded with its seq.
+    // How long an assembled frame took to arrive, first part to last, on
+    // the host clock. 0 for a whole clip.
+    let assemblySpanMs = 0;
     if (payload.kind !== 'stop' && isChunkPayload(payload)) {
+      const before = state.assembly.get(payload.seq);
       const assembled = assembleChunks(state.assembly, payload, this._clock.now());
       state.assembly = assembled.state;
       if (assembled.complete === null) {
         this._recordArrival(peer, chunk.length, Date.now() - payload.ts);
+        // A part the assembly took, of a frame newer than the one shown,
+        // is the sender still sending: it re-arms the inactivity TTL, or
+        // on a link where one frame takes longer than the TTL to cross
+        // the TTL fires mid-frame and no frame completes again (pinned in
+        // filmstrip-chunk-carrier.test.ts, "a frame whose parts span the
+        // inactivity TTL"). Only a running timer is re-armed: before the
+        // first frame there is nothing to clear.
+        const took = assembled.state.get(payload.seq) !== before;
+        if (took && payload.seq > state.lastSeq && state.inactivityTimer !== null) {
+          globalThis.clearTimeout(state.inactivityTimer);
+          this._armInactivityTimer(peer, state);
+        }
         return;
       }
+      if (before !== undefined) assemblySpanMs = Math.max(0, this._clock.now() - before.firstAtMs);
       payload = assembled.complete;
     }
     // A stop can overtake the clips sent before it. For a short while
@@ -1387,8 +1404,16 @@ export class FilmstripCarrier {
     this._recordArrival(peer, chunk.length, transit, payload.seq);
     // A clip that waited in a queue is counted and acknowledged but not
     // shown (D7): showing it puts the picture seconds behind the voice.
+    // An assembled frame is judged by when its FIRST part arrived: its own
+    // parts' transits are in the window, so its last part, compared with
+    // them, would make any frame whose parts take over
+    // FILMSTRIP_STALE_DISPLAY_MS to cross stale (pinned in
+    // filmstrip-chunk-carrier.test.ts, "a frame whose parts span the
+    // inactivity TTL").
     const rxWindow = this._rxWindows.get(peer);
-    const stale = rxWindow !== undefined && clipStaleMs(rxWindow, transit) > FILMSTRIP_STALE_DISPLAY_MS;
+    const stale =
+      rxWindow !== undefined &&
+      clipStaleMs(rxWindow, transit - assemblySpanMs) > FILMSTRIP_STALE_DISPLAY_MS;
 
     // Publish stats on a ~1 s cadence (one window per ~fps clip
     // arrivals with per-frame clips).
@@ -1505,9 +1530,12 @@ export class FilmstripCarrier {
 
   /**
    * Everything `_clearPeerDisplay` resets except the frame on screen, its
-   * age and the subscriber notification: the feedback window, the seq and
-   * stop tracking, the jitter and transit averages, the stats window and
-   * the published stats row.
+   * age, the chunk assembly and the subscriber notification: the feedback
+   * window, the seq and stop tracking, the jitter and transit averages,
+   * the stats window and the published stats row. The assembly is kept so
+   * a frame still crossing when the hold fires can complete; its own TTL
+   * and cap (`FILMSTRIP_ASSEMBLY_TTL_MS`, `FILMSTRIP_ASSEMBLY_MAX_CLIPS`)
+   * bound it.
    */
   private _resetPeerReceiveState(peer: PeerId): void {
     // A gap ends the feedback window too (second review F6).
@@ -1523,7 +1551,6 @@ export class FilmstripCarrier {
     state.bytesReceived = 0;
     state.clipsReceived = 0;
     state.windowStartMs = Date.now();
-    state.assembly = emptyAssembly();
     // Drop the published stats so a stats surface hides its video row.
     this.signalsVideoStats.delete(peer);
   }
@@ -1554,6 +1581,7 @@ export class FilmstripCarrier {
     this._resetPeerReceiveState(peer);
     const state = this.peers.get(peer);
     if (!state) return;
+    state.assembly = emptyAssembly();
     if (state.inactivityTimer !== null) {
       globalThis.clearTimeout(state.inactivityTimer);
       state.inactivityTimer = null;
