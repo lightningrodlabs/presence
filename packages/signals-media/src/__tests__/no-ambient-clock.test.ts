@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 const PINNED = [
   'av-sync.ts',
   'filmstrip-ack-window.ts',
+  'filmstrip-chunking.ts',
   'filmstrip-feedback-policy.ts',
   'filmstrip-profile.ts',
   'filmstrip-rate-policy.ts',

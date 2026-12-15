@@ -42,6 +42,15 @@ import {
   type RxWindowState,
 } from './filmstrip-feedback-policy.js';
 import { ackLagMs, outstandingBytes, targetWindowBytes } from './filmstrip-ack-window.js';
+import {
+  assembleChunks,
+  chunkClip,
+  emptyAssembly,
+  isChunkPayload,
+  validChunkFields,
+  validEdges,
+  type AssemblyState,
+} from './filmstrip-chunking.js';
 import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js';
 
 /**
@@ -148,8 +157,13 @@ const URL_REVOKE_DELAY_MS = 10000;
  * receiver the sender has turned video off and the receiver should
  * clear its display immediately. Older peers without `kind` are
  * treated as 'clip' for backwards compat.
+ *
+ * A profile with `chunkBytes` sends a large clip as parts
+ * (`filmstrip-chunking.ts`, spec 2026-12-14 D4): each part carries
+ * `part` (0-based) and `parts` (count), repeats the header and holds its
+ * slice of `data`. Both absent is a whole clip.
  */
-interface FilmstripClipPayload {
+export interface FilmstripClipPayload {
   kind?: 'clip';
   seq: number;
   ts: number; // wall-clock ms when sent
@@ -165,9 +179,13 @@ interface FilmstripClipPayload {
    * to deriving it from `ts`).
    */
   t0?: number;
-  data: string; // base64-encoded JPEG filmstrip
+  /** This part's index, 0-based; present only on a part of a chunked clip. */
+  part?: number;
+  /** The clip's part count; present only on a part of a chunked clip. */
+  parts?: number;
+  data: string; // base64-encoded JPEG filmstrip, or this part's slice of it
 }
-interface FilmstripStopPayload {
+export interface FilmstripStopPayload {
   kind: 'stop';
   seq: number;
   ts: number;
@@ -244,6 +262,8 @@ interface PeerFilmstripState {
   clipsLate: number;
   /** Wall-clock ms of the rolling window start. */
   windowStartMs: number;
+  /** Incomplete chunked clips from this sender, by seq (`assembleChunks`). */
+  assembly: AssemblyState;
   /**
    * Inactivity TTL timer — clears the display if no clip arrives in time.
    * Typed off `setTimeout` itself rather than as `number` because the
@@ -351,9 +371,10 @@ export class FilmstripCarrier {
   private _lastLoggedBps = new Map<PeerId, number>();
   /** Cumulative since the capture started, for the stats log
    *  (`getSendLogState`): clips sent, dropped by the cap, held back
-   *  because no target admitted them, and suppressed by the signals
-   *  cadence. */
-  private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+   *  because no target admitted them, suppressed by the signals
+   *  cadence, and samples skipped while a chunked clip's parts were
+   *  still being sent (not drops: spec 2026-12-14, D4). */
+  private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0, skipped: 0 };
   /** The worker's last stats window, for the stats log. */
   private _lastWorker: { clipsPerSec: number; maxGapMs: number | null } | null = null;
   /** The last stats window's bitrate on the wire, for display; null when not capturing. */
@@ -595,6 +616,14 @@ export class FilmstripCarrier {
       try { bitmap.close(); } catch {}
       return;
     }
+    // A chunked clip's parts still going out: no new sample is encoded
+    // (spec 2026-12-14, D4). A stalled part does not hold the sampler; the
+    // clip it yields abandons the stalled frame (`_handleClipFromWorker`).
+    if (this._chunkedFrameBusy(this._clock.now())) {
+      try { bitmap.close(); } catch {}
+      this._totals.skipped++;
+      return;
+    }
     this.worker.postMessage(
       {
         type: 'frame',
@@ -670,15 +699,24 @@ export class FilmstripCarrier {
     }
 
     // One-in-flight cap (D1). Checked before `seq` is consumed, so a
-    // deliberate drop leaves no seq gap at the receiver.
+    // deliberate drop leaves no seq gap at the receiver. A chunked
+    // profile's sample that meets its own clip's parts still going out is
+    // skipped, not dropped: a drop reads as congestion, and at 1 fps a
+    // frame of several parts fills most of the period (spec 2026-12-14, D4).
     const now = this._clock.now();
     if (this._sendsInFlight.size >= this._maxSendsInFlight) {
       const oldest = Math.min(...this._sendsInFlight.values());
       if (now - oldest < FILMSTRIP_SEND_STALL_MS) {
+        if (this.profile.chunkBytes !== null) {
+          this._totals.skipped++;
+          return;
+        }
         this._droppedThisWindow++;
         this._totals.dropped++;
         return;
       }
+      // Clearing the tokens abandons the stalled frame's remaining parts
+      // (`_sendParts` checks its token before each part).
       this._sendsInFlight.clear();
       this._droppedThisWindow++;
       this._totals.dropped++;
@@ -688,42 +726,90 @@ export class FilmstripCarrier {
     // on unacknowledged bytes, then its allowance. The clip goes to the
     // targets that admit it, in one send. Checked before `seq` is
     // consumed: with no admitting target the clip is held back, which
-    // is not a policy drop.
+    // is not a policy drop. A chunked clip is admitted once, by the sum
+    // of its parts' bodies.
     const buf = new Uint8Array(msg.bytes);
+    const header = {
+      seq: this.seq,
+      ts: msg.capturedAt,
+      w: msg.w, h: msg.h, n: msg.n, p: msg.p,
+      t0: msg.t0,
+    };
+    const chunkBytes = this.profile.chunkBytes;
+    let bodies: string[] | null = null;
+    let admitBytes: number;
+    if (chunkBytes === null) {
+      admitBytes = Math.ceil(buf.byteLength / 3) * 4 + 120;
+    } else {
+      bodies = chunkClip(header, bytesToBase64(buf), chunkBytes).map(part => JSON.stringify(part));
+      admitBytes = bodies.reduce((sum, b) => sum + b.length, 0);
+    }
     this._targets = syncTargets(this._targets, targets, this._linkParams);
-    const admission = admitClip(this._targets, Math.ceil(buf.byteLength / 3) * 4 + 120, now);
+    const admission = admitClip(this._targets, admitBytes, now);
     this._targets = admission.state;
     if (admission.admitted.length === 0) {
       this._totals.heldBack++;
       return;
     }
     const admitted = new Set(admission.admitted);
-    const payload: FilmstripClipPayload = {
-      seq: this.seq++,
-      ts: msg.capturedAt,
-      w: msg.w, h: msg.h, n: msg.n, p: msg.p,
-      t0: msg.t0,
-      data: bytesToBase64(buf),
-    };
+    if (bodies === null) {
+      const payload: FilmstripClipPayload = { ...header, data: bytesToBase64(buf) };
+      bodies = [JSON.stringify(payload)];
+    }
+    const seq = this.seq++;
     // Local send stamp on the host's timebase, matching peerLastRecvMs
     // so consumers never compare two clocks (PR #4 F2).
     for (const peer of admitted) {
       this.peerLastSentMs.set(peer, now);
     }
-    const body = JSON.stringify(payload);
-    this._targets = recordClipSent(this._targets, admission.admitted, payload.seq, body.length, now);
-    this._sentBytesThisWindow += body.length;
+    const totalBytes = bodies.reduce((sum, b) => sum + b.length, 0);
+    this._targets = recordClipSent(this._targets, admission.admitted, seq, totalBytes, now);
+    this._sentBytesThisWindow += totalBytes;
     this._totals.clipsSent++;
     const token = this._nextSendToken++;
     this._sendsInFlight.set(token, now);
+    if (chunkBytes !== null) this._chunkedToken = token;
+    void this._sendParts(bodies, admitted, token);
+  }
+
+  /**
+   * Token of the chunked clip whose parts are going out, if any. Read by
+   * `_chunkedFrameBusy`; cleared when the clip's last part settles.
+   */
+  private _chunkedToken: number | null = null;
+
+  /** A chunked clip's parts are still going out, and none has stalled. */
+  private _chunkedFrameBusy(now: number): boolean {
+    const t = this._chunkedToken;
+    if (t === null) return false;
+    const start = this._sendsInFlight.get(t);
+    return start !== undefined && now - start < FILMSTRIP_SEND_STALL_MS;
+  }
+
+  /**
+   * Sends a clip's bodies in order, one in flight, each timed on its own.
+   * The clip holds its in-flight token until its last part settles, and
+   * each part restarts the token's stall clock. A token gone from
+   * `_sendsInFlight` (an abandoned stall, `stopCapture`) or a changed host
+   * (`unbind`) ends the clip: its remaining parts are not sent. A whole
+   * clip is one body, so the camera's send is the 0.3.0 send.
+   */
+  private async _sendParts(bodies: string[], targets: Set<PeerId>, token: number): Promise<void> {
+    const host = this.host;
     // Held for the settle callback: a send that settles after `unbind` is
     // measured on the clock it was sent on.
     const clock = this._clock;
-    void this._timings()
-      .timeSend('filmstrip', body.length, () => clock.now(), this.host.send('filmstrip', body, admitted))
-      .then(() => {
-        this._sendsInFlight.delete(token);
-      });
+    if (!host) return;
+    for (let i = 0; i < bodies.length; i++) {
+      if (i > 0) {
+        if (this.host !== host || !this._sendsInFlight.has(token)) break;
+        this._sendsInFlight.set(token, clock.now());
+      }
+      const body = bodies[i];
+      await this._timings().timeSend('filmstrip', body.length, () => clock.now(), host.send('filmstrip', body, targets));
+    }
+    this._sendsInFlight.delete(token);
+    if (this._chunkedToken === token) this._chunkedToken = null;
   }
 
   /** The host's shared send timings, else this carrier's own. */
@@ -968,7 +1054,7 @@ export class FilmstripCarrier {
   }
 
   private _resetLogState(): void {
-    this._totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+    this._totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0, skipped: 0 };
     this._lastWorker = null;
   }
 
@@ -986,6 +1072,7 @@ export class FilmstripCarrier {
     dropped: number;
     heldBack: number;
     paced: number;
+    skipped: number;
   } | null {
     if (!this.cameraHandle) return null;
     const est = this._rateState.estimate;
@@ -1070,6 +1157,7 @@ export class FilmstripCarrier {
     // cannot acknowledge the new capture's clips (review wave
     // 2026-11-26). `bind` resets it.
     this._sendsInFlight.clear();
+    this._chunkedToken = null;
     this._droppedThisWindow = 0;
     this._resetLogState();
     this._lastTxKbps = null;
@@ -1109,6 +1197,25 @@ export class FilmstripCarrier {
     // dropped; this is where that promise is kept. Geometry is checked
     // before ANY state mutation, so a malformed clip leaves no per-peer
     // record and does not stamp `peerLastRecvMs`.
+    // Edges and part fields (spec 2026-12-14, D4): remote input too, and
+    // checked before any state like the geometry below, sharing its
+    // once-per-peer warning.
+    if (payload.kind !== 'stop') {
+      const clip = payload as FilmstripClipPayload;
+      const badEdges = !validEdges(clip);
+      if (badEdges || (isChunkPayload(clip) && !validChunkFields(clip))) {
+        if (!this._badGeometryLogged.has(peer)) {
+          this._badGeometryLogged.add(peer);
+          console.warn(
+            `filmstrip: dropping clip with invalid ${badEdges ? 'edges' : 'part fields'} from ${peer.slice(0, 8)} ` +
+            (badEdges
+              ? `(w=${String(clip.w)}, h=${String(clip.h)})`
+              : `(part=${String(clip.part)}, parts=${String(clip.parts)})`)
+          );
+        }
+        return;
+      }
+    }
     if (payload.kind !== 'stop') {
       const { n, p } = payload as FilmstripClipPayload;
       if (
@@ -1143,9 +1250,22 @@ export class FilmstripCarrier {
         clipsLate: 0,
         stop: null,
         windowStartMs: Date.now(),
+        assembly: emptyAssembly(),
         inactivityTimer: null,
       };
       this.peers.set(peer, state);
+    }
+    // A part of a chunked clip waits for the rest. Each part's bytes reach
+    // the report as they arrive; the complete clip goes on down the path
+    // below as a whole clip, where the final part's bytes are recorded.
+    if (payload.kind !== 'stop' && isChunkPayload(payload)) {
+      const assembled = assembleChunks(state.assembly, payload, this._clock.now());
+      state.assembly = assembled.state;
+      if (assembled.complete === null) {
+        this._recordArrival(peer, chunk.length, Date.now() - payload.ts, payload.seq);
+        return;
+      }
+      payload = assembled.complete;
     }
     // A stop can overtake the clips sent before it. For a short while
     // after one, a clip numbered at or below it is one of those: not
@@ -1359,6 +1479,7 @@ export class FilmstripCarrier {
     state.bytesReceived = 0;
     state.clipsReceived = 0;
     state.windowStartMs = Date.now();
+    state.assembly = emptyAssembly();
     // Drop the published stats so a stats surface hides its video row.
     this.signalsVideoStats.delete(peer);
   }

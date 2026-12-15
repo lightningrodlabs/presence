@@ -148,7 +148,27 @@ export type {
   FilmstripRateMode,
   FilmstripFrame,
   VideoSignalsStats,
+  FilmstripClipPayload,
+  FilmstripStopPayload,
 } from './filmstrip-carrier.js';
+
+export {
+  FILMSTRIP_MAX_PARTS,
+  FILMSTRIP_MAX_EDGE,
+  FILMSTRIP_ASSEMBLY_TTL_MS,
+  FILMSTRIP_ASSEMBLY_MAX_CLIPS,
+  chunkClip,
+  assembleChunks,
+  emptyAssembly,
+  isChunkPayload,
+  validChunkFields,
+  validEdges,
+} from './filmstrip-chunking.js';
+export type {
+  ChunkPayload,
+  ClipHeader,
+  AssemblyState,
+} from './filmstrip-chunking.js';
 
 export { FilmstripSampler, FILMSTRIP_PLAY_TIMEOUT_MS } from './filmstrip-sampler.js';
 

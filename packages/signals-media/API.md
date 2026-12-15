@@ -435,6 +435,12 @@ from an honest sender — `n` not an integer in `1..MAX_CLIP_FRAMES`, or `p` not
 finite and positive — **before any per-peer state is touched**, warning once per
 peer per bind. This is the one declared divergence from Presence's receive path
 and the check that keeps a remote sender from wedging `FilmstripPlayback`.
+The same check drops, with the same once-per-peer warning, a clip whose `w` or
+`h` fails `validEdges` and a part that fails `validChunkFields`. A valid part of
+a chunked clip waits in the peer's assembly (`assembleChunks`); each part's
+bytes reach the report as it arrives, and the complete clip is then handled as
+a whole clip. A whole clip with no part fields (the 0.3.0 wire) is handled as
+before.
 
 #### `FilmstripCarrier.receiveFeedback(peer, payload)`
 
@@ -493,11 +499,14 @@ getSendLogState(): {
   capacityBps: number | null; perSendMs: number | null;
   encodedClipsPerSec: number | null; maxGapMs: number | null;
   clipsSent: number; dropped: number; heldBack: number; paced: number;
+  skipped: number;
 } | null
 ```
 
 For a stats log: the rate policy's state and what it did since the capture
-started. `null` while the camera is not sending.
+started. `null` while the camera is not sending. `skipped` counts samples a
+chunked profile did not send because its previous clip's parts were still
+going out; they are not drops and do not read as congestion.
 
 #### `FilmstripCarrier.getAckState(peer)`
 
@@ -1817,7 +1826,7 @@ standing backlog is permanent added latency and A/V skew.
 
 ## Wire helpers
 
-The four payload shapes are recorded in `src/__tests__/fixtures/wire.json` and
+The payload shapes are recorded in `src/__tests__/fixtures/wire.json` and
 described in [Guide, Wire format](GUIDE.md#wire-format).
 
 ### `packVoiceFrames`
@@ -1891,6 +1900,146 @@ const MAX_CLIP_FRAMES = 64
 Upper bound on a clip's declared frame count `n` that the receive path will act
 on. Far above any honest value — this package sends `n: 1` — and far below one
 that could wedge the playback loop.
+
+### `FilmstripClipPayload`
+
+```ts
+interface FilmstripClipPayload {
+  kind?: 'clip';
+  seq: number; ts: number; w: number; h: number; n: number; p: number;
+  t0?: number;
+  part?: number;
+  parts?: number;
+  data: string;
+}
+```
+
+A clip on the wire. The sender omits `kind`. `part` (0-based) and `parts` are
+present together on a part of a chunked clip and absent on a whole clip; a part
+repeats the header and holds its slice of the base64 in `data`. Key order on a
+part: `seq, ts, w, h, n, p, t0, part, parts, data` (the `filmstripChunk` case of
+`src/__tests__/fixtures/wire.json`).
+
+### `FilmstripStopPayload`
+
+```ts
+interface FilmstripStopPayload { kind: 'stop'; seq: number; ts: number }
+```
+
+Sent when the sender stops its video, so the receiver clears its display.
+
+### `FILMSTRIP_MAX_PARTS`
+
+```ts
+const FILMSTRIP_MAX_PARTS = 64
+```
+
+Most parts a receiver accepts for one clip. Bounds remote input; NOT liveness.
+
+### `FILMSTRIP_MAX_EDGE`
+
+```ts
+const FILMSTRIP_MAX_EDGE = 2048
+```
+
+Largest `w` or `h`, in pixels, a receiver accepts on any clip. Bounds remote
+input; NOT liveness.
+
+### `FILMSTRIP_ASSEMBLY_TTL_MS`
+
+```ts
+const FILMSTRIP_ASSEMBLY_TTL_MS = 10_000
+```
+
+How long an incomplete chunked clip is held for its missing parts. Bounds
+memory, serves display; NOT liveness.
+
+### `FILMSTRIP_ASSEMBLY_MAX_CLIPS`
+
+```ts
+const FILMSTRIP_ASSEMBLY_MAX_CLIPS = 4
+```
+
+Most incomplete clips held per sender, the oldest dropped first. NOT liveness.
+
+### `ClipHeader`
+
+```ts
+type ClipHeader = Omit<FilmstripClipPayload, 'data' | 'part' | 'parts' | 'kind'>
+```
+
+What every part of a clip repeats.
+
+### `ChunkPayload`
+
+```ts
+type ChunkPayload = FilmstripClipPayload & { part: number; parts: number }
+```
+
+### `isChunkPayload`
+
+```ts
+function isChunkPayload(p: FilmstripClipPayload): p is ChunkPayload
+```
+
+True when either part field is present. A payload with only one of them is a
+chunk that fails `validChunkFields`.
+
+### `validChunkFields`
+
+```ts
+function validChunkFields(p: ChunkPayload): boolean
+```
+
+`parts` an integer in `1..FILMSTRIP_MAX_PARTS`, `part` an integer in
+`0..parts-1`, `data` a string.
+
+### `validEdges`
+
+```ts
+function validEdges(p: { w: unknown; h: unknown }): boolean
+```
+
+`w` and `h` integers in `1..FILMSTRIP_MAX_EDGE`. Checked on every clip.
+
+### `chunkClip`
+
+```ts
+function chunkClip(header: ClipHeader, data: string, chunkBytes: number): FilmstripClipPayload[]
+```
+
+One whole payload with no part fields when `data.length <= chunkBytes`, else
+`ceil(data.length / chunkBytes)` parts in order. A clip of exactly `chunkBytes`
+characters is whole; one more character makes two parts.
+
+### `AssemblyState`
+
+```ts
+type AssemblyState = ReadonlyMap<number, AssemblyEntry>  // keyed by seq
+type AssemblyEntry = { header: ClipHeader; parts: Array<string | undefined>; received: number; firstAtMs: number }
+```
+
+A sender's incomplete chunked clips.
+
+### `emptyAssembly`
+
+```ts
+function emptyAssembly(): AssemblyState
+```
+
+### `assembleChunks`
+
+```ts
+function assembleChunks(state: AssemblyState, chunk: ChunkPayload, nowMs: number):
+  { state: AssemblyState; complete: FilmstripClipPayload | null }
+```
+
+Pure. Drops entries older than `FILMSTRIP_ASSEMBLY_TTL_MS`, holds at most
+`FILMSTRIP_ASSEMBLY_MAX_CLIPS` (the oldest first seen is dropped), ignores a
+part whose `parts` differs from its entry's (the entry neither grows nor
+shrinks) and a repeated part. When a clip completes it returns the whole clip
+(the parts joined in order, no part fields) and removes that entry and every
+entry of a lower seq.
 
 ### `FILMSTRIP_FPS_OPTIONS`
 

@@ -10,6 +10,7 @@ import {
 import { FilmstripCarrier } from '../filmstrip-carrier.js';
 import { parseRxReport } from '../filmstrip-feedback-policy.js';
 import { ManualClock } from './manual-clock.js';
+import { SCREEN_TEST } from './profiles.js';
 import { makeFakeHost } from './fake-host.js';
 import type { OpusPacket } from '../types.js';
 
@@ -252,6 +253,24 @@ describe('senders emit the fixture shapes: filmstrip', () => {
     expect(Object.keys(JSON.parse(h.sent[0].payload))).toEqual(
       cases.filmstripClip.fields,
     );
+    film.unbind();
+  });
+
+  it('a chunked profile emits a part with exactly the recorded chunk keys, in order', () => {
+    const h = makeFakeHost({ targets: ['p'], cadence: 'full' });
+    const film = new FilmstripCarrier({ ...SCREEN_TEST, chunkBytes: 16 });
+    film.bind(h.host);
+    (film as unknown as ClipSink)._handleClipFromWorker({
+      ...clipMessage(),
+      bytes: new Uint8Array(40).fill(0xd8).buffer,
+    });
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0].kind).toBe('filmstrip');
+    const part = JSON.parse(h.sent[0].payload) as Record<string, unknown>;
+    expect(Object.keys(part)).toEqual(cases.filmstripChunk.fields);
+    expect(part.part).toBe(0);
+    expect(part.parts).toBe(4); // 56 base64 characters in parts of 16
     film.unbind();
   });
 
