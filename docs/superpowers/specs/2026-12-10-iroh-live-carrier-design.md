@@ -198,6 +198,24 @@ Each stage is one or more branches with its own plan, review and doc sync.
   - S4. For Section 9: can a node forward a broadcast it subscribed to, without decoding? Result is recorded, not gating.
   - S5. Moss binding form: addon or sidecar, and how frames reach a Tool frame.
 - Stage 1, `weave-live` crate with tests against two in-process nodes. Landed 2026-12-15 at `crates/weave-live` (its `README.md` lists the rules it keeps and what its tests do not cover). Changes to the seam of Section 7.2, for Stages 2 and 3 to carry: `subscribe` takes an origin with its endpoint id, relay URL and direct addresses, not an id alone. `setAudience` limits who reads us and never whom we read. A subscription has no `stats` event, and its `stats()` is a call. `pushVideo` takes the size given at `open`. Received frames carry no capture time. A subscription to an unreachable origin fails after 30 s, the library's dial limit. A subscription is `Connected` only after the origin published at least once. A reader that the origin removed from its audience gets `Failed` and must subscribe again after it is admitted again, so Stage 3 must not drive the audience from a predicate that flaps. A slow reader loses frames and audio blocks, which are counted.
+
+  Open items from the Stage 1 review (2026-12-15), in the order of their effect. The owner ruled on 2026-12-15 that these are not all minor. Each is fixed in the stage named, with a test that fails first.
+
+  Stage 2 fixes these before the plugin exposes the seam to a page:
+
+  1. `subscribe` trusts the relay URL that the origin names (`crates/weave-live/src/session.rs`). A peer can make our endpoint contact any host. Accept only the session's own relay URL.
+  2. `Session` has no `Drop`. A session dropped without `close()` leaves its endpoint and node alive while a subscription lives. Close on drop.
+  3. `set_audience` compares id strings and skips an id it cannot parse. An id in another letter case never matches. Parse each id, compare the parsed ids, and return an error for an id that does not parse.
+  4. `set_publishing` can turn video on and then fail on audio, and it returns an error with video left on. Apply both or neither.
+  5. One frame that fails conversion ends the whole subscription (`crates/weave-live/src/subscription.rs`). Drop that frame and count it.
+  6. The tests assert the software codec `openh264`, so they fail under the `vaapi` and `nvidia` features. Stage 2 turns hardware codecs on, so the assertion must follow the feature.
+  7. The timing tests use fixed windows. Two failed at a load average of 118. Replace each fixed window with a wait for the condition and a long limit, before any CI job runs the tests.
+  8. `PROTOCOL` is hand-written. Add a test that reads the pinned revision from `Cargo.toml` and compares it.
+  9. Delete what nothing reads: `EndpointPlan.n0_lookup`, `EndpointPlan.direct_paths` and `Error::Subscribe`. Add a test that shows the n0 lookup is off.
+
+  Stage 3 fixes this one, because the tile and the log read it:
+
+  10. The player report updates only when a video frame arrives. An audio-only subscription reports no decoder and no delay, and Stage 6a needs both.
 - Stage 2, Tauri plugin and the stand-alone host's `liveMedia`.
 - Stage 3, Presence carrier: `decideCarrier`, `decideLiveEligibility`, `LiveLinks`, tile, stats, wire fields. Built against a fake host in the wiring suite, then run on Stage 2.
 - Stage 4, Moss binding, `LiveMediaApi` in `@theweave/api`, Moss release.
