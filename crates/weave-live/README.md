@@ -9,7 +9,7 @@ iroh-live is a preview with no crates.io release. The crate pins git revision `8
 Run from the repository root:
 
 ```bash
-nix develop .#irohLiveSpike -c cargo test --manifest-path crates/weave-live/Cargo.toml
+nix develop .#tauriLive -c cargo test --manifest-path crates/weave-live/Cargo.toml
 ```
 
 Inside that shell, `npm run test:weave-live` runs the same `cargo test`. A first build takes about ten minutes. The tests are not part of `npm run verify` and no CI job runs them yet.

@@ -86,33 +86,49 @@ LiveLinks, decideCarrier            or Moss addon)       codecs, ladder)
 The seam speaks about broadcasts and origins, not about connections. That choice is for Section 9.
 
 ```ts
+interface LiveOrigin { endpointId: string; relayUrl?: string; directAddrs: string[] }
 interface LiveMediaApi {
   /** One session per room visit. */
-  open(opts: { roomKey: string }): Promise<LiveSession>;
+  open(opts: { roomKey: string; video: { width: number; height: number; fps: number } }): Promise<LiveSession>;
 }
 interface LiveSession {
   /** This node's iroh endpoint id. Presence announces it to peers. */
-  endpointId: string;
-  /** Protocol version string of the linked iroh-live revision. */
-  protocol: string;
-  /** Who can read our broadcast. Replaces the previous list. */
+  readonly endpointId: string;
+  /** Names the linked iroh-live revision. */
+  readonly protocol: string;
+  /** This seat as others address it. A snapshot. */
+  origin(): Promise<LiveOrigin>;
+  /** Who can read our broadcast. Replaces the previous list. Nobody at first. */
   setAudience(endpointIds: string[]): Promise<void>;
-  /** 48 kHz mono PCM, 20 ms blocks. */
-  pushAudio(block: Float32Array, captureTs: number): void;
-  /** One raw video frame, I420 (Stage 0, S2 and S3). */
-  pushVideo(frame: RawVideoFrame): void;
   setPublishing(kinds: { audio: boolean; video: boolean }): Promise<void>;
+  /** 960 samples of 48 kHz mono. Never throws. */
+  pushAudio(samples: Float32Array): void;
+  /** One I420 frame of the size given at `open`. Never throws. */
+  pushVideo(frame: RawVideoFrame): void;
   /** Read one origin's broadcast. `via` is absent in this round. */
-  subscribe(origin: string, opts: { maxHeight: number }): LiveSubscription;
-  stats(): Promise<LiveStats>;
+  subscribe(origin: LiveOrigin, opts: { maxHeight: number }): LiveSubscription;
+  stats(): Promise<LivePublishStats>;
   close(): Promise<void>;
+  /** Called once if the session ends for a reason other than `close()`. */
+  onLost(cb: (reason: string) => void): void;
 }
 interface LiveSubscription {
-  on(event: 'state' | 'video' | 'audio' | 'stats', cb): void;
+  on(event: 'state' | 'video' | 'audio', cb): void;
   setMaxHeight(h: number): void;   // the tile's size picks the rendition
+  stats(): Promise<LiveSubscriptionStats>;
   close(): void;
 }
 ```
+
+This block is the interface as Stage 2 built it (`ui/src/host/live-media.ts`). It differs from the first design in these ways:
+
+- `open` takes the video size and rate, because the session publishes one size.
+- `origin()` is new, and `subscribe` takes that origin, not an id alone. A reader needs the origin's relay URL and addresses, because the n0 address lookup is off.
+- `pushAudio` takes no capture time. The broadcast re-anchors timestamps, so the time does not arrive.
+- A subscription has no `stats` event. Its `stats()` is a call.
+- `onLost` is new. The session ends if the socket to the host ends.
+- A request that the host refuses rejects with a `LiveError` that carries the host's code.
+- The interface lives in the Presence repository until the Moss binding (Stage 4) moves it to `@theweave/api`.
 
 Rules for the seam:
 
@@ -203,20 +219,26 @@ Each stage is one or more branches with its own plan, review and doc sync.
 
   Stage 2 fixes these before the plugin exposes the seam to a page:
 
-  1. `subscribe` trusts the relay URL that the origin names (`crates/weave-live/src/session.rs`). A peer can make our endpoint contact any host. Accept only the session's own relay URL.
-  2. `Session` has no `Drop`. A session dropped without `close()` leaves its endpoint and node alive while a subscription lives. Close on drop.
-  3. `set_audience` compares id strings and skips an id it cannot parse. An id in another letter case never matches. Parse each id, compare the parsed ids, and return an error for an id that does not parse.
-  4. `set_publishing` can turn video on and then fail on audio, and it returns an error with video left on. Apply both or neither.
-  5. One frame that fails conversion ends the whole subscription (`crates/weave-live/src/subscription.rs`). Drop that frame and count it.
-  6. The tests assert the software codec `openh264`, so they fail under the `vaapi` and `nvidia` features. Stage 2 turns hardware codecs on, so the assertion must follow the feature.
-  7. The timing tests use fixed windows. Two failed at a load average of 118. Replace each fixed window with a wait for the condition and a long limit, before any CI job runs the tests.
-  8. `PROTOCOL` is hand-written. Add a test that reads the pinned revision from `Cargo.toml` and compares it.
-  9. Delete what nothing reads: `EndpointPlan.n0_lookup`, `EndpointPlan.direct_paths` and `Error::Subscribe`. Add a test that shows the n0 lookup is off.
+  1. `subscribe` trusts the relay URL that the origin names (`crates/weave-live/src/session.rs`). A peer can make our endpoint contact any host. Accept only the session's own relay URL. Done 2026-12-15: an origin that names another relay is refused (`tests/lifecycle.rs`).
+  2. `Session` has no `Drop`. A session dropped without `close()` leaves its endpoint and node alive while a subscription lives. Close on drop. Done 2026-12-15 (`tests/lifecycle.rs`).
+  3. `set_audience` compares id strings and skips an id it cannot parse. An id in another letter case never matches. Parse each id, compare the parsed ids, and return an error for an id that does not parse. Done 2026-12-15: `Error::BadId`, and nothing changes (`tests/audience.rs`).
+  4. `set_publishing` can turn video on and then fail on audio, and it returns an error with video left on. Apply both or neither. Done 2026-12-15 in the code. No test makes audio fail, so no test shows the rollback.
+  5. One frame that fails conversion ends the whole subscription (`crates/weave-live/src/subscription.rs`). Drop that frame and count it. Done 2026-12-15 in the code (`video_frames_failed`). No test makes a frame fail conversion.
+  6. The tests assert the software codec `openh264`, so they fail under the `vaapi` and `nvidia` features. Stage 2 turns hardware codecs on, so the assertion must follow the feature. Done 2026-12-15: the assertion runs only without a hardware feature (`tests/stats.rs`). The suites were not run with `vaapi` or `nvidia`.
+  7. The timing tests use fixed windows. Two failed at a load average of 118. Replace each fixed window with a wait for the condition and a long limit, before any CI job runs the tests. Done 2026-12-15: every wait is for a condition with a 30 s limit. The suite passed at a load average of 60.
+  8. `PROTOCOL` is hand-written. Add a test that reads the pinned revision from `Cargo.toml` and compares it. Done 2026-12-15 (`src/lib.rs`, test `protocol_names_the_pinned_revision`).
+  9. Delete what nothing reads: `EndpointPlan.n0_lookup`, `EndpointPlan.direct_paths` and `Error::Subscribe`. Add a test that shows the n0 lookup is off. Deleted 2026-12-15. The test of the n0 lookup is not done: no test in one process can show that no query is made, and the crate's README says so.
 
   Stage 3 fixes this one, because the tile and the log read it:
 
   10. The player report updates only when a video frame arrives. An audio-only subscription reports no decoder and no delay, and Stage 6a needs both.
-- Stage 2, Tauri plugin and the stand-alone host's `liveMedia`.
+- Stage 2, the bridge and the stand-alone host's `liveMedia`. Landed 2026-12-15 on branch `feat/iroh-live-carrier`. The plan is `docs/superpowers/plans/2026-12-15-iroh-live-stage-2-bridge-and-standalone-host.md`. It is not a Tauri plugin crate. The parts are:
+  - `crates/weave-live-bridge`: a WebSocket server on 127.0.0.1 that serves one `weave-live` session for each connection. Its `README.md` lists its rules and what its tests do not cover.
+  - `ui/src/host/live-media.ts` (the seam), `ui/src/host/live-wire.ts` (the binary format) and `ui/src/host/live-media-client.ts` (the client over a socket).
+  - `apps/standalone/src-tauri/src/live.rs`: with the cargo feature `live`, the app starts one bridge on the conductor's relay. The command `live_endpoint` gives the page the bridge's address and token. The feature is off by default, and a build without it answers `null`.
+  - `ui/src/host/standalone-host.ts`: the host has `liveMedia` only if `live_endpoint` names a bridge on this machine.
+  - The `[patch]` in `apps/standalone/src-tauri/Cargo.toml` takes iroh-live from `lightningrodlabs/iroh-live`, branch `presence-serde-228`.
+  - Nothing reads `PresenceHost.liveMedia` yet. Stage 3 adds the carrier that uses it.
 - Stage 3, Presence carrier: `decideCarrier`, `decideLiveEligibility`, `LiveLinks`, tile, stats, wire fields. Built against a fake host in the wiring suite, then run on Stage 2.
 - Stage 4, Moss binding, `LiveMediaApi` in `@theweave/api`, Moss release.
 - Stage 5, field run by the owner on two seats per host.
@@ -247,6 +269,10 @@ Recorded for the SFU round, not decided here: MoQ has no end-to-end encryption, 
 - Additive wire fields: `ConversationPayload.liveEndpoint`, `ConversationPayload.mediaPreference`, capability `iroh-live:<protocol>`, and the live receive state in `PeerLinkSnapshot`. Older builds ignore all four.
 - A seat's iroh endpoint id is visible to the room's peers, and the seat's IP address is visible to peers it connects to directly. The same is true for WebRTC today.
 - Two seats on different iroh-live protocol versions do not use the carrier with each other.
+- Since Stage 2, the lock of the stand-alone app holds iroh 1.7.0 in place of 1.6.0, for every build, with the `live` feature on or off. So the app's Holochain transport (`kitsune2_transport_iroh`) runs on iroh 1.7.0, and Moss runs on the version that its own lock holds.
+- Since Stage 2, the stand-alone app's CSP allows `ws://127.0.0.1:*` in `connect-src`. The page can open a WebSocket to any port of this machine.
+- A seat's origin holds its relay URL and its local network addresses. Stage 3 sends the origin to the room's peers, so each peer in the room learns those addresses.
+- With the `live` feature, any program on the machine can connect to the bridge's port. Only a connection that sends the token gets a session. The app gives the token to its main window only.
 
 ## 11. Left to the builder
 
@@ -269,5 +295,14 @@ These come from the documentation or from inference. Stage 0 checks each one.
 - That the audience of a broadcast can change while it is published. Verified 2026-12-14: a removed watcher is cut and an added one gets frames within 1 s (Audience change).
 - That iroh connects where WebRTC hole punching fails (reason 1). Not checked. Stage 6b measures it.
 - That a node can forward a broadcast without a codec, for Section 9. Verified 2026-12-14 with the library's relay binary on one machine (S4 Forwarding).
+
+Not run for Stage 2, observed 2026-12-15:
+
+- Two seats of the stand-alone app on the new lock. So Holochain network traffic on iroh 1.7.0 is still not checked, in a `live` build or in a default one.
+- The app with the `live` feature in a window. No page in WebKitGTK opened the bridge's socket. The page tests use a fake socket, and the end-to-end test uses Node's WebSocket (`ui/live-bridge/live-bridge.e2e.test.ts`).
+- The release CSP with the bridge. The conf was read by a test (`ui/src/__tests__/standalone-csp.test.ts`). No release build was started.
+- The bridge on a relay. Every test runs two bridges on one machine with no relay.
+- The `live-vaapi` and `live-nvidia` features.
+- The fork's commit was built only through the app's lock, on one machine.
 
 Section names in this list are sections of `spikes/iroh-live/RESULTS.md`.
