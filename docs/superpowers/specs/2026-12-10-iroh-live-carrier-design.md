@@ -244,7 +244,7 @@ Each stage is one or more branches with its own plan, review and doc sync.
 
   Merge gate, half passed: two seats of the stand-alone app on the new lock, and one seat against a Moss node. The lock moves every build of the app to iroh 1.7.0, and the plan made this run a condition of the stage.
 
-  - Two seats with each other: passed. The owner ran two dev seats with the `live` feature on one machine on 2026-12-15, on a local `kitsune2-bootstrap-srv`. The seats connected to each other in a room. The owner's report does not say which carrier each direction used.
+  - Two seats with each other: passed. The owner ran two dev seats with the `live` feature on one machine on 2026-12-15, on a local `kitsune2-bootstrap-srv`. The seats connected to each other in a room, and video sent over the signals carrier arrived. That carrier rides Holochain direct signals, so the run exercised the Holochain transport on iroh 1.7.0.
   - One seat against a Moss node on the production network: not run. Do not merge the branch before this run is recorded here.
 
   Fixed on the branch, each with a test that failed first, and not re-reviewed:
