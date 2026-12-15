@@ -28,7 +28,7 @@ import {
   type TargetsState,
 } from './filmstrip-targets.js';
 import { targetLinkParamsFor, type TargetLinkParams, type TargetLinkPhase } from './filmstrip-target-link.js';
-import { CAMERA_FILMSTRIP_PROFILE, type FilmstripProfile } from './filmstrip-profile.js';
+import { CAMERA_FILMSTRIP_PROFILE, type FilmstripLevel, type FilmstripProfile } from './filmstrip-profile.js';
 import {
   feedbackStaleMs,
   clipStaleMs,
@@ -400,6 +400,9 @@ export class FilmstripCarrier {
   private _captureSide: number;
 
   private _rateMode: FilmstripRateMode;
+  /** A level the effective maximums may not pass, set by the host
+   *  (`setLevelCeiling`); null for none. */
+  private _levelCeiling: FilmstripLevel | null = null;
   /** Auto-mode policy state; reset to the start point on each capture start. */
   private _rateState: RateState;
   private _sendingFps: number;
@@ -506,6 +509,7 @@ export class FilmstripCarrier {
     this._rxWindows.clear();
     this._targets = emptyTargets();
     this._lastLoggedBps.clear();
+    this._levelCeiling = null;
     this._resetLogState();
     for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
     this._rxIdleTimers.clear();
@@ -819,11 +823,24 @@ export class FilmstripCarrier {
 
   /** The rate of the highest level the mode allows: the link policy's `maxBps`. */
   private _maxBps(): number {
-    const m = this._rateMode;
     const ref = this._rateState.estimate.clipBytes;
-    return m.mode === 'auto'
-      ? maxLevelBps(m.maxFps, m.maxSide, ref, this.profile)
-      : levelBps(m.fps, m.side, ref, this.profile);
+    return this._rateMode.mode === 'auto'
+      ? maxLevelBps(this._effectiveMaxFps(), this._effectiveMaxSide(), ref, this.profile)
+      : levelBps(this._effectiveMaxFps(), this._effectiveMaxSide(), ref, this.profile);
+  }
+
+  /** The mode's fps (Auto's maximum, or Fixed's level), under the ceiling. */
+  private _effectiveMaxFps(): number {
+    const m = this._rateMode;
+    const fps = m.mode === 'auto' ? m.maxFps : m.fps;
+    return this._levelCeiling === null ? fps : Math.min(fps, this._levelCeiling.fps);
+  }
+
+  /** The mode's side (Auto's maximum, or Fixed's level), under the ceiling. */
+  private _effectiveMaxSide(): number {
+    const m = this._rateMode;
+    const side = m.mode === 'auto' ? m.maxSide : m.side;
+    return this._levelCeiling === null ? side : Math.min(side, this._levelCeiling.side);
   }
 
   /** Logs the changes the log rule passes (`shouldLogTargetChange`). */
@@ -890,7 +907,7 @@ export class FilmstripCarrier {
       // fixed frame rate.
       this._rateState = {
         ...this._rateState,
-        estimate: updateEstimate(this._rateState.estimate, window.clips, this._rateMode.side),
+        estimate: updateEstimate(this._rateState.estimate, window.clips, this._effectiveMaxSide()),
       };
       return;
     }
@@ -900,8 +917,8 @@ export class FilmstripCarrier {
       state: from,
       demand: targetDemand(this._targets),
       nowMs: now,
-      maxFps: this._rateMode.maxFps,
-      maxSide: this._rateMode.maxSide,
+      maxFps: this._effectiveMaxFps(),
+      maxSide: this._effectiveMaxSide(),
       profile: this.profile,
     });
     this._applyDecision(from, decision, window);
@@ -923,15 +940,14 @@ export class FilmstripCarrier {
     this._targets = applied.state;
     if (!applied.change) return;
     this._logTargetChanges([applied.change]);
-    const m = this._rateMode;
-    if (m.mode !== 'auto') return;
+    if (this._rateMode.mode !== 'auto') return;
     const from = this._rateState;
     const decision = followDemand({
       state: from,
       demand: targetDemand(this._targets),
       nowMs: now,
-      maxFps: m.maxFps,
-      maxSide: m.maxSide,
+      maxFps: this._effectiveMaxFps(),
+      maxSide: this._effectiveMaxSide(),
       profile: this.profile,
     });
     this._applyDecision(from, decision, null);
@@ -1011,12 +1027,11 @@ export class FilmstripCarrier {
     // no acks and no ceiling.
     this._targets = emptyTargets();
     this._lastLoggedBps.clear();
-    const m = this._rateMode;
-    if (m.mode === 'auto') {
-      this._rateState = initialRateState(m.maxFps, m.maxSide, this.profile);
+    if (this._rateMode.mode === 'auto') {
+      this._rateState = initialRateState(this._effectiveMaxFps(), this._effectiveMaxSide(), this.profile);
       this._applyRate(this._rateState.fps, this._rateState.side);
     } else {
-      this._applyRate(m.fps, m.side);
+      this._applyRate(this._effectiveMaxFps(), this._effectiveMaxSide());
     }
   }
 
@@ -1024,15 +1039,39 @@ export class FilmstripCarrier {
   setRateMode(m: FilmstripRateMode): void {
     const prev = this._rateMode;
     this._rateMode = m;
-    if (m.mode === 'fixed') {
-      this._applyRate(m.fps, m.side);
+    this._applyLevelLimits(prev.mode);
+  }
+
+  /**
+   * Caps the level at `level` until it is set to null, whatever the rate
+   * mode; `getRateMode()` still reads the user's mode. A lower ceiling
+   * applies at once; null restores a Fixed level at once and lets Auto
+   * step up again. `unbind()` clears it. Pinned in
+   * `__tests__/filmstrip-level-ceiling.test.ts`.
+   */
+  setLevelCeiling(level: FilmstripLevel | null): void {
+    this._levelCeiling = level;
+    this._applyLevelLimits(this._rateMode.mode);
+  }
+
+  getLevelCeiling(): FilmstripLevel | null {
+    return this._levelCeiling;
+  }
+
+  /** Applies the effective maximums: Fixed's level at once; Auto from the
+   *  start point when it was Fixed, else the current level lowered to them. */
+  private _applyLevelLimits(prevMode: FilmstripRateMode['mode']): void {
+    const maxFps = this._effectiveMaxFps();
+    const maxSide = this._effectiveMaxSide();
+    if (this._rateMode.mode === 'fixed') {
+      this._applyRate(maxFps, maxSide);
       return;
     }
-    if (prev.mode !== 'auto') {
-      this._rateState = initialRateState(m.maxFps, m.maxSide, this.profile);
+    if (prevMode !== 'auto') {
+      this._rateState = initialRateState(maxFps, maxSide, this.profile);
     } else {
-      const fps = Math.min(this._rateState.fps, m.maxFps);
-      const side = Math.min(this._rateState.side, m.maxSide);
+      const fps = Math.min(this._rateState.fps, maxFps);
+      const side = Math.min(this._rateState.side, maxSide);
       const { sides, fpsSteps } = this.profile;
       const autoSide = [...sides].reverse().find(s => s <= side) ?? sides[0];
       const autoFps = [...fpsSteps].reverse().find(f => f <= fps) ?? fpsSteps[0];

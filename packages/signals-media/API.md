@@ -475,6 +475,26 @@ keep the in-flight cap. A lowered maximum applies at once. See
 getRateMode(): FilmstripRateMode
 ```
 
+#### `FilmstripCarrier.setLevelCeiling(level)`
+
+```ts
+setLevelCeiling(level: FilmstripLevel | null): void
+```
+
+Caps the sent level at `level` (see [`FilmstripLevel`](#filmstriplevel)), whatever
+the rate mode: the effective maximums are the smaller of the mode's (Auto's
+maximums, or Fixed's level) and the ceiling's. A lower ceiling applies at once.
+`null` removes it: a Fixed level is restored at once, and Auto steps up again
+by its policy. `getRateMode()` still reads the mode the user set, and a
+`setRateMode` during a ceiling stays under it. `unbind()` clears the ceiling. A
+host running two carriers on one upload uses it to hold one of them low.
+
+#### `FilmstripCarrier.getLevelCeiling()`
+
+```ts
+getLevelCeiling(): FilmstripLevel | null
+```
+
 #### `FilmstripCarrier.getSendingRate()`
 
 ```ts
@@ -3159,3 +3179,15 @@ class SendTimings
 ```
 
 See the source docblock in `src/send-timing.ts`.
+
+### `teeSendTimings`
+
+```ts
+function teeSendTimings(...records: SendTimings[]): SendTimings
+```
+
+A write-only fan-out: `timeSend` records each send into every record and
+returns the first record's promise; `drain()` throws. For a host whose voice
+carrier's send timings must reach two filmstrip carriers: give the voice
+carrier the tee and each filmstrip carrier its own record, since one shared
+record is emptied by whichever carrier drains first.

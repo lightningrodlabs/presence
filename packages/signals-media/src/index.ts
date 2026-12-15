@@ -332,6 +332,7 @@ export type {
 export {
   SEND_TIMINGS_MAX_SAMPLES,
   SendTimings,
+  teeSendTimings,
 } from './send-timing.js';
 export type {
   SendKind,

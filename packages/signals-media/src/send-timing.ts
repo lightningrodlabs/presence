@@ -43,3 +43,23 @@ export class SendTimings {
     return out;
   }
 }
+
+/**
+ * A write-only fan-out over `records` (spec 2026-12-14, D7): one writer,
+ * the voice carrier, times its sends into every record, and each
+ * filmstrip carrier drains its own. One shared record would be emptied by
+ * whichever carrier's stats window drains first (the negative control in
+ * `__tests__/send-timing-tee.test.ts`). `timeSend` returns the first
+ * record's promise; `drain()` throws.
+ */
+export function teeSendTimings(...records: SendTimings[]): SendTimings {
+  const tee = Object.create(SendTimings.prototype) as SendTimings;
+  tee.timeSend = (kind, bytes, now, p) => {
+    const settled = records.map(r => r.timeSend(kind, bytes, now, p));
+    return settled[0] ?? p.then(() => {}, () => {});
+  };
+  tee.drain = () => {
+    throw new Error('teeSendTimings: a tee is write-only');
+  };
+  return tee;
+}
