@@ -9,7 +9,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FilmstripCarrier } from '../filmstrip-carrier.js';
 import { CAMERA_FILMSTRIP_PROFILE, type FilmstripProfile } from '../filmstrip-profile.js';
-import { FILMSTRIP_START_BPS, targetLinkParamsFor } from '../filmstrip-target-link.js';
+import { FILMSTRIP_MIN_TARGET_BPS, FILMSTRIP_START_BPS, targetLinkParamsFor } from '../filmstrip-target-link.js';
+import { applyReport, emptyTargets, recordClipSent, syncTargets } from '../filmstrip-targets.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
 import { SCREEN_TEST } from './profiles.js';
@@ -26,6 +27,7 @@ let periods: number[];
 /** The sampler's frame callback, as `startCapture` handed it over. */
 let onFrame: ((bitmap: ImageBitmap, t0: number) => void) | null;
 let track: { contentHint?: string; getSettings: () => object };
+let clock: ManualClock;
 
 class FakeWorker {
   onmessage: ((e: MessageEvent) => void) | null = null;
@@ -51,7 +53,8 @@ function build(profile?: FilmstripProfile): FilmstripCarrier {
   periods = [];
   onFrame = null;
   track = { getSettings: () => ({}) };
-  const fake = makeFakeHost({ targets: [PEER], cadence: 'full', clock: new ManualClock(1000) });
+  clock = new ManualClock(1000);
+  const fake = makeFakeHost({ targets: [PEER], cadence: 'full', clock });
   carrier = profile ? new FilmstripCarrier(profile) : new FilmstripCarrier();
   ctl = carrier;
   vi.spyOn(ctl.sampler, 'start').mockImplementation(async (...args: unknown[]) => {
@@ -124,6 +127,47 @@ describe('a carrier built with the screen profile', () => {
     carrier.setRateMode({ mode: 'fixed', fps: 0.5, side: 960 });
     expect(ctl.sampler.setPeriod).toHaveBeenLastCalledWith(2000);
     expect(carrier.getSendingRate()).toEqual({ fps: 0.5, side: 960 });
+  });
+
+  // The carrier hands its profile's link parameters (`_linkParams`) to
+  // `applyReport` and `tickTargets`: the screen floor, not the camera's,
+  // bounds a cut. The pure halves are in filmstrip-targets.test.ts.
+  it('a very slow first acknowledgement floors at the screen floor (applyReport)', () => {
+    for (const [profile, floor] of [
+      [SCREEN_TEST, targetLinkParamsFor(SCREEN_TEST).minBps],
+      [undefined, FILMSTRIP_MIN_TARGET_BPS],
+    ] as const) {
+      build(profile);
+      ctl._targets = recordClipSent(syncTargets(emptyTargets(), [PEER], ctl._linkParams), [PEER], 0, 6400, 1000);
+      clock.advance(60_000);
+      carrier.receiveFeedback(PEER, JSON.stringify({ v: 1, rxBps: 1000, delayRiseMs: 0, windowMs: 1000, seq: 0 }));
+      expect(carrier.getAckState(PEER)!.allowedBps).toBe(floor);
+      carrier.unbind();
+    }
+  });
+
+  it('a second silence cut stops at the screen floor (tickTargets)', () => {
+    const screenFloor = targetLinkParamsFor(SCREEN_TEST).minBps;
+    for (const [profile, expected] of [
+      [SCREEN_TEST, screenFloor],
+      [undefined, screenFloor * 0.6],
+    ] as const) {
+      build(profile);
+      let s = recordClipSent(syncTargets(emptyTargets(), [PEER], ctl._linkParams), [PEER], 0, 6400, 1000);
+      s = applyReport(s, PEER, { v: 1, rxBps: 500_000, delayRiseMs: 0, windowMs: 100, seq: 0 }, 1200, 10_000_000, ctl._linkParams).state;
+      const t = s.get(PEER)!;
+      s = new Map(s).set(PEER, { ...t, link: { ...t.link, allowedBps: screenFloor * 1.2 } });
+      // 8 s steps: past the stale time at the start rate, inside
+      // FILMSTRIP_ACK_STALL_MS (10 s), which would give the clip up first.
+      ctl._targets = recordClipSent(s, [PEER], 1, 6400, 1300);
+      clock.advance(8000);
+      ctl._onStatsWindow(1000); // the first silence: gives up the clip
+      ctl._targets = recordClipSent(ctl._targets, [PEER], 2, 6400, clock.now());
+      clock.advance(8000);
+      ctl._onStatsWindow(1000); // the second: the cut
+      expect(carrier.getAckState(PEER)!.allowedBps).toBe(expected);
+      carrier.unbind();
+    }
   });
 
   it('new targets start at the screen start rate', async () => {

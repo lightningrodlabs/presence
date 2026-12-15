@@ -12,7 +12,14 @@ import {
   type TargetState,
   type TargetsState,
 } from '../filmstrip-targets.js';
-import { FILMSTRIP_START_BPS, initialTargetLink, type TargetLinkState } from '../filmstrip-target-link.js';
+import {
+  FILMSTRIP_MIN_TARGET_BPS,
+  FILMSTRIP_START_BPS,
+  initialTargetLink,
+  targetLinkParamsFor,
+  type TargetLinkState,
+} from '../filmstrip-target-link.js';
+import { SCREEN_TEST } from './profiles.js';
 import type { RxReport } from '../filmstrip-feedback-policy.js';
 
 /**
@@ -510,5 +517,44 @@ describe('shouldLogTargetChange', () => {
     // Nothing logged yet: the rate before the change is the reference.
     expect(shouldLogTargetChange(null, change({ fromBps: 500_000, toBps: 1_000_000 }))).toBe(true);
     expect(shouldLogTargetChange(null, change({}))).toBe(false);
+  });
+});
+
+/**
+ * The screen profile's link parameters (`targetLinkParamsFor`, which the
+ * carrier holds as `_linkParams`) reach the link policy through
+ * `tickTargets` and `applyReport`: its floor, not the camera's, bounds a
+ * cut. Spec `docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`, D1.
+ */
+describe('the screen link parameters reach tickTargets and applyReport', () => {
+  const SCREEN = targetLinkParamsFor(SCREEN_TEST);
+
+  test('the screen floor is above the camera floor (the premise)', () => {
+    expect(SCREEN.minBps).toBeGreaterThan(2 * FILMSTRIP_MIN_TARGET_BPS);
+  });
+
+  test('tickTargets: a silence cut stops at the screen floor', () => {
+    const run = (params?: typeof SCREEN) => {
+      let s = syncTargets(emptyTargets(), ['a'], params);
+      s = sendClips(s, 'a', 0, 2, 0);
+      s = applyReport(s, 'a', R(1, 500_000), 1200, MAX, params).state;
+      s = withLink(s, 'a', { allowedBps: SCREEN.minBps * 1.2 });
+      s = recordClipSent(s, ['a'], 2, CLIP, 1500);
+      s = tickTargets(s, 4600, STALE, MAX, params).state;
+      s = recordClipSent(s, ['a'], 3, CLIP, 4700);
+      return tickTargets(s, 7800, STALE, MAX, params).state.get('a')!.link.allowedBps;
+    };
+    expect(run(SCREEN)).toBe(SCREEN.minBps);
+    expect(run()).toBe(SCREEN.minBps * 0.6);
+  });
+
+  test('applyReport: a very slow first acknowledgement floors at the screen floor', () => {
+    const run = (params?: typeof SCREEN) => {
+      const s = recordClipSent(syncTargets(emptyTargets(), ['a'], params), ['a'], 0, CLIP, 0);
+      return applyReport(s, 'a', { ...R(0, 1000), windowMs: 1000 }, 60_000, MAX, params).state.get('a')!.link
+        .allowedBps;
+    };
+    expect(run(SCREEN)).toBe(SCREEN.minBps);
+    expect(run()).toBe(FILMSTRIP_MIN_TARGET_BPS);
   });
 });

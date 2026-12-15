@@ -5176,9 +5176,10 @@ describe('a build without RTCPeerConnection', () => {
   /** A sharer whose viewer holds every screen capability, then one pong
    *  from that viewer (`_drivePongScreenShare` -> `ensureOutgoingScreenShare`).
    *  Returns the outgoing screen transport's `ensureConnection` calls. */
-  const screenOffersAfterPong = async (webrtcSupported: boolean | undefined) => {
+  const screenOffersAfterPong = async (webrtcSupported: boolean | undefined, killSwitch = false) => {
     const { store, clock, bus, transports } = makeStarted(f => {
       if (webrtcSupported !== undefined) f.deps.webrtcSupported = webrtcSupported;
+      if (killSwitch) f.local.setItem('disableAllWebrtc', 'true');
     });
     store._knownAgents.set(knownFresh(clock, peerLower));
     store._peerModuleStates.set({
@@ -5195,6 +5196,12 @@ describe('a build without RTCPeerConnection', () => {
 
   it('a sharer without WebRTC never offers a WebRTC screen link, even toward a capable viewer (spec D5)', async () => {
     expect(await screenOffersAfterPong(false)).toHaveLength(0);
+  });
+
+  it('a sharer with the WebRTC kill switch on never offers a WebRTC screen link either', async () => {
+    // The stored switch seeds localIntent.webrtc.enabled = false
+    // (initialLocalIntent): the share goes over signals only.
+    expect(await screenOffersAfterPong(undefined, true)).toHaveLength(0);
   });
 
   it('negative control: with WebRTC supported the same pong opens the screen link', async () => {
@@ -6696,6 +6703,19 @@ describe('screen share over signals (spec 2026-12-14)', () => {
     store._knownAgents.set(knownFresh(clock, peerA));
     store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
     await store.screenShareOn();
+    await flush();
+    expect(ceiling).toHaveBeenLastCalledWith(null);
+  });
+
+  it('a rejected screen start frees the camera too', async () => {
+    const ceiling = vi.spyOn(filmstripController, 'setLevelCeiling');
+    vi.spyOn(screenFilmstripController, 'startCapture').mockRejectedValue(new Error('no'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store, clock } = sharingStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    expect(ceiling).toHaveBeenLastCalledWith({ fps: 1, side: 128 });
     await flush();
     expect(ceiling).toHaveBeenLastCalledWith(null);
   });

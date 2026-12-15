@@ -12,6 +12,7 @@ import {
   type TargetDemand,
 } from '../filmstrip-rate-policy.js';
 import { FILMSTRIP_START_BPS } from '../filmstrip-target-link.js';
+import { SCREEN_TEST } from './profiles.js';
 
 /**
  * The one encode level from the strongest target's allowed rate (spec
@@ -114,6 +115,84 @@ describe('chooseEncodeLevel', () => {
     expect(FILMSTRIP_SIZE_UP_FPS).toBe(8);
     expect(FILMSTRIP_SIZE_CHANGE_MIN_MS).toBe(10_000);
     expect(FILMSTRIP_CLIP_BLOCK_MAX_MS).toBe(250);
+  });
+});
+
+/**
+ * `prefer: 'size'` (the screen profile, spec
+ * `docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`
+ * D1): the gate that selects the size-first rule, and its step-down rows.
+ * The step-up rows are in `filmstrip-profile.test.ts`.
+ */
+describe('chooseEncodeLevel with prefer: size: the gate and the step-down rows', () => {
+  const bytes = (side: number) => clipBytesModel(side, null, SCREEN_TEST.bytesModel);
+  const rate = (fps: number, side: number) => fps * bytes(side) * 8;
+  const choose = (
+    bps: number,
+    current: { fps: number; side: number },
+    opts: { searching?: boolean; lastSizeChangeAtMs?: number | null; prefer?: 'fps' | 'size' } = {},
+  ) =>
+    chooseEncodeLevel({
+      demand: demand(bps, { searching: opts.searching ?? false }),
+      current,
+      lastSizeChangeAtMs: opts.lastSizeChangeAtMs ?? null,
+      nowMs: NOW,
+      maxFps: 5,
+      maxSide: 1280,
+      clipBytes: null,
+      profile: { ...SCREEN_TEST, prefer: opts.prefer ?? 'size' },
+    });
+
+  test('the gate: size first keeps the large side at a low frame rate, frame rate first does not', () => {
+    // 0.5 fps at 1280 px: size first stays there; frame rate first steps
+    // the size down (the need at 1280 is 0.5 fps, under
+    // FILMSTRIP_SIZE_DOWN_FPS) to buy frames.
+    const bps = rate(0.5, 1280) * 1.01;
+    const size = choose(bps, at(0.5, 1280));
+    const fps = choose(bps, at(0.5, 1280), { prefer: 'fps' });
+    expect([size.fps, size.side]).toEqual([0.5, 1280]);
+    expect(fps.side).toBeLessThan(1280);
+    expect(fps.fps).toBeGreaterThan(0.5);
+  });
+
+  test('a fall steps the side down at once, to the largest side whose lowest step fits', () => {
+    const r = choose(rate(0.5, 640) * 1.01, at(1, 1280));
+    expect([r.fps, r.side]).toEqual([0.5, 640]);
+    expect(r.reason).toBe('demand-size-down');
+  });
+
+  test('a step down does not wait for the size hold', () => {
+    const r = choose(rate(0.5, 800) * 1.01, at(1, 1280), { lastSizeChangeAtMs: NOW - 1000 });
+    expect(r.side).toBe(800);
+    expect(r.reason).toBe('demand-size-down');
+  });
+
+  test('a fall that the current side still covers at its lowest step keeps the side and lowers the frame rate', () => {
+    const r = choose(rate(1, 1280) * 1.01, at(5, 1280));
+    expect([r.fps, r.side]).toEqual([1, 1280]);
+  });
+
+  test('the clip-block rule caps the wanted side: no part may block voice past its limit', () => {
+    // A 200 kbps ceiling: one 8192-character part takes 328 ms, over
+    // FILMSTRIP_CLIP_BLOCK_MAX_MS at every side (each side's clip is over
+    // one part), so the side is the smallest whatever the demand.
+    const r = chooseEncodeLevel({
+      demand: demand(rate(5, 1280) * 2, { searching: true, ceilingsBps: [200_000] }),
+      current: at(1, 1280),
+      lastSizeChangeAtMs: null,
+      nowMs: NOW,
+      maxFps: 5,
+      maxSide: 1280,
+      clipBytes: null,
+      profile: SCREEN_TEST,
+    });
+    expect(r.side).toBe(480);
+    expect(r.reason).toBe('clip-block');
+  });
+
+  test('a step down while a target searches goes all the way down', () => {
+    const r = choose(rate(0.5, 480) * 1.01, at(1, 960), { searching: true, lastSizeChangeAtMs: NOW - 1 });
+    expect(r.side).toBe(480);
   });
 });
 
