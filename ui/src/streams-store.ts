@@ -20,7 +20,11 @@ import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-re
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
-import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
+import {
+  computeScreenSignalsTargets,
+  computeSignalsTargets,
+  decideWebrtcEligibility,
+} from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, expectedPeerCamera, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -116,6 +120,7 @@ import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
+import { screenFilmstripController, screenFilmstripHostFor } from './room/modules/screen-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
 import type { TranscriptEntry } from './room/modules/transcription';
 import { getTranscriptStore } from './room/transcripts/store';
@@ -526,6 +531,12 @@ export class StreamsStore {
    * `_signalsTargets`; stops when either drops.
    */
   private _filmstripEncoderRunning = false;
+
+  /**
+   * Whether the screen filmstrip capture is running (sending our screen
+   * share to peers via signals). Driven by `_reconcileSignalsScreen`.
+   */
+  private _screenFilmstripRunning = false;
 
   /** Unsubscribe from the _signalsTargets subscription. */
   private _signalsTargetsUnsub: (() => void) | null = null;
@@ -941,6 +952,18 @@ export class StreamsStore {
       screenShareStream: () => this.screenShareStream,
       webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
     });
+    // After `screenShareLinks`: `_screenShareConnectionsOutgoing` is a
+    // getter onto it. `_peerModuleStates` is an input because the cap
+    // read (`_peerCaps`) is a read of it.
+    this._screenSignalsTargets = derived(
+      [this._presentPeers, this._screenShareConnectionsOutgoing, this._peerModuleStates],
+      ([present, outgoing]) =>
+        computeScreenSignalsTargets({
+          presentPeers: present,
+          screenOutgoingConnections: outgoing,
+          peerCaps: p => this._peerCaps(p),
+        }),
+    );
 
     // Construction ends here: fields and derived stores only, no
     // subscriptions, no transports, no browser APIs. Everything that
@@ -1162,6 +1185,7 @@ export class StreamsStore {
     // disconnect().
     voiceController.bind(voiceHostFor(this));
     filmstripController.bind(filmstripHostFor(this));
+    screenFilmstripController.bind(screenFilmstripHostFor(this));
     transcriptionController.bind(this);
   }
 
@@ -1202,6 +1226,7 @@ export class StreamsStore {
       this.captureReconciler.tick().catch(() => {});
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
+      this._reconcileSignalsScreen();
       this._reconcileVideoSending();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
       // the reconcilers act on, so a surfaced diff always tracks a
@@ -1417,6 +1442,45 @@ export class StreamsStore {
     } else if (!shouldRun && this._filmstripEncoderRunning) {
       filmstripController.stopCapture().catch(() => {});
       this._filmstripEncoderRunning = false;
+    }
+  }
+
+  /**
+   * Start or stop the screen filmstrip capture: runs while our screen
+   * share is wanted, the share stream exists, and at least one peer needs
+   * it over signals (`_screenSignalsTargets`). Mirrors
+   * `_reconcileSignalsVideo`, including its retry contract: both failure
+   * shapes reset the flag, and the presence-tick-driven `_signalsTargets`
+   * subscription re-invokes this within PING_INTERVAL (pinned in the
+   * "screen share over signals" block of `streams-store-wiring.test.ts`).
+   * A capability arriving for an already-present peer changes
+   * `_screenSignalsTargets` without a `_signalsTargets` notification; the
+   * same per-tick firing picks it up within PING_INTERVAL. Also called
+   * from `screenShareOn`/`screenShareOff`.
+   */
+  private _reconcileSignalsScreen(): void {
+    const shouldRun =
+      get(this._localIntent).screenShare.wanted &&
+      !!this.screenShareStream &&
+      get(this._screenSignalsTargets).size > 0;
+
+    if (shouldRun && !this._screenFilmstripRunning) {
+      screenFilmstripController.startCapture().then(
+        ok => {
+          if (!ok) {
+            this._screenFilmstripRunning = false;
+            console.warn('Screen filmstrip capture failed to start');
+          }
+        },
+        e => {
+          this._screenFilmstripRunning = false;
+          console.warn('Screen filmstrip capture failed to start', e);
+        }
+      );
+      this._screenFilmstripRunning = true;
+    } else if (!shouldRun && this._screenFilmstripRunning) {
+      screenFilmstripController.stopCapture().catch(() => {});
+      this._screenFilmstripRunning = false;
     }
   }
 
@@ -1785,6 +1849,11 @@ export class StreamsStore {
       this._filmstripEncoderRunning = false;
     }
     filmstripController.unbind();
+    if (this._screenFilmstripRunning) {
+      screenFilmstripController.stopCapture().catch(() => {});
+      this._screenFilmstripRunning = false;
+    }
+    screenFilmstripController.unbind();
     transcriptionController.unbind();
   }
 
@@ -2345,6 +2414,7 @@ export class StreamsStore {
     // canceled picker expressed no intent (brief, Task 1).
     this._applyIntent({ type: 'screen-share-on' });
     await this.activateModule('screen-share');
+    this._reconcileSignalsScreen();
     this.eventCallback({
       type: 'my-screen-share-on',
     });
@@ -2378,6 +2448,7 @@ export class StreamsStore {
       this.eventCallback({
         type: 'my-screen-share-off',
       });
+      this._reconcileSignalsScreen();
     }
   }
 
@@ -2806,6 +2877,14 @@ export class StreamsStore {
   _signalsTargets!: Readable<Set<AgentPubKeyB64>>;
 
   /**
+   * The present peers our screen share goes to over signals
+   * (`computeScreenSignalsTargets`, `transport/carrier-coverage.ts`): no
+   * connected outgoing screen slot, and the `screen-filmstrip-v1` cap.
+   * The screen filmstrip host's `targets`.
+   */
+  _screenSignalsTargets!: Readable<Set<AgentPubKeyB64>>;
+
+  /**
    * Our own screen share stream
    */
   screenShareStream: MediaStream | undefined | null;
@@ -3232,6 +3311,20 @@ export class StreamsStore {
     if (!get(this._presentPeers).includes(peerB64)) return false;
     if (this._expectedPeerCamera(peerB64) !== true) return false;
     return !get(this._openConnections)[peerB64]?.connected;
+  }
+
+  /**
+   * The screen filmstrip carrier's `FilmstripHost.videoExpected` answer:
+   * keep the last screen frame from this peer up when clips stop? True
+   * while the peer is present, its screen-share module is active, and no
+   * incoming screen slot from it is connected (the share then comes over
+   * WebRTC). Paint, NOT liveness. Reads no receive timer: a chunked frame
+   * stamps arrival only when it completes.
+   */
+  screenFilmstripVideoExpected(peerB64: AgentPubKeyB64): boolean {
+    if (!get(this._presentPeers).includes(peerB64)) return false;
+    if (get(this._peerModuleStates)[peerB64]?.['screen-share']?.active !== true) return false;
+    return !get(this._screenShareConnectionsIncoming)[peerB64]?.connected;
   }
 
   /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. The

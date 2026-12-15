@@ -50,6 +50,13 @@ import { VOICE_BATCH_FRAMES } from '@lightningrodlabs/signals-media';
 import { voiceController, voiceHostFor } from '../room/modules/voice';
 import { filmstripController, filmstripHostFor } from '../room/modules/video-filmstrip';
 import { MODULE_ID_BY_KIND, signalsSendTimings } from '../room/modules/signals-media-host';
+import {
+  SCREEN_FILMSTRIP_FEEDBACK_MODULE_ID,
+  SCREEN_FILMSTRIP_MODULE_ID,
+  screenFilmstripController,
+  screenFilmstripHostFor,
+  screenSendTimings,
+} from '../room/modules/screen-filmstrip';
 import { parseConversationPayload } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi } from '@theweave/api';
@@ -5710,40 +5717,41 @@ describe('profile exchange', () => {
   });
 });
 
+/** A fake display-capture track whose `stop()` fires `onended`, and a
+ *  stream over a fixed track list. Used by the screen share area block
+ *  and the screen-share-over-signals block. */
+class FakeScreenTrack {
+  readyState: 'live' | 'ended' = 'live';
+
+  onended: (() => void) | null = null;
+
+  stopped = false;
+
+  stop(): void {
+    this.stopped = true;
+    if (this.readyState === 'ended') return;
+    this.readyState = 'ended';
+    this.onended?.();
+  }
+}
+
+class FakeScreenStream {
+  constructor(private tracks: FakeScreenTrack[]) {}
+
+  getTracks(): FakeScreenTrack[] {
+    return this.tracks;
+  }
+
+  getVideoTracks(): FakeScreenTrack[] {
+    return this.tracks;
+  }
+
+  getAudioTracks(): FakeScreenTrack[] {
+    return [];
+  }
+}
+
 describe('screen share area (the crop seam, spec "Design")', () => {
-  /** Same shapes as the track-ended block above: a fake track whose
-   *  `stop()` fires `onended`, and a stream over a fixed track list. */
-  class FakeScreenTrack {
-    readyState: 'live' | 'ended' = 'live';
-
-    onended: (() => void) | null = null;
-
-    stopped = false;
-
-    stop(): void {
-      this.stopped = true;
-      if (this.readyState === 'ended') return;
-      this.readyState = 'ended';
-      this.onended?.();
-    }
-  }
-
-  class FakeScreenStream {
-    constructor(private tracks: FakeScreenTrack[]) {}
-
-    getTracks(): FakeScreenTrack[] {
-      return this.tracks;
-    }
-
-    getVideoTracks(): FakeScreenTrack[] {
-      return this.tracks;
-    }
-
-    getAudioTracks(): FakeScreenTrack[] {
-      return [];
-    }
-  }
-
   interface FakeFrame extends CropFrame {
     cropped?: PixelRect;
   }
@@ -6438,5 +6446,198 @@ describe('receive-video switch: a peer that asks for no video gets none from us'
     expect(logger.eventsNamed('ReconcileVideo')).toHaveLength(0);
     store.trackHealth.reconcileVideoStreamState(peerB, report);
     expect(logger.eventsNamed('ReconcileVideo')).toHaveLength(1); // control
+  });
+});
+
+describe('screen share over signals (spec 2026-12-14)', () => {
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+  const conversationEnvelope = (clock: ManualClock, payload: object) => ({
+    moduleId: 'conversation',
+    active: true,
+    payload: JSON.stringify(payload),
+    updatedAt: clock.now(),
+  });
+  const screenCaps = (clock: ManualClock, caps: string[]) => ({
+    conversation: conversationEnvelope(clock, { caps }),
+  });
+  const fakeStream = () => new FakeScreenStream([new FakeScreenTrack()]);
+  const sentModules = (bus: Started['bus']) =>
+    bus
+      .sentOfType('ModuleData')
+      .map(m => ({ to: m.to, ...(JSON.parse(m.payload!) as { moduleId: string; chunk: string }) }));
+
+  /** A started store whose host picker returns a whole-screen share. */
+  function sharingStore() {
+    return makeStarted(f => {
+      f.deps.acquireScreen = async () => ({ stream: fakeStream() as never, area: null });
+    });
+  }
+
+  /** One presence tick with peerA kept ping-fresh. */
+  async function tick(started: Started) {
+    started.store._knownAgents.set(knownFresh(started.clock, peerA));
+    started.clock.advance(PING_INTERVAL);
+    await flush();
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('the target set: present, capable, no connected outgoing screen slot', () => {
+    const { store, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    store._peerModuleStates.set({
+      [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]),
+      [peerB]: screenCaps(clock, []),
+    });
+    expect([...get(store._screenSignalsTargets)]).toEqual([peerA]);
+    store._screenShareConnectionsOutgoing.update(c => ({
+      ...c,
+      [peerA]: { connectionId: 'c1', video: true, audio: false, connected: true, direction: 'outgoing' },
+    }));
+    expect(get(store._screenSignalsTargets).size).toBe(0);
+  });
+
+  it('the reconciler starts capture on screen-share-on with a target, and stops it on screenShareOff', async () => {
+    const start = vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(true);
+    const stop = vi.spyOn(screenFilmstripController, 'stopCapture').mockResolvedValue();
+    const { store, clock } = sharingStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    expect(start).not.toHaveBeenCalled();
+    await store.screenShareOn();
+    expect(start).toHaveBeenCalledTimes(1);
+    store.screenShareOff();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('no target, no capture; a target arriving on a later tick starts it', async () => {
+    const start = vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(true);
+    const started = sharingStore();
+    const { store, clock } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, []) });
+    await store.screenShareOn();
+    await tick(started);
+    expect(start).not.toHaveBeenCalled();
+    // The cap arrives for an already-present peer: no `_signalsTargets`
+    // notification yet; the next presence tick picks it up.
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    expect(start).not.toHaveBeenCalled();
+    await tick(started);
+    expect(start).toHaveBeenCalledTimes(1);
+    await tick(started);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed start is retried on the next tick (the §9 item 2 contract)', async () => {
+    const start = vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(false);
+    const started = sharingStore();
+    const { store, clock } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    expect(start).toHaveBeenCalledTimes(1);
+    await flush();
+    await tick(started);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('a rejected start is retried on the next tick too', async () => {
+    const start = vi.spyOn(screenFilmstripController, 'startCapture').mockRejectedValue(new Error('no'));
+    const started = sharingStore();
+    const { store, clock } = started;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    await flush();
+    await tick(started);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('the host: module ids, the share track, videoExpected, the log prefix', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    const host = screenFilmstripHostFor(store);
+    expect(host.targets().size).toBe(0);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: { conversation: conversationEnvelope(clock, { caps: [CAP_SCREEN_FILMSTRIP] }) } });
+    expect([...host.targets()]).toEqual([peerA]);
+    store._knownAgents.set({});
+    store._peerModuleStates.set({});
+    expect(host.sendTimings!()).toBe(screenSendTimings);
+    expect(screenSendTimings).not.toBe(signalsSendTimings);
+    await host.send('filmstrip', 'c', new Set([peerA]));
+    await host.send('filmstrip-feedback', 'd', new Set([peerA]));
+    expect(sentModules(bus).slice(-2).map(m => m.moduleId)).toEqual([
+      SCREEN_FILMSTRIP_MODULE_ID,
+      SCREEN_FILMSTRIP_FEEDBACK_MODULE_ID,
+    ]);
+    expect(SCREEN_FILMSTRIP_MODULE_ID).toBe('screen-filmstrip');
+    expect(SCREEN_FILMSTRIP_FEEDBACK_MODULE_ID).toBe('screen-filmstrip-rx');
+    expect(() => host.send('voice', 'e', new Set([peerA]))).toThrow();
+
+    expect(await host.acquireVideo(() => {})).toBeNull();
+    const shared = fakeStream();
+    store.screenShareStream = shared as unknown as MediaStream;
+    expect((await host.acquireVideo(() => {}))?.track).toBe(shared.getVideoTracks()[0]);
+
+    host.log('FilmstripRateChange x');
+    expect(logger.customMessages).toContain('screen FilmstripRateChange x');
+
+    // videoExpected: present + their screen-share module active + no
+    // connected incoming screen slot.
+    expect(host.videoExpected!(peerA)).toBe(false);
+    store._knownAgents.set(knownFresh(clock, peerA));
+    expect(host.videoExpected!(peerA)).toBe(false);
+    store._peerModuleStates.set({
+      [peerA]: {
+        'screen-share': { moduleId: 'screen-share', active: true, payload: '{}', updatedAt: clock.now() },
+      },
+    });
+    expect(host.videoExpected!(peerA)).toBe(true);
+    store._screenShareConnectionsIncoming.update(c => ({
+      ...c,
+      [peerA]: { connectionId: 'c1', video: true, audio: false, connected: true, direction: 'incoming' },
+    }));
+    expect(host.videoExpected!(peerA)).toBe(false);
+  });
+
+  it('received screen-filmstrip data reaches the screen carrier, not the camera carrier', async () => {
+    const { bus } = makeStarted();
+    const calls: string[] = [];
+    vi.spyOn(screenFilmstripController, 'receiveFrame').mockImplementation(((p: string, c: string) => { calls.push(`screen.receiveFrame ${p === peerA} ${c}`); }) as never);
+    vi.spyOn(screenFilmstripController, 'receiveFeedback').mockImplementation(((p: string, c: string) => { calls.push(`screen.receiveFeedback ${p === peerA} ${c}`); }) as never);
+    vi.spyOn(filmstripController, 'receiveFrame').mockImplementation(((p: string, c: string) => { calls.push(`camera.receiveFrame ${p === peerA} ${c}`); }) as never);
+    vi.spyOn(filmstripController, 'receiveFeedback').mockImplementation(((p: string, c: string) => { calls.push(`camera.receiveFeedback ${p === peerA} ${c}`); }) as never);
+    const data = (moduleId: string, chunk: string) =>
+      message(peerAKey, 'ModuleData', JSON.stringify({ moduleId, chunk }));
+    await bus.deliver(data('screen-filmstrip', '1'));
+    await bus.deliver(data('screen-filmstrip-rx', '2'));
+    await bus.deliver(data('video-filmstrip', '3'));
+    expect(calls).toEqual([
+      'screen.receiveFrame true 1',
+      'screen.receiveFeedback true 2',
+      'camera.receiveFrame true 3',
+    ]);
+  });
+
+  it('disconnect stops a running screen capture and unbinds', async () => {
+    vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(true);
+    const stop = vi.spyOn(screenFilmstripController, 'stopCapture').mockResolvedValue();
+    const unbind = vi.spyOn(screenFilmstripController, 'unbind');
+    const { store, clock } = sharingStore();
+    const bound = () => (screenFilmstripController as unknown as { host: unknown }).host;
+    expect(bound()).toBeTruthy();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    expect(stop).not.toHaveBeenCalled();
+    store.disconnect('test');
+    live.splice(live.indexOf(store), 1);
+    expect(stop).toHaveBeenCalled();
+    expect(unbind).toHaveBeenCalledTimes(1);
+    // Unbound: a received frame is dropped (the carrier has no host).
+    expect(bound()).toBeFalsy();
   });
 });
