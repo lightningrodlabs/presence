@@ -239,6 +239,40 @@ Each stage is one or more branches with its own plan, review and doc sync.
   - `ui/src/host/standalone-host.ts`: the host has `liveMedia` only if `live_endpoint` names a bridge on this machine.
   - The `[patch]` in `apps/standalone/src-tauri/Cargo.toml` takes iroh-live from `lightningrodlabs/iroh-live`, branch `presence-serde-228`.
   - Nothing reads `PresenceHost.liveMedia` yet. Stage 3 adds the carrier that uses it.
+
+  Stage 2 was reviewed on 2026-12-15 by a session that did not write it. It found no Critical and three Important findings.
+
+  Merge gate, not passed: two seats of the stand-alone app on the new lock, and one seat against a Moss node. The lock moves every build of the app to iroh 1.7.0, and the plan made this run a condition of the stage. Do not merge the branch before the run is recorded here.
+
+  Fixed on the branch, each with a test that failed first, and not re-reviewed:
+
+  - The bridge bounded nothing before the hello and gave a handshake to any web page. It now refuses a web site's origin, holds at most `MAX_CONNECTIONS` connections, and gives a connection `HELLO_TIMEOUT` to upgrade and say hello (`crates/weave-live-bridge/tests/bridge.rs`).
+  - A size, rate or height that was not whole made the bridge refuse the request, and `setMaxHeight` hid the refusal. The client now rounds them (`ui/src/host/__tests__/live-media-client.test.ts`).
+
+  Open items from that review. Each is fixed in the stage named, with a test that fails first.
+
+  Stage 3 fixes these, because it is the first code that a call depends on:
+
+  1. Quitting the app, or `Bridge::stop()`, does not close sessions before it returns. A reader keeps a frozen picture until the library's idle timeout. Close the sessions, and call `stop()` when the app exits.
+  2. `open` accepts a size that cannot be pushed: above 1920x1080, or an odd size. The result is a black broadcast with no error. Refuse it at `open`.
+  3. The two codecs disagree on a frame with an odd size. The bridge sends it and the page discards it without a count. Use one rule in both, with a fixture case.
+  4. The page discards a bad binary message, and media for an unknown subscription, without a count. Count both in `stats`.
+  5. A callback that throws when the session ends stops the others. The remaining subscriptions and `onLost` are never told. Catch for each callback.
+  6. `onLost` registered after the loss never runs. `close()` has no limit on its wait for the reply.
+  7. The origin's `directAddrs` list has no limit, and Stage 3 takes it from a peer. Limit the count.
+  8. The page's send buffer has no limit, and `LiveSocket` does not expose `bufferedAmount`. A page that pushes faster than the bridge reads sends stale frames late.
+  9. One queue of 16 messages holds audio and video for every subscription, and the newest message is dropped whatever its kind. Measure whether a short stall of the page drops audio that a person hears. Stage 6a needs the answer.
+  10. The wire carries no time. The bridge stamps media when it arrives, so jitter of the page's main thread reaches remote audio. Measure it in Stage 6a.
+
+  Fix these before a release build turns the `live` feature on:
+
+  11. The token compare is not constant-time, and `LiveEndpoint` prints the token in its `Debug` form.
+  12. `Bridge` has no `Drop`. A bridge dropped without `stop()` keeps its port.
+  13. `connectStandaloneHost` accepts a URL that starts with `ws://127.0.0.1:` and names another host after an `@`. Parse the URL and compare the host name.
+  14. The CSP entry `ws://127.0.0.1:*` is in builds without the feature. Apply it only to `live` builds.
+  15. `PROTOCOL` names the upstream revision, and the app links the fork's commit. The pin test reads only the crate's manifest.
+
+  Smaller, with no stage: the error codes `bad-media` and `closed` never reach a page. The bridge never removes an ended subscription from its map. It encodes a frame before it knows that the queue has room. `audio_blocks_dropped` also counts audio in another format. An unknown state name ends the page's subscription and leaves the bridge's running. The fake socket throws on a closed socket and a real one does not. The page's tests do not hold two requests and the stats field names of `control.json`.
 - Stage 3, Presence carrier: `decideCarrier`, `decideLiveEligibility`, `LiveLinks`, tile, stats, wire fields. Built against a fake host in the wiring suite, then run on Stage 2.
 - Stage 4, Moss binding, `LiveMediaApi` in `@theweave/api`, Moss release.
 - Stage 5, field run by the owner on two seats per host.
@@ -304,5 +338,7 @@ Not run for Stage 2, observed 2026-12-15:
 - The bridge on a relay. Every test runs two bridges on one machine with no relay.
 - The `live-vaapi` and `live-nvidia` features.
 - The fork's commit was built only through the app's lock, on one machine.
+- The `Origin` header that the app's page sends to the bridge. The bridge refuses `null`. If WebKitGTK or WKWebView sends `null` for the app's page, the carrier does not start in the app.
+- That WebKitGTK and WKWebView let the app's page open `ws://127.0.0.1` at all (mixed content rules).
 
 Section names in this list are sections of `spikes/iroh-live/RESULTS.md`.

@@ -30,7 +30,7 @@ bridge.stop().await;
 
 A text message is JSON and carries control. A binary message carries one video frame or one audio block.
 
-`fixtures/control.json` pins the JSON, and `fixtures/wire.json` pins the binary format. The Rust tests (`src/control.rs`, `src/wire.rs`) and the page's tests (`ui/src/host/__tests__/live-media-client.test.ts`, `ui/src/host/__tests__/live-wire.test.ts`) read the same two files. Change a fixture and both sides fail until they agree.
+`fixtures/control.json` pins the JSON, and `fixtures/wire.json` pins the binary format. The Rust tests (`src/control.rs`, `src/wire.rs`) and the page's tests (`ui/src/host/__tests__/live-media-client.test.ts`, `ui/src/host/__tests__/live-wire.test.ts`) read the same two files. The Rust tests hold every case of both files. The page's tests hold every case of `wire.json` and most requests of `control.json`. They do not hold the `setMaxHeight` and `subStats` requests or the field names of the two stats replies.
 
 A request is `{"id": n, "op": "…", …}`. Its reply is `{"id": n, "ok": {…}}` or `{"id": n, "err": {"code": "…", "message": "…"}}`. A state event is `{"ev": "state", "sub": n, "state": "connecting|connected|failed|closed", "reason": "…"}`. A member with no value is left out.
 
@@ -38,7 +38,9 @@ A binary message has 12 header bytes, little endian: the kind (1 video, 2 audio)
 
 ## Rules of a connection
 
-- The first message must be `hello` with the bridge's token. For any other first message, the bridge replies `bad-token` and closes the socket. A connection that says nothing for `HELLO_TIMEOUT` is closed.
+- A connection whose `Origin` header names a web site gets no handshake (`origin_admitted` in `src/connection.rs`). The section "Who can connect" gives the rule.
+- The bridge holds `MAX_CONNECTIONS` connections. One more is closed at once.
+- The first message must be `hello` with the bridge's token. For any other first message, the bridge replies `bad-token` and closes the socket. A connection has `HELLO_TIMEOUT` to upgrade to a WebSocket and say hello. After that the bridge closes it.
 - One session for each connection. `open` replies `{ endpointId, protocol, origin }`. A second `open` gets `already-open`.
 - Every other request before `open` gets `not-open`.
 - The session lives as long as the socket. If the socket ends, the bridge closes the session. The `close` request does the same and then ends the socket.
@@ -58,19 +60,27 @@ A binary message has 12 header bytes, little endian: the kind (1 video, 2 audio)
 
 None of these is a liveness threshold.
 
-- `HELLO_TIMEOUT` (5 s, `src/connection.rs`): how long a new connection has to say hello. It serves the handshake.
+- `HELLO_TIMEOUT` (5 s, `src/connection.rs`): how long a new connection has to upgrade and say hello. It serves the handshake.
+- `MAX_CONNECTIONS` (16, `src/server.rs`): the connections one bridge holds. It bounds what programs on this machine can make the bridge hold before a hello.
 - `MEDIA_QUEUE` (16, `src/connection.rs`): the media messages that can wait for the page. It bounds how late media reaches a slow page.
 - `MAX_MESSAGE_BYTES` (`src/wire.rs`): the header plus one 1920x1080 I420 frame. A larger binary message is counted as bad.
-- `SOCKET_MESSAGE_LIMIT` (four times `MAX_MESSAGE_BYTES`, `src/connection.rs`): the WebSocket library ends the connection above this size.
+- `SOCKET_MESSAGE_LIMIT` (two times `MAX_MESSAGE_BYTES`, `src/connection.rs`): the WebSocket library ends the connection above this size.
 - `AUDIO_SAMPLES` (960, `src/wire.rs`): the samples in one audio block, 20 ms at 48 kHz.
 
 ## Who can connect
 
-The bridge listens on 127.0.0.1 only. Any program on the machine can open the socket, so the token is what admits a page. The stand-alone app gives the token to its main window only, through the command `live_endpoint`. The bridge does not check the `Origin` header of a connection.
+The bridge listens on 127.0.0.1 only. Any program on the machine can open the socket, so the token is what admits a page. The stand-alone app gives the token to its main window only, through the command `live_endpoint`.
+
+A web page in the user's browser can also reach a port of this machine. A browser sets the `Origin` header, and a page cannot change it. So the bridge refuses the handshake if the header names `http` or `https` on a host that is not this machine, or if it is `null`. It admits a connection with no header, with a custom scheme such as `tauri://localhost`, or with `http` on `localhost`, a `.localhost` name, `127.0.0.1` or `::1`.
+
+Before the hello, one connection can make the bridge hold one message of up to `SOCKET_MESSAGE_LIMIT`. The WebSocket library has no call to raise the limit after the hello, so the limit is the same before and after it. With `MAX_CONNECTIONS`, programs on this machine can make the bridge hold about 100 MB.
 
 ## Not covered by the tests
 
 - A message above `SOCKET_MESSAGE_LIMIT`. The library ends the socket, and with it the session.
+- The `Origin` header that the stand-alone app's page sends. If WebKitGTK or WKWebView sends `null` for the app's page, the bridge refuses the app. Nobody ran the app with the feature.
+- `Bridge::stop()` with a session open, and a bridge that is dropped without `stop()`. Neither tells a reader that the session ended.
+- The order of control before media in the writer. No test fails if it is removed.
 - A page that pushes faster than the bridge reads. The page's client does not bound its send buffer.
 - The `vaapi` and `nvidia` features. The tests run the software codec.
 - A relay. Every test runs two bridges on one machine with no relay.
