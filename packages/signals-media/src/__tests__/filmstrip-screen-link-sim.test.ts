@@ -17,8 +17,8 @@
  * on its own, so most seconds are "over 400 ms" with no queue at all.
  */
 import { describe, expect, test } from 'vitest';
-import { FILMSTRIP_CLIP_BLOCK_MAX_MS } from '../filmstrip-rate-policy.js';
-import { SCREEN_CHUNK_BYTES } from '../filmstrip-profile.js';
+import { clipBytesModel, FILMSTRIP_CLIP_BLOCK_MAX_MS } from '../filmstrip-rate-policy.js';
+import { budgetUnitBytes } from '../filmstrip-profile.js';
 import { simulateFilmstrip } from './link-sim.js';
 import { SCREEN_TEST } from './profiles.js';
 import { measure } from './sim-metrics.js';
@@ -60,18 +60,34 @@ describe('screen profile: a 300 kbps target over 300 s', () => {
     expect(a.peakMs).toBeLessThanOrEqual(5000); // measured 1559 ms
   });
 
-  test('the side never exceeds what rule 1 allows at the measured ceiling', () => {
-    // Rule 1 (`chooseEncodeLevel`): one part may not block a target's
-    // voice for FILMSTRIP_CLIP_BLOCK_MAX_MS at its known rate. Every
-    // screen side's clip is larger than one part, so the rule allows
-    // every side or only the smallest. Measured: no ceiling formed in
-    // 300 s (the target never left `search`), so the rule never bound.
-    const partBits = SCREEN_CHUNK_BYTES * 8;
+  // Measured: no ceiling forms in 300 s; the target never leaves
+  // `search`. Pinned so that a change that forms one turns this red, and
+  // the rule-1 check below then has samples to judge.
+  test('measured: no ceiling forms in 300 s', () => {
+    expect(run.every(s => s.perTarget.a.ceilingBps === null)).toBe(true);
+  });
+
+  test('the side never exceeds what rule 1 allows at the known rate', () => {
+    // Rule 1 (`chooseEncodeLevel`): one part (`budgetUnitBytes`) may not
+    // block a target's voice for FILMSTRIP_CLIP_BLOCK_MAX_MS at the rate
+    // the target is known to take, which `targetDemand` gives as
+    // max(ceilingBps, allowedBps) once a ceiling exists; with none the
+    // rule does not bind. A sample is taken right after `follow()` on the
+    // same state, so its side passed the rule at that state. A side above
+    // the level before that `follow()` had to fit in
+    // FILMSTRIP_CLIP_BLOCK_UP_FRACTION of the limit, and the sample does
+    // not show that level (a report can move it between samples). So the
+    // check uses the full limit, the loosest the rule applies: it fails
+    // only when the real rule refuses the side too.
+    const fits = (side: number, knownBps: number): boolean => {
+      const unitBits = budgetUnitBytes(SCREEN_TEST, clipBytesModel(side, null, SCREEN_TEST.bytesModel)) * 8;
+      return (unitBits / knownBps) * 1000 < FILMSTRIP_CLIP_BLOCK_MAX_MS;
+    };
     for (const s of run) {
-      const ceiling = s.perTarget.a.ceilingBps;
-      if (ceiling === null) continue;
-      const allowsAll = (partBits / ceiling) * 1000 < FILMSTRIP_CLIP_BLOCK_MAX_MS;
-      if (!allowsAll) expect([s.tMs, s.side]).toEqual([s.tMs, SCREEN_TEST.sides[0]]);
+      const t = s.perTarget.a;
+      if (t.ceilingBps === null) continue;
+      const known = Math.max(t.ceilingBps, t.allowedBps);
+      if (s.side !== SCREEN_TEST.sides[0]) expect([s.tMs, s.side, fits(s.side, known)]).toEqual([s.tMs, s.side, true]);
     }
   });
 });
