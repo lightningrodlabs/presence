@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A Rust crate that opens one iroh-live session per room visit, publishes pushed audio and video to an audience, and reads other seats' broadcasts, with tests that run two or three sessions in one process.
+**Goal:** A Rust crate that opens one iroh-live session per room visit. It publishes pushed audio and video to an audience and reads the broadcasts of other seats. Its tests run two or three sessions in one process.
 
 **Architecture:** The crate wraps iroh-live at one pinned revision behind the shape of the seam in spec Section 7.2 (`Session`, `Subscription`). Every decision is a pure function in its own module (`ladder`, `rendition`, `audience`, `path_kind`, `endpoint_plan`). `session.rs` and `subscription.rs` only execute those decisions against iroh-live.
 
@@ -19,7 +19,7 @@
 - Media is named by origin, not by link (spec Section 9 item 1). No public type names a connection.
 - Video frames are I420 in both directions. Audio is 48 kHz mono `f32`, 960 samples per block.
 - The crate does not use iroh-live tickets, gossip rooms or the n0 address lookup (spec 7.3).
-- No new timeout. A failed dial or subscription ends by the library's own error. Two named constants exist, both declared not liveness: `PLAYOUT_DELAY_MIN` 60 ms and `PLAYOUT_DELAY_MAX` 100 ms (the player's hold, the values of every Stage 0 run), and `JOIN_INTERVAL` 1 s (the keyframe interval, as in the spike).
+- No new timeout. A failed dial or subscription ends by the library's own error. Three named constants exist, all declared not liveness. `PLAYOUT_DELAY_MIN` (60 ms) and `PLAYOUT_DELAY_MAX` (100 ms) are the player's hold, with the values of every Stage 0 run. `JOIN_INTERVAL` (1 s) is the keyframe interval, as in the spike.
 - Decisions are pure functions with table tests and no mocks. A `match` over an enum has no wildcard arm.
 - Run every command from the repository root as `nix develop .#irohLiveSpike -c <command>`. The test command for the whole crate is `cargo test --manifest-path crates/weave-live/Cargo.toml`.
 - Commits carry no attribution lines. Stage files by name.
@@ -106,7 +106,7 @@ pub fn pick_rendition(available: &[(String, u32)], max_height: u32) -> Option<St
 ```
 
 - [ ] **Step 3: Run.** `cargo test --manifest-path crates/weave-live/Cargo.toml`. Expected: FAIL, the functions do not exist.
-- [ ] **Step 4: Implement** `types.rs`, `ladder_for`, `pick_rendition`, `Error` and `PROTOCOL`. Standard rungs are 320x180 and 640x360. A standard rung is used only if its height is under the source height.
+- [ ] **Step 4: Implement** `types.rs`, `ladder_for`, `pick_rendition`, `Error` and `PROTOCOL`. Standard rungs are 320x180 and 640x360. If a standard rung's height is under the source height, the ladder has that rung. If not, it does not.
 - [ ] **Step 5: Run.** Same command. Expected: PASS.
 - [ ] **Step 6: Commit.** `git add Cargo.toml crates/weave-live && git commit -m "feat(weave-live): crate scaffold, frame types and the rendition ladder"`. Commit `crates/weave-live/Cargo.lock`.
 
@@ -159,7 +159,13 @@ pub async fn open(room: &str, w: u32, h: u32, fps: u32) -> Session;   // relay_u
 ```
 
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** `Session::open` executes the plan: `EndpointConfig::default().apply(Builder::empty())`, `clear_address_lookup()`, a `MemoryLookup` kept on the session (Task 3 adds origins to it), and `RelayMode::custom([url])` if a relay is planned, else relays disabled. Then `Node::new(endpoint, config)` and `node.mount(Router::builder(endpoint)).spawn()`. The broadcast name is `room_key` passed through a pure `broadcast_name(room_key) -> String` (hex of the first 16 bytes of its SHA-256, so the name is a legal path segment). Add its test: two keys give two names, one key gives one name, the name is 32 hex characters. Add `sha2 = "0.10"`.
+- [ ] **Step 3: Implement.** `Session::open` executes the plan in this order:
+  - `EndpointConfig::default().apply(Builder::empty())`, then `clear_address_lookup()`.
+  - A `MemoryLookup` that the session keeps. Task 3 adds origins to it.
+  - If the plan has a relay, `RelayMode::custom([url])`. If not, relays are off.
+  - `Node::new(endpoint, config)`, then `node.mount(Router::builder(endpoint)).spawn()`.
+  - The broadcast name comes from a pure `broadcast_name(room_key) -> String`. It is the hex of the first 16 bytes of the key's SHA-256, so it is a legal path segment. Add `sha2 = "0.10"`.
+  - Add the test of `broadcast_name`: two keys give two names, one key gives one name, and the name is 32 hex characters.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit.** `feat(weave-live): endpoint plan and Session::open`.
 
@@ -364,10 +370,10 @@ impl Subscription { pub async fn stats(&self) -> SubscriptionStats; }
 - Create: `crates/weave-live/README.md`
 - Modify: `docs/superpowers/specs/2026-12-10-iroh-live-carrier-design.md` (Section 8, Stage 1 line), root `package.json` (`verify`)
 
-- [ ] **Step 1: Write the README.** What the crate is, the pinned revision, the test command, the public API in one code block, the measured dial-failure time from Task 5, and "Not covered": a relay path (tests use direct loopback addresses only), a hardware codec, a real network.
-- [ ] **Step 2: Mark the spec.** On the Stage 1 line of Section 8 write "landed" with the date and the crate path, and list each seam member of Section 7.2 that the crate's API changes (for example: `subscribe` takes an `Origin` with addresses, not an id string).
-- [ ] **Step 3: Decide the gate.** The crate's tests need the `irohLiveSpike` shell and about ten minutes for a first build, so they do not go into `npm run verify`. Add a root script `test:weave-live` that runs the crate's test command, and name it in the README. This is a recorded intention, not a gate (working agreement 5). Stage 2 adds the CI job when the app links the crate.
+- [ ] **Step 1: Write the README.** It has these parts: what the crate is, the pinned revision, the test command, and the public API in one code block. It gives the dial-failure time that Task 5 measured. Its "Not covered" list names a relay path, a hardware codec and a real network. The tests use direct loopback addresses only.
+- [ ] **Step 2: Mark the spec.** On the Stage 1 line of Section 8, write "landed" with the date and the crate path. List each seam member of Section 7.2 that the crate's API changes. One example: `subscribe` takes an `Origin` with addresses, not an id string.
+- [ ] **Step 3: Decide the gate.** The crate's tests need the `irohLiveSpike` shell, and a first build takes about ten minutes. So they do not go into `npm run verify`. Add a root script `test:weave-live` that runs the crate's test command, and name it in the README. This is a recorded intention, not a gate (working agreement 5). Stage 2 links the crate into the app and adds the CI job.
 - [ ] **Step 4: Run** `nix develop .#irohLiveSpike -c cargo test --manifest-path crates/weave-live/Cargo.toml` three times. Expected: PASS each time. A test that fails once in three is a finding, not noise.
 - [ ] **Step 5: Commit.** `docs(weave-live): README, spec markers and the test script`.
 
-After Task 7 the stage gets an adversarial review by a session that did not write it (working agreement 9), on the diff from the plan's base commit.
+After Task 7 the stage gets an adversarial review (working agreement 9). A session that did not write the stage reads the diff from the plan's base commit.
