@@ -3,12 +3,16 @@ mod endpoint_plan;
 mod ladder;
 mod rendition;
 mod session;
+mod subscription;
 mod types;
 
 pub use ladder::{ladder_for, Rung};
 pub use endpoint_plan::{broadcast_name, endpoint_plan, EndpointPlan};
 pub use rendition::pick_rendition;
-pub use session::Session;
+pub use session::{Session, JOIN_INTERVAL};
+pub use subscription::{
+    Subscription, SubscriptionEvent, SubscriptionState, PLAYOUT_DELAY_MAX, PLAYOUT_DELAY_MIN,
+};
 pub use types::{
     AudioBlock, Error, I420Frame, Origin, SessionConfig, VideoConfig, AUDIO_BLOCK_SAMPLES, AUDIO_SAMPLE_RATE,
 };

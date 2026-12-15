@@ -1,16 +1,43 @@
 //! One session: one iroh endpoint and one iroh-live node, for one room visit.
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use iroh::{
     address_lookup::memory::MemoryLookup, endpoint::Builder, protocol::Router, Endpoint, RelayMode,
     RelayUrl,
 };
-use iroh_live::{layout::LiveLayout, EndpointConfig, Node};
+use iroh_live::{
+    layout::LiveLayout,
+    media::{
+        audio, video, AudioEncoding, AudioFormat, AudioSource, LocalBroadcast, VideoEncoding,
+        VideoFormat, VideoRendition, VideoSource,
+    },
+    moq_net::Timestamp,
+    EndpointConfig, Node,
+};
 
-use crate::{broadcast_name, endpoint_plan, Error, Origin, SessionConfig};
+use crate::{
+    broadcast_name, endpoint_plan, ladder_for, AudioBlock, Error, I420Frame, Origin,
+    SessionConfig, Subscription, AUDIO_BLOCK_SAMPLES, AUDIO_SAMPLE_RATE,
+};
+
+/// The keyframe interval: how long a new reader waits for a picture. Not liveness.
+pub const JOIN_INTERVAL: Duration = Duration::from_secs(1);
+
+type VideoSender = iroh_live::media::FrameSender<video::Frame>;
+type AudioSender = iroh_live::media::FrameSender<audio::Frame>;
+
+/// What is being published now. `None`: that kind is off.
+#[derive(Default)]
+struct Publishing {
+    video: Option<VideoSender>,
+    audio: Option<AudioSender>,
+}
 
 /// A session. Cheap to clone: the clones are one session.
 #[derive(Clone)]
@@ -26,6 +53,10 @@ struct Inner {
     lookup: MemoryLookup,
     layout: LiveLayout,
     name: String,
+    broadcast: LocalBroadcast,
+    publishing: Mutex<Publishing>,
+    pub(crate) video_frames_pushed: AtomicU64,
+    pub(crate) audio_blocks_pushed: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -51,6 +82,8 @@ impl Session {
         let node = Node::new(endpoint.clone(), layout.config());
         let router = node.mount(Router::builder(endpoint.clone())).spawn();
         let name = broadcast_name(&config.room_key);
+        let broadcast: LocalBroadcast =
+            layout.publish(&node, &name).map_err(|e| Error::Publish(e.to_string()))?;
         Ok(Session {
             inner: Arc::new(Inner {
                 config,
@@ -60,6 +93,10 @@ impl Session {
                 lookup,
                 layout,
                 name,
+                broadcast,
+                publishing: Mutex::new(Publishing::default()),
+                video_frames_pushed: AtomicU64::new(0),
+                audio_blocks_pushed: AtomicU64::new(0),
                 closed: AtomicBool::new(false),
             }),
         })
@@ -77,6 +114,118 @@ impl Session {
             relay_url: self.inner.config.relay_url.clone(),
             direct_addrs: self.inner.endpoint.addr().ip_addrs().copied().collect(),
         }
+    }
+
+    fn open_or_closed(&self) -> Result<(), Error> {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
+    /// Turns each kind on or off. A kind that is on is encoded only while a reader exists.
+    pub async fn set_publishing(&self, audio: bool, video: bool) -> Result<(), Error> {
+        self.open_or_closed()?;
+        let publish = |e: &dyn std::fmt::Display| Error::Publish(e.to_string());
+        let inner = &self.inner;
+        let mut now = inner.publishing.lock().unwrap();
+        match (video, now.video.is_some()) {
+            (true, false) => {
+                let c = inner.config.video;
+                let size = video::Size::new(c.width, c.height);
+                let rate = video::FrameRate::new(c.fps, 1).map_err(|e| publish(&e))?;
+                let (tx, source) = VideoSource::push(VideoFormat { size, rate });
+                let rungs = ladder_for(&c).into_iter().map(|rung| {
+                    let mut r = VideoRendition::new(rung.name);
+                    // The top rung has no size of its own: it is the source's.
+                    if rung.height != c.height {
+                        r.size = Some(video::Size::new(rung.width, rung.height));
+                    }
+                    r.config.join = JOIN_INTERVAL;
+                    r
+                });
+                inner.broadcast.set_video(source, VideoEncoding::ladder(rungs)).map_err(|e| publish(&e))?;
+                now.video = Some(tx);
+            }
+            (false, true) => {
+                inner.broadcast.clear_video();
+                now.video = None;
+            }
+            (true, true) | (false, false) => {}
+        }
+        match (audio, now.audio.is_some()) {
+            (true, false) => {
+                let format = AudioFormat { sample_rate: AUDIO_SAMPLE_RATE, layout: audio::Layout::Mono };
+                let (tx, source) = AudioSource::push(format);
+                inner.broadcast.set_audio(source, AudioEncoding::voice()).map_err(|e| publish(&e))?;
+                now.audio = Some(tx);
+            }
+            (false, true) => {
+                inner.broadcast.clear_audio();
+                now.audio = None;
+            }
+            (true, true) | (false, false) => {}
+        }
+        Ok(())
+    }
+
+    /// Hands over one frame. Dropped without an error while video is off.
+    pub fn push_video(&self, frame: I420Frame) -> Result<(), Error> {
+        self.open_or_closed()?;
+        let c = self.inner.config.video;
+        if (frame.width, frame.height) != (c.width, c.height) {
+            return Err(Error::FrameSize { expected: (c.width, c.height), got: (frame.width, frame.height) });
+        }
+        let publishing = self.inner.publishing.lock().unwrap();
+        let Some(tx) = &publishing.video else { return Ok(()) };
+        let size = video::Size::new(frame.width, frame.height);
+        let i420 = video::I420::new(size, frame.data).map_err(|e| Error::Publish(e.to_string()))?;
+        let at = Timestamp::from_micros(frame.capture_micros).map_err(|e| Error::Publish(e.to_string()))?;
+        if tx.push(video::Frame::new(at, video::Surface::I420(i420))).is_ok() {
+            self.inner.video_frames_pushed.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Hands over 20 ms of sound. Dropped without an error while audio is off.
+    pub fn push_audio(&self, block: AudioBlock) -> Result<(), Error> {
+        self.open_or_closed()?;
+        if block.samples.len() != AUDIO_BLOCK_SAMPLES {
+            return Err(Error::AudioBlockSize { got: block.samples.len() });
+        }
+        let publishing = self.inner.publishing.lock().unwrap();
+        let Some(tx) = &publishing.audio else { return Ok(()) };
+        let bytes: Vec<u8> = block.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let at = Timestamp::from_micros(block.capture_micros).map_err(|e| Error::Publish(e.to_string()))?;
+        if tx.push(audio::Frame::new(at, bytes.into())).is_ok() {
+            self.inner.audio_blocks_pushed.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Starts to read `origin`'s broadcast in this room. Never blocks: the
+    /// subscription's events say how it goes.
+    pub fn subscribe(&self, origin: Origin, max_height: u32) -> Subscription {
+        let inner = &self.inner;
+        let peer: Result<iroh::EndpointId, _> = origin.endpoint_id.parse();
+        if let Ok(peer) = peer {
+            let mut addr = iroh::EndpointAddr::new(peer);
+            if let Some(Ok(url)) = origin.relay_url.as_deref().map(str::parse::<RelayUrl>) {
+                addr = addr.with_relay_url(url);
+            }
+            for ip in origin.direct_addrs {
+                addr = addr.with_ip_addr(ip);
+            }
+            inner.lookup.add_endpoint_info(addr);
+        }
+        Subscription::start(
+            inner.node.clone(),
+            inner.layout.clone(),
+            inner.name.clone(),
+            peer.map_err(|e| e.to_string()),
+            max_height,
+            inner.closed.load(Ordering::SeqCst),
+        )
     }
 
     /// Ends the session. Every later call returns [`Error::Closed`].
