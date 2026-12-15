@@ -293,4 +293,26 @@ describe('room-container and the Hearth', () => {
     expect(el.roomHearth).toBeUndefined();
     expect(active).toBe(0);
   });
+  it('(k) a cleanup that throws after a failed start does not stop the join (final review C9)', async () => {
+    vi.mocked(hearthHostFor).mockImplementationOnce(() => {
+      throw new Error('cannot build the host');
+    });
+    const myProfile = {
+      subscribe(run: (v: unknown) => void) {
+        run({ status: 'pending' });
+        return () => {
+          throw new Error('cannot unsubscribe');
+        };
+      },
+    };
+    const pending = readable({ status: 'pending' } as const);
+    const { el } = await mountContainer('standalone', undefined, {
+      profiles: { myProfile, profiles: { get: () => pending } },
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(el.loading).toBe(false);
+    expect(el.roomHearth).toBeUndefined();
+    // The failed cleanup is not run a second time at removal.
+    expect(() => (el as any)._stopHearth()).not.toThrow();
+  });
 });

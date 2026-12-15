@@ -156,16 +156,18 @@ export function hearthDictationFor(input: {
           track = call;
         } else {
           const opened = input.openMic();
-          // A mic that arrives after an interruption is released on arrival.
+          // A mic that arrives after an interruption is released on arrival;
+          // one that arrives before is ours to release from that moment on.
           opened.then(
             mic => {
               if (interrupted) mic.release();
+              else release = () => mic.release();
             },
             () => undefined,
           );
           const mic = await wait(opened);
+          if (interrupted) throw interrupted;
           track = mic.track;
-          release = () => mic.release();
         }
         track.addEventListener('ended', onEnded);
         reader = new Processor({ track }).readable.getReader();
@@ -183,10 +185,12 @@ export function hearthDictationFor(input: {
             first.value.sampleRate ?? track.getSettings().sampleRate ?? DEFAULT_SAMPLE_RATE,
           channels: 1,
         });
-        // A session that arrives after an interruption is closed on arrival.
+        // A session that arrives after an interruption is closed on arrival;
+        // one that arrives before is ours to close from that moment on.
         opening.then(
           late => {
             if (interrupted) closeSession(late);
+            else session = late;
           },
           () => undefined,
         );
@@ -195,6 +199,7 @@ export function hearthDictationFor(input: {
             throw new Error('The speech service refused to start');
           }),
         );
+        if (interrupted) throw interrupted;
         // From here the running session owns the reader and the mic.
         const settled = reader;
         const handedRelease = release;

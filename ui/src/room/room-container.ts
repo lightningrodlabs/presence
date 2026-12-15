@@ -112,7 +112,12 @@ export class RoomContainer extends LitElement {
       try {
         this._startHearth(roomKey);
       } catch {
-        this._stopHearth();
+        // A cleanup that throws too must not stop the join either.
+        try {
+          this._stopHearth();
+        } catch {
+          /* the join goes on with no hearth */
+        }
         this._presenceLogger.logCustomMessage('Hearth start failed');
       }
     }
@@ -282,6 +287,9 @@ export class RoomContainer extends LitElement {
         .hearth=${this.roomHearth}
         .saveFile=${this._host.saveFile
           ? (name: string, bytes: Uint8Array) => this._host.saveFile!(name, bytes)
+          : undefined}
+        .openExternal=${this._host.openExternal
+          ? (url: string) => this._host.openExternal!(url)
           : undefined}
       ></room-view>
     `;

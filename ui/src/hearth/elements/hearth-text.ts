@@ -18,6 +18,14 @@ export type HearthTextPart =
 const WEAVE_WAL = /https:\/\/theweave\.social\/wal\?weave/g;
 const LINK = /(?<![a-z0-9-.])((?!javascript:)[a-z0-9-.]+:\/\/[^\s]+)/g;
 
+/**
+ * Whether a link may be opened outside the app: http and https only. The one
+ * scheme rule, used by the stream view and by the Moss host's `openExternal`.
+ */
+export function isOpenableLink(href: string): boolean {
+  return /^https?:\/\//i.test(href);
+}
+
 /** A nickname whose `@mention` is marked; `me` marks our own. */
 export type HearthMentionName = { nickname: string; me: boolean };
 

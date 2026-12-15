@@ -24,7 +24,7 @@ export const FILE_CHOSEN_EVENT = 'file-chosen';
 /** Fired when the user asks to start or stop dictating. */
 export const DICTATE_TOGGLE_EVENT = 'dictate-toggle';
 
-export type DictationState = 'idle' | 'starting' | 'listening' | 'stopping';
+export type DictationState = 'idle' | 'starting' | 'listening';
 
 declare global {
   interface HTMLElementEventMap {
@@ -85,18 +85,16 @@ export class HearthAttachMenu extends LitElement {
   }
 
   private _renderStopButton() {
-    // After stop, the last audio is still being transcribed; its text lands
-    // in the input when this state ends.
-    const finishing = this.dictationState === 'stopping';
-    const label = finishing ? msg('Finishing transcription') : msg('Stop dictation');
+    // While starting, a click cancels the start.
+    const starting = this.dictationState === 'starting';
+    const label = starting ? msg('Cancel') : msg('Stop dictation');
     return html`<sl-tooltip content=${label}>
       <button
-        class="trigger stop-dictation ${finishing ? 'finishing' : 'listening'}"
+        class="trigger stop-dictation ${starting ? 'starting' : 'listening'}"
         aria-label=${label}
-        ?disabled=${finishing}
         @click=${() => this._toggleDictation()}
       >
-        ${finishing || this.dictationState === 'starting'
+        ${starting
           ? html`<sl-spinner></sl-spinner>`
           : html`<sl-icon .src=${wrapPathInSvg(mdiStop)}></sl-icon>`}
       </button>

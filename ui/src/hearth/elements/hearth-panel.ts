@@ -6,6 +6,7 @@
 
 import { css, html, LitElement, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
 import { localized, msg, str } from '@lit/localize';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { mdiDotsVertical } from '@mdi/js';
@@ -36,6 +37,10 @@ export class HearthPanel extends LitElement {
   /** The host's save of a received file. Absent: files cannot be downloaded here. */
   @property({ attribute: false })
   saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
+
+  /** The host's opener of an http(s) link. Absent: links are plain text. */
+  @property({ attribute: false })
+  openExternal: ((url: string) => void) | undefined;
 
   @state() private _reachable: AgentPubKeyB64[] = [];
   @state() private _retentionDays = 1;
@@ -84,6 +89,9 @@ export class HearthPanel extends LitElement {
     if (!RETENTION_CHOICES.includes(days as (typeof RETENTION_CHOICES)[number])) return;
     this.hearth?.retention.set(days);
     this._retentionDays = days;
+    // A click on the choice already made unchecks its item, and the state
+    // does not change: render again so `live` puts the check back.
+    this.requestUpdate();
   }
 
   private _send = async (draft: HearthDraft): Promise<HearthDraft | undefined> => {
@@ -107,7 +115,7 @@ export class HearthPanel extends LitElement {
               days => html`<sl-menu-item
                 type="checkbox"
                 value=${String(days)}
-                ?checked=${this._retentionDays === days}
+                .checked=${live(this._retentionDays === days)}
                 >${days === 1 ? msg('1 day') : msg(str`${days} days`)}</sl-menu-item
               >`,
             )}
@@ -115,7 +123,11 @@ export class HearthPanel extends LitElement {
           </sl-menu>
         </sl-dropdown>
       </div>
-      <hearth-stream-view .hearth=${this.hearth} .saveFile=${this.saveFile}></hearth-stream-view>
+      <hearth-stream-view
+        .hearth=${this.hearth}
+        .saveFile=${this.saveFile}
+        .openExternal=${this.openExternal}
+      ></hearth-stream-view>
       ${this._reachable.length === 0
         ? html`<div class="nobody-here" role="status">
             ${msg('Nobody else is here now. Messages reach only people who are here.')}
@@ -127,6 +139,7 @@ export class HearthPanel extends LitElement {
         .members=${() => this.hearth?.mentionMembers() ?? []}
         .offerFile=${(file: File) => this.hearth?.offerFile(file) ?? Promise.resolve()}
         .dictation=${this.hearth?.dictation}
+        .draft=${this.hearth?.draft}
       ></hearth-input>
     `;
   }

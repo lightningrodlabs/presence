@@ -15,7 +15,7 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { decideImageLimits, MAX_FILE_BYTES, type ImageAttachment } from '../hearth-attachment.js';
 import { formatFileSize } from '../file-size.js';
 import { MAX_MESSAGE_CHARACTERS } from '../hearth-payload.js';
-import { giveBack, type HearthDraft } from './hearth-draft.js';
+import { giveBack, type HearthDraft, type HearthDraftHolder } from './hearth-draft.js';
 import {
   insertMention,
   mentionCandidates,
@@ -51,6 +51,10 @@ export class HearthInput extends LitElement {
   /** Dictation into this input; absent where the host has no local models. */
   @property({ attribute: false })
   dictation: HearthDictation | undefined;
+
+  /** Keeps the unsent text and image while this input is not mounted. */
+  @property({ attribute: false })
+  draft: HearthDraftHolder | undefined;
 
   /** Injected so tests need no canvas; the defaults are the browser's. */
   @property({ attribute: false })
@@ -98,11 +102,32 @@ export class HearthInput extends LitElement {
   private _dictationHandle: { stop(): Promise<void> } | undefined;
   /** Cancels a start still pending. */
   private _dictationAbort: AbortController | undefined;
-  /** Bumped when the element leaves, so a start still pending stops what it gets. */
+  /**
+   * Bumped when a pending start is cancelled and when the element leaves, so
+   * that start stops what it gets. Not at a start: the finals a stopped
+   * session delivers while it closes still land after a new start.
+   */
   private _dictationRun = 0;
+  /** The running session's own flag, set when the user stops it: its interim and error lines end there. */
+  private _dictationSession: { stopped: boolean } | undefined;
 
   /** The `@` whose popup the user closed with Escape. */
   private _dismissedMention: number | undefined;
+
+  protected firstUpdated() {
+    const kept = this.draft?.get();
+    if (kept) {
+      this._setText(kept.text);
+      this._image = kept.image;
+    }
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>) {
+    // Written on every change, so a send (which empties both) clears it too.
+    if ((changed.has('_text') || changed.has('_image')) && this.hasUpdated) {
+      this.draft?.set({ text: this._text, ...(this._image ? { image: this._image } : {}) });
+    }
+  }
 
   disconnectedCallback() {
     this._dictationRun += 1;
@@ -115,17 +140,19 @@ export class HearthInput extends LitElement {
   private async _endDictation() {
     const handle = this._dictationHandle;
     this._dictationHandle = undefined;
+    if (this._dictationSession) this._dictationSession.stopped = true;
     this._dictationState = 'idle';
     this._interim = '';
     await handle?.stop().catch(() => undefined);
   }
 
   private async _toggleDictation() {
-    const dictation = this.dictation;
-    if (!dictation) return;
+    // The stop branches come first: a running dictation stops even when the
+    // `dictation` property has gone away since it started.
     if (this._dictationState === 'listening') {
       const handle = this._dictationHandle;
       this._dictationHandle = undefined;
+      if (this._dictationSession) this._dictationSession.stopped = true;
       this._dictationState = 'idle';
       this._interim = '';
       // Finals still in flight land in the text while the session closes. The
@@ -142,13 +169,16 @@ export class HearthInput extends LitElement {
       this._dictationState = 'idle';
       return;
     }
-    if (this._dictationState !== 'idle' || dictation.blocked()) return;
+    const dictation = this.dictation;
+    if (!dictation || this._dictationState !== 'idle' || dictation.blocked()) return;
     this._dictationError = undefined;
     this._dictationState = 'starting';
-    const run = ++this._dictationRun;
+    const run = this._dictationRun;
+    const session = { stopped: false };
+    this._dictationSession = session;
     const abort = new AbortController();
     this._dictationAbort = abort;
-    const current = () => run === this._dictationRun && this.isConnected;
+    const current = () => run === this._dictationRun && this.isConnected && !session.stopped;
     try {
       const handle = await dictation.start(
         {
@@ -327,6 +357,9 @@ export class HearthInput extends LitElement {
   private _onKeydown(e: KeyboardEvent) {
     const candidates = this._candidates;
     const action = inputKeyAction(e, candidates.length > 0);
+    // Escape with no popup open does nothing here, and must not reach the
+    // room, which would close the panel.
+    if (!action && e.key === 'Escape' && !e.isComposing) e.stopPropagation();
     if (!action) return;
     e.preventDefault();
     e.stopPropagation();

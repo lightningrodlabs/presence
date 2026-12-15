@@ -243,6 +243,23 @@ describe('connectMossHost over the real WeaveClient', () => {
     expect(api.requestClose).toHaveBeenCalledTimes(1);
   });
 
+  it('openExternal opens http and https links in a new window, and nothing else (final review C2)', async () => {
+    const { host } = await connect();
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      host.openExternal!('https://example.org/x');
+      host.openExternal!('http://example.org');
+      host.openExternal!('javascript:alert(1)');
+      host.openExternal!('file:///etc/passwd');
+      expect(open.mock.calls).toEqual([
+        ['https://example.org/x', '_blank', 'noopener'],
+        ['http://example.org', '_blank', 'noopener'],
+      ]);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it('saveFile downloads the bytes under the given name through an <a download> click', async () => {
     const { host } = await connect();
     const created: Blob[] = [];

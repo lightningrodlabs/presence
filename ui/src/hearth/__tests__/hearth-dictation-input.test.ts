@@ -201,7 +201,7 @@ describe('dictating in the input', () => {
     expect(el.shadowRoot!.querySelector('.dictation-error')!.textContent).toContain('Unmute to dictate');
   });
 
-  it('a stop that never finishes leaves the stop button; a start then shows the reason', async () => {
+  it('a stop that never finishes returns the input to idle at once: no stop button, the Dictate row is back', async () => {
     const f = fakeDictation({ stopWedges: true });
     const el = await mount(f.dictation);
     await chooseDictate(el);
@@ -222,6 +222,45 @@ describe('dictating in the input', () => {
     expect(stopButton(el)).toBeNull();
     expect(el.shadowRoot!.querySelector('.dictation-error')).toBeNull();
     expect(rowOf(el)).not.toBeNull();
+  });
+
+  it("while starting, the button reads Cancel; while listening, Stop dictation (final review C6)", async () => {
+    const f = fakeDictation();
+    f.holdStart();
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    expect(stopButton(el)!.getAttribute('aria-label')).toBe('Cancel');
+    f.releaseStart();
+    await settle(el);
+    expect(stopButton(el)!.getAttribute('aria-label')).toBe('Stop dictation');
+  });
+
+  it('the finals a stopped session delivers while it closes land, also after a quick restart is refused (final review C5)', async () => {
+    const f = fakeDictation();
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    const first = f.on();
+    stopButton(el)!.click();
+    await settle(el);
+    f.dictation.start = async () => {
+      throw new Error('Dictation is still stopping');
+    };
+    await chooseDictate(el);
+    first.final('last words');
+    await settle(el);
+    expect(textareaOf(el).value).toBe('last words');
+  });
+
+  it('a running dictation stops even after the dictation property went away (final review C7)', async () => {
+    const f = fakeDictation();
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    el.dictation = undefined;
+    await settle(el);
+    stopButton(el)!.click();
+    await settle(el);
+    expect(f.calls.stop).toBe(1);
+    expect(stopButton(el)).toBeNull();
   });
 
   it('removal while starting aborts the pending start', async () => {

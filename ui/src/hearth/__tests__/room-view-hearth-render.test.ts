@@ -1,0 +1,246 @@
+// @vitest-environment jsdom
+/**
+ * Render pins of the Hearth's surfaces in `<room-view>` (final review C4,
+ * C8): the toolbar button, its unread badge read through the element's own
+ * `unread` subscription, the tab's `setVisible` calls, the Moss switch and
+ * the "Turn off" menu item, and their accessibility attributes.
+ *
+ * The element is mounted for real over a real `StreamsStore` on the fakes
+ * of `store-deps.testing.ts`, as in `host-without-assets.test.ts`. The
+ * Hearth is a stub with a writable `unread` store and a `setVisible` spy;
+ * `<hearth-panel>` is mocked out, so the tab's content is an unknown
+ * element and its slotted menu item stays in room-view's shadow root.
+ * Each case has a negative control.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readable, writable } from 'svelte/store';
+
+// plotly.js does not survive jsdom import (see view-teardown-symmetry).
+vi.mock('../../room/logs-graph', () => ({}));
+vi.mock('../elements/hearth-panel', () => ({}));
+
+import '../../room/room-view';
+import { StreamsStore } from '../../streams-store';
+import { FakeLogger, makeFakeDeps } from '../../store-deps.testing';
+import { ContextProvider } from '@lit/context';
+import {
+  presenceHostContext,
+  profilesViewContext,
+  type PresenceHost,
+  type ProfilesView,
+} from '../../host/host';
+import { roomStoreContext, streamsStoreContext } from '../../contexts';
+import type { RoomStore } from '../../room/room-store';
+import { HEARTH_ENABLED_IN_MOSS_KEY } from '../hearth-enabled';
+import type { HearthUnread } from '../room-hearth';
+
+const mounted: HTMLElement[] = [];
+const stores: StreamsStore[] = [];
+
+afterEach(() => {
+  for (const el of mounted.splice(0)) el.remove();
+  for (const store of stores.splice(0)) store.disconnect('test');
+  window.localStorage.clear();
+});
+
+function fakeHost(kind: 'moss' | 'standalone'): PresenceHost {
+  return {
+    kind,
+    appClient: {} as any,
+    view: { type: 'main' },
+    profiles: {} as any,
+    createCloneCell: async () => ({}) as any,
+    canCreateSharedRooms: async () => true,
+    spaceName: async () => undefined,
+    bootstrapUrl: async () => undefined,
+  } as PresenceHost;
+}
+
+const pending = readable({ status: 'pending' } as const);
+const fakeProfiles = {
+  profiles: { get: () => pending },
+  myProfile: pending,
+  agentsProfiles: () => pending,
+  config: { avatarMode: 'identicon' },
+  client: { getAgentProfile: async () => undefined },
+} as unknown as ProfilesView;
+
+function stubHearth() {
+  const unread = writable<HearthUnread>({ count: 0, mentioned: false });
+  return { unread, setVisible: vi.fn() };
+}
+
+async function mountRoomView(
+  kind: 'moss' | 'standalone',
+  hearth: ReturnType<typeof stubHearth> | undefined,
+): Promise<any> {
+  const fakes = makeFakeDeps();
+  const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+  store.start();
+  stores.push(store);
+  const roomStore = {
+    client: {
+      client: { myPubKey: new Uint8Array(39).fill(1) },
+      roleName: 'presence',
+      getRoomInfo: async () => undefined,
+    },
+    agentJoinedAt: readable({ status: 'complete', value: new Map() }),
+  } as unknown as RoomStore;
+
+  const container = document.createElement('div');
+  new ContextProvider(container, { context: presenceHostContext, initialValue: fakeHost(kind) });
+  new ContextProvider(container, { context: profilesViewContext, initialValue: fakeProfiles });
+  new ContextProvider(container, { context: streamsStoreContext, initialValue: store });
+  new ContextProvider(container, { context: roomStoreContext, initialValue: roomStore });
+  document.body.appendChild(container);
+  mounted.push(container);
+
+  const el = document.createElement('room-view') as any;
+  el.wal = { hrl: [new Uint8Array(39), new Uint8Array(39)] };
+  el.hearth = hearth;
+  container.appendChild(el);
+  await el.updateComplete;
+  await new Promise(r => setTimeout(r, 0));
+  await el.updateComplete;
+  return el;
+}
+
+/** Opens the call settings menu, where the Moss switch lives. */
+async function openSettings(el: any) {
+  el._showViewSettings = true;
+  await el.updateComplete;
+}
+
+const $ = (el: any, sel: string) => (el.shadowRoot as ShadowRoot).querySelector(sel) as HTMLElement | null;
+
+describe('the Hearth toolbar button (final review C4)', () => {
+  it('renders while the room has a Hearth', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    expect($(el, '.hearth-button')).not.toBeNull();
+  });
+
+  it('negative control: no Hearth, no button and no tab', async () => {
+    const el = await mountRoomView('standalone', undefined);
+    expect($(el, '.hearth-button')).toBeNull();
+    el._showAttachmentsPanel = true;
+    await el.updateComplete;
+    expect($(el, '.hearth-tab')).toBeNull();
+  });
+
+  it('shows the count and the mention color from the Hearth`s unread store', async () => {
+    const hearth = stubHearth();
+    const el = await mountRoomView('standalone', hearth);
+    // Control: nothing unread, no badge.
+    expect($(el, '.hearth-unread')).toBeNull();
+    hearth.unread.set({ count: 3, mentioned: false });
+    await el.updateComplete;
+    expect($(el, '.hearth-unread')?.textContent?.trim()).toBe('3');
+    expect($(el, '.hearth-unread')?.classList.contains('mentioned')).toBe(false);
+    hearth.unread.set({ count: 4, mentioned: true });
+    await el.updateComplete;
+    expect($(el, '.hearth-unread')?.textContent?.trim()).toBe('4');
+    expect($(el, '.hearth-unread')?.classList.contains('mentioned')).toBe(true);
+  });
+
+  it('names the unread count in its aria-label (C8)', async () => {
+    const hearth = stubHearth();
+    const el = await mountRoomView('standalone', hearth);
+    const label0 = $(el, '.hearth-button')!.getAttribute('aria-label')!;
+    expect(label0).not.toMatch(/\d/);
+    hearth.unread.set({ count: 5, mentioned: false });
+    await el.updateComplete;
+    expect($(el, '.hearth-button')!.getAttribute('aria-label')).toContain('5');
+  });
+});
+
+describe('the Hearth tab tells the Hearth when it is shown (final review C4)', () => {
+  it('opening the tab calls setVisible(true), closing it setVisible(false)', async () => {
+    const hearth = stubHearth();
+    const el = await mountRoomView('standalone', hearth);
+    // Control: nothing is called while the tab was never shown.
+    expect(hearth.setVisible).not.toHaveBeenCalled();
+    $(el, '.hearth-button')!.click();
+    await el.updateComplete;
+    expect(hearth.setVisible).toHaveBeenLastCalledWith(true);
+    $(el, '.hearth-button')!.click();
+    await el.updateComplete;
+    expect(hearth.setVisible).toHaveBeenLastCalledWith(false);
+    expect(hearth.setVisible).toHaveBeenCalledTimes(2);
+  });
+
+  it('the tab has role="tab" and selects the Hearth (C8)', async () => {
+    const hearth = stubHearth();
+    const el = await mountRoomView('standalone', hearth);
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'people';
+    await el.updateComplete;
+    const tab = $(el, '.hearth-tab')!;
+    expect(tab.getAttribute('role')).toBe('tab');
+    expect(tab.getAttribute('aria-selected')).toBe('false');
+    tab.click();
+    await el.updateComplete;
+    expect($(el, '.hearth-tab')!.getAttribute('aria-selected')).toBe('true');
+    expect(hearth.setVisible).toHaveBeenLastCalledWith(true);
+  });
+});
+
+describe('the Moss Hearth switch (final review C4, C8)', () => {
+  it('renders in Moss and writes the enabled key on click', async () => {
+    const el = await mountRoomView('moss', stubHearth());
+    await openSettings(el);
+    const sw = $(el, '.hearth-switch')!;
+    expect(sw).not.toBeNull();
+    // Off by default in Moss.
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    sw.click();
+    await el.updateComplete;
+    expect(window.localStorage.getItem(HEARTH_ENABLED_IN_MOSS_KEY)).toBe('true');
+    expect($(el, '.hearth-switch')!.getAttribute('aria-checked')).toBe('true');
+    $(el, '.hearth-switch')!.click();
+    await el.updateComplete;
+    expect(window.localStorage.getItem(HEARTH_ENABLED_IN_MOSS_KEY)).toBe('false');
+  });
+
+  it('negative control: the stand-alone app has no switch', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    await openSettings(el);
+    // The menu is open: its Video row renders.
+    expect((el.shadowRoot as ShadowRoot).textContent).toContain('Auto-join');
+    expect($(el, '.hearth-switch')).toBeNull();
+  });
+
+  it('acts on Space and on Enter (C8)', async () => {
+    const el = await mountRoomView('moss', stubHearth());
+    await openSettings(el);
+    // Control: another key does nothing.
+    $(el, '.hearth-switch')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+    await el.updateComplete;
+    expect(window.localStorage.getItem(HEARTH_ENABLED_IN_MOSS_KEY)).toBeNull();
+    $(el, '.hearth-switch')!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    await el.updateComplete;
+    expect(window.localStorage.getItem(HEARTH_ENABLED_IN_MOSS_KEY)).toBe('true');
+    $(el, '.hearth-switch')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await el.updateComplete;
+    expect(window.localStorage.getItem(HEARTH_ENABLED_IN_MOSS_KEY)).toBe('false');
+  });
+
+  it('"Turn off the room Hearth" writes the key false, in Moss only', async () => {
+    const el = await mountRoomView('moss', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    const item = $(el, 'hearth-panel sl-menu-item')!;
+    expect(item).not.toBeNull();
+    item.click();
+    await el.updateComplete;
+    expect(window.localStorage.getItem(HEARTH_ENABLED_IN_MOSS_KEY)).toBe('false');
+
+    // Negative control: the stand-alone app has no such item.
+    const other = await mountRoomView('standalone', stubHearth());
+    other._showAttachmentsPanel = true;
+    other._panelMode = 'hearth';
+    await other.updateComplete;
+    expect($(other, 'hearth-panel')).not.toBeNull();
+    expect($(other, 'hearth-panel sl-menu-item')).toBeNull();
+  });
+});

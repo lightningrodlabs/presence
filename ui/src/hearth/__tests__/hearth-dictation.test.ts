@@ -8,6 +8,7 @@ import { hearthDictationFor, cleanTranscript } from '../hearth-dictation';
 import {
   audioFrame,
   fakeLocalModels,
+  FakeSession,
   FakeTrack,
   installFakeProcessor,
 } from './hearth-dictation-fakes';
@@ -516,4 +517,71 @@ describe('hearthDictationFor', () => {
       expect(s.opened[0].released).toBe(1);
     });
   });
-});
+
+    describe('an abort in the microtasks right after a host promise settles (final review C3)', () => {
+      const microtasks = async (k: number) => {
+        for (let i = 0; i < k; i++) await Promise.resolve();
+      };
+
+      it.each([0, 1, 2, 3, 4, 5, 6])('after openMic resolves, abort %i microtasks later: the mic is released once', async k => {
+        const models = fakeLocalModels();
+        let arrive!: () => void;
+        let released = 0;
+        const d = hearthDictationFor({
+          localModels: models.api,
+          micDeviceTrack: () => undefined,
+          openMic: () =>
+            new Promise(r => {
+              arrive = () =>
+                r({ track: new FakeTrack() as unknown as MediaStreamTrack, release: () => void (released += 1) });
+            }),
+          transcriptionRunning: () => false,
+        })!;
+        const ac = new AbortController();
+        const outcome = d.start({ interim() {}, final() {}, error() {} }, { signal: ac.signal }).then(
+          handle => handle,
+          () => undefined,
+        );
+        await flush();
+        arrive();
+        await microtasks(k);
+        ac.abort();
+        const handle = await outcome;
+        await handle?.stop();
+        await flush();
+        expect(released).toBe(1);
+        expect(models.sessions.every(x => x.closed === 1)).toBe(true);
+      });
+
+      it.each([0, 1, 2, 3, 4, 5, 6])(
+        'after openSession resolves, abort %i microtasks later: start rejects, the mic is released once and the session closed once',
+        async k => {
+          const s = setup();
+          const session = new FakeSession();
+          let arrive!: () => void;
+          (s.models.api.asr as { openSession: unknown }).openSession = () =>
+            new Promise(r => (arrive = () => r(session)));
+          const ac = new AbortController();
+          const outcome = s.dictation.start(s.on, { signal: ac.signal }).then(
+            handle => handle,
+            () => undefined,
+          );
+          await flush();
+          processor.readers[0].push(audioFrame([0, 0]));
+          await flush();
+          arrive();
+          await microtasks(k);
+          // Start's body has returned once the running session subscribed to finals.
+          const abortedBeforeStartResolved = session.finalCbs.size === 0;
+          ac.abort();
+          const handle = await outcome;
+          // A start that resolved after the abort hands over a mic and a session nobody asked for.
+          if (abortedBeforeStartResolved) expect(handle).toBeUndefined();
+          await handle?.stop();
+          await flush();
+          expect(s.opened[0].released).toBe(1);
+          expect(session.closed).toBe(1);
+        },
+      );
+    });
+  });

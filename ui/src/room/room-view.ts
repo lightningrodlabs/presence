@@ -203,6 +203,10 @@ export class RoomView extends LitElement {
   @property({ attribute: false })
   saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
 
+  /** The host's opener of an http(s) link in the Hearth; absent where the host has none. */
+  @property({ attribute: false })
+  openExternal: ((url: string) => void) | undefined;
+
   /** The toolbar badge: Hearth messages received while its tab was not shown. */
   @state()
   _hearthUnread: HearthUnread = { count: 0, mentioned: false };
@@ -1986,7 +1990,7 @@ export class RoomView extends LitElement {
           class="toggle-btn hearth-button ${open ? '' : 'btn-off'}"
           tabindex="0"
           role="button"
-          aria-label=${msg('Hearth')}
+          aria-label=${count > 0 ? `${msg('Hearth')}, ${count} ${msg('unread')}` : msg('Hearth')}
           @click=${toggle}
           @keypress=${(e: KeyboardEvent) => {
             if (e.key === 'Enter') toggle(e);
@@ -2008,7 +2012,12 @@ export class RoomView extends LitElement {
   _renderHearthPanel() {
     if (!this.hearth) return html``;
     return html`
-      <hearth-panel class="hearth-panel" .hearth=${this.hearth} .saveFile=${this.saveFile}>
+      <hearth-panel
+        class="hearth-panel"
+        .hearth=${this.hearth}
+        .saveFile=${this.saveFile}
+        .openExternal=${this.openExternal}
+      >
         ${this._host.kind === 'moss'
           ? html`<sl-menu-item
               slot="menu"
@@ -2042,8 +2051,10 @@ export class RoomView extends LitElement {
         role="switch"
         aria-checked=${on ? 'true' : 'false'}
         @click=${flip}
-        @keypress=${(e: KeyboardEvent) => {
-          if (e.key === 'Enter') flip();
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          flip();
         }}
       >
         <div class="row">
@@ -2701,6 +2712,8 @@ export class RoomView extends LitElement {
                 ? 'tab-selected'
                 : ''}"
                 tabindex="0"
+                role="tab"
+                aria-selected=${this._effectivePanelMode() === 'hearth' ? 'true' : 'false'}
                 @click=${() => {
                   this._panelMode = 'hearth';
                 }}

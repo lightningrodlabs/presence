@@ -88,6 +88,10 @@ export interface PresenceHost {
    *  Only `saved` lets the caller release the bytes. Absent: the Hearth does
    *  not offer to download. */
   saveFile?(filename: string, bytes: Uint8Array): Promise<SaveFileResult>;
+  /** Open an http or https link outside the app (any other scheme is
+   *  ignored). Absent: the host has no way to, and a Hearth link is plain
+   *  text (the stand-alone app until it has an opener command). */
+  openExternal?(url: string): void;
   assets?: HostAssets;
   /** The host's picker, then the capture of the chosen source. `area` is
    *  the part of it the user chose to share, null for all of it. */

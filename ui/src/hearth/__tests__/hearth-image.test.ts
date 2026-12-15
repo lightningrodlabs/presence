@@ -115,6 +115,61 @@ async function paste(el: HTMLElement, input: HTMLElement) {
   await settle(el);
 }
 
+describe('the draft survives the panel (final review C1)', () => {
+  async function typeText(input: HTMLElement, text: string) {
+    const textarea = queryDeep(input, 'textarea') as HTMLTextAreaElement;
+    textarea.value = text;
+    textarea.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  }
+
+  it('an unmount and a new mount keep the typed text and the pasted image', async () => {
+    const { hearth } = setup();
+    const first = await mountWithImages(hearth, async () => ATTACHMENT);
+    await typeText(first.input, 'half a thought');
+    await paste(first.el, first.input);
+    first.el.remove();
+
+    const second = await mount(hearth);
+    const input = queryDeep(second, 'hearth-input')!;
+    expect((queryDeep(input, 'textarea') as HTMLTextAreaElement).value).toBe('half a thought');
+    expect(queryDeep(input, '.attachment img')?.getAttribute('src')).toBe(ATTACHMENT.dataUrl);
+  });
+
+  it('send clears it: a new mount after a send is empty', async () => {
+    const { hearth } = setup();
+    const first = await mountWithImages(hearth, async () => ATTACHMENT);
+    await typeText(first.input, 'sent words');
+    await paste(first.el, first.input);
+    (queryDeep(first.input, 'textarea') as HTMLTextAreaElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }),
+    );
+    await settle(first.el);
+    first.el.remove();
+
+    const second = await mount(hearth);
+    const input = queryDeep(second, 'hearth-input')!;
+    expect((queryDeep(input, 'textarea') as HTMLTextAreaElement).value).toBe('');
+    expect(queryDeep(input, '.attachment img')).toBeUndefined();
+  });
+
+  it('Escape in the textarea with no popup open does not reach a document listener', async () => {
+    const { hearth } = setup();
+    const el = await mount(hearth);
+    const heard = vi.fn();
+    document.addEventListener('keydown', heard);
+    try {
+      const textarea = queryDeep(el, 'textarea') as HTMLTextAreaElement;
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }));
+      expect(heard).not.toHaveBeenCalled();
+      // Negative control: another key does reach it.
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, composed: true }));
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener('keydown', heard);
+    }
+  });
+});
+
 describe('pasted image in the input', () => {
   it('holds a preview above the input and sends nothing', async () => {
     const { hearth } = setup();

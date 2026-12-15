@@ -27,6 +27,7 @@ import { peerProfilesStore } from './peer-profiles-store';
 import { followOwnProfile } from './own-profile';
 import { browserScreenCropDeps } from '../screen-share-crop';
 import type { ShareArea } from '../screen-share-crop';
+import { isOpenableLink } from '../hearth/elements/hearth-text';
 
 /** How long a Blob URL lives after the click, since the download reads it after the click returns. A revocation delay, NOT liveness. */
 const BLOB_URL_REVOKE_DELAY_MS = 60_000;
@@ -190,6 +191,10 @@ export async function connectMossHost(
       document.body.removeChild(link);
       window.setTimeout(() => URL.revokeObjectURL(url), BLOB_URL_REVOKE_DELAY_MS);
       return { result: 'handed-off' };
+    },
+    // Moss lets an applet open a new window for a link: only http and https.
+    openExternal(url) {
+      if (isOpenableLink(url)) window.open(url, '_blank', 'noopener');
     },
     assets,
     // The screen source the user picks in Moss's picker, captured with

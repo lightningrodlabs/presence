@@ -71,6 +71,7 @@ async function settle(el: Element): Promise<void> {
 async function mount(
   hearth: RoomHearth,
   saveFile?: SaveFile,
+  openExternal?: (url: string) => void,
 ): Promise<HTMLElement> {
   const container = document.createElement('div');
   new ContextProvider(container, { context: profilesViewContext, initialValue: fakeProfiles });
@@ -82,6 +83,7 @@ async function mount(
   };
   el.hearth = hearth;
   el.saveFile = saveFile;
+  (el as unknown as { openExternal?: (url: string) => void }).openExternal = openExternal;
   container.appendChild(el);
   await settle(el);
   return el;
@@ -116,14 +118,33 @@ describe('<hearth-panel>', () => {
     expect(div.querySelectorAll('img')).toHaveLength(1);
   });
 
-  it('a link in a message is an anchor with the text as its href, opened outside', async () => {
+  it('with a host opener, an http(s) link is an anchor whose click calls the opener (final review C2)', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'see https://example.org/x' });
+    const open = vi.fn();
+    const el = await mount(hearth, undefined, open);
+    const a = queryDeep(el, '.msg-text a') as HTMLAnchorElement;
+    expect(a.getAttribute('href')).toBe('https://example.org/x');
+    const click = new MouseEvent('click', { bubbles: true, composed: true, cancelable: true });
+    a.dispatchEvent(click);
+    expect(open).toHaveBeenCalledWith('https://example.org/x');
+    expect(click.defaultPrevented).toBe(true);
+  });
+
+  it('without a host opener, a link is plain selectable text, no anchor (final review C2)', async () => {
     const { host, hearth } = setup();
     host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'see https://example.org/x' });
     const el = await mount(hearth);
-    const a = queryDeep(el, '.msg-text a') as HTMLAnchorElement;
-    expect(a.getAttribute('href')).toBe('https://example.org/x');
-    expect(a.getAttribute('target')).toBe('_blank');
-    expect(a.getAttribute('rel')).toContain('noopener');
+    expect(queryDeep(el, '.msg-text a')).toBeUndefined();
+    expect(queryDeep(el, '.msg-text')!.textContent).toBe('see https://example.org/x');
+  });
+
+  it('with a host opener, a link of another scheme is plain text', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'see ftp://example.org/x' });
+    const el = await mount(hearth, undefined, vi.fn());
+    expect(queryDeep(el, '.msg-text a')).toBeUndefined();
+    expect(queryDeep(el, '.msg-text')!.textContent).toBe('see ftp://example.org/x');
   });
 
   it('typing and Enter sends once and clears the input', async () => {
@@ -562,6 +583,37 @@ describe('files', () => {
       await choose(new File([], 'empty.txt'));
       expect(queryDeep(el, '.file-error')).toBeDefined();
     });
+  });
+});
+
+describe('final review C8, C9', () => {
+  it('the stream is a live region: role="log" (C8)', async () => {
+    const { hearth } = setup();
+    const el = await mount(hearth);
+    const stream = queryDeep(el, '.stream');
+    expect(stream).toBeDefined();
+    expect(stream!.getAttribute('role')).toBe('log');
+  });
+
+  it('a click on the retention already chosen keeps it checked (C9)', async () => {
+    const { hearth } = setup();
+    const el = await mount(hearth);
+    const items = () =>
+      queryAllDeep(el.shadowRoot!, 'sl-menu-item[type="checkbox"]') as Array<HTMLElement & { checked: boolean; value: string }>;
+    const chosen = () => items().find(i => i.checked);
+    const first = chosen()!;
+    expect(first).toBeDefined();
+    // Control: a click on another choice moves the check.
+    const other = items().find(i => i !== first)!;
+    other.click();
+    await settle(el);
+    expect(chosen()?.value).toBe(other.value);
+    expect(first.checked).toBe(false);
+    // The same choice again stays checked.
+    other.click();
+    await settle(el);
+    expect(other.checked).toBe(true);
+    expect(items().filter(i => i.checked)).toHaveLength(1);
   });
 });
 

@@ -8,9 +8,24 @@
 // decode to.
 import { describe, expect, it } from 'vitest';
 
-import { hearthMessageParts } from '../elements/hearth-text.js';
+import { hearthMessageParts, isOpenableLink } from '../elements/hearth-text.js';
 
 const link = (href: string) => ({ kind: 'link', href, text: href });
+
+describe('isOpenableLink (final review C2)', () => {
+  it.each([
+    ['https://example.org/x', true],
+    ['http://example.org', true],
+    ['HTTPS://EXAMPLE.ORG', true],
+    ['ftp://example.org', false],
+    ['weave-0.15://hrl/abc', false],
+    ['file:///etc/passwd', false],
+    ['javascript:alert(1)', false],
+    ['data:text/html,x', false],
+  ])('%s -> %s', (href, expected) => {
+    expect(isOpenableLink(href)).toBe(expected);
+  });
+});
 
 describe('hearthMessageParts', () => {
   it('escapes HTML', () => {

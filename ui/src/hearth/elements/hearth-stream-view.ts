@@ -23,7 +23,7 @@ import { hearthTimeline, type HearthCut } from '../hearth-history.js';
 import type { HearthMessage } from '../hearth-stream.js';
 import type { RoomHearth } from '../room-hearth.js';
 import './hearth-file-offer.js';
-import { hearthMessageParts, type HearthMentionName } from './hearth-text.js';
+import { hearthMessageParts, isOpenableLink, type HearthMentionName } from './hearth-text.js';
 import { hearthTime } from './hearth-time.js';
 
 /** How close to the end the view must be to follow new messages, in pixels. */
@@ -38,6 +38,10 @@ export class HearthStreamView extends LitElement {
   /** The host's save of a received file; without it a file is not downloaded. */
   @property({ attribute: false })
   saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
+
+  /** The host's opener of an http(s) link; without it a link is plain text. */
+  @property({ attribute: false })
+  openExternal: ((url: string) => void) | undefined;
 
   @state() private _downloads: Record<number, DownloadState> = {};
   /** Offers being saved now, and offers whose last save failed (by `created`). */
@@ -144,8 +148,21 @@ export class HearthStreamView extends LitElement {
       switch (part.kind) {
         case 'text':
           return part.text;
-        case 'link':
-          return html`<a href=${part.href} target="_blank" rel="noopener noreferrer">${part.text}</a>`;
+        case 'link': {
+          // A new window is the host's to open: the stand-alone app denies
+          // one, so without an opener the link stays plain, selectable text.
+          const open = this.openExternal;
+          if (!open || !isOpenableLink(part.href)) return part.text;
+          return html`<a
+            href=${part.href}
+            rel="noopener noreferrer"
+            @click=${(e: Event) => {
+              e.preventDefault();
+              open(part.href);
+            }}
+            >${part.text}</a
+          >`;
+        }
         case 'mention':
           return html`<span class="mention ${part.me ? 'mention-me' : ''}">${part.text}</span>`;
         case 'break':
@@ -274,7 +291,7 @@ export class HearthStreamView extends LitElement {
     const items = hearthTimeline(this._messages, this._cuts);
     const names = this._mentionNames();
     return html`
-      <div class="stream">
+      <div class="stream" role="log">
         ${repeat(
           items,
           item => (item.type === 'cut' ? `cut-${item.cuts[0].from}` : `msg-${item.message.created}`),

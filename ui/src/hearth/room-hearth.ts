@@ -8,6 +8,7 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
 import { derived, get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import type { Attachment } from './hearth-attachment.js';
+import type { HearthDraft, HearthDraftHolder } from './elements/hearth-draft.js';
 import { decideFileRequestShape } from './hearth-file-pacing.js';
 import { FileDownloads, type DownloadState } from './hearth-file-downloads.js';
 import { FileSender, FileShares } from './hearth-file-shares.js';
@@ -69,6 +70,19 @@ export class RoomHearth {
   readonly myPubKey: AgentPubKeyB64;
   /** Dictation into the input; undefined where the host has no local models. */
   readonly dictation: HearthHost['dictation'];
+
+  private _draft: HearthDraft = { text: '' };
+  /**
+   * The input's unsent text and pasted image, for the life of this
+   * RoomHearth, so that unmounting the panel loses nothing. In memory only:
+   * never sent, logged or stored.
+   */
+  readonly draft: HearthDraftHolder = {
+    get: () => this._draft,
+    set: draft => {
+      this._draft = draft;
+    },
+  };
 
   constructor(private host: HearthHost) {
     this.retention = host.retention;

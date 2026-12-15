@@ -103,6 +103,12 @@ describe('connectStandaloneHost', () => {
     expect(call.options).toEqual({ headers: { 'x-file-name': 'a%20b%2F%C3%A9.bin' } });
   });
 
+  it('has no openExternal: the app has no opener command yet (final review C2)', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(host.openExternal).toBeUndefined();
+  });
+
   it('saveFile resolves cancelled when the command answers null (the user cancelled)', async () => {
     const { bridge } = fakeBridge({ save_file: () => null });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
