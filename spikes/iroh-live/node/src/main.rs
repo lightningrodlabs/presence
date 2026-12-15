@@ -57,6 +57,12 @@ enum Cmd {
         #[arg(long)]
         no_audio: bool,
     },
+    /// Publish an H.264 Annex-B file that another encoder made, without an encoder here.
+    PushAnnexb {
+        file: std::path::PathBuf,
+        #[arg(long, default_value_t = 30)]
+        fps: u32,
+    },
     /// Print the endpoint id of the key in IROH_SECRET.
     Id,
     /// Publish a test pattern to an audience that changes while it runs.
@@ -98,6 +104,7 @@ async fn main() -> Res {
         Cmd::Push { width, height, fps, seconds, i420, ladder, no_audio } => {
             push(relay, width, height, fps, seconds, i420, ladder, !no_audio).await
         }
+        Cmd::PushAnnexb { file, fps } => push_annexb(relay, file, fps).await,
         Cmd::Id => {
             println!("{}", bind(relay, None).await?.id());
             Ok(())
@@ -514,5 +521,66 @@ async fn watch(
     );
     node.shutdown().await;
     endpoint.close().await;
+    Ok(())
+}
+
+/// Splits an Annex-B stream into access units. A unit starts at a parameter set
+/// that follows a slice, or at a slice whose first macroblock is 0.
+fn access_units(data: &[u8]) -> Vec<bytes::Bytes> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && (data[i + 2] == 1 || (data[i + 2] == 0 && data[i + 3] == 1)) {
+            let header = if data[i + 2] == 1 { i + 3 } else { i + 4 };
+            starts.push((i, header));
+            i = header;
+        } else {
+            i += 1;
+        }
+    }
+    let mut units = Vec::new();
+    let mut unit_start = 0;
+    let mut seen_slice = false;
+    for &(at, header) in &starts {
+        let kind = data[header] & 0x1f;
+        let slice = kind == 1 || kind == 5;
+        let first_slice = slice && data.get(header + 1).is_some_and(|b| b & 0x80 != 0);
+        if seen_slice && (first_slice || !slice) {
+            units.push(bytes::Bytes::copy_from_slice(&data[unit_start..at]));
+            unit_start = at;
+            seen_slice = false;
+        }
+        seen_slice |= slice;
+    }
+    units.push(bytes::Bytes::copy_from_slice(&data[unit_start..]));
+    units
+}
+
+async fn push_annexb(relay: Net, file: std::path::PathBuf, fps: u32) -> Res {
+    use iroh_live::media::EncodedVideo;
+    use n0_future::StreamExt as _;
+    let units = access_units(&std::fs::read(&file)?);
+    eprintln!("access units={}", units.len());
+    let endpoint = bind(relay, None).await?;
+    let layout = LiveLayout::default();
+    let node = Node::new(endpoint.clone(), layout.config());
+    let router = node.mount(Router::builder(endpoint)).spawn();
+    let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(8);
+    let stream = n0_future::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (b, rx)) });
+    broadcast.set_encoded_video(EncodedVideo::AnnexB(stream.boxed()))?;
+    println!("{}", layout.ticket(node.id(), "hello")?);
+    // Wait for a watcher, then pace the units as the encoder made them.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let start = tokio::time::Instant::now();
+    for (n, unit) in units.into_iter().enumerate() {
+        tokio::time::sleep_until(start + Duration::from_micros(n as u64 * 1_000_000 / fps as u64)).await;
+        if tx.send(unit).await.is_err() {
+            break;
+        }
+    }
+    eprintln!("status {:?}", *broadcast.status().borrow());
+    eprintln!("stats {:?}", broadcast.stats());
+    router.shutdown().await?;
     Ok(())
 }

@@ -24,6 +24,7 @@ process.parentPort.on('message', (e) => {
     if (!m) return;
     if (m.type === 'frame') {
       outFrames++;
+      if (process.env.ILDUMP) require('node:fs').appendFileSync(process.env.ILDUMP, Buffer.from(m.buf));
       port.postMessage({ type: 'ack', id: m.id, bytes: m.buf.byteLength });
     } else if (m.type === 'startIn') {
       const pixels = m.width * m.height;

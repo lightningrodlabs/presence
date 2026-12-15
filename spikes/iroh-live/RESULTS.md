@@ -16,6 +16,7 @@ Every row is one run on one Linux machine on 2026-12-14, unless its section says
 | S3 hardware codec | loads on the three desktop systems | Linux NVIDIA (NVENC, NVDEC): loads, encode side 6% of one core, 30.0 fps received. VA-API, macOS, Windows: not run | one of three systems |
 | S3 software fallback | cost recorded | encode 20% of one core, decode 8%, at 1280x720. The watcher received 27.1 to 28.1 fps of 30 on every software run. Cause not looked for | recorded |
 | Hidden window | media continues | 30 fps with the window minimized in both shells. `document.visibilityState` was not logged, so the run does not show that the engine treated the page as hidden. Audio was not tested | open |
+| S2b page codec, encoded frames across the boundary | not in the plan | Electron: out 48% with the encode included, in 8 x 640x360 33% with the decode included. iroh-live published Chromium's H.264 as it is, and a native watcher decoded it. WebKitGTK: 90% out, worse than the raw path | solves the cost in Electron. Receive side end to end not run |
 | S4 forwarding | not a gate | the library's relay forwards without a codec at 1.75% of one core | works |
 | S5 Moss binding | not a gate | Moss already hands a main-process `MessagePort` to a Tool frame | recommendation: `sidecar`, provisional |
 
@@ -220,6 +221,41 @@ Hidden page (window minimized from 12 s to 32 s, counted from 14 s to 30 s):
 | Electron, both | in 8 x 320x180 i420 | 30.0 fps per stream |
 
 A minimized window on X11 did not slow the page's timers in either shell. Not tested: a window covered by another, a locked screen, macOS, Windows, and Android, where a background page is treated differently.
+
+## S2b Encoded frames across the boundary
+
+Run 2026-12-15, after the owner asked whether the cost of moving frames can be removed. Not in the plan. One run per row.
+
+Idea: the page runs the codec with WebCodecs (`VideoEncoder`, `VideoDecoder`), and only H.264 access units cross the boundary. A 1280x720 frame is 1.4 MB as I420 and about 6 kB encoded. The native engine then carries encoded frames and has no codec.
+
+Tests (`shell-tauri/dist/page.js`): `enc-out` draws the same 1280x720 canvas, makes a `VideoFrame` from it, encodes H.264 (Annex-B, 1.5 Mbit/s, realtime mode) and sends each access unit over the shell's frame path. `enc-in-<n>-<w>x<h>` runs n `VideoDecoder`s on one replayed 60-frame GOP at 30 fps, paints each frame with `drawImage`, and at the same time receives n x 30 messages of 6 kB per second over the shell's frame path. Same commands and CPU method as S2.
+
+| Shell | Test | CPU, codec included | Before: transfer alone (S2) | Codec alone (S3, native software) |
+|---|---|---|---|---|
+| Electron | out 1280x720 | 48, encode p50 11.5 ms, p99 13.7 ms, send p99 0.6 ms | 74 to 86 | 20 |
+| Electron | in 8 x 320x180 | 21, decode and paint p99 1.3 ms | 38 | not measured at this size |
+| Electron | in 8 x 640x360 | 33, decode and paint p99 8.4 ms | 97 to 98 | not measured at this size |
+| Tauri, WebKitGTK | out 1280x720 | 90, encode p50 22 ms, p99 31 ms | 41 to 56 | 20 |
+| Tauri, WebKitGTK | in | the test did not run | 56 to 100 | |
+
+- Electron: the page codec costs less than the raw transfer alone in every row, and that figure already contains the encode or the decode.
+- WebKitGTK 2.54.3 has WebCodecs, and its H.264 encoder is OpenH264 through GStreamer. It costs more than the raw path plus the native encoder (90 against about 61). Its `encoder.flush()` did not settle in the test setup, and the decode test produced no result. Cause not found.
+- Both engines ran without GPU acceleration in the nix shell (see S2 limits). Whether Electron's encoder here was a hardware encoder was not read. The CPU figure suggests software.
+
+End to end, publish side. `ILDUMP=<file>` makes the Electron utility process write the access units of `enc-out` to a file. `ilspike push-annexb <file>` publishes them with `LocalBroadcast::set_encoded_video(EncodedVideo::AnnexB(..))`, 30 per second, and `ilspike watch <ticket> --frames 700 --no-stamp` reads them.
+
+- The watcher decoded 700 frames at 30.0 fps with `openh264`. The publisher reported `encoder: "pre-encoded"`, 900 frames, 30 keyframes, 1506 kbit/s.
+- The publisher process used 1.5% of one core.
+- One warning: the keyframe interval of the file (2 s) is longer than the join interval that iroh-live declares (about 1 s). A product sets the keyframe interval to match.
+
+Not done:
+
+- The receive side end to end: reading encoded frames from a subscription without the player, and decoding them in the page. The library has the parts (`RemoteBroadcast::mux_source` for a remux without decoding, and the relay forwards without a codec, S4).
+- Audio. WebCodecs has `AudioEncoder` (Opus). The pre-encoded audio input of iroh-live takes AAC only (`EncodedAudio::Aac`). PCM across the boundary is small (96 kB/s for mono 48 kHz), so audio can stay on the S3 push path.
+- A camera as the source in place of a canvas, WKWebView on macOS, WebView2 on Windows, Android WebView, and a hardware encoder in any engine.
+- A rendition ladder. The page then runs one encoder per rendition.
+
+What this means for the design: in Chromium hosts (Moss, and WebView2 on Windows) the codec belongs in the page and the engine is a transport. In WebKitGTK the raw I420 path with the native codec is the cheaper one. The spec's Section 7.2 names WebCodecs as a later option, and this result moves it to the first choice for Electron.
 
 ## S4 Forwarding
 

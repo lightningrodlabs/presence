@@ -16,4 +16,4 @@ case $TEST in *hidden)
   pidstat -u -p $PIDS 1 12 | awk '/^Average/ && $3 ~ /^[0-9]+$/ { printf "  cpu %-22s %6.1f\n", $NF, $8; sum += $8 } END { printf "  cpu total (100 = one core) %.1f\n", sum }'
 esac
 wait $APP
-grep -a -E "^(ws )?(out|in|host|failed)" $OUT || tail -5 $OUT
+grep -a -E "^(ws )?(out|in|enc|host|failed)" $OUT || tail -5 $OUT

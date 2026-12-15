@@ -2002,6 +2002,7 @@ dependencies = [
  "clap",
  "iroh",
  "iroh-live",
+ "n0-future",
  "tokio",
  "tracing-subscriber",
 ]
