@@ -3,6 +3,15 @@
 Date: 2026-12-15. Branch `feat/room-hearth`, cut from `fix/standalone-webkit-fixes` @ `20c101d`.
 Worktree `../presence-room-hearth`.
 
+## Status
+
+2026-12-15: Tasks 1 to 10 of the plan landed on `feat/room-hearth`
+(`20c101d..142f8ed`), each reviewed by a session that did not write it. Not
+merged; the whole-branch adversarial review had not run at this writing. Each
+Goal and each call below carries its mark. What was not verified, what is
+declared and what is recorded but not fixed are listed in the "Room Hearth"
+fact bullet of `CLAUDE.md`.
+
 Each section below marks what the owner decided ("decided") and what is the
 author's call ("call"). A call can be changed in review without reopening the
 design.
@@ -22,18 +31,32 @@ work there without a redesign, so people can write before they join a call.
 
 1. A member writes text in a room's Hearth, and the members who are reachable
    on that room receive it. The sender sees who confirmed it.
+   Mark: landed (`room-hearth.ts`; the marks by `decideAckMark`, `hearth-ack-mark.ts`).
 2. When a peer is heard from, each message it did not confirm is sent again.
+   Mark: landed (`hearth-unconfirmed.ts`, `room-hearth.ts`).
 3. Each person keeps the room's messages on their own device for a number of
    days they choose, 1 to 30, default 1. (Decided: same rule as Moss.)
+   Mark: landed with a change: the panel's menu offers 1, 3, 7, 14 and 30
+   days (`elements/hearth-panel.ts`); storage clamps 1 to 30 (`hearth-storage.ts`).
 4. `@` opens a popup to pick a member. A mention of me is marked.
+   Mark: landed (`hearth-mentions.ts`, `elements/hearth-mention-popup.ts`).
 5. A pasted image is scaled and sent inside the message.
+   Mark: landed (`elements/hearth-image-scale.ts`, `elements/hearth-input.ts`).
 6. A file is offered in a message. Its bytes go only to a member who accepts
    it, in chunks, with progress. The result must match the hash in the offer.
+   Mark: landed with a change: saving returns a tagged `SaveFileResult`
+   (`ui/src/host/host.ts`), and the sender bounds requests per transfer and
+   per requester (`hearth-file-shares.ts`).
 7. Dictation into the input, on a host that has local models. (Decided: the
    stand-alone app gains that service later. The control keys on the
    service, not on the host kind.)
+   Mark: landed with a change: `start` takes an optional `AbortSignal`, and a
+   muted call track is refused (`hearth-dictation.ts`). Not run against a real
+   speech service.
 8. The panel is on in the stand-alone app. In Moss it is off until the user
    turns it on.
+   Mark: landed (`hearth-enabled.ts`); the Moss switch is in the call
+   settings menu (`ui/src/room/room-view.ts`), see the Panel section.
 
 ## Non-goals
 
@@ -157,6 +180,10 @@ roomStore, host, logger)` in `hearth-host.ts`. It subscribes to
 `moduleId === HEARTH_MODULE_ID` (`'hearth'`). It does not go through
 `StreamsStore`, so it works with no call. `signalsMediaTargets` is a settable
 slot that `room-container.ts` fills while a call is open.
+Mark: landed with a change: `hearthHostFor` takes one input record (room
+client, room agents, room key, clock, storages, nickname readers, dictation,
+log), not `(roomClient, roomStore, host, logger)`; the slot is filled from
+`StreamsStore._signalsTargets` (`hearth-host.ts`, `room-container.ts`).
 
 Call: where a `RoomHearth` lives in this round. `room-container.ts` builds it
 with the room's `RoomClient` and stops it when the container goes away (Leave,
@@ -164,10 +191,14 @@ or removal). After Leave nothing pings, confirms or stores. `RoomOwnership`
 already lets one pane hold a room, so the history has one writer. `RoomHearth`
 takes only the `HearthHost` record, so the greenroom round can build it
 earlier and keep it across the call with no change inside `ui/src/hearth/`.
+Mark: landed (`room-container.ts`); a start that throws does not stop the
+join (`room-container-hearth.test.ts`).
 
 Call: blocked agents. `isBlocked` reads the same stored block list the call
 uses (`blockedAgents`). A chunk from a blocked agent is dropped before the
 parse result is used, and a blocked agent is never a target.
+Mark: landed (`hearth-host.ts` reads `blockedAgents` from session storage;
+`room-hearth.ts`).
 
 ### Wire
 
@@ -195,6 +226,7 @@ the WebP size read from the bytes and `cleanFileName`). The sender is
 `wire-fixture.test.ts` does for signals media.
 
 Call: the stream id of Moss (`_all`) is dropped. A room has one stream.
+Mark: landed (`hearth-stream.ts`).
 
 ### Who a message goes to
 
@@ -237,10 +269,14 @@ is a call, because Moss keeps one per group. The key is `hearthRetentionDays`,
 clamped 1 to 30, default 1, set in the panel's menu. At page start,
 `removeExpiredHearthHistories` drops rooms last alive longer ago than the
 retention.
+Mark: landed with a change: `removeExpiredHearthHistories` runs at each room
+join (`room-container.ts`), not at page start; images are in their own
+IndexedDB database `presence-hearth` (`hearth-image-store.ts`).
 
 Call: the stand-alone app has one `localStorage` per install, and Moss gives
 each Tool its own origin, so the Moss "one busy foyer must not fill shared
 storage" limits carry over unchanged.
+Mark: landed (`hearth-history.ts`).
 
 ### Images
 
@@ -254,12 +290,15 @@ the whole message is one signal on the stream that carries that peer's voice.
 `decideImageLimits` (`hearth-attachment.ts`, pure) is the one read. Declared:
 a peer whose media moves to signals after the send still gets the larger
 image on a resend.
+Mark: landed (`decideImageLimits`, `hearth-attachment.ts`).
 
 Risk, to test first in the image step: it is possible that WebKitGTK and
 WKWebView do not encode WebP from a canvas (`toBlob('image/webp')` falls back
 to PNG). If the stand-alone webview cannot, the sender does not offer image
 paste there and the row says so. Receiving still works. No second image format is added to
 the wire in this round.
+Mark (risk): landed with a change: a webview that cannot encode WebP refuses
+the paste with a line (`elements/hearth-input.ts`); not checked in WebKitGTK.
 
 ### Files
 
@@ -341,12 +380,17 @@ In that state the menu row is disabled with the reason.
 Enabled: `hearthEnabled(host.kind, storage)` (pure). Stand-alone: true.
 Moss: the stored per-device switch `hearthEnabledInMoss`, default false. The
 switch is in the panel's `⋮` menu and in the room's settings panel. (Decided: usually off in Moss.)
+Mark: landed with a change: the on/off switch is a row of the call settings
+(gear) menu, because room-view has no settings panel case; the panel's menu
+holds only a "Turn off" item in Moss (`ui/src/room/room-view.ts`).
 If the Hearth is disabled, no `RoomHearth` is created for the room. Nothing
 is sent, confirmed or stored. Declared: a Moss member with the Hearth off shows as
 unconfirmed to a stand-alone member who writes.
 
 `<hearth-panel>` takes a `RoomHearth` as its one property and reads nothing
 else, so the greenroom can mount it.
+Mark: landed with a change: it also takes `saveFile` and a `menu` slot
+(`elements/hearth-panel.ts`).
 
 ### Logging and privacy
 
