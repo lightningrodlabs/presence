@@ -7,7 +7,7 @@ Every row is one run on one Linux machine on 2026-12-14, unless its section says
 | Spike | Bar | Measured | Result |
 | --- | --- | --- | --- |
 | S1 build and exchange | builds in the nix shell, two nodes exchange media | builds in the new `irohLiveSpike` shell, 100 frames of 1280x720 received | pass |
-| S1 one binary | builds into the stand-alone app's binary with the fork's Holochain, and both work | as published: no, `serde` version conflict. With the `serde` floor of iroh-live lowered by one patch version: builds, and iroh-live works beside a started conductor. Holochain network traffic on iroh 1.7.0 was not shown | fail |
+| S1 one binary | builds into the stand-alone app's binary with the fork's Holochain, and both work | as published: no, `serde` version conflict. With the `serde` floor of iroh-live lowered by one patch version: builds, and iroh-live works beside a started conductor. Two such processes held a direct kitsune2 connection on iroh 1.7.0 and exchanged about 50 messages each way. No zome-level traffic was shown | fail |
 | S1 relay | the Holochain iroh relay carries iroh-live | Moss production relay only, no IP path, no n0 lookup: 900 frames, delay p50 76 ms, p99 102 ms | pass |
 | S2 out, 1280x720 at 30 fps | under one core, under 20 ms p99 | Tauri: 41 to 56% CPU, 11 to 16 ms with the canvas read. Electron: 74 to 86% CPU, send 11 to 18 ms, 21 to 23 ms with the canvas read | Tauri pass. Electron at the bar |
 | S2 in, 8 streams at 320x180 | same | I420: Tauri WebSocket 56%, Tauri Channel 84%, Electron port 38%. RGBA: Tauri Channel 110%, p99 24 ms | pass with I420. Tauri Channel fails with RGBA |
@@ -84,7 +84,13 @@ Two endpoints in one process. The copy's `src/lib.rs` joins a space after the co
 - The space joined. The process held four UDP sockets besides mDNS: two for iroh-live (`0.0.0.0:39340`, `[::]:58540`, the ones it logged) and two others (`0.0.0.0:47355`, `[::]:54803`).
 - `ilspike watch <ticket>` from a second process: 100 frames at 30.0 fps, exit 0.
 - The app log shows no bind or socket error. Its warnings are `NoPeersForLocation` (no other agent in the space) and the software encoder notice.
-- Not shown: kitsune2 traffic between two such processes while iroh-live runs.
+- Two such processes, 2026-12-15. Command: two copies of the debug binary, each with `ILSPIKE_RELEASE_NET=1` and its own `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`, for 100 s on this machine. Both join the same space. Each prints `Runtime::dump_network_stats` every 10 s (`ILSPIKE net`).
+  - Each seat held one kitsune2 connection, to the other seat's key, with `backend: "iroh"` and `is_direct: true`. At the last sample seat 1 counted 52 messages and 9148 bytes sent and 51 messages and 9208 bytes received. Seat 2 counted the same figures the other way round.
+  - Both seats published their iroh-live ticket in the same run. No watcher read the tickets in this run.
+  - Each seat logged `NoPeersForLocation` four times, all in its first second. Seat 1 logged one error: `sys_validation_workflow` "Error fetching missing dependency ... likely response timeout". An earlier run logged one `database is locked` error in `integrate_dht_ops_consumer`.
+  - `blocked_message_counts` lists outgoing messages to three peer addresses: 1 to the other seat, and 5 to 6 each to two addresses of seats from earlier runs that no longer exist.
+  - No control: the same two-seat run on the stand-alone app's own lock file (iroh 1.6.0) was not made, so the errors above are not attributed to iroh 1.7.0 or cleared of it.
+  - Not shown: a zome call, a remote or direct signal, or a DHT read between the seats. The counts are transport messages.
 
 ## S1 Relay
 

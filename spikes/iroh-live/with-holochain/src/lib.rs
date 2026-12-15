@@ -101,6 +101,19 @@ pub fn run() {
                     Ok(_) => eprintln!("ILSPIKE space joined"),
                     Err(_) => eprintln!("ILSPIKE space join failed"),
                 }
+                // Spike: print the conductor's own transport stats every 10 s,
+                // to show kitsune2 traffic on the iroh version in this binary.
+                let stats_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        let Ok(runtime) = stats_handle.holochain().and_then(|p| p.try_runtime()) else { continue };
+                        match runtime.dump_network_stats().await {
+                            Ok(stats) => eprintln!("ILSPIKE net {stats:?}"),
+                            Err(e) => eprintln!("ILSPIKE net failed: {e}"),
+                        }
+                    }
+                });
                 tauri::async_runtime::spawn(async {
                     if let Err(e) = ilspike_publish().await {
                         eprintln!("ILSPIKE publish failed: {e}");

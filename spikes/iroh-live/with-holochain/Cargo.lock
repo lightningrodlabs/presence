@@ -4211,6 +4211,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-holochain",
  "tauri-plugin-log",
+ "tokio",
 ]
 
 [[package]]
