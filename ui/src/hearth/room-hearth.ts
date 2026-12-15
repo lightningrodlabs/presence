@@ -8,6 +8,9 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
 import { derived, get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import type { Attachment } from './hearth-attachment.js';
+import { decideFileRequestShape } from './hearth-file-pacing.js';
+import { FileDownloads, type DownloadState } from './hearth-file-downloads.js';
+import { FileSender, FileShares } from './hearth-file-shares.js';
 import { mentions, type MentionMember } from './hearth-mentions.js';
 import { HearthHistory } from './hearth-history.js';
 import type { HearthHost } from './hearth-host.js';
@@ -40,6 +43,11 @@ export class RoomHearth {
   private stopped = false;
   private pingTimer: number | undefined;
   private unsubscribe: (() => void) | undefined;
+  private shares = new FileShares();
+  private sender: FileSender;
+  private fileDownloads: FileDownloads;
+  /** The state of each offer we started to download, keyed by the offer message's `created`. Absent means offered. */
+  readonly downloads: Readable<Record<number, DownloadState>>;
 
   /** The retention setting, as the host keeps it; the panel's menu writes it. */
   readonly retention: HearthHost['retention'];
@@ -53,6 +61,23 @@ export class RoomHearth {
     this.unconfirmed = new UnconfirmedMessages(host.clock, (peer, created) =>
       this.resend(peer, created),
     );
+    this.sender = new FileSender({
+      clock: host.clock,
+      shares: this.shares,
+      send: (to, chunk) => host.send([to], chunk),
+      onSignalsMedia: agent => host.signalsMediaTargets().includes(agent),
+      log: line => host.log(line),
+    });
+    this.fileDownloads = new FileDownloads({
+      clock: host.clock,
+      send: (to, chunk) => {
+        host.send([to], chunk).catch(() => {});
+      },
+      shape: () =>
+        decideFileRequestShape({ myMediaOnSignals: host.signalsMediaTargets().length > 0 }),
+      log: line => host.log(line),
+    });
+    this.downloads = this.fileDownloads.states;
   }
 
   /** Subscribes to received chunks, arms the ping, and pings at once. */
@@ -74,6 +99,27 @@ export class RoomHearth {
     this.unsubscribe = undefined;
     this.unconfirmed.stop();
     this.history.stop();
+    this.sender.stop();
+    this.fileDownloads.stop();
+  }
+
+  /** Offers a file to the room: the bytes go only to members who download it. Rejects for an empty or too large file. */
+  async offerFile(file: File, text = ''): Promise<void> {
+    if (this.stopped) return;
+    const offer = await this.shares.offer(file);
+    await this.sendText(text, offer);
+  }
+
+  /** Starts, or after an error restarts, the download of the file offered by the message `created`. */
+  download(created: number): void {
+    const message = this.stream.findMessage(created);
+    const offer = message?.attachment;
+    if (!message || offer?.kind !== 'file' || message.from === this.host.myPubKey) return;
+    this.fileDownloads.start(created, message.from, offer);
+  }
+
+  cancelDownload(created: number): void {
+    this.fileDownloads.cancel(created);
   }
 
   /**
@@ -194,9 +240,16 @@ export class RoomHearth {
         this.history.save();
         break;
       case 'Ping':
+        break;
+      // The blocked were dropped above, and this chunk made the sender reachable.
       case 'FileReq':
+        this.sender.request(from, chunk);
+        break;
       case 'FileChunk':
+        this.fileDownloads.onChunk(from, chunk);
+        break;
       case 'FileGone':
+        this.fileDownloads.onGone(from, chunk.transferId);
         break;
       default: {
         const _exhaustive: never = chunk;
