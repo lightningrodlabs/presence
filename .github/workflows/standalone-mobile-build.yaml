@@ -278,6 +278,17 @@ jobs:
         if: steps.have.outputs.yes == 'true'
         run: npm run tauri -w apps/standalone -- ios build --export-method app-store-connect --build-number ${{ github.run_number }} --ci
 
+      # xcodebuild prints one line for a failed export. Its reasons are in
+      # the distribution log bundle it leaves in the temporary directory.
+      - name: Why the export failed
+        if: failure() && steps.have.outputs.yes == 'true'
+        run: |
+          D=$(ls -dt "${TMPDIR:-/tmp}"/presence-standalone_iOS_*.xcdistributionlogs 2>/dev/null | head -1)
+          echo "log bundle: $D"
+          [ -n "$D" ] || exit 0
+          ls -l "$D"
+          grep -h -iE 'error|fail|bundle identifier|bundleId|teamID|team id|register|profile|unauthor|forbidden|status' "$D"/*.log | grep -v -iE 'BEGIN|PRIVATE KEY' | cut -c1-600 | tail -150
+
       - name: Upload to TestFlight
         if: steps.have.outputs.yes == 'true'
         run: |
