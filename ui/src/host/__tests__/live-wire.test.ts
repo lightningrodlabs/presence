@@ -4,18 +4,27 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { AUDIO_SAMPLES, HEADER_BYTES, decodeMedia, encodeAudio, encodeVideo } from '../live-wire.js';
 
-type Case = { name: string; kind: 'video' | 'audio'; sub: number; width: number; height: number; payloadHex: string; hex: string };
-const CASES: Case[] = JSON.parse(
+type Case = { expect?: 'bad'; name: string; kind: 'video' | 'audio'; sub: number; width: number; height: number; payloadHex: string; hex: string };
+const ALL_CASES: Case[] = JSON.parse(
   readFileSync(new URL('../../../../crates/weave-live-bridge/fixtures/wire.json', import.meta.url), 'utf8'),
 );
+
+const CASES = ALL_CASES.filter(c => c.expect !== 'bad');
+const BAD_CASES = ALL_CASES.filter(c => c.expect === 'bad');
 
 const unhex = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 const bufferOf = (bytes: Uint8Array): ArrayBuffer => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 const hexOf = (buf: ArrayBuffer): string => Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
 
 describe('the live media wire format', () => {
-  it('has the four fixture cases', () => {
+  it('has the five fixture cases', () => {
     expect(CASES.map(c => c.name)).toEqual(['video from host', 'video from page', 'audio from host', 'audio from page']);
+    expect(BAD_CASES.map(c => c.name)).toEqual(['videoOddSize']);
+  });
+
+  it.each(BAD_CASES)('reports "$name" as bad, and refuses to encode its frame', c => {
+    expect(decodeMedia(bufferOf(unhex(c.hex)))).toMatchObject({ kind: 'bad' });
+    expect(() => encodeVideo({ width: c.width, height: c.height, data: unhex(c.payloadHex) })).toThrow();
   });
 
   it.each(CASES)('decodes "$name" to its fields', c => {

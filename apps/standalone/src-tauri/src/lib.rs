@@ -108,8 +108,21 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Presence");
+        .build(tauri::generate_context!())
+        .expect("error while building Presence")
+        .run(|app, event| {
+            // The bridge's sessions close before the process ends, so a peer
+            // that reads from this seat sees the end at once.
+            #[cfg(feature = "live")]
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(bridge) = app.try_state::<live::LiveBridge>().and_then(|state| state.take()) {
+                    tauri::async_runtime::block_on(bridge.stop());
+                }
+            }
+            #[cfg(not(feature = "live"))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]

@@ -33,9 +33,22 @@ pub fn live_endpoint(state: State<'_, LiveState>) -> Option<LiveEndpoint> {
     state.0.lock().ok().and_then(|endpoint| endpoint.clone())
 }
 
-/// Managed state that keeps the bridge running for the life of the app.
+/// Managed state that keeps the bridge running for the life of the app. The
+/// app takes it out at exit and stops it (`lib.rs`, `RunEvent::Exit`).
 #[cfg(feature = "live")]
-pub struct LiveBridge(#[allow(dead_code)] pub weave_live_bridge::Bridge);
+pub struct LiveBridge(Mutex<Option<weave_live_bridge::Bridge>>);
+
+#[cfg(feature = "live")]
+impl LiveBridge {
+    pub fn new(bridge: weave_live_bridge::Bridge) -> LiveBridge {
+        LiveBridge(Mutex::new(Some(bridge)))
+    }
+
+    /// The bridge, once. A second call answers `None`.
+    pub fn take(&self) -> Option<weave_live_bridge::Bridge> {
+        self.0.lock().ok().and_then(|mut bridge| bridge.take())
+    }
+}
 
 /// Starts the bridge on the relay the conductor uses.
 #[cfg(feature = "live")]
@@ -45,7 +58,7 @@ pub async fn start_bridge(relay_url: &str) -> std::io::Result<(LiveBridge, LiveE
     })
     .await?;
     let endpoint = LiveEndpoint { url: bridge.url(), token: bridge.token() };
-    Ok((LiveBridge(bridge), endpoint))
+    Ok((LiveBridge::new(bridge), endpoint))
 }
 
 #[cfg(test)]
@@ -70,5 +83,16 @@ mod tests {
         let (_bridge, endpoint) = tauri::async_runtime::block_on(start_bridge("")).unwrap();
         assert!(endpoint.url.starts_with("ws://127.0.0.1:"), "{}", endpoint.url);
         assert_eq!(endpoint.token.len(), 64);
+    }
+
+    #[cfg(feature = "live")]
+    #[test]
+    fn the_bridge_comes_out_of_its_state_once_and_stops() {
+        tauri::async_runtime::block_on(async {
+            let (state, _) = start_bridge("").await.unwrap();
+            let bridge = state.take().expect("the first take answers the bridge");
+            assert!(state.take().is_none());
+            bridge.stop().await;
+        });
     }
 }

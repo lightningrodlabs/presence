@@ -82,3 +82,55 @@ async fn a_new_connection_after_a_drop_gets_a_new_endpoint() {
     assert_eq!(second.call(json!({ "op": "stats" })).await["ok"]["videoFramesPushed"], 0);
     a.stop().await;
 }
+
+/// The reader fails within 5 s of `stop`. Observed 2026-12-15: it fails about
+/// 3.8 s after `stop` with or without the registry, because the connection
+/// task's abort already drops its session. So this pins the outcome and the
+/// registry test in `server.rs` pins that `stop` closes the sessions itself.
+#[tokio::test]
+async fn stop_closes_sessions_so_a_reader_fails_at_once() {
+    use weave_live::{Session, SessionConfig, SubscriptionEvent, SubscriptionState, VideoConfig};
+    use weave_live_bridge::control::{origin_of, OriginJson};
+
+    let a = bridge().await;
+    let (mut ca, open_a) = Client::open(&a).await;
+    let b = Session::open(SessionConfig {
+        room_key: "room".into(),
+        relay_url: None,
+        video: VideoConfig { width: 320, height: 180, fps: 15 },
+    })
+    .await
+    .expect("the reader's session opens");
+    let r = ca.call(json!({ "op": "setAudience", "endpointIds": [b.endpoint_id()] })).await;
+    assert!(r.get("ok").is_some(), "{r}");
+    let r = ca.call(json!({ "op": "setPublishing", "audio": true, "video": true })).await;
+    assert!(r.get("ok").is_some(), "{r}");
+    let pump = common::pump(&ca.sink);
+
+    let origin = origin_of(&serde_json::from_value::<OriginJson>(open_a["origin"].clone()).unwrap()).unwrap();
+    let mut sub = b.subscribe(origin, 180);
+    tokio::time::timeout(common::LIMIT, async {
+        while let Some(event) = sub.next().await {
+            if matches!(event, SubscriptionEvent::State(SubscriptionState::Connected)) {
+                return;
+            }
+        }
+        panic!("the subscription ended before it connected");
+    })
+    .await
+    .expect("the reader connects within the limit");
+
+    a.stop().await;
+    pump.abort();
+    let failed = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = sub.next().await {
+            if matches!(event, SubscriptionEvent::State(SubscriptionState::Failed { .. })) {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(failed, Ok(true), "the reader did not fail within 5 s of stop");
+    b.close().await;
+}

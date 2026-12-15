@@ -107,8 +107,15 @@ pub fn origin_json(origin: &Origin) -> OriginJson {
     }
 }
 
-/// `None` if an address does not parse.
+/// The direct addresses that one origin can hold. It bounds what a page can
+/// make the session dial with one `subscribe`. Not a liveness threshold.
+pub const MAX_DIRECT_ADDRS: usize = 8;
+
+/// `None` if an address does not parse, or the origin holds more than `MAX_DIRECT_ADDRS`.
 pub fn origin_of(json: &OriginJson) -> Option<Origin> {
+    if json.direct_addrs.len() > MAX_DIRECT_ADDRS {
+        return None;
+    }
     Some(Origin {
         endpoint_id: json.endpoint_id.clone(),
         relay_url: json.relay_url.clone(),
@@ -295,6 +302,14 @@ mod tests {
         assert_eq!(origin_of(&origin_json_case()), Some(origin_case()));
         let bad = OriginJson { direct_addrs: vec!["nowhere".into()], ..origin_json_case() };
         assert_eq!(origin_of(&bad), None);
+    }
+
+    #[test]
+    fn an_origin_with_too_many_addresses_is_refused() {
+        let addrs = |n: usize| (0..n).map(|i| format!("192.168.1.2:{}", 4000 + i)).collect::<Vec<_>>();
+        let with = |n| OriginJson { direct_addrs: addrs(n), ..origin_json_case() };
+        assert!(origin_of(&with(MAX_DIRECT_ADDRS)).is_some());
+        assert_eq!(origin_of(&with(MAX_DIRECT_ADDRS + 1)), None);
     }
 
     #[test]

@@ -21,10 +21,10 @@ export type DecodedMedia =
   | { kind: 'audio'; sub: number; samples: Float32Array }
   | { kind: 'bad'; reason: string };
 
-/** Throws if the data is not one I420 frame of the stated size. */
+/** Throws if the data is not one I420 frame of the stated size, or a side is odd. */
 export function encodeVideo(frame: RawVideoFrame): ArrayBuffer {
   const { width, height, data } = frame;
-  if (!isSide(width) || !isSide(height) || data.length !== (width * height * 3) / 2) {
+  if (!isI420Side(width) || !isI420Side(height) || data.length !== (width * height * 3) / 2) {
     throw new Error(`not an I420 frame: ${width}x${height} with ${data.length} bytes`);
   }
   const out = new Uint8Array(HEADER_BYTES + data.length);
@@ -57,7 +57,7 @@ export function decodeMedia(buf: ArrayBuffer): DecodedMedia {
     case KIND_VIDEO: {
       const width = view.getUint16(2, true);
       const height = view.getUint16(4, true);
-      if (width === 0 || height === 0 || payloadBytes !== (width * height * 3) / 2) {
+      if (!isI420Side(width) || !isI420Side(height) || payloadBytes !== (width * height * 3) / 2) {
         return { kind: 'bad', reason: `not an I420 frame: ${width}x${height} with ${payloadBytes} bytes` };
       }
       return { kind: 'video', sub, frame: { width, height, data: new Uint8Array(buf, HEADER_BYTES) } };
@@ -73,6 +73,7 @@ export function decodeMedia(buf: ArrayBuffer): DecodedMedia {
   }
 }
 
-function isSide(n: number): boolean {
-  return Number.isInteger(n) && n > 0 && n <= 0xffff;
+/** One rule for both codecs (`wire.rs` holds the same): a side is even and fits 16 bits. */
+function isI420Side(n: number): boolean {
+  return Number.isInteger(n) && n > 0 && n <= 0xffff && n % 2 === 0;
 }

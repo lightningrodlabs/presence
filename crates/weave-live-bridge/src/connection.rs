@@ -19,6 +19,7 @@ use weave_live::{
     PROTOCOL,
 };
 
+use crate::server::Sessions;
 use crate::control::{self, BridgeCounters, Code, Op, Request};
 use crate::wire::{self, Media, MAX_MESSAGE_BYTES};
 
@@ -107,7 +108,7 @@ fn now_micros() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0)
 }
 
-pub(crate) async fn run(stream: TcpStream, token: Arc<str>, relay_url: Option<String>) {
+pub(crate) async fn run(stream: TcpStream, token: Arc<str>, relay_url: Option<String>, sessions: Sessions) {
     let mut config = WebSocketConfig::default();
     config.max_message_size = Some(SOCKET_MESSAGE_LIMIT);
     config.max_frame_size = Some(SOCKET_MESSAGE_LIMIT);
@@ -180,7 +181,7 @@ pub(crate) async fn run(stream: TcpStream, token: Arc<str>, relay_url: Option<St
                 let (reply, end) = match control::parse(&text) {
                     Ok(request) => {
                         let end = request.op == Op::Close;
-                        let result = handle(request.op, &mut session, &mut subs, &out, &relay_url).await;
+                        let result = handle(request.op, &mut session, &mut subs, &out, &relay_url, &sessions).await;
                         let reply = match result {
                             Ok(value) => control::ok(request.id, value),
                             Err((code, message)) => control::err(request.id, code, &message),
@@ -203,6 +204,7 @@ pub(crate) async fn run(stream: TcpStream, token: Arc<str>, relay_url: Option<St
     // The socket is gone, or the page said close: the session ends with it.
     drop(subs);
     if let Some(session) = session {
+        sessions.remove(&session);
         session.close().await;
     }
     drop(out);
@@ -259,6 +261,7 @@ async fn handle(
     subs: &mut Subs,
     out: &Out,
     relay_url: &Option<String>,
+    sessions: &Sessions,
 ) -> Result<Value, Failure> {
     let open = |session: &Option<Session>| {
         session.clone().ok_or((Code::NotOpen, "open a session first".to_string()))
@@ -275,6 +278,7 @@ async fn handle(
                 video: VideoConfig { width: video.width, height: video.height, fps: video.fps },
             };
             let opened = Session::open(config).await.map_err(failure)?;
+            sessions.add(&opened);
             let reply = control::opened(&opened.endpoint_id(), PROTOCOL, &opened.origin());
             *session = Some(opened);
             Ok(reply)
