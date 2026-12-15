@@ -39,6 +39,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 
+# The home screen's "Scan code" (a share code as a QR code). Mobile only: the
+# page shows the button where this plugin answers (codeScanner in
+# ui/src/host/standalone-host.ts).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2"
+
 # From the tauri-plugin-holochain README: without it the conductor, wasmer and
 # lair run unoptimized in dev builds (a new cell's first zome call ~30 s instead
 # of ~3 s). This crate itself stays unoptimized, so its rebuilds stay fast.

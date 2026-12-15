@@ -95,6 +95,59 @@ export function spacesApi(bridge: StandaloneBridge) {
   };
 }
 
+/** What a scan ended with. `cancelled` is the user's own Cancel. */
+export type ScanResult =
+  | { outcome: 'scanned'; content: string }
+  | { outcome: 'camera-refused' }
+  | { outcome: 'cancelled' }
+  | { outcome: 'failed'; detail: string };
+
+/**
+ * The QR scanner of the mobile builds (`tauri-plugin-barcode-scanner`,
+ * registered under `cfg(mobile)` in `apps/standalone/src-tauri/src/lib.rs`),
+ * over a bridge. The plugin's commands are invoked by name, as its own
+ * JavaScript package does, so no file imports `@tauri-apps/*`.
+ */
+export function codeScanner(bridge: StandaloneBridge) {
+  const plugin = (cmd: string, args?: unknown) => bridge.invoke(`plugin:barcode-scanner|${cmd}`, args);
+  return {
+    /** True where the plugin answers: a desktop build has no such plugin,
+     *  and its command rejects. */
+    async available(): Promise<boolean> {
+      try {
+        await plugin('check_permissions');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    /**
+     * Ask for the camera, then scan one QR code. Windowed: the plugin puts
+     * the camera view behind the webview and makes the webview see-through,
+     * so the page stays in front and must show the way to cancel.
+     */
+    async scan(): Promise<ScanResult> {
+      try {
+        const permission = (await plugin('request_permissions')) as { camera?: string } | null;
+        if (permission?.camera !== 'granted') return { outcome: 'camera-refused' };
+        const scanned = (await plugin('scan', { windowed: true, formats: ['QR_CODE'] })) as {
+          content?: unknown;
+        } | null;
+        if (typeof scanned?.content !== 'string') return { outcome: 'failed', detail: 'no code read' };
+        return { outcome: 'scanned', content: scanned.content };
+      } catch (e) {
+        const detail = e instanceof Error ? e.message : String(e);
+        // The plugin rejects a cancelled scan with this text on both platforms.
+        if (detail === 'cancelled') return { outcome: 'cancelled' };
+        return { outcome: 'failed', detail };
+      }
+    },
+    async cancel(): Promise<void> {
+      await plugin('cancel');
+    },
+  };
+}
+
 /**
  * Our own profile in the stand-alone app. `get` is what peers are told
  * (`PresenceHost.ownProfile`); `setNickname` validates through

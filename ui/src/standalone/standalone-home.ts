@@ -14,6 +14,12 @@
  * `describeJoinRefusal`, for a failed join `describeJoinFailure`
  * (`ui/src/share-code.ts`).
  *
+ * Where the scanner plugin answers (the mobile builds; `codeScanner`), a
+ * "Scan code" button reads a QR code with the camera and hands its text to
+ * the same join path as a pasted code. During a scan the camera view is
+ * behind the webview, so this element and every element around it turn
+ * see-through, and it shows only a hint and Cancel.
+ *
  * Laid out as one column with no fixed widths, so it works on a 360 px
  * phone screen.
  */
@@ -30,11 +36,15 @@ import {
 } from '../share-code';
 import { PROFILE_NICKNAME_MAX_CHARS, type PeerProfileV1 } from '../peer-profile-policy';
 import {
+  codeScanner,
   spacesApi,
   standaloneOwnProfile,
   type Space,
   type StandaloneBridge,
 } from '../host/standalone-host';
+
+/** Shown when the user did not allow the camera for a scan. */
+export const SCAN_CAMERA_REFUSED_COPY = 'Presence needs the camera to scan a code. Allow it, or paste the code.';
 
 /** The name a new space gets unless the user types another. */
 export const DEFAULT_SPACE_NAME = 'My space';
@@ -66,6 +76,9 @@ export class StandaloneHome extends LitElement {
   @state() _message: string | undefined;
   @state() _busy = false;
   @state() _confirmRemove: string | undefined;
+  /** Whether the scanner plugin answered; undefined until it was asked. */
+  @state() _canScan: boolean | undefined;
+  @state() _scanning = false;
 
   private _unsubProfile: (() => void) | undefined;
 
@@ -85,12 +98,21 @@ export class StandaloneHome extends LitElement {
   }
 
   disconnectedCallback(): void {
+    if (this._scanning) {
+      this._setSeeThrough(false);
+      void codeScanner(this.bridge).cancel().catch(() => {});
+    }
     this._unsubProfile?.();
     this._unsubProfile = undefined;
     super.disconnectedCallback();
   }
 
   private async _load(): Promise<void> {
+    void codeScanner(this.bridge)
+      .available()
+      .then(can => {
+        this._canScan = can;
+      });
     try {
       const [spaces, network] = await Promise.all([this._api.listSpaces(), this._api.networkUrls()]);
       this._spaces = spaces;
@@ -145,51 +167,108 @@ export class StandaloneHome extends LitElement {
     }
   }
 
-  private _join(): Promise<void> {
+  /**
+   * Make this element and everything around it (each shadow host up to the
+   * document, then body and html) see-through, or opaque again. The
+   * scanner's camera view is behind the webview.
+   */
+  private _setSeeThrough(on: boolean): void {
+    const background = on ? 'transparent' : '';
+    let node: Node | null = this;
+    while (node) {
+      if (node instanceof HTMLElement) node.style.background = background;
+      const root = node.getRootNode();
+      node = node.parentNode ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    document.documentElement.style.background = background;
+  }
+
+  private _scan(): Promise<void> {
     return this._run(async () => {
-      const decoded = decodeShareCode(this._code);
-      if (!decoded.ok) {
-        this._message = describeJoinRefusal(decoded.reason);
-        return;
+      this._scanning = true;
+      this._setSeeThrough(true);
+      let result;
+      try {
+        result = await codeScanner(this.bridge).scan();
+      } finally {
+        this._scanning = false;
+        this._setSeeThrough(false);
       }
-      const network = this._network;
-      if (!network) {
-        this._message = "Could not read this app's network settings.";
-        return;
-      }
-      const appId = await spaceAppId(decoded.code.seed);
-      const decision = decideJoin(
-        decoded.code,
-        { ...network, spaces: this._spaces.map(s => s.app_id) },
-        appId
-      );
-      switch (decision.action) {
-        case 'refuse':
-          this._message = describeJoinRefusal(decision.reason);
+      switch (result.outcome) {
+        case 'scanned':
+          this._code = result.content;
+          await this._joinCode(result.content);
           return;
-        case 'open':
-          await this.switchSpace(decision.appId);
+        case 'camera-refused':
+          this._message = SCAN_CAMERA_REFUSED_COPY;
           return;
-        case 'install': {
-          const joined = await this._api.joinSpace(
-            decision.appId,
-            decoded.code.seed,
-            decoded.code.dnaHash,
-            decoded.code.name
-          );
-          if (!joined.ok) {
-            this._message = describeJoinFailure(joined.error);
-            return;
-          }
-          await this._openJoined(decision.appId);
+        case 'cancelled':
           return;
-        }
+        case 'failed':
+          this._message = `Could not scan: ${result.detail}`;
+          return;
         default: {
-          const unreachable: never = decision;
+          const unreachable: never = result;
           return unreachable;
         }
       }
     });
+  }
+
+  private _cancelScan(): void {
+    void codeScanner(this.bridge)
+      .cancel()
+      .catch(() => {});
+  }
+
+  private _join(): Promise<void> {
+    return this._run(() => this._joinCode(this._code));
+  }
+
+  /** The one join path, for a pasted code and a scanned one. */
+  private async _joinCode(code: string): Promise<void> {
+    const decoded = decodeShareCode(code);
+    if (!decoded.ok) {
+      this._message = describeJoinRefusal(decoded.reason);
+      return;
+    }
+    const network = this._network;
+    if (!network) {
+      this._message = "Could not read this app's network settings.";
+      return;
+    }
+    const appId = await spaceAppId(decoded.code.seed);
+    const decision = decideJoin(
+      decoded.code,
+      { ...network, spaces: this._spaces.map(s => s.app_id) },
+      appId
+    );
+    switch (decision.action) {
+      case 'refuse':
+        this._message = describeJoinRefusal(decision.reason);
+        return;
+      case 'open':
+        await this.switchSpace(decision.appId);
+        return;
+      case 'install': {
+        const joined = await this._api.joinSpace(
+          decision.appId,
+          decoded.code.seed,
+          decoded.code.dnaHash,
+          decoded.code.name
+        );
+        if (!joined.ok) {
+          this._message = describeJoinFailure(joined.error);
+          return;
+        }
+        await this._openJoined(decision.appId);
+        return;
+      }
+      default: {
+        const unreachable: never = decision;
+        return unreachable;
+      }
+    }
   }
 
   private _create(): Promise<void> {
@@ -331,6 +410,11 @@ export class StandaloneHome extends LitElement {
         ></textarea>
         <div class="actions">
           <button id="join-btn" ?disabled=${this._busy} @click=${() => this._join()}>Join</button>
+          ${this._canScan
+            ? html`<button id="scan-btn" ?disabled=${this._busy} @click=${() => this._scan()}>
+                Scan code
+              </button>`
+            : ''}
         </div>
       </section>
       <section class="card">
@@ -354,6 +438,14 @@ export class StandaloneHome extends LitElement {
   }
 
   render() {
+    if (this._scanning) {
+      return html`
+        <div class="scan secondary-font">
+          <div class="scan-hint">Point the camera at the code</div>
+          <button id="scan-cancel" @click=${() => this._cancelScan()}>Cancel</button>
+        </div>
+      `;
+    }
     const needsName = !this._profile || this._editingName;
     return html`
       <div class="home secondary-font">
@@ -397,6 +489,21 @@ export class StandaloneHome extends LitElement {
       header {
         align-items: center;
         gap: 10px;
+      }
+      .scan {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
+        width: 100%;
+        padding: 24px 16px;
+        box-sizing: border-box;
+        font-size: 16px;
+      }
+      .scan-hint {
+        background: rgba(43, 48, 74, 0.8);
+        border-radius: 12px;
+        padding: 8px 12px;
       }
       .logo {
         width: 40px;
