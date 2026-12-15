@@ -11,6 +11,7 @@ import {
   decideFileChunkSend,
   HEARTH_FILE_CHUNK_BYTES,
   HEARTH_FILE_QUEUE_MAX,
+  HEARTH_FILE_TRANSFERS_MAX,
 } from './hearth-file-pacing.js';
 import type { HearthChunk } from './hearth-payload.js';
 
@@ -74,6 +75,8 @@ type FileReq = Extract<HearthChunk, { t: 'FileReq' }>;
 type Queue = {
   requests: FileReq[];
   inFlight: number;
+  /** Requests being served, by transfer. */
+  serving: Map<string, number>;
   lastSettledAt: number | undefined;
   timer: number | undefined;
 };
@@ -103,14 +106,19 @@ export class FileSender {
     }
     let queue = this.queues.get(from);
     if (!queue) {
-      queue = { requests: [], inFlight: 0, lastSettledAt: undefined, timer: undefined };
+      queue = { requests: [], inFlight: 0, serving: new Map(), lastSettledAt: undefined, timer: undefined };
       this.queues.set(from, queue);
     }
-    const held = queue.requests.length + queue.inFlight;
+    const held =
+      queue.requests.filter(r => r.transferId === request.transferId).length +
+      (queue.serving.get(request.transferId) ?? 0);
+    const transfers = new Set([...queue.requests.map(r => r.transferId), ...queue.serving.keys()]);
+    const overTransfers =
+      !transfers.has(request.transferId) && transfers.size >= HEARTH_FILE_TRANSFERS_MAX;
     const repeat = queue.requests.some(
       r => r.transferId === request.transferId && r.offset === request.offset,
     );
-    if (held >= HEARTH_FILE_QUEUE_MAX || repeat) {
+    if (held >= HEARTH_FILE_QUEUE_MAX || overTransfers || repeat) {
       this.b.log(`HearthFile request dropped held=${held}`);
     } else {
       queue.requests.push(request);
@@ -147,12 +155,24 @@ export class FileSender {
       }
       const request = queue.requests.shift()!;
       queue.inFlight++;
+      queue.serving.set(request.transferId, (queue.serving.get(request.transferId) ?? 0) + 1);
       void this.serve(from, queue, request);
     }
     if (queue.inFlight === 0 && queue.timer === undefined) this.queues.delete(from);
   }
 
   private async serve(from: AgentPubKeyB64, queue: Queue, request: FileReq): Promise<void> {
+    // The request stops counting against its transfer when its chunk is built,
+    // before the send: the reply can reach the requester, which then starts
+    // another transfer, before the send's promise settles.
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const left = (queue.serving.get(request.transferId) ?? 1) - 1;
+      if (left > 0) queue.serving.set(request.transferId, left);
+      else queue.serving.delete(request.transferId);
+    };
     try {
       const bytes = await this.b.shares.read(request.fileId, request.offset, request.length);
       if (this.stopped) return;
@@ -164,11 +184,13 @@ export class FileSender {
             bytes: bytesToBase64(bytes),
           }
         : { t: 'FileGone', transferId: request.transferId };
+      release();
       await this.b.send(from, chunk).catch(() => {
         this.b.log('HearthFile send failed');
       });
     } finally {
       queue.inFlight--;
+      release();
       queue.lastSettledAt = this.b.clock.now();
       if (!this.stopped) this.drain(from);
     }

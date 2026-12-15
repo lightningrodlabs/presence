@@ -26,13 +26,20 @@ export const HEARTH_FILE_REQUEST_TIMEOUT_MS = 30_000;
 /** How many times one request is sent before the download fails (Moss's value). Same predicate. */
 export const HEARTH_FILE_REQUEST_ATTEMPTS = 2;
 /**
- * The most requests the sender holds for one requester, queued and being
- * served together. Bounds what a peer can make us keep and read: at most this
- * many chunks of bytes are read at once, and a request past it is dropped (the
+ * The most requests the sender holds for one transfer of one requester,
+ * queued and being served together. A request past it is dropped (the
  * downloader's timeout asks again). Twice the downloader's window, so a retry
  * overlapping its own earlier request is not refused. Memory bound, NOT liveness.
  */
 export const HEARTH_FILE_QUEUE_MAX = 8;
+/**
+ * The most transfers of one requester that hold requests at the sender, and
+ * the most downloads the downloader runs from one sender. With the queue
+ * bound, a peer makes us hold at most `HEARTH_FILE_TRANSFERS_MAX *
+ * HEARTH_FILE_QUEUE_MAX` requests and read that many chunks at once. A request
+ * of a transfer past it is dropped. Memory bound, NOT liveness.
+ */
+export const HEARTH_FILE_TRANSFERS_MAX = 4;
 
 export type FileRequestShape = {
   chunkBytes: number;

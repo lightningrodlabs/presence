@@ -13,6 +13,7 @@ import type { FileOffer } from './hearth-attachment.js';
 import {
   HEARTH_FILE_REQUEST_ATTEMPTS,
   HEARTH_FILE_REQUEST_TIMEOUT_MS,
+  HEARTH_FILE_TRANSFERS_MAX,
   type FileRequestShape,
 } from './hearth-file-pacing.js';
 import { base64ToBytes, sha256Hex } from './hearth-file-shares.js';
@@ -40,6 +41,8 @@ type Transfer = {
   /** Sends so far, by the offset the request began at. */
   attempts: Map<number, number>;
   verifying: boolean;
+  /** Past the per-sender cap: no request sent, no timer. */
+  waiting: boolean;
 };
 
 export type FileDownloadsBindings = {
@@ -78,13 +81,29 @@ export class FileDownloads {
       open: new Map(),
       attempts: new Map(),
       verifying: false,
+      waiting: false,
     };
     this.byCreated.set(created, transfer);
     this.byId.set(transfer.transferId, transfer);
     this.b.log(`HearthFile download started id=${transfer.transferId} size=${offer.size}`);
     this.progress(transfer);
-    if (offer.size === 0) void this.verify(transfer);
-    else this.pump(transfer);
+    if (offer.size === 0) {
+      void this.verify(transfer);
+      return;
+    }
+    transfer.waiting = true;
+    this.promote(sender);
+  }
+
+  /** Starts the first waiting download of a sender while it runs fewer than the cap. */
+  private promote(sender: AgentPubKeyB64): void {
+    const mine = [...this.byCreated.values()].filter(t => t.sender === sender);
+    const running = mine.filter(t => !t.waiting && !t.verifying).length;
+    const next = mine.find(t => t.waiting);
+    if (!next || running >= HEARTH_FILE_TRANSFERS_MAX) return;
+    next.waiting = false;
+    this.pump(next);
+    this.promote(sender);
   }
 
   cancel(created: number): void {
@@ -173,6 +192,7 @@ export class FileDownloads {
   private async verify(transfer: Transfer): Promise<void> {
     transfer.verifying = true;
     this.byId.delete(transfer.transferId);
+    this.promote(transfer.sender);
     const hash = await sha256Hex(transfer.bytes);
     // A cancel or stop during the hash has already ended it.
     if (this.byCreated.get(transfer.created) !== transfer) return;
@@ -203,6 +223,7 @@ export class FileDownloads {
     transfer.open.clear();
     this.byCreated.delete(transfer.created);
     this.byId.delete(transfer.transferId);
+    if (!this.stopped) this.promote(transfer.sender);
     this._states.update(s => ({ ...s, [transfer.created]: state }));
     this.b.log(
       `HearthFile download ended id=${transfer.transferId} size=${transfer.offer.size} ` +

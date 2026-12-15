@@ -4,7 +4,12 @@ import {
   decideFileRequestShape,
   HEARTH_FILE_CHUNK_BYTES,
   HEARTH_FILE_SIGNALS_CHUNK_BYTES,
+  HEARTH_FILE_TRANSFERS_MAX,
 } from '../hearth-file-pacing.js';
+
+it('names the transfer cap', () => {
+  expect(HEARTH_FILE_TRANSFERS_MAX).toBe(4);
+});
 
 describe('decideFileRequestShape', () => {
   it('asks small and one at a time while our media is on signals', () => {

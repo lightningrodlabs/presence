@@ -5,6 +5,7 @@ import { FileShares } from '../hearth-file-shares.js';
 import {
   HEARTH_FILE_QUEUE_MAX,
   HEARTH_FILE_REQUEST_TIMEOUT_MS,
+  HEARTH_FILE_TRANSFERS_MAX,
 } from '../hearth-file-pacing.js';
 import { makeFakeHearthHost, wirePair, type FakeHearthHost } from '../hearth-host.testing.js';
 import { RoomHearth } from '../room-hearth.js';
@@ -253,6 +254,53 @@ describe('file transfer between two RoomHearths', () => {
   });
 });
 
+describe('several downloads from one sender', () => {
+  async function offers(a: RoomHearth, b: RoomHearth, n: number) {
+    for (let i = 0; i < n; i++) await a.offerFile(fileOf(bytesOf(300 * 1024 + i), `f${i}.bin`));
+    await flush();
+    return get(b.stream.messages).filter(m => m.attachment).map(m => m.created);
+  }
+
+  it('three concurrent downloads all finish with no request timing out', async () => {
+    const { clock, a, b } = await setup();
+    const createds = await offers(a, b, 3);
+    for (const c of createds) b.download(c);
+    await run(clock, 300);
+    for (const c of createds) expect(stateOf(b, c)).toMatchObject({ state: 'done' });
+  });
+
+  it('a download past the cap waits without a timer, and starts when another finishes', async () => {
+    const { clock, hostB, a, b } = await setup();
+    const n = HEARTH_FILE_TRANSFERS_MAX + 2;
+    const createds = await offers(a, b, n);
+    for (const c of createds) b.download(c);
+    const ids = () => new Set(chunksOf(hostB, 'FileReq').map(s => (s.chunk as { transferId: string }).transferId));
+    expect(ids().size).toBe(HEARTH_FILE_TRANSFERS_MAX);
+    for (const c of createds.slice(HEARTH_FILE_TRANSFERS_MAX)) {
+      expect(stateOf(b, c)).toEqual({ state: 'downloading', done: 0, total: expect.any(Number), slow: false });
+    }
+    await run(clock, 600);
+    for (const c of createds) expect(stateOf(b, c)).toMatchObject({ state: 'done' });
+    expect(ids().size).toBe(n);
+  });
+
+  it('cancel and stop end a waiting download with no timer left', async () => {
+    const { clock, hostB, a, b } = await setup();
+    const createds = await offers(a, b, HEARTH_FILE_TRANSFERS_MAX + 2);
+    for (const c of createds) b.download(c);
+    const [w1, w2] = createds.slice(HEARTH_FILE_TRANSFERS_MAX);
+    b.cancelDownload(w1);
+    expect(stateOf(b, w1)).toEqual({ state: 'error', reason: 'cancelled' });
+    b.stop();
+    expect(stateOf(b, w2)).toEqual({ state: 'error', reason: 'cancelled' });
+    a.stop();
+    const sent = hostB.sent.length;
+    await run(clock, 100);
+    expect(clock.pendingTimerCount).toBe(0);
+    expect(hostB.sent.length).toBe(sent);
+  });
+});
+
 describe('what the sender reads', () => {
   it('does not read for hostile requests, and does for a valid one (negative control)', async () => {
     const { clock, hostA, a } = await setup();
@@ -271,6 +319,7 @@ describe('what the sender reads', () => {
     await run(clock, 50);
     expect(read).not.toHaveBeenCalled();
     expect(chunksOf(hostA, 'FileChunk')).toEqual([]);
+    expect(chunksOf(hostA, 'FileGone')).toEqual([]); // the parser dropped them, not the sender
     hostA.deliver(BEN, req);
     await run(clock, 50);
     expect(read).toHaveBeenCalledTimes(1);
@@ -289,16 +338,34 @@ describe('what the sender reads', () => {
     expect(chunksOf(hostA, 'FileGone')).toEqual([]);
   });
 
-  it('holds at most HEARTH_FILE_QUEUE_MAX requests per requester', async () => {
+  it('holds at most HEARTH_FILE_QUEUE_MAX requests per transfer', async () => {
     const { clock, hostA, a } = await setup({ aOnSignals: true });
     await a.offerFile(fileOf(bytesOf(100_000)));
     const fileId = (get(a.stream.messages)[0].attachment as { fileId: string }).fileId;
     const read = vi.spyOn(FileShares.prototype, 'read');
     for (let i = 0; i < 40; i++) {
-      hostA.deliver(BEN, { t: 'FileReq', fileId, transferId: `t-${i}`, offset: i * 100, length: 100 });
+      hostA.deliver(BEN, { t: 'FileReq', fileId, transferId: 't-1', offset: i * 100, length: 100 });
     }
     await run(clock, 20_000, 50);
     expect(chunksOf(hostA, 'FileChunk').length).toBe(HEARTH_FILE_QUEUE_MAX);
     expect(read).toHaveBeenCalledTimes(HEARTH_FILE_QUEUE_MAX);
+  });
+
+  it('a requester with more transfers than the cap gets nothing for the extra ones', async () => {
+    const { clock, hostA, a } = await setup({ aOnSignals: true });
+    await a.offerFile(fileOf(bytesOf(100_000)));
+    const fileId = (get(a.stream.messages)[0].attachment as { fileId: string }).fileId;
+    const total = HEARTH_FILE_TRANSFERS_MAX * HEARTH_FILE_QUEUE_MAX; // the most we hold for one requester
+    for (let t = 0; t < HEARTH_FILE_TRANSFERS_MAX + 2; t++) {
+      for (let i = 0; i < 20; i++) {
+        hostA.deliver(BEN, { t: 'FileReq', fileId, transferId: `t-${t}`, offset: i * 100, length: 100 });
+      }
+    }
+    await run(clock, 30_000, 50);
+    const chunks = chunksOf(hostA, 'FileChunk').map(s => (s.chunk as { transferId: string }).transferId);
+    expect(chunks.length).toBeLessThanOrEqual(total);
+    expect(new Set(chunks).size).toBe(HEARTH_FILE_TRANSFERS_MAX);
+    expect(chunks.includes(`t-${HEARTH_FILE_TRANSFERS_MAX}`)).toBe(false);
+    expect(chunks.includes(`t-${HEARTH_FILE_TRANSFERS_MAX + 1}`)).toBe(false);
   });
 });
