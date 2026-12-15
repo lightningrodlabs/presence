@@ -321,12 +321,19 @@ timebase as `peerLastSentMs`, so a consumer never compares two clocks.
 ### `FilmstripCarrier`
 
 ```ts
-class FilmstripCarrier
+class FilmstripCarrier {
+  constructor(profile?: FilmstripProfile)
+  readonly profile: FilmstripProfile
+}
 ```
 
 Low-fps JPEG video: camera track → `<video>` → `createImageBitmap` → worker →
 `OffscreenCanvas.convertToBlob` → `host.send('filmstrip', …)` → decode to an
-object URL → subscribers. Construct with no arguments.
+object URL → subscribers. `profile` (default
+[`CAMERA_FILMSTRIP_PROFILE`](#camera_filmstrip_profile)) sets the frame
+geometry, the ladders, the start level, the JPEG quality, the track's
+`contentHint` and the targets' start rate; a carrier for screen share is
+built with [`SCREEN_FILMSTRIP_PROFILE`](#screen_filmstrip_profile).
 
 **Send gate, per clip**: no host → drop; `host.targets()` empty → drop;
 `host.cadence() !== 'full'` → drop; a send already in flight → drop
@@ -447,10 +454,13 @@ feed the rate policy and the acknowledgement window.
 setRateMode(m: FilmstripRateMode): void
 ```
 
-`{ mode: 'auto', maxFps, maxSide }` (the default is 15 fps and 384 px) lets the
-rate policy choose fps and size, starting each capture at 6 fps and 192 px.
-`{ mode: 'fixed', fps, side }` pins both. Both keep the in-flight cap. A lowered
-maximum applies at once. See [`FilmstripRateMode`](#filmstripratemode).
+`{ mode: 'auto', maxFps, maxSide }` (the default is the profile's `maxFps` and
+`maxSide`, 15 fps and 384 px for the camera) lets the rate policy choose fps and
+size from the profile's ladders, starting each capture at the profile's start
+level (6 fps and 192 px for the camera). A maximum below the lowest step
+falls back to the lowest step. `{ mode: 'fixed', fps, side }` pins both. Both
+keep the in-flight cap. A lowered maximum applies at once. See
+[`FilmstripRateMode`](#filmstripratemode).
 
 #### `FilmstripCarrier.getRateMode()`
 
@@ -1888,7 +1898,7 @@ that could wedge the playback loop.
 const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
 ```
 
-Sender frame rates: the Fixed rate mode's choices and the Auto policy's steps.
+The camera's sender frame rates: the Fixed rate mode's choices and the Auto policy's steps.
 
 ### `FilmstripFps`
 
@@ -1915,12 +1925,14 @@ type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number]
 
 ```ts
 type FilmstripRateMode =
-  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
-  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize }
+  | { mode: 'auto'; maxFps: number; maxSide: number }
+  | { mode: 'fixed'; fps: number; side: number }
 ```
 
-The sender's quality setting (`FilmstripCarrier.setRateMode`). Auto, max 15
-fps and 384 px, is the default.
+The sender's quality setting (`FilmstripCarrier.setRateMode`). Auto, with the
+carrier profile's maximums (15 fps and 384 px for the camera), is the default.
+The fields are numbers so a profile's own ladders fit; `FilmstripFps` and
+`FilmstripCaptureSize` values are assignable to them.
 
 ### `FILMSTRIP_MAX_SENDS_IN_FLIGHT`
 

@@ -11,7 +11,6 @@ import {
   updateEstimate,
   maxLevelBps,
   windowBusyFraction,
-  FILMSTRIP_AUTO_SIDES,
   type RateDecision,
   type RateState,
   type RateWindow,
@@ -28,7 +27,8 @@ import {
   type TargetChange,
   type TargetsState,
 } from './filmstrip-targets.js';
-import type { TargetLinkPhase } from './filmstrip-target-link.js';
+import { targetLinkParamsFor, type TargetLinkParams, type TargetLinkPhase } from './filmstrip-target-link.js';
+import { CAMERA_FILMSTRIP_PROFILE, type FilmstripProfile } from './filmstrip-profile.js';
 import {
   feedbackStaleMs,
   clipStaleMs,
@@ -77,8 +77,6 @@ import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js'
  * the device closes via the host's refcount.
  */
 
-const DEFAULT_CAPTURE_PERIOD_MS = 167; // 6 fps
-
 /** Default clock when unbound; `bind()` adopts the host's. Its timers are
  *  the platform's (`timersOf`). */
 const systemClock: Required<MediaClock> = timersOf({ now: () => Date.now() });
@@ -100,8 +98,9 @@ export const FILMSTRIP_MAX_SENDS_IN_FLIGHT = 1;
 export const FILMSTRIP_SEND_STALL_MS = 5000;
 
 /**
- * Sender frame rates: the Fixed menu's choices and the Auto policy's
- * steps (`FILMSTRIP_FPS_STEPS` in `filmstrip-rate-policy.ts`).
+ * The camera's sender frame rates: the Fixed menu's choices and the Auto
+ * policy's steps (`CAMERA_FILMSTRIP_PROFILE.fpsSteps`,
+ * `filmstrip-profile.ts`).
  */
 export const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const;
 export type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number];
@@ -115,14 +114,16 @@ export type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number];
 export const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as const;
 export type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number];
 
-/** The sender's quality setting (spec 2026-11-19, D4). Auto is the default. */
+/**
+ * The sender's quality setting (spec 2026-11-19, D4). Auto is the
+ * default, with the carrier profile's maximums. The fields are numbers so
+ * a profile's own ladders fit (the screen's 0.5 fps, its 1280 px side);
+ * the camera's `FilmstripFps`/`FilmstripCaptureSize` literals are
+ * assignable to them.
+ */
 export type FilmstripRateMode =
-  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
-  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize };
-
-const DEFAULT_RATE_MODE: FilmstripRateMode = { mode: 'auto', maxFps: 15, maxSide: 384 };
-
-const DEFAULT_CAPTURE_SIDE = 192;
+  | { mode: 'auto'; maxFps: number; maxSide: number }
+  | { mode: 'fixed'; fps: number; side: number };
 
 /** Where the worker lives when the host does not override `createWorker`. */
 const defaultWorker = (): Worker =>
@@ -285,6 +286,25 @@ export interface VideoSignalsStats {
 }
 
 export class FilmstripCarrier {
+  /**
+   * @param profile What kind of picture this carrier sends: geometry,
+   *   ladders, start level, bytes model, JPEG quality and `contentHint`
+   *   (`filmstrip-profile.ts`). The default is the camera, whose values
+   *   are the 0.3.0 behavior (pinned in
+   *   `__tests__/filmstrip-profile-carrier.test.ts`).
+   */
+  constructor(readonly profile: FilmstripProfile = CAMERA_FILMSTRIP_PROFILE) {
+    this._linkParams = targetLinkParamsFor(profile);
+    this._capturePeriodMs = Math.round(1000 / profile.start.fps);
+    this._captureSide = profile.start.side;
+    this._rateMode = { mode: 'auto', maxFps: profile.maxFps, maxSide: profile.maxSide };
+    this._rateState = initialRateState(profile.maxFps, profile.maxSide, profile);
+    this._sendingFps = profile.start.fps;
+  }
+
+  /** The profile's target link parameters (`targetLinkParamsFor`). */
+  private readonly _linkParams: TargetLinkParams;
+
   private host: FilmstripHost | null = null;
 
   /** Host clock while bound (see bind()), with its timers or the
@@ -348,19 +368,20 @@ export class FilmstripCarrier {
    * (`_applyRate`). The sampler runs at it, and the receiver echoes the
    * same period on each frame so playback animates at the original rate.
    */
-  private _capturePeriodMs = DEFAULT_CAPTURE_PERIOD_MS;
+  private _capturePeriodMs: number;
 
   /**
-   * Square edge length (px) of each captured frame, set by the rate mode
-   * (`_applyRate`). It rides every frame message to the worker. Larger =
+   * Capture side (px) of each frame, set by the rate mode (`_applyRate`):
+   * the square's edge, or the long edge under the profile's `fit`
+   * geometry. It rides every frame message to the worker. Larger =
    * crisper picture but more bytes per clip.
    */
-  private _captureSide: number = DEFAULT_CAPTURE_SIDE;
+  private _captureSide: number;
 
-  private _rateMode: FilmstripRateMode = DEFAULT_RATE_MODE;
+  private _rateMode: FilmstripRateMode;
   /** Auto-mode policy state; reset to the start point on each capture start. */
-  private _rateState: RateState = initialRateState(15, 384);
-  private _sendingFps = Math.round(1000 / DEFAULT_CAPTURE_PERIOD_MS);
+  private _rateState: RateState;
+  private _sendingFps: number;
 
   // ----- receive side -----
   private peers = new Map<PeerId, PeerFilmstripState>();
@@ -534,10 +555,10 @@ export class FilmstripCarrier {
     }
     this.cameraHandle = handle;
 
-    // Hint to Chrome that this is real-time motion video. Default is
-    // unset; setting 'motion' biases the pipeline toward smooth frame
-    // rate over per-frame quality.
-    try { (handle.track as any).contentHint = 'motion'; } catch {}
+    // The profile's hint: the camera's 'motion' biases the pipeline toward
+    // smooth frame rate over per-frame quality; the screen's 'detail'
+    // toward sharp text. Default is unset.
+    try { (handle.track as any).contentHint = this.profile.contentHint; } catch {}
 
     // Diagnostic — what did the camera negotiate?
     try {
@@ -581,6 +602,8 @@ export class FilmstripCarrier {
         t0,
         capturePeriodMs: this._capturePeriodMs,
         captureSide: this._captureSide,
+        geometry: this.profile.geometry,
+        jpegQuality: this.profile.jpegQuality,
       },
       [bitmap]
     );
@@ -667,7 +690,7 @@ export class FilmstripCarrier {
     // consumed: with no admitting target the clip is held back, which
     // is not a policy drop.
     const buf = new Uint8Array(msg.bytes);
-    this._targets = syncTargets(this._targets, targets);
+    this._targets = syncTargets(this._targets, targets, this._linkParams);
     const admission = admitClip(this._targets, Math.ceil(buf.byteLength / 3) * 4 + 120, now);
     this._targets = admission.state;
     if (admission.admitted.length === 0) {
@@ -712,7 +735,9 @@ export class FilmstripCarrier {
   private _maxBps(): number {
     const m = this._rateMode;
     const ref = this._rateState.estimate.clipBytes;
-    return m.mode === 'auto' ? maxLevelBps(m.maxFps, m.maxSide, ref) : levelBps(m.fps, m.side, ref);
+    return m.mode === 'auto'
+      ? maxLevelBps(m.maxFps, m.maxSide, ref, this.profile)
+      : levelBps(m.fps, m.side, ref, this.profile);
   }
 
   /** Logs the changes the log rule passes (`shouldLogTargetChange`). */
@@ -759,11 +784,17 @@ export class FilmstripCarrier {
     };
     this._droppedThisWindow = 0;
     const now = this._clock.now();
-    this._targets = syncTargets(this._targets, this.host ? this.host.targets() : []);
+    this._targets = syncTargets(this._targets, this.host ? this.host.targets() : [], this._linkParams);
     for (const peer of [...this._lastLoggedBps.keys()]) {
       if (!this._targets.has(peer)) this._lastLoggedBps.delete(peer);
     }
-    const ticked = tickTargets(this._targets, now, feedbackStaleMs(this._sendingFps), this._maxBps());
+    const ticked = tickTargets(
+      this._targets,
+      now,
+      feedbackStaleMs(this._sendingFps, this.profile.fpsSteps[0]),
+      this._maxBps(),
+      this._linkParams,
+    );
     this._targets = ticked.state;
     this._logTargetChanges(ticked.changes);
     if (this._rateMode.mode !== 'auto') {
@@ -785,6 +816,7 @@ export class FilmstripCarrier {
       nowMs: now,
       maxFps: this._rateMode.maxFps,
       maxSide: this._rateMode.maxSide,
+      profile: this.profile,
     });
     this._applyDecision(from, decision, window);
   }
@@ -800,8 +832,8 @@ export class FilmstripCarrier {
     const report = parseRxReport(payload);
     if (!report) return;
     const now = this._clock.now();
-    this._targets = syncTargets(this._targets, targets);
-    const applied = applyReport(this._targets, peer, report, now, this._maxBps());
+    this._targets = syncTargets(this._targets, targets, this._linkParams);
+    const applied = applyReport(this._targets, peer, report, now, this._maxBps(), this._linkParams);
     this._targets = applied.state;
     if (!applied.change) return;
     this._logTargetChanges([applied.change]);
@@ -814,6 +846,7 @@ export class FilmstripCarrier {
       nowMs: now,
       maxFps: m.maxFps,
       maxSide: m.maxSide,
+      profile: this.profile,
     });
     this._applyDecision(from, decision, null);
   }
@@ -891,7 +924,7 @@ export class FilmstripCarrier {
     this._lastLoggedBps.clear();
     const m = this._rateMode;
     if (m.mode === 'auto') {
-      this._rateState = initialRateState(m.maxFps, m.maxSide);
+      this._rateState = initialRateState(m.maxFps, m.maxSide, this.profile);
       this._applyRate(this._rateState.fps, this._rateState.side);
     } else {
       this._applyRate(m.fps, m.side);
@@ -907,12 +940,13 @@ export class FilmstripCarrier {
       return;
     }
     if (prev.mode !== 'auto') {
-      this._rateState = initialRateState(m.maxFps, m.maxSide);
+      this._rateState = initialRateState(m.maxFps, m.maxSide, this.profile);
     } else {
       const fps = Math.min(this._rateState.fps, m.maxFps);
       const side = Math.min(this._rateState.side, m.maxSide);
-      const autoSide = [...FILMSTRIP_AUTO_SIDES].reverse().find(s => s <= side) ?? FILMSTRIP_AUTO_SIDES[0];
-      const autoFps = [...FILMSTRIP_FPS_OPTIONS].reverse().find(f => f <= fps) ?? 1;
+      const { sides, fpsSteps } = this.profile;
+      const autoSide = [...sides].reverse().find(s => s <= side) ?? sides[0];
+      const autoFps = [...fpsSteps].reverse().find(f => f <= fps) ?? fpsSteps[0];
       this._rateState = { ...this._rateState, fps: autoFps, side: autoSide };
     }
     this._applyRate(this._rateState.fps, this._rateState.side);
