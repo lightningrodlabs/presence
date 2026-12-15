@@ -20,6 +20,7 @@ import {
   emptyAnnotations,
   applyStroke,
 } from '../room/annotation-policy';
+import { containedVideoBox } from '../room/annotation-geometry';
 import type { AnnotationsPayload } from '../room/annotation-policy';
 
 const ME = 'uhCAkme';
@@ -53,14 +54,24 @@ async function mount(opts: {
   isMe: boolean;
   shareModuleId: string;
   store: ReturnType<typeof makeStore>;
-  video?: { w: number; h: number } | null;
+  video?: { w: number; h: number; hidden?: boolean } | null;
+  canvas?: { w: number; h: number; hidden?: boolean };
 }): Promise<ModuleAnnotationsShareOverlay> {
   const frame = document.createElement('div');
   if (opts.video !== undefined) {
     const v = document.createElement('video');
     Object.defineProperty(v, 'videoWidth', { value: opts.video?.w ?? 0, configurable: true });
     Object.defineProperty(v, 'videoHeight', { value: opts.video?.h ?? 0, configurable: true });
+    if (opts.video?.hidden) v.style.display = 'none';
     frame.appendChild(v);
+  }
+  if (opts.canvas) {
+    const c = document.createElement('canvas');
+    c.className = 'share-canvas';
+    c.width = opts.canvas.w;
+    c.height = opts.canvas.h;
+    if (opts.canvas.hidden) c.style.display = 'none';
+    frame.appendChild(c);
   }
   const el = document.createElement('module-annotations-share-overlay') as ModuleAnnotationsShareOverlay;
   el.getBoundingClientRect = () =>
@@ -235,6 +246,58 @@ describe('the surface', () => {
     video.dispatchEvent(new Event('loadedmetadata'));
     await el.updateComplete;
     expect(q(el, 'svg.board')).not.toBeNull();
+  });
+
+  it('a screen-share tile with the video hidden and a canvas draws over the canvas\'s contained box', async () => {
+    const el = await mount({
+      isMe: false,
+      shareModuleId: 'screen-share',
+      store: makeStore(viewerStates('screen-share')),
+      video: { w: 0, h: 0, hidden: true },
+      canvas: { w: 800, h: 450 },
+    });
+    expect((el as any)._surface).toEqual(containedVideoBox(400, 300, 800, 450));
+    expect(q(el, 'svg.board')).not.toBeNull();
+  });
+
+  it('a canvas resize announced by frame-size re-measures', async () => {
+    const el = await mount({
+      isMe: false,
+      shareModuleId: 'screen-share',
+      store: makeStore(viewerStates('screen-share')),
+      video: { w: 0, h: 0, hidden: true },
+      canvas: { w: 800, h: 450 },
+    });
+    const canvas = el.parentElement!.querySelector('canvas.share-canvas') as HTMLCanvasElement;
+    canvas.width = 400;
+    canvas.height = 400;
+    el.parentElement!.dispatchEvent(new Event('frame-size', { bubbles: true }));
+    await el.updateComplete;
+    expect((el as any)._surface).toEqual(containedVideoBox(400, 300, 400, 400));
+  });
+
+  it('with both present the visible one wins', async () => {
+    const el = await mount({
+      isMe: false,
+      shareModuleId: 'screen-share',
+      store: makeStore(viewerStates('screen-share')),
+      video: { w: 1600, h: 900 },
+      canvas: { w: 400, h: 400, hidden: true },
+    });
+    expect((el as any)._surface).toEqual(containedVideoBox(400, 300, 1600, 900));
+  });
+
+  it('a hidden canvas and a hidden video give no surface and disable the pen', async () => {
+    const el = await mount({
+      isMe: false,
+      shareModuleId: 'screen-share',
+      store: makeStore(viewerStates('screen-share')),
+      video: { w: 1600, h: 900, hidden: true },
+      canvas: { w: 800, h: 450, hidden: true },
+    });
+    expect((el as any)._surface).toBeNull();
+    expect(q(el, 'svg.board')).toBeNull();
+    expect((q(el, '.pen') as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

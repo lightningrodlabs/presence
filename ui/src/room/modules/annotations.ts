@@ -63,7 +63,7 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
   @state() private _drawing: number[] | null = null;
 
   private _counter = 0;
-  private _video: HTMLVideoElement | null = null;
+  private _video: HTMLVideoElement | null = null; // listeners only; measuring uses _surfaceElement()
   private _resizeObserver: ResizeObserver | null = null;
 
   // Own subscriptions, not StoreSubscriber: that controller never
@@ -206,6 +206,8 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
     this._video = this.parentElement?.querySelector('video') ?? null;
     this._video?.addEventListener('loadedmetadata', this._measure);
     this._video?.addEventListener('resize', this._measure);
+    // A signals share paints a canvas and announces its size with this event.
+    this.parentElement?.addEventListener('frame-size', this._measure);
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(this._measure);
       this._resizeObserver.observe(this);
@@ -218,6 +220,7 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
     this._video?.removeEventListener('loadedmetadata', this._measure);
     this._video?.removeEventListener('resize', this._measure);
     this._video = null;
+    this.parentElement?.removeEventListener('frame-size', this._measure);
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
     this._drawing = null;
@@ -227,8 +230,20 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
   private _measure = () => {
     const kind = getModule(this.shareModuleId)?.annotationSurface ?? 'tile';
     const rect = this.getBoundingClientRect();
-    this._surface = surfaceBox(kind, rect.width, rect.height, this._video?.videoWidth, this._video?.videoHeight);
+    const el = this._surfaceElement();
+    const w = el instanceof HTMLCanvasElement ? el.width : el?.videoWidth;
+    const h = el instanceof HTMLCanvasElement ? el.height : el?.videoHeight;
+    this._surface = surfaceBox(kind, rect.width, rect.height, w, h);
   };
+
+  /** The visible media surface of the frame: the video or the signals canvas. */
+  private _surfaceElement(): HTMLVideoElement | HTMLCanvasElement | null {
+    const all = this.parentElement?.querySelectorAll<HTMLVideoElement | HTMLCanvasElement>('video, canvas.share-canvas');
+    for (const el of Array.from(all ?? [])) {
+      if (getComputedStyle(el).display !== 'none') return el;
+    }
+    return null;
+  }
 
   // --- reads ---------------------------------------------------------------
 
