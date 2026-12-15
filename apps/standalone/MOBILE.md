@@ -55,10 +55,62 @@ These were observed in an Android 14 x86_64 emulator on the earlier fork tag (0.
 
 Not observed: a scan, a second peer, media between peers, the app in the background, and any real phone.
 
-## iOS: what is missing
+## iOS
 
-1. The Xcode project. `tauri ios init` runs only on macOS. The `ios-simulator` job of the mobile workflow generates `gen/apple` and uploads it. Its first run, on 2026-12-15, generated the project and uploaded it. The Rust build failed in `sysinfo` 0.38.4, which calls `proc_pidinfo`, and `libc` 0.2.190 and later have that call on macOS only.
-   `Cargo.lock` now holds `human-panic` at 2.0.4, the last version that does not depend on `sysinfo`. Holochain uses `human-panic` only in its own binary. A simulator build with this pin was not run yet.
-2. Signing. An install on a phone needs an Apple team, an app record for `org.lightningrodlabs.presence`, and a provisioning profile or TestFlight.
+The Xcode project is committed in `src-tauri/gen/apple`. The `ios-simulator` job of the mobile workflow generated it on 2026-12-15. To generate it again, run `tauri ios init` on a Mac.
+
+### Edits to the generated project
+
+- `project.yml` and both target configurations of `project.pbxproj` set `OTHER_LDFLAGS` to `-lresolv`. `netdev` calls `res_9_ninit`, which is in `libresolv`, and Tauri's configuration can add frameworks only.
+- `assets/.gitkeep` keeps the empty `assets` folder that the project names.
+
+### The lockfile pin
+
+`Cargo.lock` holds `human-panic` at 2.0.4. Later versions depend on `sysinfo` 0.38.4, which calls `proc_pidinfo`. `libc` 0.2.190 and later have that call on macOS only, so the iOS build failed. Holochain uses `human-panic` only in its own binary.
+
+### What was observed
+
+On 2026-12-15 the `ios-simulator` job built the app for the simulator on the self-hosted Mac. Nobody started that app. No build for a phone was run.
+
+### Signing
+
+An iPhone installs only a signed app. You need a paid Apple Developer account. A team is the account that owns the app, and each team has a ten-character team id.
+
+Do these steps one time, in a browser:
+
+1. Open developer.apple.com, then Account, then Membership details. Copy the team id.
+2. Open Certificates, Identifiers and Profiles, then Identifiers. Register an App ID with the bundle id `org.lightningrodlabs.presence`.
+3. Open appstoreconnect.apple.com, then Apps. Create an app with that bundle id.
+4. Open Users and Access, then Integrations, then App Store Connect API. Create a team key with the App Manager role.
+5. Download the `AuthKey_<key id>.p8` file. Apple lets you download it one time.
+6. Copy the key id and the issuer id from that page.
+
+To build from CI, add four repository secrets on GitHub (Settings, then Secrets and variables, then Actions):
+
+- `APPLE_DEVELOPMENT_TEAM`: the team id.
+- `APPLE_API_ISSUER`: the issuer id.
+- `APPLE_API_KEY`: the key id.
+- `APPLE_API_KEY_P8`: the full text of the `.p8` file.
+
+Then run the `standalone-mobile-build` workflow by hand. The `ios-testflight` job builds the app, signs it with the key, and uploads it to TestFlight. GitHub shows the run button only for a workflow on the default branch. That job was never run with the secrets present.
+
+To build on a Mac instead, run these commands in the repository. The Mac needs Xcode, Rust with the `aarch64-apple-ios` target, and Node 22.
+
+```
+npm ci
+npm run fetch:happ
+export APPLE_DEVELOPMENT_TEAM=<team id>
+export APPLE_API_ISSUER=<issuer id>
+export APPLE_API_KEY=<key id>
+export APPLE_API_KEY_PATH=$HOME/private_keys/AuthKey_<key id>.p8
+npm run tauri -w apps/standalone -- ios build --export-method app-store-connect --build-number 1
+xcrun altool --upload-app --type ios --file apps/standalone/src-tauri/gen/apple/build/arm64/Presence.ipa --apiKey $APPLE_API_KEY --apiIssuer $APPLE_API_ISSUER
+```
+
+Use a higher build number for each upload of one version. The `.ipa` path is the one Tauri documents and was not observed here.
+
+For one phone on a cable, no upload is needed. Run `npm run tauri -w apps/standalone -- ios dev` with `APPLE_DEVELOPMENT_TEAM` set, and trust the developer on the phone under Settings, General, VPN and Device Management. That build runs on the dev network, so it does not meet Moss peers.
+
+After the upload, open the app in App Store Connect, then TestFlight. Apple processes a build for some minutes. Answer the export compliance question for the build. Add yourself to an internal testing group, and install the TestFlight app on the phone.
 
 Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text, and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.

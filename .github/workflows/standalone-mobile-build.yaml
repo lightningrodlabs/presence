@@ -17,11 +17,12 @@ name: standalone-mobile-build
 # shell (the same SDK, NDK and Rust as a local build). Debug, so that
 # chrome://inspect attaches to its webview. See "Signing" at the android job.
 #
-# iOS: the job builds for the simulator on the org's self-hosted Mac, unsigned.
-# It proves that the app compiles and links for iOS and it uploads the
-# generated Xcode project (gen/apple), which cannot be generated on Linux. It
-# makes nothing a phone can install: that needs the items listed in
-# apps/standalone/MOBILE.md ("iOS: what is missing").
+# iOS: a pull request builds for the simulator on the org's self-hosted Mac,
+# unsigned, from the committed Xcode project (gen/apple). That proves the app
+# compiles and links for iOS. A run by hand builds a signed app for phones and
+# uploads it to TestFlight, if the four Apple secrets exist (see the
+# ios-testflight job and apps/standalone/MOBILE.md, "iOS: signing"). Without
+# them that job does nothing.
 on:
   workflow_dispatch:
     inputs:
@@ -33,6 +34,8 @@ on:
     paths:
       - .github/workflows/standalone-mobile-build.yaml
       - apps/standalone/src-tauri/gen/android/**
+      - apps/standalone/src-tauri/gen/apple/**
+      - apps/standalone/src-tauri/Cargo.lock
       - apps/standalone/src-tauri/Info.ios.plist
 
 concurrency:
@@ -198,6 +201,89 @@ jobs:
       # Needs full Xcode. The Xcode project is committed in gen/apple.
       - name: Build for the simulator
         run: npm run tauri -w apps/standalone -- ios build --target aarch64-sim --debug --ci
+
+  # A signed build for phones, uploaded to TestFlight. Repository secrets:
+  #   APPLE_DEVELOPMENT_TEAM  the ten-character team id
+  #   APPLE_API_ISSUER        the App Store Connect API issuer id
+  #   APPLE_API_KEY           the API key id
+  #   APPLE_API_KEY_P8        the text of the AuthKey_<key id>.p8 file
+  # With the key, Xcode creates the certificate and the provisioning profile
+  # itself (automatic signing). Never run with secrets present at this writing.
+  ios-testflight:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+    steps:
+      - name: Are the Apple secrets set
+        id: have
+        run: |
+          if [ -n "$APPLE_DEVELOPMENT_TEAM" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The Apple secrets are not set. Nothing to do."
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.have.outputs.yes == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.have.outputs.yes == 'true'
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.have.outputs.yes == 'true'
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-apple-ios
+
+      - name: Persistent build directory
+        if: steps.have.outputs.yes == 'true'
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target" >> "$GITHUB_ENV"
+
+      # altool reads the key from ~/private_keys/AuthKey_<key id>.p8, and
+      # tauri reads it from APPLE_API_KEY_PATH.
+      - name: The API key file
+        if: steps.have.outputs.yes == 'true'
+        run: |
+          mkdir -p "$HOME/private_keys"
+          KEY="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY"
+          chmod 600 "$KEY"
+          echo "APPLE_API_KEY_PATH=$KEY" >> "$GITHUB_ENV"
+
+      - run: npm ci
+        if: steps.have.outputs.yes == 'true'
+
+      - name: The released happ of this version
+        if: steps.have.outputs.yes == 'true'
+        run: npm run fetch:happ
+
+      # The build number must be new for each upload of one version.
+      - name: Build for phones
+        if: steps.have.outputs.yes == 'true'
+        run: npm run tauri -w apps/standalone -- ios build --export-method app-store-connect --build-number ${{ github.run_number }} --ci
+
+      - name: Upload to TestFlight
+        if: steps.have.outputs.yes == 'true'
+        run: |
+          IPA=$(find apps/standalone/src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          ls -l "$IPA"
+          xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
+      - name: Remove the API key file
+        if: always() && steps.have.outputs.yes == 'true'
+        run: rm -f "$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
 
   upload-release:
     needs: [create-release, android]
