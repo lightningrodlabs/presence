@@ -100,18 +100,28 @@ export class RoomHearth {
     this.stream.addMessage(message);
     this.history.save();
 
-    const heard = reachableAgents(this.lastHeard, now);
-    const { targets } = decideHearthTargets({
-      scope: 'room',
-      reachable: heard,
-      blocked: heard.filter(a => this.host.isBlocked(a)),
-      me: this.host.myPubKey,
-    });
+    const targets = this.currentTargets(now);
     if (targets.length === 0) return;
     for (const peer of targets) this.unconfirmed.sent(peer, created);
     this.host.send(targets, toChunk(message)).catch(() => {
       this.host.log(`HearthSend failed targets=${targets.length}`);
     });
+  }
+
+  private currentTargets(now: number): AgentPubKeyB64[] {
+    const heard = reachableAgents(this.lastHeard, now);
+    return decideHearthTargets({
+      scope: 'room',
+      reachable: heard,
+      blocked: heard.filter(a => this.host.isBlocked(a)),
+      me: this.host.myPubKey,
+    }).targets;
+  }
+
+  /** Whether a message sent now would reach an agent on the signals-media carrier. */
+  anyTargetOnSignalsMedia(): boolean {
+    const onSignals = new Set(this.host.signalsMediaTargets());
+    return this.currentTargets(this.host.clock.now()).some(a => onSignals.has(a));
   }
 
   /** Ticks when a nickname arrives or changes. */

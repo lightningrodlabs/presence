@@ -3,16 +3,17 @@
 // `src/renderer/src/groups/elements/foyer-input.ts` at 3ae5522c (Enter sends,
 // Shift+Enter is a new line, an unsent draft is given back); not a copy: a
 // native textarea, text only (mentions, images, files and dictation come in
-// later tasks). The `@` popup follows the same file: `hearth-mentions.ts`
+// later tasks), plus a pasted image (`hearth-image-scale.ts`). The `@` popup follows the same file: `hearth-mentions.ts`
 // finds the query, `hearth-mention-popup.ts` shows the candidates.
 
 import { css, html, LitElement } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { localized, msg, str } from '@lit/localize';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
-import { mdiSend } from '@mdi/js';
+import { mdiClose, mdiSend } from '@mdi/js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 
+import { decideImageLimits, type ImageAttachment } from '../hearth-attachment.js';
 import { MAX_MESSAGE_CHARACTERS } from '../hearth-payload.js';
 import { giveBack, type HearthDraft } from './hearth-draft.js';
 import {
@@ -21,6 +22,7 @@ import {
   mentionQuery,
   type MentionMember,
 } from '../hearth-mentions.js';
+import { canEncodeWebp, scaleImage } from './hearth-image-scale.js';
 import { inputKeyAction } from './hearth-input-keys.js';
 import './hearth-mention-popup.js';
 
@@ -35,11 +37,30 @@ export class HearthInput extends LitElement {
   @property({ attribute: false })
   members: () => MentionMember[] = () => [];
 
+  /** Whether a message sent now would reach an agent on signals media (smaller images then). */
+  @property({ attribute: false })
+  anyTargetOnSignalsMedia: () => boolean = () => false;
+
+  /** Injected so tests need no canvas; the defaults are the browser's. */
+  @property({ attribute: false })
+  scaleImage: typeof scaleImage = scaleImage;
+
+  @property({ attribute: false })
+  canEncodeWebp: typeof canEncodeWebp = canEncodeWebp;
+
   @query('textarea')
   private _textarea!: HTMLTextAreaElement;
 
   @state()
   private _text = '';
+
+  /** A pasted image that waits for Send. */
+  @state()
+  private _image: ImageAttachment | undefined;
+
+  /** Why the last paste held nothing. */
+  @state()
+  private _imageError: string | undefined;
 
   /** The mention being typed, if any: where its `@` is and what follows it. */
   @state()
@@ -95,17 +116,64 @@ export class HearthInput extends LitElement {
   }
 
   private get _canSend(): boolean {
-    return !!this.send && this._overBy <= 0 && this._text.trim() !== '';
+    return !!this.send && this._overBy <= 0 && (this._text.trim() !== '' || !!this._image);
   }
 
   private async _send() {
     if (!this._canSend || !this.send) return;
-    const sending = this.send({ text: this._text });
+    const sending = this.send({ text: this._text, ...(this._image ? { image: this._image } : {}) });
     this._setText('');
+    this._image = undefined;
+    this._imageError = undefined;
     this.focusInput();
     const unsent = await sending;
     if (!unsent) return;
-    this._setText(giveBack(unsent, { text: this._text }).text);
+    const kept = giveBack(unsent, { text: this._text, image: this._image });
+    this._setText(kept.text);
+    this._image = kept.image;
+  }
+
+  private async _onPaste(e: ClipboardEvent) {
+    // Office programs put a picture of copied text next to the text itself.
+    if (e.clipboardData?.getData('text/plain')) return;
+    const file = Array.from(e.clipboardData?.files ?? []).find(f => f.type.startsWith('image/'));
+    if (!file) return;
+    e.preventDefault();
+    this._imageError = undefined;
+    if (!(await this.canEncodeWebp())) {
+      this._imageError = msg('This app cannot send images');
+      return;
+    }
+    const image = await this.scaleImage(
+      file,
+      decideImageLimits({ anyTargetOnSignalsMedia: this.anyTargetOnSignalsMedia() }),
+    ).catch(() => undefined);
+    if (!image) {
+      this._imageError = msg('This image cannot be read or made small enough');
+      return;
+    }
+    this._image = image;
+  }
+
+  private _renderAttachment() {
+    return html`${this._imageError
+      ? html`<div class="image-error" role="status">${this._imageError}</div>`
+      : ''}
+    ${this._image
+      ? html`<div class="attachment">
+          <img src=${this._image.dataUrl} alt=${msg('Pasted image')} />
+          <button
+            class="remove-attachment"
+            aria-label=${msg('Remove')}
+            @click=${() => {
+              this._image = undefined;
+              this.focusInput();
+            }}
+          >
+            <sl-icon .src=${wrapPathInSvg(mdiClose)}></sl-icon>
+          </button>
+        </div>`
+      : ''}`;
   }
 
   private _onKeydown(e: KeyboardEvent) {
@@ -152,6 +220,7 @@ export class HearthInput extends LitElement {
             ${msg(str`${over} characters over the limit`)}
           </div>`
         : ''}
+      ${this._renderAttachment()}
       <div class="row">
         <textarea
           rows="1"
@@ -167,6 +236,7 @@ export class HearthInput extends LitElement {
             }
           }}
           @click=${() => this._updateMention()}
+          @paste=${(e: ClipboardEvent) => void this._onPaste(e)}
           @blur=${() => {
             this._mention = undefined;
           }}
@@ -227,6 +297,36 @@ export class HearthInput extends LitElement {
     .send:focus-visible {
       outline: 2px solid currentColor;
     }
+    .attachment {
+      position: relative;
+      display: inline-block;
+      margin-bottom: 6px;
+    }
+    .attachment img {
+      display: block;
+      max-width: 100%;
+      max-height: 120px;
+      border-radius: 8px;
+    }
+    .remove-attachment {
+      all: unset;
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      display: flex;
+      width: 22px;
+      height: 22px;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: #0e142ce0;
+      color: #fff;
+      cursor: pointer;
+    }
+    .remove-attachment:focus-visible {
+      outline: 2px solid currentColor;
+    }
+    .image-error,
     .too-long {
       font-size: 12px;
       color: #ffb4b4;

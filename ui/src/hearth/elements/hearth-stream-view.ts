@@ -88,7 +88,7 @@ export class HearthStreamView extends LitElement {
         this._reachable = reachable;
       }),
       // A nickname that arrives late re-marks the mentions.
-      hearth.nicknameChanges.subscribe(() => this.requestUpdate()),
+      hearth.nicknameChanges.subscribe(() => this.requestUpdate())
     );
   }
 
@@ -117,7 +117,8 @@ export class HearthStreamView extends LitElement {
     add(hearth.myNickname(), true);
     for (const agent of this._reachable) add(hearth.nicknameOf(agent), false);
     for (const message of this._messages) {
-      if (message.from !== hearth.myPubKey) add(hearth.nicknameOf(message.from), false);
+      if (message.from !== hearth.myPubKey)
+        add(hearth.nicknameOf(message.from), false);
     }
     return names;
   }
@@ -128,9 +129,16 @@ export class HearthStreamView extends LitElement {
         case 'text':
           return part.text;
         case 'link':
-          return html`<a href=${part.href} target="_blank" rel="noopener noreferrer">${part.text}</a>`;
+          return html`<a
+            href=${part.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            >${part.text}</a
+          >`;
         case 'mention':
-          return html`<span class="mention ${part.me ? 'mention-me' : ''}">${part.text}</span>`;
+          return html`<span class="mention ${part.me ? 'mention-me' : ''}"
+            >${part.text}</span
+          >`;
         case 'break':
           return html`<br />`;
         default: {
@@ -154,7 +162,7 @@ export class HearthStreamView extends LitElement {
               .agentPubKey=${decodeHashFromBase64(agent)}
               .size=${16}
               .nicknameSize=${13}
-            ></avatar-with-nickname>`,
+            ></avatar-with-nickname>`
           )}
         </div>
         <span
@@ -173,7 +181,7 @@ export class HearthStreamView extends LitElement {
     message: HearthMessage,
     beforeCut: boolean,
     now: number,
-    names: HearthMentionName[],
+    names: HearthMentionName[]
   ) {
     const mine = message.from === this.hearth?.myPubKey;
     return html`
@@ -188,6 +196,15 @@ export class HearthStreamView extends LitElement {
               ></avatar-with-nickname>`}
           <span class="time">${hearthTime(message.created, now)}</span>
         </div>
+        ${message.attachment?.kind === 'image'
+          ? html`<img
+              class="msg-image"
+              src=${message.attachment.dataUrl}
+              width=${message.attachment.width}
+              height=${message.attachment.height}
+              alt=${msg('Image in the message')}
+            />`
+          : ''}
         <div class="msg-body">
           <div class="msg-text">${this._renderText(message.text, names)}</div>
           ${mine ? this._renderMark(message) : ''}
@@ -200,7 +217,9 @@ export class HearthStreamView extends LitElement {
     const from = hearthTime(cuts[0].from, now);
     const to = hearthTime(cuts[cuts.length - 1].to, now);
     return html`
-      <div class="cut" role="separator">${msg(str`Could not receive from ${from} to ${to}`)}</div>
+      <div class="cut" role="separator">
+        ${msg(str`Could not receive from ${from} to ${to}`)}
+      </div>
     `;
   }
 
@@ -214,11 +233,14 @@ export class HearthStreamView extends LitElement {
       <div class="stream">
         ${repeat(
           items,
-          item => (item.type === 'cut' ? `cut-${item.cuts[0].from}` : `msg-${item.message.created}`),
+          item =>
+            item.type === 'cut'
+              ? `cut-${item.cuts[0].from}`
+              : `msg-${item.message.created}`,
           item =>
             item.type === 'cut'
               ? this._renderCut(item.cuts, now)
-              : this._renderMessage(item.message, item.beforeCut, now, names),
+              : this._renderMessage(item.message, item.beforeCut, now, names)
         )}
       </div>
     `;
@@ -288,6 +310,13 @@ export class HearthStreamView extends LitElement {
       color: #facece;
       border-radius: 4px;
       padding: 0 2px;
+    }
+    .msg-image {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin-top: 4px;
+      border-radius: 8px;
     }
     a {
       color: inherit;

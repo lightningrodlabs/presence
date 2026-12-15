@@ -82,7 +82,7 @@ export class HearthPanel extends LitElement {
   }
 
   private _send = async (draft: HearthDraft): Promise<HearthDraft | undefined> => {
-    await this.hearth?.sendText(draft.text);
+    await this.hearth?.sendText(draft.text, draft.image);
     return undefined;
   };
 
@@ -118,6 +118,7 @@ export class HearthPanel extends LitElement {
         : ''}
       <hearth-input
         .send=${this._send}
+        .anyTargetOnSignalsMedia=${() => this.hearth?.anyTargetOnSignalsMedia() ?? false}
         .members=${() => this.hearth?.mentionMembers() ?? []}
       ></hearth-input>
     `;
