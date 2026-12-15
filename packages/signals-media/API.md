@@ -2012,10 +2012,88 @@ Since 0.3.0 the rate control is per target. Four authorities, each a pure functi
 - `chooseEncodeLevel` (`src/filmstrip-rate-policy.ts`): the one fps and size, from the highest allowed rate. `decideFilmstripRate` adds the sender's own upload limits.
 - The composition (`src/filmstrip-targets.ts`): `syncTargets`, `admitClip`, `recordClipSent`, `applyReport`, `tickTargets`, `targetDemand`. `FilmstripCarrier` runs these, and so do the link simulations in `src/__tests__/link-sim.ts`.
 
+The ladders, the start level and the clip bytes model come from a `FilmstripProfile` (`src/filmstrip-profile.ts`). `initialRateState`, `chooseByEstimate`, `levelBps`, `maxLevelBps`, `decideFilmstripRate`, `chooseEncodeLevel` and `followDemand` take it as a trailing optional argument (an input field for the last three), and `clipBytesModel` takes its `bytesModel`; each defaults to `CAMERA_FILMSTRIP_PROFILE`, which holds the 0.3.0 values.
+
+### `FilmstripProfile`
+
+```ts
+interface FilmstripProfile {
+  geometry: FilmstripGeometry;
+  sides: readonly number[];
+  fpsSteps: readonly number[];
+  start: FilmstripLevel;
+  maxFps: number;
+  maxSide: number;
+  bytesModel: FilmstripBytesModel;
+  jpegQuality: number;
+  contentHint: 'motion' | 'detail';
+  chunkBytes: number | null;
+  prefer: 'fps' | 'size';
+}
+```
+
+What one filmstrip carrier sends. `sides` and `fpsSteps` are the Auto-mode ladders, ascending; `start` is the level every capture starts at; `bytesModel` estimates a clip's wire bytes at a side; `chunkBytes` is the base64 characters per message part, or `null` for a clip in one message; `prefer: 'fps'` keeps the size and lets the frame rate follow the rate (the camera), `prefer: 'size'` keeps the picture as large as the lowest frame-rate step allows and fills in frame rate at that size (the screen). See the source docblock in `src/filmstrip-profile.ts`.
+
+### `FilmstripGeometry`
+
+```ts
+type FilmstripGeometry = 'square' | 'fit'
+```
+
+`square`: a centre-cropped square of the side. `fit`: the frame keeps its aspect, its longer edge the side.
+
+### `FilmstripLevel`
+
+```ts
+type FilmstripLevel = { fps: number; side: number }
+```
+
+One encode level.
+
+### `FilmstripBytesModel`
+
+```ts
+type FilmstripBytesModel = { side: number; bytes: number; exponent: number }
+```
+
+Wire bytes of one clip at the reference side; at side `s` a clip is `bytes * (s / side) ^ exponent`.
+
+### `CAMERA_FILMSTRIP_PROFILE`
+
+```ts
+const CAMERA_FILMSTRIP_PROFILE: FilmstripProfile
+```
+
+The camera: `square`, sides 128 to 384, frame rates 1 to 15, start 6 fps at 192 px, bytes model `{ side: 192, bytes: 6400, exponent: 1.32 }`, quality 0.6, `motion`, one message per clip, `prefer: 'fps'`. The 0.3.0 values.
+
+### `SCREEN_FILMSTRIP_PROFILE`
+
+```ts
+const SCREEN_FILMSTRIP_PROFILE: FilmstripProfile
+```
+
+The screen: `fit`, sides `[480, 640, 800, 960, 1280]`, frame rates `[0.5, 1, 2, 3, 5]`, start 1 fps at 800 px, quality 0.6, `detail`, parts of `SCREEN_CHUNK_BYTES`, `prefer: 'size'`. Its bytes model is an estimate until it is measured.
+
+### `SCREEN_CHUNK_BYTES`
+
+```ts
+const SCREEN_CHUNK_BYTES = 8192
+```
+
+Base64 characters per message part of a screen clip. Send pacing, NOT liveness.
+
+### `budgetUnitBytes`
+
+```ts
+function budgetUnitBytes(profile: FilmstripProfile, clipBytes: number): number
+```
+
+The bytes the transmit-time budgets measure: one part's JPEG bytes (3/4 of `chunkBytes`) when the profile sends in parts, else the whole clip.
+
 ### `FILMSTRIP_FPS_STEPS`
 
 ```ts
-const FILMSTRIP_FPS_STEPS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
+const FILMSTRIP_FPS_STEPS: readonly number[] // CAMERA_FILMSTRIP_PROFILE.fpsSteps
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2023,7 +2101,7 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 ### `FILMSTRIP_AUTO_SIDES`
 
 ```ts
-const FILMSTRIP_AUTO_SIDES = [128, 160, 192, 256, 320, 384] as const
+const FILMSTRIP_AUTO_SIDES: readonly number[] // CAMERA_FILMSTRIP_PROFILE.sides
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2031,7 +2109,7 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 ### `FILMSTRIP_START`
 
 ```ts
-const FILMSTRIP_START = { fps: 6, side: 192 } as const
+const FILMSTRIP_START: FilmstripLevel // CAMERA_FILMSTRIP_PROFILE.start
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2343,8 +2421,10 @@ See the source docblock in `src/filmstrip-feedback-policy.ts`.
 ### `feedbackStaleMs`
 
 ```ts
-function feedbackStaleMs(…)
+function feedbackStaleMs(sendFps: number, minFps = 1): number
 ```
+
+The send rate is clamped at `minFps`, the lowest frame-rate step of the sender's profile.
 
 See the source docblock in `src/filmstrip-feedback-policy.ts`.
 
@@ -2532,6 +2612,14 @@ const DEFAULT_TARGET_LINK_PARAMS
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `targetLinkParamsFor`
+
+```ts
+function targetLinkParamsFor(profile: FilmstripProfile): TargetLinkParams
+```
+
+`DEFAULT_TARGET_LINK_PARAMS` for `CAMERA_FILMSTRIP_PROFILE`. For any other profile, `startBps` is the rate of its start level and `minBps` the rate of its lowest frame-rate step at its smallest side, both from its bytes model; the other fields are the default's.
 
 ### `TargetLinkPhase`
 

@@ -165,6 +165,19 @@ export {
 } from './inline-sources.js';
 
 export {
+  CAMERA_FILMSTRIP_PROFILE,
+  SCREEN_CHUNK_BYTES,
+  SCREEN_FILMSTRIP_PROFILE,
+  budgetUnitBytes,
+} from './filmstrip-profile.js';
+export type {
+  FilmstripGeometry,
+  FilmstripLevel,
+  FilmstripBytesModel,
+  FilmstripProfile,
+} from './filmstrip-profile.js';
+
+export {
   FILMSTRIP_FPS_STEPS,
   FILMSTRIP_AUTO_SIDES,
   FILMSTRIP_START,
@@ -267,6 +280,7 @@ export {
   FILMSTRIP_MIN_TARGET_BPS,
   FILMSTRIP_START_BPS,
   DEFAULT_TARGET_LINK_PARAMS,
+  targetLinkParamsFor,
   initialTargetLink,
   decideTargetLink,
 } from './filmstrip-target-link.js';

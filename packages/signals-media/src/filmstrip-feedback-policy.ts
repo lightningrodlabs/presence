@@ -181,9 +181,11 @@ export const FILMSTRIP_FEEDBACK_STALE_MS = 3000;
 /**
  * The stale threshold at our send rate: at least four of our clip
  * intervals plus one report window, so one missing clip at a low rate
- * does not read as silence (second review F7).
+ * does not read as silence (second review F7). The send rate is clamped
+ * at `minFps`, the lowest frame-rate step of the sender's profile
+ * (`filmstrip-profile.ts`); the camera's is 1.
  */
-export function feedbackStaleMs(sendFps: number): number {
-  const clipIntervalMs = 1000 / Math.max(1, sendFps);
+export function feedbackStaleMs(sendFps: number, minFps = 1): number {
+  const clipIntervalMs = 1000 / Math.max(minFps, sendFps);
   return Math.max(FILMSTRIP_FEEDBACK_STALE_MS, 4 * clipIntervalMs + FILMSTRIP_FEEDBACK_WINDOW_MS);
 }
