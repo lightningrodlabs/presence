@@ -242,10 +242,10 @@ Each stage is one or more branches with its own plan, review and doc sync.
 
   Stage 2 was reviewed on 2026-12-15 by a session that did not write it. It found no Critical and three Important findings.
 
-  Merge gate, half passed: two seats of the stand-alone app on the new lock, and one seat against a Moss node. The lock moves every build of the app to iroh 1.7.0, and the plan made this run a condition of the stage.
+  Merge gate, passed 2026-12-15: two seats of the stand-alone app on the new lock, and one seat against a Moss node. The lock moves every build of the app to iroh 1.7.0, and the plan made this run a condition of the stage.
 
   - Two seats with each other: passed. The owner ran two dev seats with the `live` feature on one machine on 2026-12-15, on a local `kitsune2-bootstrap-srv`. The seats connected to each other in a room, and video sent over the signals carrier arrived. That carrier rides Holochain direct signals, so the run exercised the Holochain transport on iroh 1.7.0.
-  - One seat against a Moss node on the production network: not run. Do not merge the branch before this run is recorded here.
+  - One seat against a Moss node on the production network: passed. The owner ran the binary of `npm run build:standalone:live` on 2026-12-15, joined a production Moss group by share code and entered a room with a Moss seat on Presence 0.17.5. The owner reported that the call worked. The log exported from that call shows one Holochain connection to the Moss seat, direct, with `bootstrap-relay.moss.social.` as the home relay (`NetworkLink`, `direct=1`), signals video in both directions, and no failed ping send. In the same binary the page's console opened the bridge's socket and a session on that relay.
 
   Fixed on the branch, each with a test that failed first, and not re-reviewed:
 
@@ -335,13 +335,13 @@ These come from the documentation or from inference. Stage 0 checks each one.
 
 Not run for Stage 2, observed 2026-12-15:
 
-- One seat of the stand-alone app against a Moss node, on the new lock. Two dev seats connected to each other on 2026-12-15 (Section 8, Stage 2). So Holochain traffic between two iroh 1.7.0 nodes on a local relay is checked once. Traffic between an iroh 1.7.0 node and a Moss node, and on the production relay, is not checked. A build without the `live` feature was not run.
-- The app with the `live` feature in a window. Run by the owner on 2026-12-15 in one dev seat (`npm run start:standalone:live`, Linux, WebKitGTK): from the page's console, `live_endpoint` named the bridge, the page opened the socket, and `hello` and `open` were answered with a 64-character endpoint id and an origin on the dev relay. So the dev page's `Origin` is admitted and the dev build lets the page open `ws://127.0.0.1`. Not run: the page's own client (`liveMediaOver`) in a window, media through the socket in a window, and any release build.
+- A build of the stand-alone app without the `live` feature, on the new lock. Both runs of 2026-12-15 used the feature (Section 8, Stage 2): two dev seats with each other on a local relay, and one seat with a Moss seat on the production relay. Each is one run on one machine, and the Moss link was direct, so traffic through the relay between the two iroh versions is not checked.
+- The app with the `live` feature in a window. Run by the owner on 2026-12-15 in one dev seat (`npm run start:standalone:live`, Linux, WebKitGTK): from the page's console, `live_endpoint` named the bridge, the page opened the socket, and `hello` and `open` were answered with a 64-character endpoint id and an origin on the dev relay. So the dev page's `Origin` is admitted and the dev build lets the page open `ws://127.0.0.1`. The same passed in the binary of `npm run build:standalone:live` (`tauri build --debug`, the release CSP, the production relay). Not run: the page's own client (`liveMediaOver`) in a window, media through the socket in a window, and a build with the release profile.
 - The release CSP with the bridge. The conf was read by a test (`ui/src/__tests__/standalone-csp.test.ts`). No release build was started.
 - The bridge on a relay. Every test runs two bridges on one machine with no relay.
 - The `live-vaapi` and `live-nvidia` features.
 - The fork's commit was built only through the app's lock, on one machine.
-- The `Origin` header that a release build's page sends to the bridge, and the one that WKWebView sends. The bridge refuses `null`. If a webview sends `null` for the app's page, the carrier does not start in the app. A dev build on WebKitGTK is admitted (the item above).
-- That a release build's page (WebKitGTK or WKWebView) can open `ws://127.0.0.1` under the release CSP and the mixed content rules.
+- The `Origin` header that WKWebView and WebView2 send to the bridge. The bridge refuses `null`. If a webview sends `null` for the app's page, the carrier does not start in the app. WebKitGTK is admitted in a dev build and in a `tauri build --debug` binary (the item above).
+- That WKWebView and WebView2 let the app's page open `ws://127.0.0.1`. WebKitGTK does, under the release CSP.
 
 Section names in this list are sections of `spikes/iroh-live/RESULTS.md`.

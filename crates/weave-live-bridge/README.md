@@ -78,7 +78,7 @@ Before the hello, one connection can make the bridge hold one message of up to `
 ## Not covered by the tests
 
 - A message above `SOCKET_MESSAGE_LIMIT`. The library ends the socket, and with it the session.
-- The `Origin` header that a release build's page sends. If a webview sends `null` for the app's page, the bridge refuses the app. A dev build on WebKitGTK was admitted in one run by hand on 2026-12-15.
+- The `Origin` header that the app's page sends on macOS and Windows. If a webview sends `null` for the app's page, the bridge refuses the app. On Linux (WebKitGTK) a dev build and a `tauri build --debug` binary were admitted, in one run by hand each on 2026-12-15.
 - `Bridge::stop()` with a session open, and a bridge that is dropped without `stop()`. Neither tells a reader that the session ended.
 - The order of control before media in the writer. No test fails if it is removed.
 - A page that pushes faster than the bridge reads. The page's client does not bound its send buffer.
