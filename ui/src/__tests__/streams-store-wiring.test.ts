@@ -4130,7 +4130,8 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     try {
       expect(store.webrtcSupported).toBe(false);
       expect(store.webrtcGloballyDisabled).toBe(true);
-      expect(store.canShareScreen).toBe(false);
+      // The share goes over signals without WebRTC (spec D9).
+      expect(store.canShareScreen).toBe(true);
     } finally {
       store.disconnect('wiring-test-connect-no-webrtc');
     }
@@ -5095,14 +5096,66 @@ describe('a build without RTCPeerConnection', () => {
     expect(store.carrierMode()).toBe('signals');
   });
 
-  it('offers no screen share, which only WebRTC carries', () => {
+  it('offers screen share without WebRTC: it goes over signals (spec D9)', () => {
     const { store } = makeStarted(f => {
       f.deps.webrtcSupported = false;
       f.deps.acquireScreen = async () => {
         throw new Error('not called');
       };
     });
-    expect(store.canShareScreen).toBe(false);
+    expect(store.canShareScreen).toBe(true);
+    const { store: noSeam } = makeStarted(f => {
+      f.deps.webrtcSupported = false;
+    });
+    expect(noSeam.canShareScreen).toBe(false);
+  });
+
+  const conversationEnvelope = (clock: ManualClock, payload: object) => ({
+    moduleId: 'conversation',
+    active: true,
+    payload: JSON.stringify(payload),
+    updatedAt: clock.now(),
+  });
+
+  /** A live one-track screen stream: `ensureOutgoingScreenShare` reads only
+   *  that one is set. */
+  const screenStream = () => {
+    const track = { readyState: 'live', onended: null, stop() {} };
+    return {
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+  };
+
+  /** A sharer whose viewer holds every screen capability, then one pong
+   *  from that viewer (`_drivePongScreenShare` -> `ensureOutgoingScreenShare`).
+   *  Returns the outgoing screen transport's `ensureConnection` calls. */
+  const screenOffersAfterPong = async (webrtcSupported: boolean | undefined) => {
+    const { store, clock, bus, transports } = makeStarted(f => {
+      if (webrtcSupported !== undefined) f.deps.webrtcSupported = webrtcSupported;
+    });
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    store._peerModuleStates.set({
+      [peerLower]: {
+        conversation: conversationEnvelope(clock, {
+          caps: [CAP_SDP_FSM, CAP_SDP_FSM_SCREEN, CAP_SCREEN_FILMSTRIP],
+        }),
+      },
+    });
+    store.screenShareStream = screenStream();
+    await bus.deliver(pongEchoingRtt(peerLowerKey, clock, 50));
+    return transports['screen-share-out']!.ensureCalls;
+  };
+
+  it('a sharer without WebRTC never offers a WebRTC screen link, even toward a capable viewer (spec D5)', async () => {
+    expect(await screenOffersAfterPong(false)).toHaveLength(0);
+  });
+
+  it('negative control: with WebRTC supported the same pong opens the screen link', async () => {
+    const calls = await screenOffersAfterPong(undefined);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.peer).toBe(peerLower);
   });
 
   it('negative control: with WebRTC supported, the join declares it', async () => {

@@ -348,9 +348,10 @@ export class StreamsStore {
   }
 
   /** True iff the host offered `acquireScreen` — the screen-share button
-   *  renders only then. */
+   *  renders only then. A seat without WebRTC shares too: its share goes
+   *  over signals (spec D9). */
   get canShareScreen(): boolean {
-    return this.deps.acquireScreen !== undefined && this.webrtcSupported;
+    return this.deps.acquireScreen !== undefined;
   }
 
   /** Whether this browser can do WebRTC at all (`deps.webrtcSupported`,
@@ -938,6 +939,7 @@ export class StreamsStore {
       logger: this.logger,
       now: () => this.clock.now(),
       screenShareStream: () => this.screenShareStream,
+      webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
     });
 
     // Construction ends here: fields and derived stores only, no

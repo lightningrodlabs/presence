@@ -83,6 +83,10 @@ export type ScreenShareLinksBindings = {
   /** StreamsStore.screenShareStream, late-bound (reassigned outside the
    *  constructor by the gesture methods, which stay on the store). */
   screenShareStream: () => MediaStream | undefined | null;
+  /** StreamsStore.webrtcGloballyDisabled, late-bound: the store's one read
+   *  of whether this seat does WebRTC at all (kill switch or no
+   *  RTCPeerConnection). */
+  webrtcGloballyDisabled: () => boolean;
 };
 
 export class ScreenShareLinks {
@@ -410,6 +414,11 @@ export class ScreenShareLinks {
   ensureOutgoingScreenShare(pubkeyB64: AgentPubKeyB64): void {
     const screenShareStream = this.bindings.screenShareStream();
     if (!screenShareStream) return;
+    // A sharer without WebRTC never offers a WebRTC screen link, even toward
+    // a viewer that holds `sdp-fsm-screen`: its share goes over signals
+    // (spec D5,
+    // docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md).
+    if (this.bindings.webrtcGloballyDisabled()) return;
     if (get(this._screenShareConnectionsOutgoing)[pubkeyB64]) return;
     if (!this.bindings.peerCaps(pubkeyB64).has(CAP_SDP_FSM_SCREEN)) return;
 
