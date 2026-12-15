@@ -49,12 +49,22 @@ export interface FilmstripProfile {
   prefer: 'fps' | 'size';
 }
 
+/** Freezes a profile and the objects and arrays it holds, so a caller
+ *  cannot change the shared constants every carrier reads. */
+function freezeProfile(p: FilmstripProfile): Readonly<FilmstripProfile> {
+  Object.freeze(p.sides);
+  Object.freeze(p.fpsSteps);
+  Object.freeze(p.start);
+  Object.freeze(p.bytesModel);
+  return Object.freeze(p);
+}
+
 /**
  * The camera: the 0.3.0 ladders and model (192 px clips measured at 6400
  * bytes on 2026-11-19; 192 to 384 px gave 2.5 times the bytes, so the
  * exponent is 1.32). Serves filmstrip send pacing; NOT liveness.
  */
-export const CAMERA_FILMSTRIP_PROFILE: FilmstripProfile = {
+export const CAMERA_FILMSTRIP_PROFILE: Readonly<FilmstripProfile> = freezeProfile({
   geometry: 'square',
   sides: [128, 160, 192, 256, 320, 384],
   fpsSteps: [1, 2, 3, 4, 5, 6, 8, 10, 12, 15],
@@ -66,7 +76,7 @@ export const CAMERA_FILMSTRIP_PROFILE: FilmstripProfile = {
   contentHint: 'motion',
   chunkBytes: null,
   prefer: 'fps',
-};
+});
 
 /**
  * Base64 characters per message part of a screen clip (spec D4). A part
@@ -81,7 +91,7 @@ export const SCREEN_CHUNK_BYTES = 8192;
  * readable, and size preferred over frame rate. Serves filmstrip send
  * pacing; NOT liveness.
  */
-export const SCREEN_FILMSTRIP_PROFILE: FilmstripProfile = {
+export const SCREEN_FILMSTRIP_PROFILE: Readonly<FilmstripProfile> = freezeProfile({
   geometry: 'fit',
   sides: [480, 640, 800, 960, 1280],
   fpsSteps: [0.5, 1, 2, 3, 5],
@@ -95,7 +105,7 @@ export const SCREEN_FILMSTRIP_PROFILE: FilmstripProfile = {
   contentHint: 'detail',
   chunkBytes: SCREEN_CHUNK_BYTES,
   prefer: 'size',
-};
+});
 
 /**
  * The bytes the transmit-time budgets measure, in wire characters like

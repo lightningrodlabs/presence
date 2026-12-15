@@ -2243,7 +2243,7 @@ Wire bytes of one clip at the reference side; at side `s` a clip is `bytes * (s 
 ### `CAMERA_FILMSTRIP_PROFILE`
 
 ```ts
-const CAMERA_FILMSTRIP_PROFILE: FilmstripProfile
+const CAMERA_FILMSTRIP_PROFILE: Readonly<FilmstripProfile>
 ```
 
 The camera: `square`, sides 128 to 384, frame rates 1 to 15, start 6 fps at 192 px, bytes model `{ side: 192, bytes: 6400, exponent: 1.32 }`, quality 0.6, `motion`, one message per clip, `prefer: 'fps'`. The 0.3.0 values.
@@ -2251,10 +2251,12 @@ The camera: `square`, sides 128 to 384, frame rates 1 to 15, start 6 fps at 192 
 ### `SCREEN_FILMSTRIP_PROFILE`
 
 ```ts
-const SCREEN_FILMSTRIP_PROFILE: FilmstripProfile
+const SCREEN_FILMSTRIP_PROFILE: Readonly<FilmstripProfile>
 ```
 
 The screen: `fit`, sides `[480, 640, 800, 960, 1280]`, frame rates `[0.5, 1, 2, 3, 5]`, start 1 fps at 800 px, quality 0.6, `detail`, parts of `SCREEN_CHUNK_BYTES`, `prefer: 'size'`. Its bytes model is an estimate until it is measured.
+
+Both profiles are frozen, with the objects and arrays they hold: spread one into a new object to change a field (`{ ...SCREEN_FILMSTRIP_PROFILE, chunkBytes: 4096 }`).
 
 ### `SCREEN_CHUNK_BYTES`
 

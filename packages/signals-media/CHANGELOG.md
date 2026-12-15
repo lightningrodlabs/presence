@@ -60,6 +60,8 @@ writing.
   is 480 to 1280 px at 0.5 to 5 fps, starting at 800 px and 1 fps.
   The screen profile's bytes model is an estimate (40 000 bytes at 960 px),
   not a measurement; a measured value would change no test.
+  Both are frozen (`Readonly<FilmstripProfile>`, with their arrays and
+  objects), so a caller cannot change the constants every carrier reads.
   `new FilmstripCarrier(profile?)` takes one (default the camera). The rate
   policy and `targetLinkParamsFor(profile)` read it. Pinned in
   `__tests__/filmstrip-profile.test.ts` and

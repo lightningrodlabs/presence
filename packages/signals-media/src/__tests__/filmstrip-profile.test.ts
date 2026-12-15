@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   CAMERA_FILMSTRIP_PROFILE,
+  SCREEN_FILMSTRIP_PROFILE,
   budgetUnitBytes,
   type FilmstripLevel,
 } from '../filmstrip-profile.js';
@@ -26,6 +27,19 @@ describe('the camera profile is 0.3.0', () => {
     expect(targetLinkParamsFor(CAMERA_FILMSTRIP_PROFILE)).toBe(DEFAULT_TARGET_LINK_PARAMS);
     expect(budgetUnitBytes(CAMERA_FILMSTRIP_PROFILE, 9000)).toBe(9000);
   });
+});
+
+describe('the exported profiles are frozen', () => {
+  for (const [name, p] of [['camera', CAMERA_FILMSTRIP_PROFILE], ['screen', SCREEN_FILMSTRIP_PROFILE]] as const) {
+    it(`${name}: the profile and every object and array it holds`, () => {
+      expect(Object.isFrozen(p)).toBe(true);
+      expect(Object.isFrozen(p.sides)).toBe(true);
+      expect(Object.isFrozen(p.fpsSteps)).toBe(true);
+      expect(Object.isFrozen(p.start)).toBe(true);
+      expect(Object.isFrozen(p.bytesModel)).toBe(true);
+      expect(() => { (p.start as { fps: number }).fps = 99; }).toThrow(TypeError);
+    });
+  }
 });
 
 describe('the screen profile', () => {
