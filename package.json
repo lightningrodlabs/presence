@@ -29,6 +29,8 @@
     "//standalone:live": "The stand-alone app with the live media bridge (cargo feature live). Run it from `nix develop .#tauriLive`.",
     "start:standalone:live": "npm run tauri dev -w apps/standalone -- --features live",
     "build:standalone": "npm run tauri build -w apps/standalone",
+    "//build:standalone:live": "A debug binary on the production network with the live media bridge, for a run against a Moss seat. Run it from `nix develop .#tauriLive`. The binary is apps/standalone/src-tauri/target/debug/presence-standalone, the same path that `tauri dev` writes its dev-network binary to.",
+    "build:standalone:live": "npm run tauri -w apps/standalone -- build --debug --features live",
     "help": "weave --help",
     "launch:happ": "hc-spin --ui-port $UI_PORT -n $AGENTS workdir/presence.happ",
     "package": "npm run build:packages && npm run build:happ && npm run package -w ui && hc web-app pack workdir --recursive",
