@@ -176,6 +176,7 @@ pub fn code_of(error: &Error) -> Code {
         Error::Bind(_) => Code::Bind,
         Error::Publish(_) => Code::Publish,
         Error::BadId(_) => Code::BadId,
+        Error::BadConfig(_) => Code::BadRequest,
     }
 }
 
@@ -305,6 +306,7 @@ mod tests {
             (Error::Bind("x".into()), Code::Bind, "bind"),
             (Error::Publish("x".into()), Code::Publish, "publish"),
             (Error::BadId("x".into()), Code::BadId, "bad-id"),
+            (Error::BadConfig("x".into()), Code::BadRequest, "bad-request"),
         ];
         for (error, code, text) in table {
             assert_eq!(code_of(&error), code);

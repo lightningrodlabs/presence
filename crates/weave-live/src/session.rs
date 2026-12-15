@@ -73,9 +73,31 @@ struct Inner {
     closed: AtomicBool,
 }
 
+/// The largest picture the host can push, and the wire's own limit
+/// (`MAX_MESSAGE_BYTES` in `crates/weave-live-bridge/src/wire.rs`).
+const MAX_WIDTH: u32 = 1920;
+const MAX_HEIGHT: u32 = 1080;
+
+/// Refuses a size I420 cannot hold, a size above the limit and a zero rate.
+fn check_video(video: &crate::VideoConfig) -> Result<(), Error> {
+    let crate::VideoConfig { width, height, fps } = *video;
+    let bad = |why: &str| Err(Error::BadConfig(format!("{width}x{height} at {fps}: {why}")));
+    if width == 0 || height == 0 || width % 2 == 1 || height % 2 == 1 {
+        return bad("the width and height are even and above zero");
+    }
+    if width > MAX_WIDTH || height > MAX_HEIGHT {
+        return bad("the size is above 1920x1080");
+    }
+    if fps == 0 {
+        return bad("the rate is above zero");
+    }
+    Ok(())
+}
+
 impl Session {
     /// Binds a new endpoint with a new key. Nothing is published yet.
     pub async fn open(config: SessionConfig) -> Result<Session, Error> {
+        check_video(&config.video)?;
         let bind = |e: &dyn std::fmt::Display| Error::Bind(e.to_string());
         let lookup = MemoryLookup::new();
         let mut builder = EndpointConfig::default()

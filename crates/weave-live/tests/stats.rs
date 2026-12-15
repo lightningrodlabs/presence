@@ -29,3 +29,29 @@ async fn both_ends_report_what_they_sent_and_received() {
     a.close().await;
     b.close().await;
 }
+
+/// The player's report must not wait for video: a voice-only origin has none.
+#[tokio::test]
+async fn an_audio_only_subscription_reports_its_player() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    a.set_publishing(true, false).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
+    let pump = common::pump(&a, 320, 180, 15);
+    let mut sub = b.subscribe(a.origin(), 180);
+    let end = tokio::time::Instant::now() + common::LIMIT;
+    // Keep the reader draining while the stats are read.
+    while sub.stats().await.audio_blocks == 0 {
+        assert!(tokio::time::Instant::now() < end, "no audio block arrived");
+        common::collect(&mut sub, 50).await;
+    }
+    while sub.stats().await.playout_delay_ms.is_none() {
+        assert!(tokio::time::Instant::now() < end, "no player report: {:?}", sub.stats().await);
+        common::collect(&mut sub, 50).await;
+    }
+    let got = sub.stats().await;
+    assert_eq!(got.video_frames, 0, "{got:?}");
+    pump.abort();
+    a.close().await;
+    b.close().await;
+}

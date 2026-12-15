@@ -60,4 +60,6 @@ pub enum Error {
     Publish(String),
     #[error("not an endpoint id: {0}")]
     BadId(String),
+    #[error("bad video config: {0}")]
+    BadConfig(String),
 }

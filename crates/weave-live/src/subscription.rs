@@ -70,8 +70,10 @@ pub struct SubscriptionStats {
 /// What the player last reported: the rendition, the decoder, the delay in ms.
 type PlayerReport = (Option<String>, Option<String>, Option<f64>);
 
-/// How many video frames pass between two reads of the player's report.
-const REPORT_EVERY_FRAMES: u64 = 15;
+/// How many arrivals, video frames or audio blocks, pass between two reads of
+/// the player's report. A voice-only origin has no frames, so audio counts too.
+/// Reporting cadence, not liveness.
+const REPORT_EVERY_ARRIVALS: u64 = 15;
 
 pub struct Subscription {
     endpoint: iroh::Endpoint,
@@ -235,11 +237,7 @@ async fn run(
             frame = video.next() => {
                 let Some(frame) = frame else { return Ok(()) };
                 seen += 1;
-                if seen % REPORT_EVERY_FRAMES == 1 {
-                    let status = player.status().borrow().clone();
-                    let delay = player.stats().latency.as_secs_f64() * 1000.0;
-                    shared.report.send_replace((status.rendition, status.decoder, Some(delay)));
-                }
+                if seen % REPORT_EVERY_ARRIVALS == 1 { read_report(&player, shared) }
                 // One frame that does not convert is lost. The subscription goes on.
                 let Ok(i420) = frame.surface.to_i420() else {
                     shared.video_frames_failed.fetch_add(1, Ordering::Relaxed);
@@ -259,6 +257,8 @@ async fn run(
             }
             block = audio.next() => {
                 let Some(block) = block else { return Ok(()) };
+                seen += 1;
+                if seen % REPORT_EVERY_ARRIVALS == 1 { read_report(&player, shared) }
                 // A reader plays 960-sample blocks of 48 kHz mono. Another format is not played.
                 let mono_48k = AudioFormat { sample_rate: AUDIO_SAMPLE_RATE, layout: audio::Layout::Mono };
                 if block.format != mono_48k {
@@ -278,6 +278,13 @@ async fn run(
             }
         }
     }
+}
+
+/// Stores what the player reports now.
+fn read_report(player: &iroh_live::media::Player, shared: &Shared) {
+    let status = player.status().borrow().clone();
+    let delay = player.stats().latency.as_secs_f64() * 1000.0;
+    shared.report.send_replace((status.rendition, status.decoder, Some(delay)));
 }
 
 /// The video renditions a catalog offers, as `(name, height)`.

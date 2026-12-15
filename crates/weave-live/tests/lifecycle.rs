@@ -162,3 +162,21 @@ async fn a_dropped_session_closes_like_a_closed_one() {
     common::until(&mut reads_b, |s| s.failed()).await;
     b.close().await;
 }
+
+#[tokio::test]
+async fn open_refuses_a_size_it_cannot_push() {
+    use weave_live::{Error, Session, SessionConfig, VideoConfig};
+    let open = |width, height, fps| {
+        Session::open(SessionConfig {
+            room_key: "room".into(),
+            relay_url: None,
+            video: VideoConfig { width, height, fps },
+        })
+    };
+    for (w, h, fps) in [(641, 360, 15), (640, 361, 15), (1922, 1080, 15), (640, 0, 15), (640, 360, 0)] {
+        let result = open(w, h, fps).await;
+        assert!(matches!(result, Err(Error::BadConfig(_))), "{w}x{h} at {fps}");
+    }
+    let session = open(640, 360, 15).await.expect("640x360 at 15 opens");
+    session.close().await;
+}
