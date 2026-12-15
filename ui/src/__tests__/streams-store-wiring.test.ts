@@ -33,7 +33,12 @@ import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_COLLAPSED_MS,
   SIGNALS_RTT_DEGRADED_MS,
 } from '@lightningrodlabs/signals-media';
-import { CAP_SDP_FSM, CAP_SDP_FSM_SCREEN, CAP_VOICE_BATCH } from '../transport/wire-contract';
+import {
+  CAP_SCREEN_FILMSTRIP,
+  CAP_SDP_FSM,
+  CAP_SDP_FSM_SCREEN,
+  CAP_VOICE_BATCH,
+} from '../transport/wire-contract';
 import { encodeRtcAction } from '../rtc-message-policy';
 import { DEAD_TRACK_REFRESH_BUDGET, deadTrackRefreshBudget } from '../transport/track-health-policy';
 import { SIGNALS_LEVEL_HOLD_MS } from '../transport/carrier-stats-policy';
@@ -5078,6 +5083,8 @@ describe('a build without RTCPeerConnection', () => {
     expect(payload?.caps).not.toContain(CAP_SDP_FSM);
     expect(payload?.caps).not.toContain(CAP_SDP_FSM_SCREEN);
     expect(payload?.caps).toContain(CAP_VOICE_BATCH);
+    // A WebKit seat receives screen share over signals (spec D5).
+    expect(payload?.caps).toContain(CAP_SCREEN_FILMSTRIP);
   });
 
   it('treats WebRTC as off for its own decisions', () => {
