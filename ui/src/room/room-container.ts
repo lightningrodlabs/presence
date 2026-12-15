@@ -106,7 +106,13 @@ export class RoomContainer extends LitElement {
 
     this._presenceLogger = new PresenceLogger(roomKey);
     if (hearthEnabled(this._host.kind, window.localStorage).enabled) {
-      this._startHearth(roomKey);
+      // The Hearth rides on the room; a failed start must not stop the join.
+      try {
+        this._startHearth(roomKey);
+      } catch {
+        this._stopHearth();
+        this._presenceLogger.logCustomMessage('Hearth start failed');
+      }
     }
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
@@ -139,12 +145,16 @@ export class RoomContainer extends LitElement {
 
   /** Builds and starts this room's Hearth over the room's client. The
    *  agent list is the room store's `allAgents` (self excluded), held from
-   *  its subscription; the subscription is released with the Hearth. */
+   *  its subscription; the subscription is released with the Hearth. May
+   *  throw (storage, history parsing); the caller then runs `_stopHearth`,
+   *  which releases whatever this built. */
   private _startHearth(roomKey: string): void {
     let agents: AgentPubKeyB64[] = [];
     const unsubscribeAgents = this.roomStore.allAgents.subscribe(status => {
       if (status.status === 'complete') agents = status.value.map(a => encodeHashToBase64(a));
     });
+    // Released by _stopHearth, also when a later step of this start throws.
+    this._disposeHearth = unsubscribeAgents;
     // Once per join: histories of rooms not opened for longer than the
     // retention have no running history to expire them.
     removeExpiredHearthHistories(
