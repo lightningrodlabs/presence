@@ -129,15 +129,23 @@ export class PeerScreenFilmstrip extends LitElement {
     const srcW = image.naturalWidth || f.width;
     const srcH = (image.naturalHeight || f.height * f.count) / f.count;
     ctx.drawImage(image, 0, f.index * srcH, srcW, srcH, 0, 0, canvas.width, canvas.height);
+    const firstPaint = !this.painted;
     this.painted = true;
-    if (resized) {
-      // The annotations overlay re-maps its strokes to the new content box.
+    // Lit reflects `painted` in its async update; set the attribute now so
+    // a `frame-size` listener that measures in its handler already sees
+    // the canvas shown.
+    this.toggleAttribute('painted', true);
+    // The annotations overlay re-maps its strokes to the shown surface: on
+    // a size change, and when the canvas goes from hidden to shown (first
+    // paint, or a restart after a stop at the same size).
+    if (resized || firstPaint) {
       this.dispatchEvent(new CustomEvent('frame-size', { bubbles: true }));
     }
   }
 
   private _clearCanvas(): void {
     this.painted = false;
+    this.toggleAttribute('painted', false);
     const canvas = this._canvas();
     if (!canvas) return;
     canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);

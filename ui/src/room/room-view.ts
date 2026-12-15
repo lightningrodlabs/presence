@@ -6235,24 +6235,36 @@ export class RoomView extends LitElement {
       }
 
       /* A screen share received over signals (peer-screen-filmstrip,
-         light DOM). The canvas is hidden until a frame painted, so the
-         annotations overlay finds the shown surface by computed display;
-         a held frame is dimmed. The element's painted/held attributes are
-         pinned in peer-screen-filmstrip.test.ts and
-         screen-share-render.test.ts; these rules are not. */
+         light DOM). The element is a bounded flex box filling the column
+         flex .share-body, so the canvas's max-width/max-height resolve
+         against the frame and a portrait or wide share fits it. The
+         canvas is hidden until a frame painted (and again after a stop),
+         so the annotations overlay finds the shown surface by computed
+         display; the hide rule carries the three-class prefix so it
+         outranks the display: block rule (source-pinned in
+         screen-share-render.test.ts). A held frame is dimmed. */
+      .video-container.screen-share peer-screen-filmstrip {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
       .video-container.screen-share .share-canvas {
         max-width: 100%;
         max-height: 100%;
         object-fit: contain;
         display: block;
       }
+      .video-container.screen-share peer-screen-filmstrip:not([painted]) .share-canvas {
+        display: none;
+      }
       peer-screen-filmstrip[held] .share-canvas {
         filter: brightness(0.6);
       }
       peer-screen-filmstrip[painted] .share-establishing {
-        display: none;
-      }
-      peer-screen-filmstrip:not([painted]) .share-canvas {
         display: none;
       }
       peer-screen-filmstrip .share-establishing {

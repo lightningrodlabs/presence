@@ -9,6 +9,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'lit';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import '../room/modules/screen-share';
 import type { PeerScreenFilmstrip } from '../room/elements/peer-screen-filmstrip';
@@ -93,5 +95,24 @@ describe('screen-share renderShare, peer side', () => {
 
     age.mockReturnValue(null);
     expect(held()).toBe(false);
+  });
+});
+
+describe('room-view CSS for the signals screen canvas (source pins)', () => {
+  const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
+  it('the hide rule outranks the display: block rule', () => {
+    // `.video-container.screen-share .share-canvas { display: block }` is
+    // (0,3,0); a hide rule without the same prefix, (0,2,1), loses to it and
+    // a blank canvas shows before the first paint and after a stop.
+    expect(src).toMatch(/\.video-container\.screen-share \.share-canvas \{[^}]*display: block;/);
+    expect(src).toMatch(
+      /\.video-container\.screen-share peer-screen-filmstrip:not\(\[painted\]\) \.share-canvas \{\s*display: none;/,
+    );
+    expect(src).not.toMatch(/^\s*peer-screen-filmstrip:not\(\[painted\]\)/m);
+  });
+  it('the element is a bounded flex box in the share body', () => {
+    expect(src).toMatch(
+      /\.video-container\.screen-share peer-screen-filmstrip \{[^}]*flex: 1;[^}]*min-height: 0;[^}]*display: flex;/,
+    );
   });
 });

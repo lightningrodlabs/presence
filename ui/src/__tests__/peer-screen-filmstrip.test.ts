@@ -68,14 +68,20 @@ const clip = (seq: number, w = 800, h = 450) =>
 async function mount(peer: string) {
   const parent = document.createElement('div');
   const sizes: Event[] = [];
-  parent.addEventListener('frame-size', e => sizes.push(e));
+  // Whether the element had the painted attribute when each frame-size
+  // listener ran (a listener measures in its handler).
+  const paintedAtEvent: boolean[] = [];
+  parent.addEventListener('frame-size', e => {
+    sizes.push(e);
+    paintedAtEvent.push((e.target as Element).hasAttribute('painted'));
+  });
   const el = document.createElement('peer-screen-filmstrip') as PeerScreenFilmstrip;
   el.agentPubKeyB64 = peer;
   parent.appendChild(el);
   document.body.appendChild(parent);
   await el.updateComplete;
   const canvas = () => el.querySelector('canvas.share-canvas') as HTMLCanvasElement | null;
-  return { el, canvas, sizes };
+  return { el, canvas, sizes, paintedAtEvent };
 }
 
 async function deliver(peer: string, payload: string) {
@@ -94,9 +100,10 @@ describe('peer-screen-filmstrip', () => {
 
   it('a clip sizes the canvas to the frame, sets painted and bubbles one frame-size', async () => {
     const peer = 'screen-peer-paint';
-    const { el, canvas, sizes } = await mount(peer);
+    const { el, canvas, sizes, paintedAtEvent } = await mount(peer);
     expect(el.painted).toBe(false);
     await deliver(peer, clip(1));
+    expect(paintedAtEvent).toEqual([true]);
     await el.updateComplete;
     expect(drawn).toEqual([decoding[0].img]);
     expect(canvas()!.width).toBe(800);
@@ -115,6 +122,21 @@ describe('peer-screen-filmstrip', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(drawn).toHaveLength(2);
     expect(sizes).toHaveLength(1);
+  });
+
+  it('a same-size restart after a stop dispatches frame-size again', async () => {
+    const peer = 'screen-peer-restart';
+    const { el, sizes, paintedAtEvent } = await mount(peer);
+    await deliver(peer, clip(1));
+    expect(sizes).toHaveLength(1);
+    screenFilmstripController.receiveFrame(peer, JSON.stringify({ kind: 'stop', seq: 2, ts: Date.now() }));
+    expect(el.hasAttribute('painted')).toBe(false);
+    // Past the receiver's stop-reorder window, so the restart is shown.
+    await vi.advanceTimersByTimeAsync(5000);
+    await deliver(peer, clip(3));
+    expect(el.painted).toBe(true);
+    expect(sizes).toHaveLength(2);
+    expect(paintedAtEvent).toEqual([true, true]);
   });
 
   it('a stop payload clears painted', async () => {
