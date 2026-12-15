@@ -116,12 +116,18 @@ export class RoomContainer extends LitElement {
         this._presenceLogger.logCustomMessage('Hearth start failed');
       }
     }
-    this.streamsStore = await StreamsStore.connect(
-      this.roomStore,
-      this._presenceLogger,
-      this._host,
-      roomKey
-    );
+    try {
+      this.streamsStore = await StreamsStore.connect(
+        this.roomStore,
+        this._presenceLogger,
+        this._host,
+        roomKey
+      );
+    } catch (e) {
+      // No call: the Hearth started above must not run on with nothing to stop it.
+      this._stopHearth();
+      throw e;
+    }
 
     // Disconnected while connecting streams — disconnectedCallback ran before
     // these existed, so tear them down here to avoid orphaning the logger.
@@ -165,6 +171,11 @@ export class RoomContainer extends LitElement {
       systemClock.now(),
     );
     const nicknames = nicknameReaders(this._host.profiles);
+    // Released by _stopHearth if the next step throws.
+    this._disposeHearth = () => {
+      nicknames.dispose();
+      unsubscribeAgents();
+    };
     const { host, slots, dispose } = hearthHostFor({
       roomClient: this.roomStore.client,
       roomAgents: () => agents,

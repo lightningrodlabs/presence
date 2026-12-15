@@ -52,6 +52,11 @@ export class FileShares {
     return this.files.has(fileId);
   }
 
+  /** Undefined for an unknown file. */
+  size(fileId: string): number | undefined {
+    return this.files.get(fileId)?.size;
+  }
+
   /** Undefined when the file is unknown, the range is not inside it, or it cannot be read. */
   async read(fileId: string, offset: number, length: number): Promise<Uint8Array | undefined> {
     const file = this.files.get(fileId);
@@ -197,9 +202,20 @@ export class FileSender {
           }
         : { t: 'FileGone', transferId: request.transferId };
       release();
-      await this.b.send(from, chunk).catch(() => {
-        this.b.log('HearthFile send failed');
-      });
+      const sent = await this.b.send(from, chunk).then(
+        () => true,
+        () => {
+          this.b.log('HearthFile send failed');
+          return false;
+        },
+      );
+      // Hearth sends do not go through the call's metered bus: a transfer is
+      // recorded here when its last chunk was sent (ids and sizes only). A
+      // last chunk asked for again logs again.
+      const size = this.b.shares.size(request.fileId);
+      if (sent && bytes && request.offset + bytes.length === size) {
+        this.b.log(`HearthFile served id=${request.transferId} size=${size}`);
+      }
     } finally {
       queue.inFlight--;
       queue.active.delete(`${request.transferId}#${request.offset}`);

@@ -39,7 +39,6 @@ const imageStore = () => ({
   put: vi.fn(async () => {}),
   get: vi.fn(async () => undefined),
   keepOnly: vi.fn(async () => {}),
-  prepare: vi.fn(() => {}),
 });
 
 describe('hearthRetentionDays', () => {
@@ -134,6 +133,22 @@ describe('removeExpiredHearthHistories', () => {
     expect(history.loadLastAlive()).toBeUndefined();
   });
 
+  it('an image store that throws at once does not stop the removal of the other rooms (final review A11)', () => {
+    const now = 1_700_000_000_000;
+    const store = storage();
+    const images = imageStore();
+    images.keepOnly.mockImplementation(() => {
+      throw new Error('no database');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const room of ['a', 'b']) hearthHistoryStorage(store, images, room).saveLastAlive(now - 2 * DAY_MS);
+    expect(() => removeExpiredHearthHistories(store, images, now)).not.toThrow();
+    expect(store.getItem('hearthLastAlive#a')).toBeNull();
+    expect(store.getItem('hearthLastAlive#b')).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
   it('removes a history whose last sign of life cannot be read', () => {
     const store = storage();
     const images = imageStore();
@@ -150,8 +165,8 @@ describe('IndexedDbHearthImageStore', () => {
     const open = vi.fn<[], object>(() => ({}));
     const store = new IndexedDbHearthImageStore({ open } as unknown as IDBFactory);
     expect(open).not.toHaveBeenCalled();
-    store.prepare();
-    store.prepare();
+    void store.get('a', 1);
+    void store.put('a', 2, { kind: 'image', dataUrl: 'data:,', width: 1, height: 1 });
     expect(open).toHaveBeenCalledTimes(1);
     expect(open.mock.calls[0]).toEqual(['presence-hearth', 1]);
   });
@@ -162,6 +177,5 @@ describe('IndexedDbHearthImageStore', () => {
     await expect(store.put('a', 1, image)).rejects.toThrow();
     await expect(store.get('a', 1)).rejects.toThrow();
     await expect(store.keepOnly('a', [])).rejects.toThrow();
-    expect(() => store.prepare()).not.toThrow();
   });
 });

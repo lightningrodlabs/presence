@@ -14,11 +14,6 @@ import type { ImageAttachment } from './hearth-attachment.js';
 export interface HearthImageStore {
   put(roomKey: string, created: number, image: ImageAttachment): Promise<void>;
   get(roomKey: string, created: number): Promise<ImageAttachment | undefined>;
-  /**
-   * Creates the database if needed. That is slower than writing an image, so
-   * without this, a reload right after the first image arrives loses it.
-   */
-  prepare(): void;
   /** Removes every image of the room that is not in the list. */
   keepOnly(roomKey: string, created: number[]): Promise<void>;
 }
@@ -56,13 +51,6 @@ export class IndexedDbHearthImageStore implements HearthImageStore {
 
   private async images(mode: IDBTransactionMode): Promise<IDBObjectStore> {
     return (await this.open()).transaction(IMAGES, mode).objectStore(IMAGES);
-  }
-
-  prepare(): void {
-    this.open().catch(() => {
-      // Counts and states only: the history works without the image store.
-      console.warn('Hearth: cannot open the image store');
-    });
   }
 
   async put(roomKey: string, created: number, image: ImageAttachment): Promise<void> {

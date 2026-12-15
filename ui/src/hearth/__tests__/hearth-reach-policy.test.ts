@@ -25,6 +25,14 @@ describe('reachableAgents', () => {
     ]);
     expect(reachableAgents(heard, NOW)).toEqual([BEN]);
   });
+
+  it('a stamp ahead of now (the clock stepped back) is not reachable (final review A7)', () => {
+    const heard = new Map([
+      [BEN, NOW + 60_000],
+      [CAT, NOW],
+    ]);
+    expect(reachableAgents(heard, NOW)).toEqual([CAT]);
+  });
 });
 
 describe('decideHearthTargets', () => {

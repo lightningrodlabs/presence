@@ -35,12 +35,31 @@ export class HearthStream {
     return true;
   }
 
-  addAck(created: number, from: AgentPubKeyB64): void {
+  /** Returns whether the ack was new. */
+  addAck(created: number, from: AgentPubKeyB64): boolean {
+    const known = get(this._acks)[created] ?? [];
+    if (known.includes(from)) return false;
+    this._acks.update(acks => ({ ...acks, [created]: [...(acks[created] ?? []), from] }));
+    return true;
+  }
+
+  /**
+   * Keeps the `max` messages received last (ties: the later `created`
+   * stays). Returns whether any message was removed.
+   */
+  keepLastReceived(max: number): boolean {
+    const all = get(this.store);
+    if (all.length <= max) return false;
+    const byReceived = [...all].sort((a, b) => a.received - b.received || a.created - b.created);
+    const dropped = new Set(byReceived.slice(0, all.length - max).map(m => m.created));
+    for (const created of dropped) this.byCreated.delete(created);
     this._acks.update(acks => {
-      const known = acks[created] ?? [];
-      if (known.includes(from)) return acks;
-      return { ...acks, [created]: [...known, from] };
+      const next = { ...acks };
+      for (const created of dropped) delete next[created];
+      return next;
     });
+    this.store.update(messages => messages.filter(m => !dropped.has(m.created)));
+    return true;
   }
 
   /** Completes a message whose attachment was loaded after its text. */

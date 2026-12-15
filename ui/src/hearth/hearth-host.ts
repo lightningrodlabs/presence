@@ -27,7 +27,6 @@ import {
 
 export interface HearthHost {
   myPubKey: AgentPubKeyB64;
-  roomKey: string;
   clock: Clock;
   /** Resolves when the local conductor took the request; delivery is best effort. */
   send(to: AgentPubKeyB64[], chunk: HearthChunk): Promise<void>;
@@ -45,7 +44,6 @@ export interface HearthHost {
   nicknameOf(agent: AgentPubKeyB64): string | undefined;
   /** Ticks when a nickname arrives or changes, so a view reads them again. */
   nicknameChanges: Readable<number>;
-  saveFile?(name: string, bytes: Uint8Array): Promise<void>;
   /** Dictation into the input; absent where the host has no local models. */
   dictation?: HearthDictation;
   /** Counts and states only: never message text, file names or nicknames. */
@@ -124,6 +122,18 @@ export function nicknameReaders(
   };
 }
 
+const HEARTH_PAYLOAD_HEAD = `"moduleId":${JSON.stringify(HEARTH_MODULE_ID)}`;
+
+/**
+ * A string test on the payload's head, before any parse. `send` below and
+ * `StreamsStore.sendModuleData` both write `moduleId` as the first key, so a
+ * hearth payload has it within its first characters; the parse that follows
+ * still checks the id exactly.
+ */
+function namesHearthModule(payload: unknown): boolean {
+  return typeof payload === 'string' && payload.slice(0, 32).includes(HEARTH_PAYLOAD_HEAD);
+}
+
 /** Filled by `room-container.ts` while a call is open. */
 export type HearthHostSlots = { signalsMediaTargets: () => AgentPubKeyB64[] };
 
@@ -160,7 +170,6 @@ export function hearthHostFor(input: {
 
   const host: HearthHost = {
     myPubKey: encodeHashToBase64(roomClient.client.myPubKey),
-    roomKey,
     clock: input.clock,
     send: (to, chunk) =>
       roomClient.sendMessage(
@@ -171,6 +180,9 @@ export function hearthHostFor(input: {
     onChunk(listener) {
       const unsubscribe = roomClient.onSignal((signal: RoomSignal) => {
         if (signal.type !== 'Message' || signal.msg_type !== 'ModuleData') return;
+        // Every ModuleData of the room passes here, voice batches and clips
+        // too: only one that names the hearth module is parsed.
+        if (!namesHearthModule(signal.payload)) return;
         const parsed = parseSignalPayload<{ moduleId?: unknown; chunk?: unknown }>(signal.payload);
         if (!parsed.ok || parsed.value.moduleId !== HEARTH_MODULE_ID) return;
         listener(encodeHashToBase64(signal.from_agent), parsed.value.chunk);

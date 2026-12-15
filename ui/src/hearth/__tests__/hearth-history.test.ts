@@ -11,6 +11,7 @@ import {
   HearthHistory,
   hearthTimeline,
   MAX_STORED_CHARACTERS,
+  MAX_STORED_IMAGES,
   MAX_STORED_MESSAGES,
   type HearthHistoryStorage,
   type StoredHearth,
@@ -521,5 +522,37 @@ describe('hearthTimeline', () => {
       'cut x1',
       'b',
     ]);
+  });
+});
+
+describe('HearthHistory past MAX_STORED_IMAGES (final review A3)', () => {
+  const image: ImageAttachment = { kind: 'image', dataUrl: GOOD_URL, width: 4, height: 3 };
+
+  it('writes only the kept images, and an unrelated save writes none', () => {
+    const storage = memoryStorage();
+    const counts = { put: 0, keepOnly: 0 };
+    const { put, keepOnly } = storage.images;
+    storage.images.put = (created, img) => {
+      counts.put++;
+      return put(created, img);
+    };
+    storage.images.keepOnly = (created) => {
+      counts.keepOnly++;
+      return keepOnly(created);
+    };
+    const stream = new HearthStream();
+    const history = new HearthHistory(stream, storage, T0);
+    counts.put = 0;
+    counts.keepOnly = 0;
+    for (let i = 0; i < MAX_STORED_IMAGES + 20; i++) {
+      stream.addMessage({ created: T0 + i, text: '', attachment: image, from: ANA, received: T0 + i });
+    }
+    history.save();
+    expect(counts.put).toBe(MAX_STORED_IMAGES);
+    counts.put = 0;
+    counts.keepOnly = 0;
+    stream.addAck(T0 + 1, BEN);
+    history.save();
+    expect(counts).toEqual({ put: 0, keepOnly: 0 });
   });
 });

@@ -119,20 +119,26 @@ export class HearthHistory {
     this.guarded(() => this.storage.save(toStored(this.stream, kept, this.withImage)));
   }
 
+  /**
+   * Keeps the images of the MAX_STORED_IMAGES messages received last. Writes
+   * only a kept image that is not stored yet, so an image past the bound is
+   * never written, and a save with nothing new writes no image.
+   */
   private saveImages() {
     const { images } = this.storage;
-    const created: number[] = [];
-    for (const { created: at, attachment } of get(this.stream.messages)) {
-      if (attachment?.kind === 'image' && !this.withImage.has(at)) {
-        this.withImage.add(at);
-        images.put(at, attachment).catch(storageFailed);
-      }
-      if (this.withImage.has(at)) created.push(at);
-    }
+    const created = byReceived(get(this.stream.messages))
+      .filter(({ created: at, attachment }) => attachment?.kind === 'image' || this.withImage.has(at))
+      .map(({ created: at }) => at);
     const kept = new Set(created.slice(-MAX_STORED_IMAGES));
-    if (kept.size === this.withImage.size) return;
+    for (const at of kept) {
+      if (this.withImage.has(at)) continue;
+      const attachment = this.stream.findMessage(at)?.attachment;
+      if (attachment?.kind !== 'image') continue;
+      images.put(at, attachment).catch(storageFailed);
+    }
+    const dropped = [...this.withImage].some(at => !kept.has(at));
     this.withImage = kept;
-    images.keepOnly([...kept]).catch(storageFailed);
+    if (dropped) images.keepOnly([...kept]).catch(storageFailed);
   }
 
   stop() {
@@ -223,7 +229,9 @@ function toStored(
   const acks: StoredHearth['acks'] = [];
   const allAcks = get(stream.acks);
   let characters = 0;
-  for (const m of [...get(stream.messages)].reverse()) {
+  // By the time we received them, not the sender's `created`: a peer's
+  // message dated ahead of our clock must not push the others out.
+  for (const m of byReceived(get(stream.messages)).reverse()) {
     if (m.text.length > MAX_STORED_CHARACTERS) continue;
     characters += m.text.length;
     if (messages.length >= MAX_STORED_MESSAGES || characters > MAX_STORED_CHARACTERS) break;
@@ -240,6 +248,11 @@ function toStored(
     if (ack) acks.unshift([created, [...ack]]);
   }
   return { messages, acks, cuts };
+}
+
+/** Oldest received first; ties by `created`. */
+function byReceived(messages: HearthMessage[]): HearthMessage[] {
+  return [...messages].sort((a, b) => a.received - b.received || a.created - b.created);
 }
 
 export type HearthTimelineItem =

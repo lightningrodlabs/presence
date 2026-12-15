@@ -77,9 +77,13 @@ export function hearthHistoryStorage(
 function removeHearthHistory(store: KeyValueStore, images: HearthImageStore, roomKey: string) {
   store.removeItem(`${HISTORY_PREFIX}${roomKey}`);
   store.removeItem(`${ALIVE_PREFIX}${roomKey}`);
-  images.keepOnly(roomKey, []).catch(() => {
-    console.warn('Hearth: failed to remove the images of a room');
-  });
+  const failed = () => console.warn('Hearth: failed to remove the images of a room');
+  // This runs on the join path: a store that throws at once must not stop it.
+  try {
+    images.keepOnly(roomKey, []).catch(failed);
+  } catch {
+    failed();
+  }
 }
 
 /**

@@ -79,6 +79,22 @@ describe('hearthHostFor', () => {
     expect(received).toEqual([]);
   });
 
+  it('does not JSON-parse a ModuleData of another module (final review A4)', () => {
+    const { emit, received } = setup();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      emit(moduleData(JSON.stringify({ moduleId: 'voice', data: { seq: 1, frames: ['AAAA'] } })));
+      emit(moduleData(JSON.stringify({ moduleId: 'video-filmstrip', data: { n: 1 } })));
+      expect(parse).not.toHaveBeenCalled();
+      // Negative control: a hearth payload is parsed.
+      emit(moduleData(JSON.stringify({ moduleId: HEARTH_MODULE_ID, chunk: { t: 'Ping', created: 5 } })));
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(received).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('does not pass on another msg_type', () => {
     const { emit, received } = setup();
     emit({
@@ -132,7 +148,6 @@ describe('hearthHostFor', () => {
   it('carries the identity, the room agents, the media slot and the retention', () => {
     const { host, slots } = setup();
     expect(host.myPubKey).toBe(encodeHashToBase64(ME));
-    expect(host.roomKey).toBe('room-1');
     expect(host.roomAgents()).toEqual([encodeHashToBase64(ANA)]);
     expect(host.signalsMediaTargets()).toEqual([]);
     slots.signalsMediaTargets = () => [encodeHashToBase64(ANA)];

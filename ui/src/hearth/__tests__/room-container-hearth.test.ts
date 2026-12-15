@@ -10,6 +10,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../room/logs-graph', () => ({}));
+// A spy over the real builder, so one test can make it throw.
+vi.mock('../hearth-host', async importOriginal => {
+  const real = await importOriginal<typeof import('../hearth-host')>();
+  return { ...real, hearthHostFor: vi.fn(real.hearthHostFor) };
+});
 
 import { html } from 'lit';
 import { readable } from '@holochain-open-dev/stores';
@@ -19,6 +24,8 @@ import { StreamsStore } from '../../streams-store';
 import { decodeDirectSignal } from '../../direct-signal';
 import { HEARTH_ENABLED_IN_MOSS_KEY } from '../hearth-enabled';
 import { HEARTH_PING_INTERVAL_MS } from '../hearth-reach-policy';
+import { hearthHostFor } from '../hearth-host';
+import { RoomHearth } from '../room-hearth';
 
 const hash = (fill: number) => new Uint8Array(39).fill(fill);
 const MY_KEY = hash(1);
@@ -230,5 +237,60 @@ describe('room-container and the Hearth', () => {
       }),
     };
     expect(el.roomHearth.dictation.blocked()).toBe('transcription-running');
+  });
+
+  it('(h) a container removed while the app info loads starts no hearth (held by the guard after appInfo)', async () => {
+    const start = vi.spyOn(RoomHearth.prototype, 'start');
+    const { el } = await mountContainer('standalone', c => c.remove());
+    expect(start).not.toHaveBeenCalled();
+    expect(el.roomHearth).toBeUndefined();
+  });
+
+  it('(i) a StreamsStore.connect that rejects stops the hearth (final review A8)', async () => {
+    connect.mockRestore();
+    connect = vi.spyOn(StreamsStore, 'connect').mockRejectedValue(new Error('no call'));
+    // The container's firstUpdated rejects as before; mark that rejection handled here.
+    // (A plain replacement, not vi.spyOn: the spy's own promise tracking leaves the rejection unhandled.)
+    const proto = customElements.get('room-container')!.prototype as any;
+    const firstUpdated = proto.firstUpdated;
+    proto.firstUpdated = function (this: unknown) {
+      const done = firstUpdated.call(this);
+      done.catch(() => {});
+      return done;
+    };
+    try {
+      const stop = vi.spyOn(RoomHearth.prototype, 'stop');
+      const { el, sent } = await mountContainer('standalone');
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(el.roomHearth).toBeUndefined();
+      const before = hearthSends(sent).length;
+      await vi.advanceTimersByTimeAsync(HEARTH_PING_INTERVAL_MS * 3);
+      expect(hearthSends(sent).length).toBe(before);
+    } finally {
+      proto.firstUpdated = firstUpdated;
+    }
+  });
+
+  it('(j) a hearthHostFor that throws releases the profile subscription (final review A9)', async () => {
+    vi.mocked(hearthHostFor).mockImplementationOnce(() => {
+      throw new Error('cannot build the host');
+    });
+    let active = 0;
+    const myProfile = {
+      subscribe(run: (v: unknown) => void) {
+        active += 1;
+        run({ status: 'pending' });
+        return () => {
+          active -= 1;
+        };
+      },
+    };
+    const pending = readable({ status: 'pending' } as const);
+    const { el } = await mountContainer('standalone', undefined, {
+      profiles: { myProfile, profiles: { get: () => pending } },
+    });
+    expect(el.loading).toBe(false);
+    expect(el.roomHearth).toBeUndefined();
+    expect(active).toBe(0);
   });
 });

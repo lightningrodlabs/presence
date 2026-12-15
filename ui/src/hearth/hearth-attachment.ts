@@ -29,7 +29,10 @@ const MAX_FILE_NAME_LENGTH = 200;
 export const MAX_IMAGE_DATA_URL_LENGTH = 500_000;
 /** The longest side of an image, in pixels. */
 export const MAX_IMAGE_SIDE = 1280;
-/** The largest image we send, in bytes of the data URL. */
+/**
+ * The largest image we send, in bytes of the encoded WebP (`hearth-image-scale.ts`
+ * compares the encoded blob's size). Signal size, NOT liveness.
+ */
 export const HEARTH_IMAGE_MAX_BYTES = 300_000;
 /** The same when a target is on the signals-media carrier. */
 export const HEARTH_IMAGE_SIGNALS_MAX_BYTES = 60_000;

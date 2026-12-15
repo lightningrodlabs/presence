@@ -20,7 +20,9 @@ export function reachableAgents(
 ): AgentPubKeyB64[] {
   const out: AgentPubKeyB64[] = [];
   for (const [agent, at] of lastHeard) {
-    if (now - at < HEARTH_REACHABLE_MS) out.push(agent);
+    // A stamp ahead of now means the clock stepped back: that stamp says
+    // nothing about the last HEARTH_REACHABLE_MS, so it is not reachable.
+    if (at <= now && now - at < HEARTH_REACHABLE_MS) out.push(agent);
   }
   return out;
 }

@@ -60,7 +60,6 @@ class MemoryImageStore implements HearthImageStore {
   async get(roomKey: string, created: number) {
     return this.map.get(`${roomKey}#${created}`);
   }
-  prepare() {}
   async keepOnly(roomKey: string, created: number[]) {
     for (const key of [...this.map.keys()]) {
       const [room, at] = key.split('#');
@@ -76,7 +75,6 @@ export function makeFakeHearthHost(overrides: FakeHearthHostOverrides = {}): Fak
   const listeners = new Set<(from: AgentPubKeyB64, chunk: unknown) => void>();
   const host: FakeHearthHost = {
     myPubKey: overrides.myPubKey ?? 'uhCAkme',
-    roomKey,
     clock,
     kv,
     sent: [],

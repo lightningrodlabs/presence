@@ -12,7 +12,7 @@ import { decideFileRequestShape } from './hearth-file-pacing.js';
 import { FileDownloads, type DownloadState } from './hearth-file-downloads.js';
 import { FileSender, FileShares } from './hearth-file-shares.js';
 import { mentions, type MentionMember } from './hearth-mentions.js';
-import { HearthHistory } from './hearth-history.js';
+import { HearthHistory, MAX_STORED_MESSAGES } from './hearth-history.js';
 import type { HearthHost } from './hearth-host.js';
 import { MAX_MESSAGE_CHARACTERS, parseHearthChunk, type HearthChunk } from './hearth-payload.js';
 import {
@@ -25,6 +25,19 @@ import { HearthStream, type HearthMessage } from './hearth-stream.js';
 import { UnconfirmedMessages } from './hearth-unconfirmed.js';
 
 export type HearthUnread = { count: number; mentioned: boolean };
+
+/**
+ * The most messages the stream holds in memory; past it the oldest received
+ * go. Twice what the history stores, so the stored ones are always held. A
+ * memory bound against a flooding peer, NOT liveness.
+ */
+export const MAX_STREAM_MESSAGES = 2 * MAX_STORED_MESSAGES;
+/**
+ * How long a history save waits for more changes to write with it, so a burst
+ * of received messages or acks costs one write. Write coalescing of the
+ * stored history, NOT liveness. A pending save is written at `stop()`.
+ */
+export const HISTORY_SAVE_COALESCE_MS = 1000;
 
 export class RoomHearth {
   readonly stream = new HearthStream();
@@ -42,6 +55,7 @@ export class RoomHearth {
   private started = false;
   private stopped = false;
   private pingTimer: number | undefined;
+  private saveTimer: number | undefined;
   private unsubscribe: (() => void) | undefined;
   private shares = new FileShares();
   private sender: FileSender;
@@ -101,6 +115,7 @@ export class RoomHearth {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.unconfirmed.stop();
+    if (this.saveTimer !== undefined) this.saveNow();
     this.history.stop();
     this.sender.stop();
     this.fileDownloads.stop();
@@ -152,11 +167,14 @@ export class RoomHearth {
       received: now,
     };
     this.stream.addMessage(message);
-    this.history.save();
+    this.stream.keepLastReceived(MAX_STREAM_MESSAGES);
+    // Our own message is written at once, so a reload right after keeps it.
+    this.saveNow();
 
     const targets = this.currentTargets(now);
     if (targets.length === 0) return;
     for (const peer of targets) this.unconfirmed.sent(peer, created);
+    this.logImageSend(message, targets.length);
     this.host.send(targets, toChunk(message)).catch(() => {
       this.host.log(`HearthSend failed targets=${targets.length}`);
     });
@@ -229,7 +247,8 @@ export class RoomHearth {
           received: now,
         });
         if (isNew) {
-          this.history.save();
+          this.stream.keepLastReceived(MAX_STREAM_MESSAGES);
+          this.requestSave();
           if (!this.visible) {
             const mentioned = mentions(chunk.text, this.host.myNickname() ?? '');
             this._unread.update(u => ({
@@ -243,9 +262,11 @@ export class RoomHearth {
         break;
       }
       case 'Ack':
-        this.stream.addAck(chunk.created, from);
+        // Only our own messages are confirmed to us; any other Ack would
+        // grow the acks and cost a write for nothing.
+        if (this.stream.findMessage(chunk.created)?.from !== this.host.myPubKey) break;
         this.unconfirmed.confirmed(from, chunk.created);
-        this.history.save();
+        if (this.stream.addAck(chunk.created, from)) this.requestSave();
         break;
       case 'Ping':
         break;
@@ -307,7 +328,33 @@ export class RoomHearth {
   private resend(peer: AgentPubKeyB64, created: number): Promise<void> | undefined {
     const message = this.stream.findMessage(created);
     if (!message || message.from !== this.host.myPubKey) return undefined;
+    // Blocked after the send: never sent again (undefined drops the entry).
+    if (this.host.isBlocked(peer)) return undefined;
+    this.logImageSend(message, 1);
     return this.host.send([peer], toChunk(message));
+  }
+
+  /**
+   * Hearth sends do not go through the call's metered bus, so a large one is
+   * recorded here: one line per send of a message with an image, with its
+   * size in characters. Counts only.
+   */
+  private logImageSend(message: HearthMessage, targets: number): void {
+    if (message.attachment?.kind !== 'image') return;
+    this.host.log(`HearthSend image targets=${targets} chars=${message.attachment.dataUrl.length}`);
+  }
+
+  /** Writes the history after HISTORY_SAVE_COALESCE_MS, once for all changes until then. */
+  private requestSave(): void {
+    if (this.saveTimer !== undefined || this.stopped) return;
+    this.saveTimer = this.host.clock.setTimeout(() => this.saveNow(), HISTORY_SAVE_COALESCE_MS);
+  }
+
+  /** Writes the history now, with any pending save. */
+  private saveNow(): void {
+    this.host.clock.clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    this.history.save();
   }
 
   /** Pings and acks are not awaited, and their failure is not logged: they repeat. */
