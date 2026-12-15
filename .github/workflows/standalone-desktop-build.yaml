@@ -229,6 +229,16 @@ jobs:
         run: |
           mkdir -p out
           find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
+          # Put the run number in each file name, so the installers of two
+          # test builds download under different names
+          # (Presence_0.17.4_amd64-test.19.AppImage).
+          for f in out/*; do
+            case "$f" in
+              *-setup.exe) ext=-setup.exe ;;
+              *) ext=".${f##*.}" ;;
+            esac
+            mv "$f" "${f%"$ext"}-test.${{ github.run_number }}${ext}"
+          done
           ls -l out
           test -n "$(ls out)"
 
@@ -240,7 +250,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: presence-standalone-${{ matrix.name }}
+          name: presence-standalone-${{ matrix.name }}-test.${{ github.run_number }}
           path: out/*
 
   # One hosted job attaches every platform's installers to the prerelease,
