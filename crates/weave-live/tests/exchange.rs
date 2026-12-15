@@ -1,5 +1,5 @@
 mod common;
-use weave_live::{Error, Session, SessionConfig, VideoConfig};
+use weave_live::{Error, Session, SessionConfig, SubscriptionState, VideoConfig};
 
 #[tokio::test]
 async fn two_sessions_in_one_process_have_different_endpoint_ids() {
@@ -23,22 +23,13 @@ async fn a_bad_relay_url_is_a_bind_error() {
     assert!(matches!(r, Err(Error::Bind(_))));
 }
 
-use weave_live::SubscriptionState;
-
 #[tokio::test]
 async fn b_receives_the_video_and_audio_that_a_pushes() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
+    let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
-    let (states, frames, audio) = common::collect(&mut sub, 6000).await;
-    assert!(matches!(states.first(), Some(SubscriptionState::Connecting)), "{states:?}");
-    assert!(states.iter().any(|s| matches!(s, SubscriptionState::Connected)), "{states:?}");
-    assert!(frames.len() >= 45, "got {}", frames.len());
-    assert!(frames.iter().all(|f| (f.width, f.height) == (320, 180) && f.data.len() == 320 * 180 * 3 / 2));
-    assert!(audio >= 100, "got {audio}");
+    let seen = common::until(&mut sub, |s| s.frames.len() >= 45 && s.audio >= 100).await;
+    assert_eq!(seen.states, [SubscriptionState::Connecting, SubscriptionState::Connected]);
+    assert!(seen.frames.iter().all(|f| (f.width, f.height) == (320, 180) && f.data.len() == 320 * 180 * 3 / 2));
     pump.abort();
     a.close().await;
     b.close().await;
@@ -70,19 +61,14 @@ async fn a_push_before_publishing_is_accepted_and_nothing_works_after_close() {
 
 #[tokio::test]
 async fn video_off_stops_frames_and_keeps_audio() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
+    let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
-    let (_, frames, _) = common::collect(&mut sub, 4000).await;
-    assert!(!frames.is_empty(), "video flows before it is turned off");
+    common::until(&mut sub, |s| !s.frames.is_empty()).await;
     a.set_publishing(true, false).await.unwrap();
-    common::collect(&mut sub, 1000).await;
-    let (_, frames, audio) = common::collect(&mut sub, 3000).await;
-    assert_eq!(frames.len(), 0);
-    assert!(audio >= 50, "got {audio}");
+    // Frames that were already on their way.
+    common::collect(&mut sub, 2000).await;
+    let seen = common::until(&mut sub, |s| s.audio >= 50).await;
+    assert_eq!(seen.frames.len(), 0);
     pump.abort();
     a.close().await;
     b.close().await;

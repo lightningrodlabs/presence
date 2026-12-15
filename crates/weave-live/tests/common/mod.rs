@@ -76,3 +76,58 @@ pub async fn collect(
     }
     (states, frames, audio)
 }
+
+/// Bounds a test's wait for a condition. Not a liveness threshold.
+pub const LIMIT: Duration = Duration::from_secs(30);
+
+/// What a subscription delivered.
+#[derive(Default)]
+pub struct Seen {
+    pub states: Vec<SubscriptionState>,
+    pub frames: Vec<I420Frame>,
+    pub audio: usize,
+}
+
+impl Seen {
+    pub fn connected(&self) -> bool {
+        self.states.contains(&SubscriptionState::Connected)
+    }
+    pub fn failed(&self) -> bool {
+        matches!(self.states.last(), Some(SubscriptionState::Failed { .. }))
+    }
+}
+
+/// Reads events until `done` is true. Panics after `LIMIT`, or if the stream ends first.
+pub async fn until(sub: &mut Subscription, done: impl Fn(&Seen) -> bool) -> Seen {
+    let mut seen = Seen::default();
+    let end = tokio::time::Instant::now() + LIMIT;
+    while !done(&seen) {
+        match tokio::time::timeout_at(end, sub.next()).await {
+            Ok(Some(SubscriptionEvent::State(s))) => seen.states.push(s),
+            Ok(Some(SubscriptionEvent::Video(f))) => seen.frames.push(f),
+            Ok(Some(SubscriptionEvent::Audio(_))) => seen.audio += 1,
+            Ok(None) | Err(_) => panic!(
+                "the condition was not met: states {:?}, {} frames, {} audio blocks",
+                seen.states,
+                seen.frames.len(),
+                seen.audio
+            ),
+        }
+    }
+    seen
+}
+
+/// Two sessions in one room. `a` publishes both kinds to `b` and a pump feeds it.
+pub async fn pair(width: u32, height: u32) -> (Session, Session, tokio::task::JoinHandle<()>) {
+    let a = open("room", width, height, 15).await;
+    let b = open("room", width, height, 15).await;
+    a.set_publishing(true, true).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
+    let pump = pump(&a, width, height, 15);
+    (a, b, pump)
+}
+
+/// The tests name the software codec. A build with a hardware feature uses another.
+pub fn software_codec() -> bool {
+    !cfg!(feature = "vaapi") && !cfg!(feature = "nvidia")
+}

@@ -1,21 +1,12 @@
 mod common;
 use std::time::Duration;
-use weave_live::{Origin, SubscriptionEvent, SubscriptionState};
-
-fn failed(s: &SubscriptionState) -> bool {
-    matches!(s, SubscriptionState::Failed { .. })
-}
+use weave_live::{Origin, SubscriptionState};
 
 #[tokio::test]
 async fn a_stalled_reader_loses_media_and_does_not_get_it_late() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
+    let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
-    let (_, frames, _) = common::collect(&mut sub, 4000).await;
-    assert!(!frames.is_empty(), "media flows before the stall");
+    common::until(&mut sub, |s| !s.frames.is_empty() && s.audio > 0).await;
 
     tokio::time::sleep(Duration::from_secs(3)).await;
     let (_, _, audio) = common::collect(&mut sub, 1000).await;
@@ -42,9 +33,8 @@ async fn nothing_arrives_before_the_origin_publishes() {
     assert_eq!((frames.len(), audio), (0, 0));
 
     a.set_publishing(true, true).await.unwrap();
-    let (states, frames, _) = common::collect(&mut sub, 5000).await;
-    assert_eq!(states, [SubscriptionState::Connected]);
-    assert!(!frames.is_empty());
+    let seen = common::until(&mut sub, |s| !s.frames.is_empty()).await;
+    assert_eq!(seen.states, [SubscriptionState::Connected]);
     pump.abort();
     a.close().await;
     b.close().await;
@@ -61,9 +51,8 @@ async fn a_reader_admitted_after_it_subscribed_reads() {
     let (states, frames, _) = common::collect(&mut sub, 2000).await;
     assert_eq!((states, frames.len()), (vec![SubscriptionState::Connecting], 0));
     a.set_audience(&[b.endpoint_id()]).unwrap();
-    let (states, frames, _) = common::collect(&mut sub, 5000).await;
-    assert_eq!(states, [SubscriptionState::Connected]);
-    assert!(!frames.is_empty());
+    let seen = common::until(&mut sub, |s| !s.frames.is_empty()).await;
+    assert_eq!(seen.states, [SubscriptionState::Connected]);
     pump.abort();
     a.close().await;
     b.close().await;
@@ -72,25 +61,17 @@ async fn a_reader_admitted_after_it_subscribed_reads() {
 /// Pin: removal from the audience ends the subscription. A new one is needed.
 #[tokio::test]
 async fn a_reader_removed_and_admitted_again_needs_a_new_subscription() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
+    let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
-    let (_, frames, _) = common::collect(&mut sub, 4000).await;
-    assert!(!frames.is_empty());
+    common::until(&mut sub, |s| !s.frames.is_empty()).await;
 
     a.set_audience(&[]).unwrap();
-    let (states, _, _) = common::collect(&mut sub, 8000).await;
-    assert!(states.last().is_some_and(failed), "{states:?}");
+    common::until(&mut sub, |s| s.failed()).await;
     assert!(sub.next().await.is_none(), "the stream ends after Failed");
 
     a.set_audience(&[b.endpoint_id()]).unwrap();
     let mut again = b.subscribe(a.origin(), 180);
-    let (states, frames, _) = common::collect(&mut again, 5000).await;
-    assert!(states.contains(&SubscriptionState::Connected), "{states:?}");
-    assert!(!frames.is_empty());
+    common::until(&mut again, |s| s.connected() && !s.frames.is_empty()).await;
     pump.abort();
     a.close().await;
     b.close().await;
@@ -98,21 +79,11 @@ async fn a_reader_removed_and_admitted_again_needs_a_new_subscription() {
 
 #[tokio::test]
 async fn close_ends_the_stream_with_closed() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
+    let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
-    common::collect(&mut sub, 3000).await;
+    common::until(&mut sub, |s| s.connected()).await;
     sub.close();
-    let mut last = None;
-    while let Ok(Some(event)) = tokio::time::timeout(Duration::from_secs(3), sub.next()).await {
-        if let SubscriptionEvent::State(s) = event {
-            last = Some(s);
-        }
-    }
-    assert_eq!(last, Some(SubscriptionState::Closed));
+    common::until(&mut sub, |s| s.states.last() == Some(&SubscriptionState::Closed)).await;
     assert!(sub.next().await.is_none());
     pump.abort();
     a.close().await;
@@ -121,18 +92,14 @@ async fn close_ends_the_stream_with_closed() {
 
 #[tokio::test]
 async fn the_origin_closing_fails_the_subscription_once() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
+    let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
-    common::collect(&mut sub, 3000).await;
+    common::until(&mut sub, |s| s.connected()).await;
     pump.abort();
     a.close().await;
-    let (states, _, _) = common::collect(&mut sub, 10_000).await;
-    assert_eq!(states.iter().filter(|s| failed(s)).count(), 1, "{states:?}");
-    assert!(states.last().is_some_and(failed));
+    let seen = common::until(&mut sub, |s| s.failed()).await;
+    assert_eq!(seen.states.len(), 1, "{:?}", seen.states);
+    assert!(sub.next().await.is_none());
     b.close().await;
 }
 
@@ -141,15 +108,16 @@ async fn a_subscription_that_cannot_start_fails_and_ends() {
     let a = common::open("room", 320, 180, 15).await;
     let b = common::open("room", 320, 180, 15).await;
     let mut bad = b.subscribe(Origin { endpoint_id: "garbage".into(), ..a.origin() }, 180);
-    let (states, _, _) = common::collect(&mut bad, 2000).await;
-    assert_eq!(states.len(), 2, "{states:?}");
-    assert!(states[0] == SubscriptionState::Connecting && failed(&states[1]));
+    let seen = common::until(&mut bad, |s| s.failed()).await;
+    assert_eq!(seen.states.len(), 2, "{:?}", seen.states);
+    assert_eq!(seen.states[0], SubscriptionState::Connecting);
+    assert!(bad.next().await.is_none());
 
     b.close().await;
     let mut late = b.subscribe(a.origin(), 180);
-    let (states, _, _) = common::collect(&mut late, 2000).await;
+    let seen = common::until(&mut late, |s| s.failed()).await;
     assert_eq!(
-        states,
+        seen.states,
         [
             SubscriptionState::Connecting,
             SubscriptionState::Failed { reason: "the session is closed".into() }
@@ -164,9 +132,9 @@ async fn an_origin_that_names_another_relay_is_refused() {
     let b = common::open("room", 320, 180, 15).await;
     let origin = Origin { relay_url: Some("https://example.invalid./".into()), ..a.origin() };
     let mut sub = b.subscribe(origin, 180);
-    let (states, _, _) = common::collect(&mut sub, 2000).await;
+    let seen = common::until(&mut sub, |s| s.failed()).await;
     assert_eq!(
-        states,
+        seen.states,
         [
             SubscriptionState::Connecting,
             SubscriptionState::Failed { reason: "the origin names another relay".into() }
@@ -178,26 +146,19 @@ async fn an_origin_that_names_another_relay_is_refused() {
 
 #[tokio::test]
 async fn a_dropped_session_closes_like_a_closed_one() {
-    let a = common::open("room", 320, 180, 15).await;
-    let b = common::open("room", 320, 180, 15).await;
-    a.set_publishing(true, true).await.unwrap();
+    let (a, b, pump) = common::pair(320, 180).await;
     b.set_publishing(true, true).await.unwrap();
-    a.set_audience(&[b.endpoint_id()]).unwrap();
     b.set_audience(&[a.endpoint_id()]).unwrap();
-    let pump = common::pump(&a, 320, 180, 15);
     let mut reads_a = b.subscribe(a.origin(), 180);
     // a's own subscription stays alive after the drop.
     let mut reads_b = a.subscribe(b.origin(), 180);
-    let (states, _, _) = common::collect(&mut reads_a, 4000).await;
-    assert!(states.contains(&SubscriptionState::Connected), "{states:?}");
-    common::collect(&mut reads_b, 500).await;
+    common::until(&mut reads_a, |s| s.connected()).await;
+    common::until(&mut reads_b, |s| s.connected()).await;
 
     pump.abort();
     let _ = pump.await;
     drop(a);
-    let (states, _, _) = common::collect(&mut reads_a, 15_000).await;
-    assert!(states.last().is_some_and(failed), "b's subscription ends: {states:?}");
-    let (states, _, _) = common::collect(&mut reads_b, 5000).await;
-    assert!(states.last().is_some_and(failed), "the dropped session's own subscription ends: {states:?}");
+    common::until(&mut reads_a, |s| s.failed()).await;
+    common::until(&mut reads_b, |s| s.failed()).await;
     b.close().await;
 }

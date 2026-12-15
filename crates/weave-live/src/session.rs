@@ -23,7 +23,7 @@ use iroh_live::{
 };
 
 use crate::{
-    broadcast_name, endpoint_plan, ladder_for, Audience, AudioBlock, Error, I420Frame, Origin,
+    broadcast_name, ladder_for, Audience, AudioBlock, Error, I420Frame, Origin,
     SessionConfig, Subscription, AUDIO_BLOCK_SAMPLES, AUDIO_SAMPLE_RATE,
 };
 
@@ -76,14 +76,15 @@ struct Inner {
 impl Session {
     /// Binds a new endpoint with a new key. Nothing is published yet.
     pub async fn open(config: SessionConfig) -> Result<Session, Error> {
-        let plan = endpoint_plan(config.relay_url.as_deref());
         let bind = |e: &dyn std::fmt::Display| Error::Bind(e.to_string());
         let lookup = MemoryLookup::new();
         let mut builder = EndpointConfig::default()
             .apply(Builder::empty())
             .clear_address_lookup()
             .address_lookup(lookup.clone());
-        builder = match &plan.relay {
+        // One relay, the host's. The n0 address lookup is cleared above and never
+        // runs: the host announces addresses. Direct paths stay on.
+        builder = match &config.relay_url {
             Some(url) => {
                 let url: RelayUrl = url.parse().map_err(|e| bind(&e))?;
                 builder.relay_mode(RelayMode::custom([url]))

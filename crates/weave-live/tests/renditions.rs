@@ -9,16 +9,17 @@ async fn the_height_limit_picks_the_rendition() {
     a.set_audience(&[b.endpoint_id()]).unwrap();
     let pump = common::pump(&a, 1280, 720, 15);
     let mut sub = b.subscribe(a.origin(), 180);
-    let (states, frames, _) = common::collect(&mut sub, 5000).await;
-    assert!(states.contains(&SubscriptionState::Connected), "{states:?}");
-    assert!(!frames.is_empty());
-    assert!(frames.iter().all(|f| (f.width, f.height) == (320, 180)), "{:?}", frames.iter().map(|f| f.height).collect::<Vec<_>>());
+    let seen = common::until(&mut sub, |s| s.connected() && s.frames.len() >= 5).await;
+    assert!(
+        seen.frames.iter().all(|f| (f.width, f.height) == (320, 180)),
+        "{:?}",
+        seen.frames.iter().map(|f| f.height).collect::<Vec<_>>()
+    );
 
     sub.set_max_height(720);
-    let (_, frames, _) = common::collect(&mut sub, 5000).await;
-    let first_big = frames.iter().position(|f| (f.width, f.height) == (1280, 720));
-    assert!(first_big.is_some(), "{:?}", frames.iter().map(|f| f.height).collect::<Vec<_>>());
-    assert!(frames[first_big.unwrap()..].iter().all(|f| f.height == 720));
+    common::until(&mut sub, |s| s.frames.iter().any(|f| (f.width, f.height) == (1280, 720))).await;
+    let seen = common::until(&mut sub, |s| s.frames.len() >= 10).await;
+    assert!(seen.frames.iter().all(|f| f.height == 720), "the picture stays at the new rendition");
     pump.abort();
     a.close().await;
     b.close().await;

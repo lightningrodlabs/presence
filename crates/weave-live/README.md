@@ -39,6 +39,11 @@ session.close().await;
 - One endpoint and one node per session. The endpoint key is new for each session and is never stored.
 - The audience is empty at first, so nobody can read a new session's broadcast.
 - The audience limits who can read us. It does not limit whom we can read.
+- `set_audience` takes ids in either letter case. If one id does not parse, it returns `Error::BadId` and changes nothing.
+- A subscription uses a relay only if the origin names this session's own relay. An origin that names another relay is refused with `Failed`.
+- A session that is dropped closes as `close()` does.
+- `set_publishing` applies both kinds or neither.
+- A received frame that does not convert is lost and counted (`video_frames_failed`).
 - A source is published at its own size and at each of the heights 180 and 360 that is under its height (`ladder_for`).
 - A reader plays the tallest rendition at or under its height limit, or the lowest one if every rendition is taller (`pick_rendition`).
 - The n0 address lookup is never used. A subscriber gets the origin's relay URL and direct addresses from the host.
@@ -64,7 +69,8 @@ None of these is a liveness threshold.
 ## Not covered by the tests
 
 - A relay path. Every test uses direct addresses on one machine.
-- A hardware codec. The tests assert the software codec `openh264`.
+- A hardware codec. With the `vaapi` or `nvidia` feature on, the tests skip the codec name.
+- That the n0 address lookup is off. No test in one process can show that no DNS query is made. The evidence is the `clear_address_lookup()` call in `src/session.rs`.
 - A real network, and more than three sessions.
 - `set_publishing` turned on again after it was turned off.
 - `origin()` is a snapshot. After a network change the host must read it again and tell the readers.

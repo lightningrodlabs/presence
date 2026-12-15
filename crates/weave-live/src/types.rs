@@ -58,8 +58,6 @@ pub enum Error {
     Bind(String),
     #[error("could not publish: {0}")]
     Publish(String),
-    #[error("could not subscribe: {0}")]
-    Subscribe(String),
     #[error("not an endpoint id: {0}")]
     BadId(String),
 }
