@@ -1,0 +1,236 @@
+name: standalone-mobile-build
+# Test builds of the stand-alone Presence app (apps/standalone) for Android,
+# and a compile-and-link check for iOS. Like the desktop builds
+# (standalone-desktop-build.yaml), a build runs on Moss's production bootstrap
+# server and relay and bundles the RELEASED happ of ui/package.json's version
+# (scripts/fetch-released-happ.mjs), so a share code from a Moss group joins.
+#
+# Run by hand from the Actions tab ("Run workflow"): each run creates a GitHub
+# prerelease tagged standalone-mobile-v<version>-test.<run number> and uploads
+# the Android APK to it. GitHub shows that button only for a workflow on the
+# repository's default branch.
+#
+# A pull request that changes this file, or the Android project, builds too.
+# It uploads workflow artifacts and creates no release.
+#
+# Android: a debug APK for arm64 phones, built in the flake's tauriAndroid
+# shell (the same SDK, NDK and Rust as a local build). Debug, so that
+# chrome://inspect attaches to its webview. See "Signing" at the android job.
+#
+# iOS: the job builds for the simulator on the org's self-hosted Mac, unsigned.
+# It proves that the app compiles and links for iOS and it uploads the
+# generated Xcode project (gen/apple), which cannot be generated on Linux. It
+# makes nothing a phone can install: that needs the items listed in
+# apps/standalone/MOBILE.md ("iOS: what is missing").
+on:
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Short note shown on the release page'
+        required: false
+        default: 'Stand-alone mobile test build.'
+  pull_request:
+    paths:
+      - .github/workflows/standalone-mobile-build.yaml
+      - apps/standalone/src-tauri/gen/android/**
+      - apps/standalone/src-tauri/Info.ios.plist
+
+concurrency:
+  group: standalone-mobile-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  create-release:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.TAG }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute tag
+        id: tag
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./ui/package.json').version")
+          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "TAG=standalone-mobile-v${VERSION}-test.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Create prerelease
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        shell: bash
+        run: |
+          gh release create "${{ steps.tag.outputs.TAG }}" \
+            --title "Presence stand-alone mobile ${{ steps.tag.outputs.VERSION }} (test ${{ github.run_number }})" \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --notes "${RELEASE_NOTES}
+
+          ## Read before installing
+
+          - Android only, for arm64 phones (Android 7 and later). Download the .apk on the phone, open it, and allow your browser to install apps when Android asks.
+          - It is a debug build. If an earlier test build is installed and Android refuses the update (the signatures differ), uninstall the earlier one first. That deletes its spaces.
+          - The app joins Moss's production network. Paste or scan a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
+          - Each install is a new agent, not your Moss identity.
+          - The call stops when the app goes to the background.
+          - There is no iOS build yet."
+
+  android:
+    needs: [create-release]
+    # The release job is skipped on a pull request; build anyway.
+    if: ${{ !cancelled() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Android SDK and NDK in the nix store, the Rust build directory and
+      # Gradle need more than a hosted runner's free disk.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          large-packages: false
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Read only: the runtime's Android SDK composition is in this cache.
+      - uses: cachix/cachix-action@v15
+        with:
+          name: holochain-ci
+          skipPush: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/standalone/src-tauri -> target
+          key: android-${{ hashFiles('flake.lock') }}
+          cache-on-failure: true
+
+      - run: nix develop .#tauriAndroid -c npm ci
+
+      - name: The released happ of this version
+        run: nix develop .#tauriAndroid -c npm run fetch:happ
+
+      # Signing. A debug APK is signed with the debug keystore of the machine
+      # that built it. A hosted runner makes a new one on each run, so Android
+      # refuses to install one test build over another. If the repository has
+      # the secret ANDROID_DEBUG_KEYSTORE_BASE64 (a base64 debug.keystore with
+      # the standard debug alias and passwords), every run signs with that one
+      # and updates install. Without it the build still succeeds.
+      - name: Use the shared debug keystore, if there is one
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.android"
+            (umask 077 && printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore")
+            echo "Signing with the shared debug keystore."
+          else
+            echo "::notice::No ANDROID_DEBUG_KEYSTORE_BASE64 secret: this APK is signed with a one-run debug key and will not install over another test build."
+          fi
+
+      - name: Build
+        run: nix develop .#tauriAndroid -c npm run tauri -w apps/standalone -- android build --debug --target aarch64 --apk
+
+      - name: Collect the APK
+        run: |
+          mkdir -p out
+          VERSION=$(node -p "require('./ui/package.json').version")
+          APK=$(find apps/standalone/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+          test -n "$APK"
+          cp "$APK" "out/Presence_${VERSION}_android-arm64-test.${{ github.run_number }}.apk"
+          ls -l out
+          # The declared permissions, for the build log.
+          AAPT=$(nix develop .#tauriAndroid -c bash -c 'ls "$ANDROID_HOME"/build-tools/*/aapt | head -n 1')
+          nix develop .#tauriAndroid -c "$AAPT" dump permissions out/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: presence-standalone-android-test.${{ github.run_number }}
+          path: out/*
+
+  ios-simulator:
+    # Only on a pull request: the job makes no installer, so a run by hand
+    # has nothing to publish from it.
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The same Rust as the flake's shells.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      # As in the desktop workflow: the self-hosted Mac keeps its build
+      # directory between runs, outside the checkout.
+      - name: Persistent build directory
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: The released happ of this version
+        run: npm run fetch:happ
+
+      # Needs full Xcode. `tauri ios init` installs xcodegen and
+      # libimobiledevice through Homebrew if they are missing. It reads
+      # bundle.iOS.frameworks and merges Info.plist and Info.ios.plist.
+      - name: Generate the Xcode project
+        run: npm run tauri -w apps/standalone -- ios init
+
+      - name: Build for the simulator
+        run: npm run tauri -w apps/standalone -- ios build --target aarch64-sim --debug --ci
+
+      - name: Collect the generated project
+        if: always()
+        run: |
+          cd apps/standalone/src-tauri/gen
+          tar --exclude apple/Externals --exclude apple/build -czf "$RUNNER_TEMP/gen-apple.tar.gz" apple
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: presence-standalone-gen-apple-${{ github.run_number }}
+          path: ${{ runner.temp }}/gen-apple.tar.gz
+
+  upload-release:
+    needs: [create-release, android]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: presence-standalone-android-*
+          path: out
+          merge-multiple: true
+      - name: Upload to the prerelease
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -l out
+          gh release upload "${{ needs.create-release.outputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
