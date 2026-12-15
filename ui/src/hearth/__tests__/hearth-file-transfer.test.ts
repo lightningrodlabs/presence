@@ -301,6 +301,63 @@ describe('several downloads from one sender', () => {
   });
 });
 
+describe('sends that do not settle', () => {
+  async function stalled() {
+    const env = await setup();
+    await env.a.offerFile(fileOf(bytesOf(100_000)));
+    const fileId = (get(env.a.stream.messages)[0].attachment as { fileId: string }).fileId;
+    const settlers: Array<() => void> = [];
+    let outstanding = 0;
+    let peak = 0;
+    const real = env.hostA.send.bind(env.hostA);
+    env.hostA.send = (to, chunk) => {
+      void real(to, chunk);
+      if (chunk.t !== 'FileChunk') return Promise.resolve();
+      peak = Math.max(peak, ++outstanding);
+      return new Promise<void>(resolve =>
+        settlers.push(() => {
+          outstanding--;
+          resolve();
+        }),
+      );
+    };
+    const req = (transferId: string, offset: number) =>
+      env.hostA.deliver(BEN, { t: 'FileReq', fileId, transferId, offset, length: 100 });
+    return { ...env, settlers, req, peak: () => peak, outstanding: () => outstanding };
+  }
+  const total = HEARTH_FILE_TRANSFERS_MAX * HEARTH_FILE_QUEUE_MAX;
+
+  it('keeps reads and unsettled sends at or under the total, and serves again after they settle', async () => {
+    const { clock, req, settlers, peak, outstanding } = await stalled();
+    const read = vi.spyOn(FileShares.prototype, 'read');
+    for (let i = 0; i < 100; i++) {
+      req(`t-${i % HEARTH_FILE_TRANSFERS_MAX}`, i * 100);
+      await flush();
+      expect(read.mock.calls.length).toBeLessThanOrEqual(total);
+    }
+    await run(clock, 1000, 50);
+    expect(read.mock.calls.length).toBeLessThanOrEqual(total);
+    expect(peak()).toBeLessThanOrEqual(total);
+    expect(outstanding()).toBeLessThanOrEqual(total);
+    const before = read.mock.calls.length;
+    for (const settle of settlers.splice(0)) settle();
+    await run(clock, 100, 10);
+    req('t-0', 50_000);
+    await run(clock, 100, 10);
+    expect(read.mock.calls.length).toBe(before + 1);
+  });
+
+  it('refuses a repeat of a request that is being sent', async () => {
+    const { clock, req } = await stalled();
+    const read = vi.spyOn(FileShares.prototype, 'read');
+    req('t-1', 0);
+    await run(clock, 50, 10);
+    req('t-1', 0);
+    await run(clock, 50, 10);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('what the sender reads', () => {
   it('does not read for hostile requests, and does for a valid one (negative control)', async () => {
     const { clock, hostA, a } = await setup();

@@ -77,6 +77,8 @@ type Queue = {
   inFlight: number;
   /** Requests being served, by transfer. */
   serving: Map<string, number>;
+  /** `transferId#offset` of requests whose send has not settled. */
+  active: Set<string>;
   lastSettledAt: number | undefined;
   timer: number | undefined;
 };
@@ -106,7 +108,7 @@ export class FileSender {
     }
     let queue = this.queues.get(from);
     if (!queue) {
-      queue = { requests: [], inFlight: 0, serving: new Map(), lastSettledAt: undefined, timer: undefined };
+      queue = { requests: [], inFlight: 0, serving: new Map(), active: new Set(), lastSettledAt: undefined, timer: undefined };
       this.queues.set(from, queue);
     }
     const held =
@@ -115,10 +117,19 @@ export class FileSender {
     const transfers = new Set([...queue.requests.map(r => r.transferId), ...queue.serving.keys()]);
     const overTransfers =
       !transfers.has(request.transferId) && transfers.size >= HEARTH_FILE_TRANSFERS_MAX;
-    const repeat = queue.requests.some(
-      r => r.transferId === request.transferId && r.offset === request.offset,
-    );
-    if (held >= HEARTH_FILE_QUEUE_MAX || overTransfers || repeat) {
+    const repeat =
+      queue.active.has(`${request.transferId}#${request.offset}`) ||
+      queue.requests.some(
+        r => r.transferId === request.transferId && r.offset === request.offset,
+      );
+    // Queued plus sends not yet settled, whatever transfer they belong to.
+    const total = queue.requests.length + queue.inFlight;
+    if (
+      held >= HEARTH_FILE_QUEUE_MAX ||
+      overTransfers ||
+      repeat ||
+      total >= HEARTH_FILE_TRANSFERS_MAX * HEARTH_FILE_QUEUE_MAX
+    ) {
       this.b.log(`HearthFile request dropped held=${held}`);
     } else {
       queue.requests.push(request);
@@ -155,6 +166,7 @@ export class FileSender {
       }
       const request = queue.requests.shift()!;
       queue.inFlight++;
+      queue.active.add(`${request.transferId}#${request.offset}`);
       queue.serving.set(request.transferId, (queue.serving.get(request.transferId) ?? 0) + 1);
       void this.serve(from, queue, request);
     }
@@ -190,6 +202,7 @@ export class FileSender {
       });
     } finally {
       queue.inFlight--;
+      queue.active.delete(`${request.transferId}#${request.offset}`);
       release();
       queue.lastSettledAt = this.b.clock.now();
       if (!this.stopped) this.drain(from);

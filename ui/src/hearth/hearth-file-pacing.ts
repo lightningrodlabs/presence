@@ -35,9 +35,10 @@ export const HEARTH_FILE_QUEUE_MAX = 8;
 /**
  * The most transfers of one requester that hold requests at the sender, and
  * the most downloads the downloader runs from one sender. With the queue
- * bound, a peer makes us hold at most `HEARTH_FILE_TRANSFERS_MAX *
- * HEARTH_FILE_QUEUE_MAX` requests and read that many chunks at once. A request
- * of a transfer past it is dropped. Memory bound, NOT liveness.
+ * bound, requests queued plus sends not yet settled for one requester never
+ * exceed `HEARTH_FILE_TRANSFERS_MAX * HEARTH_FILE_QUEUE_MAX`, so at most that
+ * many chunks are read or built at once. A request past either bound is dropped.
+ * Memory bound, NOT liveness.
  */
 export const HEARTH_FILE_TRANSFERS_MAX = 4;
 
