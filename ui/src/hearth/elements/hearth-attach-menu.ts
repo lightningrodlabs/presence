@@ -93,7 +93,7 @@ export class HearthAttachMenu extends LitElement {
       <button
         class="trigger stop-dictation ${finishing ? 'finishing' : 'listening'}"
         aria-label=${label}
-        ?disabled=${finishing || this.dictationState === 'starting'}
+        ?disabled=${finishing}
         @click=${() => this._toggleDictation()}
       >
         ${finishing || this.dictationState === 'starting'

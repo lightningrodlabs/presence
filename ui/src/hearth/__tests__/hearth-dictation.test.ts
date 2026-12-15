@@ -404,4 +404,116 @@ describe('hearthDictationFor', () => {
       spy.mockRestore();
     }
   });
+
+  describe('a pending start can be cancelled', () => {
+    const isAbort = (e: unknown) => (e as Error).name === 'AbortError';
+
+    it('negative control: with no abort, a track that delivers no frame holds the mic and blocks a new start', async () => {
+      const s = setup();
+      void s.dictation.start(s.on).catch(() => undefined);
+      await flush();
+      expect(s.opened[0].released).toBe(0);
+      await expect(s.dictation.start(s.on)).rejects.toThrow('already running');
+    });
+
+    it('abort while waiting for the first frame releases the mic once, rejects, and a new start can run', async () => {
+      const s = setup();
+      const ac = new AbortController();
+      const started = s.dictation.start(s.on, { signal: ac.signal });
+      const outcome = started.then(() => undefined, e => e);
+      await flush();
+      ac.abort();
+      expect(isAbort(await outcome)).toBe(true);
+      expect(s.opened[0].released).toBe(1);
+      expect(processor.readers[0].cancelled).toBe(1);
+      expect(s.models.sessions).toHaveLength(0);
+      const h = await begin(s);
+      await h.stop();
+      expect(s.opened[1].released).toBe(1);
+    });
+
+    it('an already aborted signal opens nothing', async () => {
+      const s = setup();
+      const ac = new AbortController();
+      ac.abort();
+      await expect(s.dictation.start(s.on, { signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(s.openMic).not.toHaveBeenCalled();
+    });
+
+    it('abort while capabilities() never resolves rejects and leaves the dictation free', async () => {
+      const s = setup({ models: fakeLocalModels({ capabilitiesGate: new Promise(() => {}) }) });
+      const ac = new AbortController();
+      const outcome = s.dictation.start(s.on, { signal: ac.signal }).then(() => undefined, e => e);
+      await flush();
+      ac.abort();
+      expect(isAbort(await outcome)).toBe(true);
+      expect(s.openMic).not.toHaveBeenCalled();
+      const ac2 = new AbortController();
+      const second = s.dictation.start(s.on, { signal: ac2.signal }).then(() => undefined, e => e);
+      await flush();
+      ac2.abort();
+      expect(isAbort(await second)).toBe(true);
+    });
+
+    it('abort while openMic() is pending releases the mic when it arrives', async () => {
+      const models = fakeLocalModels();
+      let arrive!: () => void;
+      let released = 0;
+      const d = hearthDictationFor({
+        localModels: models.api,
+        micDeviceTrack: () => undefined,
+        openMic: () =>
+          new Promise(r => {
+            arrive = () => r({ track: new FakeTrack() as unknown as MediaStreamTrack, release: () => void (released += 1) });
+          }),
+        transcriptionRunning: () => false,
+      })!;
+      const ac = new AbortController();
+      const outcome = d.start({ interim() {}, final() {}, error() {} }, { signal: ac.signal }).then(() => undefined, e => e);
+      await flush();
+      ac.abort();
+      expect(isAbort(await outcome)).toBe(true);
+      arrive();
+      await flush();
+      expect(released).toBe(1);
+    });
+
+    it('abort while openSession() never resolves releases the mic; the late session is closed when it arrives', async () => {
+      let open!: () => void;
+      const s = setup({ models: fakeLocalModels({ openGate: new Promise<void>(r => (open = r)) }) });
+      const ac = new AbortController();
+      const outcome = s.dictation.start(s.on, { signal: ac.signal }).then(() => undefined, e => e);
+      await flush();
+      processor.readers[0].push(audioFrame([0, 0]));
+      await flush();
+      expect(s.opened[0].released).toBe(0);
+      ac.abort();
+      expect(isAbort(await outcome)).toBe(true);
+      expect(s.opened[0].released).toBe(1);
+      open();
+      await flush();
+      expect(s.models.sessions).toHaveLength(1);
+      expect(s.models.sessions[0].closed).toBe(1);
+    });
+
+    it('a track that ends during the first-frame wait gives the microphone error and releases', async () => {
+      const s = setup();
+      const outcome = s.dictation.start(s.on).then(() => undefined, e => e);
+      await flush();
+      s.opened[0].track.end();
+      expect(((await outcome) as Error).message).toBe('The microphone stopped');
+      expect(s.opened[0].released).toBe(1);
+      const h = await begin(s);
+      await h.stop();
+    });
+
+    it('a stream error while waiting for the first frame is reported as the microphone, not the speech service', async () => {
+      const s = setup();
+      const outcome = s.dictation.start(s.on).then(() => undefined, e => e);
+      await flush();
+      processor.readers[0].fail(new Error('stream broke'));
+      expect(((await outcome) as Error).message).toBe('The microphone stopped');
+      expect(s.opened[0].released).toBe(1);
+    });
+  });
 });

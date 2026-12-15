@@ -72,14 +72,26 @@ export class FakeSession {
   }
 }
 
-export function fakeLocalModels(opts: { available?: boolean; openFails?: boolean } = {}) {
+export function fakeLocalModels(
+  opts: {
+    available?: boolean;
+    openFails?: boolean;
+    /** `capabilities()` and `openSession()` wait on these. */
+    capabilitiesGate?: Promise<void>;
+    openGate?: Promise<void>;
+  } = {},
+) {
   const sessions: FakeSession[] = [];
   const openOptions: unknown[] = [];
   const api = {
-    capabilities: async () => ({ asr: { available: opts.available ?? true } }),
+    capabilities: async () => {
+      await opts.capabilitiesGate;
+      return { asr: { available: opts.available ?? true } };
+    },
     asr: {
       openSession: async (o: unknown) => {
         openOptions.push(o);
+        await opts.openGate;
         if (opts.openFails) throw new Error('refused');
         const s = new FakeSession();
         sessions.push(s);
@@ -113,6 +125,7 @@ export function installFakeProcessor() {
     track: unknown;
     push(frame: unknown): void;
     end(): void;
+    fail(e: Error): void;
     cancelled: number;
   }> = [];
   class FakeProcessor {
@@ -121,6 +134,7 @@ export function installFakeProcessor() {
       const queue: unknown[] = [];
       let wake: (() => void) | undefined;
       let done = false;
+      let error: Error | undefined;
       const ctl = {
         track,
         cancelled: 0,
@@ -132,12 +146,17 @@ export function installFakeProcessor() {
           done = true;
           wake?.();
         },
+        fail(e: Error) {
+          error = e;
+          wake?.();
+        },
       };
       readers.push(ctl);
       this.readable = {
         getReader: () => ({
           async read() {
-            while (queue.length === 0 && !done) await new Promise<void>(r => (wake = r));
+            while (queue.length === 0 && !done && !error) await new Promise<void>(r => (wake = r));
+            if (error) throw error;
             if (queue.length > 0) return { done: false, value: queue.shift() };
             return { done: true, value: undefined };
           },

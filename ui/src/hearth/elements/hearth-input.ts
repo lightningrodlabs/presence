@@ -96,6 +96,8 @@ export class HearthInput extends LitElement {
 
   /** The running session; undefined while idle or while a start is pending. */
   private _dictationHandle: { stop(): Promise<void> } | undefined;
+  /** Cancels a start still pending. */
+  private _dictationAbort: AbortController | undefined;
   /** Bumped when the element leaves, so a start still pending stops what it gets. */
   private _dictationRun = 0;
 
@@ -104,6 +106,8 @@ export class HearthInput extends LitElement {
 
   disconnectedCallback() {
     this._dictationRun += 1;
+    this._dictationAbort?.abort();
+    this._dictationAbort = undefined;
     void this._endDictation();
     super.disconnectedCallback();
   }
@@ -130,13 +134,24 @@ export class HearthInput extends LitElement {
       void handle?.stop().catch(() => undefined);
       return;
     }
+    if (this._dictationState === 'starting') {
+      // A click while the start is pending cancels it.
+      this._dictationRun += 1;
+      this._dictationAbort?.abort();
+      this._dictationAbort = undefined;
+      this._dictationState = 'idle';
+      return;
+    }
     if (this._dictationState !== 'idle' || dictation.blocked()) return;
     this._dictationError = undefined;
     this._dictationState = 'starting';
     const run = ++this._dictationRun;
+    const abort = new AbortController();
+    this._dictationAbort = abort;
     const current = () => run === this._dictationRun && this.isConnected;
     try {
-      const handle = await dictation.start({
+      const handle = await dictation.start(
+        {
         interim: text => {
           if (current()) this._interim = text;
         },
@@ -154,7 +169,9 @@ export class HearthInput extends LitElement {
             str`Dictation stopped: ${e instanceof Error ? e.message : String(e)}`,
           );
         },
-      });
+        },
+        { signal: abort.signal },
+      );
       if (!current()) {
         await handle.stop().catch(() => undefined);
         return;
@@ -167,7 +184,8 @@ export class HearthInput extends LitElement {
         await handle.stop().catch(() => undefined);
       }
     } catch (e) {
-      if (!current()) return;
+      // A cancelled start is the user's own doing, not an error to show.
+      if (!current() || (e instanceof Error && e.name === 'AbortError')) return;
       this._dictationState = 'idle';
       this._dictationError = msg(
         str`Dictation did not start: ${e instanceof Error ? e.message : String(e)}`,

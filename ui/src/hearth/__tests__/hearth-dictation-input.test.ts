@@ -13,17 +13,25 @@ import { insertAtCaret } from '../hearth-dictation';
 type Handlers = Parameters<HearthDictation['start']>[0];
 
 function fakeDictation(
-  opts: { blocked?: 'transcription-running'; startFails?: boolean; stopWedges?: boolean } = {},
+  opts: { blocked?: 'transcription-running'; startFails?: boolean; stopWedges?: boolean; neverStarts?: boolean } = {},
 ) {
-  const calls = { start: 0, stop: 0 };
+  const calls = { start: 0, stop: 0, aborted: 0 };
   let handlers!: Handlers;
   let release!: () => void;
   let gate: Promise<void> | undefined;
   const dictation: HearthDictation = {
     blocked: () => opts.blocked,
-    async start(on) {
+    async start(on, o) {
       calls.start += 1;
       handlers = on;
+      if (opts.neverStarts) {
+        await new Promise<never>((_, reject) =>
+          o?.signal?.addEventListener('abort', () => {
+            calls.aborted += 1;
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          }),
+        );
+      }
       if (opts.startFails) throw new Error('No speech model is available');
       await gate;
       return {
@@ -201,6 +209,28 @@ describe('dictating in the input', () => {
     await settle(el);
     expect(stopButton(el)).toBeNull();
     expect(rowOf(el)).not.toBeNull();
+  });
+
+  it('a click on the button while starting aborts the start and returns to idle with no error line', async () => {
+    const f = fakeDictation({ neverStarts: true });
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    expect(stopButton(el)).not.toBeNull();
+    stopButton(el)!.click();
+    await settle(el);
+    expect(f.calls.aborted).toBe(1);
+    expect(stopButton(el)).toBeNull();
+    expect(el.shadowRoot!.querySelector('.dictation-error')).toBeNull();
+    expect(rowOf(el)).not.toBeNull();
+  });
+
+  it('removal while starting aborts the pending start', async () => {
+    const f = fakeDictation({ neverStarts: true });
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    el.remove();
+    await new Promise(r => setTimeout(r, 0));
+    expect(f.calls.aborted).toBe(1);
   });
 
   it('a start that fails shows its reason and stays idle', async () => {
