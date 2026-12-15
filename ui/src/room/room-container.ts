@@ -1,6 +1,12 @@
 import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { AppClient, RoleName, encodeHashToBase64 } from '@holochain/client';
+import {
+  AgentPubKeyB64,
+  AppClient,
+  RoleName,
+  encodeHashToBase64,
+} from '@holochain/client';
+import { get } from '@holochain-open-dev/stores';
 import { localized } from '@lit/localize';
 import { consume, provide } from '@lit/context';
 import { WAL } from '@theweave/api';
@@ -23,6 +29,12 @@ import { presenceHostContext, type PresenceHost } from '../host/host';
 import { StreamsStore } from '../streams-store';
 import { PresenceLogger } from '../logging';
 import { roomTranscriptKey } from './transcripts/store';
+import { systemClock } from '../clock';
+import { hearthEnabled } from '../hearth/hearth-enabled';
+import { hearthHostFor, type HearthHostSlots } from '../hearth/hearth-host';
+import { IndexedDbHearthImageStore } from '../hearth/hearth-image-store';
+import { removeExpiredHearthHistories } from '../hearth/hearth-storage';
+import { RoomHearth } from '../hearth/room-hearth';
 
 @localized()
 @customElement('room-container')
@@ -56,6 +68,12 @@ export class RoomContainer extends LitElement {
   @state()
   loading = true;
 
+  /** This room's Hearth; undefined when the Hearth is off on this device
+   *  (`hearthEnabled`). Set before room-view first renders. */
+  roomHearth: RoomHearth | undefined;
+  private _hearthSlots: HearthHostSlots | undefined;
+  private _disposeHearth: (() => void) | undefined;
+
   async firstUpdated() {
     this.roomStore = new RoomStore(
       new RoomClient(this.client, this.roleName, 'room')
@@ -87,6 +105,9 @@ export class RoomContainer extends LitElement {
     const roomKey = roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), this.roleName);
 
     this._presenceLogger = new PresenceLogger(roomKey);
+    if (hearthEnabled(this._host.kind, window.localStorage).enabled) {
+      this._startHearth(roomKey);
+    }
     this.streamsStore = await StreamsStore.connect(
       this.roomStore,
       this._presenceLogger,
@@ -102,14 +123,62 @@ export class RoomContainer extends LitElement {
       } catch (e) {
         console.warn('streamsStore.disconnect failed', e);
       }
+      this._stopHearth();
       this._endLogger();
       return;
     }
 
+    if (this._hearthSlots) {
+      const store = this.streamsStore;
+      this._hearthSlots.signalsMediaTargets = () => [...get(store._signalsTargets)];
+    }
     this.loading = false;
   }
 
   private _presenceLogger: PresenceLogger | undefined;
+
+  /** Builds and starts this room's Hearth over the room's client. The
+   *  agent list is the room store's `allAgents` (self excluded), held from
+   *  its subscription; the subscription is released with the Hearth. */
+  private _startHearth(roomKey: string): void {
+    let agents: AgentPubKeyB64[] = [];
+    const unsubscribeAgents = this.roomStore.allAgents.subscribe(status => {
+      if (status.status === 'complete') agents = status.value.map(a => encodeHashToBase64(a));
+    });
+    // Once per join: histories of rooms not opened for longer than the
+    // retention have no running history to expire them.
+    removeExpiredHearthHistories(
+      window.localStorage,
+      new IndexedDbHearthImageStore(window.indexedDB),
+      systemClock.now(),
+    );
+    const { host, slots, dispose } = hearthHostFor({
+      roomClient: this.roomStore.client,
+      roomAgents: () => agents,
+      roomKey,
+      clock: systemClock,
+      local: window.localStorage,
+      session: window.sessionStorage,
+      idb: window.indexedDB,
+      log: line => this._presenceLogger?.logCustomMessage(line),
+    });
+    this._hearthSlots = slots;
+    this._disposeHearth = () => {
+      dispose();
+      unsubscribeAgents();
+    };
+    this.roomHearth = new RoomHearth(host);
+    this.roomHearth.start();
+  }
+
+  /** Idempotent. */
+  private _stopHearth(): void {
+    this.roomHearth?.stop();
+    this._disposeHearth?.();
+    this.roomHearth = undefined;
+    this._hearthSlots = undefined;
+    this._disposeHearth = undefined;
+  }
 
   /** Leave the room by its Leave path (`RoomView.quitRoom`, with its
    *  finalize budget and its second-click guard). Resolves at once while
@@ -126,6 +195,7 @@ export class RoomContainer extends LitElement {
     } catch (e) {
       console.warn('streamsStore.disconnect failed', e);
     }
+    this._stopHearth();
     this._endLogger();
   }
 
@@ -143,7 +213,11 @@ export class RoomContainer extends LitElement {
   render() {
     if (this.loading) return html``;
     return html`
-      <room-view ?private=${this._private} .wal=${this.wal}></room-view>
+      <room-view
+        ?private=${this._private}
+        .wal=${this.wal}
+        .hearth=${this.roomHearth}
+      ></room-view>
     `;
   }
 

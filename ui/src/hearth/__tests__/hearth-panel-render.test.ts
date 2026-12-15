@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+/**
+ * The Hearth panel over a real `RoomHearth` and a fake host
+ * (`hearth-host.testing.ts`). The pure decisions are table-tested in their
+ * own files; here we pin what the elements do with them: message text only
+ * as text, the input's Enter, the cut row, the ack marks, the
+ * nobody-reachable line, and that removal releases every subscription.
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ContextProvider } from '@lit/context';
+import { html, render } from 'lit';
+import { unsafeHTML } from 'lit/directives/unsafe-html.js';
+import { readable, type Readable } from '@holochain-open-dev/stores';
+import { profilesViewContext, type ProfilesView } from '../../host/host';
+import '../elements/hearth-panel';
+import { makeFakeHearthHost, type FakeHearthHost } from '../hearth-host.testing';
+import { RoomHearth } from '../room-hearth';
+
+const ME = 'uhCAkme';
+const ANA = 'uhCAkana';
+const BEN = 'uhCAkben';
+const EVIL = '<img src=x onerror=alert(1)>';
+
+const pending = readable({ status: 'pending' } as const);
+const fakeProfiles = {
+  profiles: { get: () => pending },
+  myProfile: pending,
+  agentsProfiles: () => pending,
+  config: { avatarMode: 'identicon' },
+  client: { getAgentProfile: async () => undefined },
+} as unknown as ProfilesView;
+
+const mounted: HTMLElement[] = [];
+const hearths: RoomHearth[] = [];
+afterEach(() => {
+  for (const c of mounted.splice(0)) c.remove();
+  for (const h of hearths.splice(0)) h.stop();
+});
+
+function setup(): { host: FakeHearthHost; hearth: RoomHearth } {
+  const host = makeFakeHearthHost({ myPubKey: ME, agents: [ME, ANA, BEN] });
+  const hearth = new RoomHearth(host);
+  hearth.start();
+  hearths.push(hearth);
+  return { host, hearth };
+}
+
+/** Waits for the panel and every element in its shadow trees to render. */
+async function settle(el: Element): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    await new Promise(r => setTimeout(r, 0));
+    const pendingUpdates: Promise<unknown>[] = [];
+    const visit = (node: Element) => {
+      const lit = node as unknown as { updateComplete?: Promise<unknown> };
+      if (lit.updateComplete) pendingUpdates.push(lit.updateComplete);
+      node.shadowRoot?.querySelectorAll('*').forEach(visit);
+    };
+    visit(el);
+    await Promise.all(pendingUpdates);
+  }
+}
+
+async function mount(hearth: RoomHearth): Promise<HTMLElement> {
+  const container = document.createElement('div');
+  new ContextProvider(container, { context: profilesViewContext, initialValue: fakeProfiles });
+  document.body.appendChild(container);
+  mounted.push(container);
+  const el = document.createElement('hearth-panel') as HTMLElement & { hearth: RoomHearth };
+  el.hearth = hearth;
+  container.appendChild(el);
+  await settle(el);
+  return el;
+}
+
+/** Every match of `selector` in `root` and the shadow trees below it. */
+function queryAllDeep(root: Element | ShadowRoot, selector: string): Element[] {
+  const found: Element[] = Array.from(root.querySelectorAll(selector));
+  root.querySelectorAll('*').forEach(node => {
+    if (node.shadowRoot) found.push(...queryAllDeep(node.shadowRoot, selector));
+  });
+  return found;
+}
+const queryDeep = (root: Element, selector: string) =>
+  queryAllDeep(root.shadowRoot ?? root, selector)[0] as HTMLElement | undefined;
+
+describe('<hearth-panel>', () => {
+  it('renders message text as text: no element comes from it (Review Focus 2)', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: EVIL });
+    const el = await mount(hearth);
+
+    const text = queryDeep(el, '.msg-text');
+    expect(text).toBeDefined();
+    expect(text!.textContent).toBe(EVIL);
+    expect(queryAllDeep(el.shadowRoot!, 'img')).toHaveLength(0);
+  });
+
+  it('negative control: the same string through unsafeHTML does make an img', () => {
+    const div = document.createElement('div');
+    render(html`${unsafeHTML(EVIL)}`, div);
+    expect(div.querySelectorAll('img')).toHaveLength(1);
+  });
+
+  it('a link in a message is an anchor with the text as its href, opened outside', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'see https://example.org/x' });
+    const el = await mount(hearth);
+    const a = queryDeep(el, '.msg-text a') as HTMLAnchorElement;
+    expect(a.getAttribute('href')).toBe('https://example.org/x');
+    expect(a.getAttribute('target')).toBe('_blank');
+    expect(a.getAttribute('rel')).toContain('noopener');
+  });
+
+  it('typing and Enter sends once and clears the input', async () => {
+    const { hearth } = setup();
+    const send = vi.spyOn(hearth, 'sendText');
+    const el = await mount(hearth);
+    const textarea = queryDeep(el, 'textarea') as HTMLTextAreaElement;
+    textarea.value = 'hello';
+    textarea.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    await settle(el);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toBe('hello');
+    expect(textarea.value).toBe('');
+  });
+
+  it('Shift+Enter does not send', async () => {
+    const { hearth } = setup();
+    const send = vi.spyOn(hearth, 'sendText');
+    const el = await mount(hearth);
+    const textarea = queryDeep(el, 'textarea') as HTMLTextAreaElement;
+    textarea.value = 'hello';
+    textarea.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    textarea.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, composed: true }),
+    );
+    await settle(el);
+
+    expect(send).not.toHaveBeenCalled();
+    expect(textarea.value).toBe('hello');
+  });
+
+  it('a cut renders its row', async () => {
+    const { host, hearth } = setup();
+    const t0 = host.clock.now();
+    host.deliver(ANA, { t: 'Msg', created: t0, text: 'before' });
+    // Ten minutes in which this app was not alive.
+    hearth.history.beat(t0 + 10 * 60_000);
+    const el = await mount(hearth);
+
+    const cut = queryDeep(el, '.cut');
+    expect(cut).toBeDefined();
+    expect(cut!.textContent).toMatch(/Could not receive from .+ to .+/);
+  });
+
+  it('negative control: no cut, no cut row', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'before' });
+    const el = await mount(hearth);
+    expect(queryDeep(el, '.cut')).toBeUndefined();
+  });
+
+  it('shows no mark, then one, then two as reachable peers confirm', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Ping', created: host.clock.now() });
+    host.deliver(BEN, { t: 'Ping', created: host.clock.now() });
+    await hearth.sendText('hi');
+    const sentMsg = host.sent.find(s => s.chunk.t === 'Msg')!.chunk;
+    const created = sentMsg.t === 'Msg' ? sentMsg.created : -1;
+    const el = await mount(hearth);
+    const marks = () => queryDeep(el, '.ack')?.textContent?.trim() ?? '';
+
+    expect(marks()).toBe('');
+    host.deliver(ANA, { t: 'Ack', created });
+    await settle(el);
+    expect(marks()).toBe('✓');
+    host.deliver(BEN, { t: 'Ack', created });
+    await settle(el);
+    expect(marks()).toBe('✓✓');
+  });
+
+  it('says that nobody else is here while nobody is reachable', async () => {
+    const { host, hearth } = setup();
+    const el = await mount(hearth);
+    const line = () => queryDeep(el, '.nobody-here');
+    expect(line()?.textContent).toContain('Nobody else is here now.');
+    host.deliver(ANA, { t: 'Ping', created: host.clock.now() });
+    await settle(el);
+    expect(line()).toBeUndefined();
+  });
+
+  it('removal from the DOM releases every subscription', async () => {
+    const { hearth } = setup();
+    let active = 0;
+    let taken = 0;
+    const counting = <T,>(store: Readable<T>): Readable<T> => ({
+      subscribe(run: (v: T) => void) {
+        taken += 1;
+        active += 1;
+        const unsubscribe = store.subscribe(run);
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          active -= 1;
+          unsubscribe();
+        };
+      },
+    });
+    const h = hearth as any;
+    h.stream.messages = counting(hearth.stream.messages);
+    h.stream.acks = counting(hearth.stream.acks);
+    h.history.cuts = counting(hearth.history.cuts);
+    h.reachable = counting(hearth.reachable);
+    h.unread = counting(hearth.unread);
+
+    const el = await mount(hearth);
+    // The probe sees the panel's subscriptions: messages, acks, cuts, reachable.
+    expect(taken).toBeGreaterThanOrEqual(4);
+    expect(active).toBeGreaterThanOrEqual(4);
+
+    el.parentElement!.remove();
+    expect(active).toBe(0);
+  });
+
+  it('a moved panel (DOM reuse) subscribes again and still releases', async () => {
+    const { host, hearth } = setup();
+    const el = await mount(hearth);
+    const parent = el.parentElement!;
+    el.remove();
+    parent.appendChild(el);
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'after the move' });
+    await settle(el);
+    expect(queryDeep(el, '.msg-text')?.textContent).toBe('after the move');
+  });
+});
+
+describe('source pins', () => {
+  const roomView = readFileSync(join(__dirname, '../../room/room-view.ts'), 'utf8');
+
+  it("room-view renders the Hearth tab only inside a check of the container's hearth", () => {
+    const tabs = roomView.match(/class="sidepanel-tab hearth-tab/g) ?? [];
+    expect(tabs).toHaveLength(1);
+    expect(roomView).toMatch(/\$\{this\.hearth\s*\?\s*html`\s*<div\s+class="sidepanel-tab hearth-tab/);
+  });
+
+  it('no Hearth element renders through unsafeHTML', () => {
+    const dir = join(__dirname, '../elements');
+    for (const file of readdirSync(dir).filter(f => f.endsWith('.ts'))) {
+      expect(readFileSync(join(dir, file), 'utf8'), file).not.toMatch(/lit\/directives\/unsafe-html|unsafeHTML\s*\(|\.innerHTML\s*=/);
+    }
+  });
+});

@@ -87,6 +87,13 @@ const PINNED_FILES: Array<{
   { relPath: '../hearth/hearth-image-store.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-host.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/room-hearth.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-enabled.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-ack-mark.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/elements/hearth-text.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/elements/hearth-draft.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/elements/hearth-input-keys.ts', patterns: FULL_PATTERNS },
+  // Formats a given time (`new Date(time)`); `now` is an argument.
+  { relPath: '../hearth/elements/hearth-time.ts', patterns: DISPLAY_FORMATTING_PATTERNS },
   { relPath: '../host/host-kind.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
   { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },

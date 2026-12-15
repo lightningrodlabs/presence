@@ -229,4 +229,11 @@ describe('RoomHearth', () => {
     await flush();
     expect(host.logs).toEqual(['HearthSend failed targets=1']);
   });
+  it('retention passes through to the host, and myPubKey is the host key', () => {
+    const { host, hearth } = setup();
+    expect(hearth.retention.get()).toBe(host.retention.get());
+    hearth.retention.set(7);
+    expect(host.retention.get()).toBe(7);
+    expect(hearth.myPubKey).toBe(ME);
+  });
 });

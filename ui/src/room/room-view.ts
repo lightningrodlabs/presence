@@ -11,6 +11,7 @@ import {
 import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
+  mdiForumOutline,
   mdiChartLine,
   mdiChartBar,
   mdiChevronUp,
@@ -131,6 +132,9 @@ import {
   STREAM_EVENT_DOM_SETTLE_MS,
 } from './video-bind';
 import { applyAudioSink } from '../audio-sink';
+import '../hearth/elements/hearth-panel';
+import type { RoomHearth, HearthUnread } from '../hearth/room-hearth';
+import { hearthEnabled, setHearthEnabledInMoss } from '../hearth/hearth-enabled';
 import {
   presenceHostContext,
   profilesViewContext,
@@ -189,6 +193,24 @@ export class RoomView extends LitElement {
 
   @property({ type: Boolean })
   private = false;
+
+  /** The room's Hearth, from room-container; undefined when it is off. */
+  @property({ attribute: false })
+  hearth: RoomHearth | undefined;
+
+  /** The toolbar badge: Hearth messages received while its tab was not shown. */
+  @state()
+  _hearthUnread: HearthUnread = { count: 0, mentioned: false };
+
+  _hearthUnreadUnsub: (() => void) | undefined;
+  private _hearthUnreadOf: RoomHearth | undefined;
+  /** What room-view last told the Hearth through `setVisible`. */
+  private _hearthShown = false;
+
+  /** Set once the user turned the Moss switch from the panel's menu, to
+   *  show that it applies at the next join. */
+  @state()
+  _hearthTurnedOff = false;
 
   @query('#custom-log-textarea')
   _customLogTextarea!: HTMLInputElement;
@@ -484,7 +506,7 @@ export class RoomView extends LitElement {
   _autoJoinVideo = readLocalStorage<boolean>('presence:autoJoinVideo', false);
 
   @state()
-  _panelMode: 'assets' | 'people' = 'assets';
+  _panelMode: 'assets' | 'people' | 'hearth' = 'assets';
 
   /** "Show stats per person": the stats overlays on every person's tile,
    *  our own included. */
@@ -613,6 +635,41 @@ export class RoomView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._quitting = false;
+    this._syncHearthUnread();
+  }
+
+  willUpdate(changed: Map<string, unknown>) {
+    if (changed.has('hearth') && this.isConnected) this._syncHearthUnread();
+  }
+
+  /** Holds one `unread` subscription, to the current hearth. Called from
+   *  connectedCallback and when `hearth` changes; disconnectedCallback
+   *  releases it. Not a StoreSubscriber, which does not resubscribe after
+   *  a DOM move. */
+  _syncHearthUnread(): void {
+    if (this._hearthUnreadUnsub && this._hearthUnreadOf === this.hearth) return;
+    this._releaseHearthUnread();
+    const hearth = this.hearth;
+    if (!hearth) return;
+    this._hearthUnreadOf = hearth;
+    this._hearthUnreadUnsub = hearth.unread.subscribe(unread => {
+      this._hearthUnread = unread;
+    });
+  }
+
+  private _releaseHearthUnread(): void {
+    this._hearthUnreadUnsub?.();
+    this._hearthUnreadUnsub = undefined;
+    this._hearthUnreadOf = undefined;
+  }
+
+  /** Tells the Hearth whether its tab is the one shown, when that changes. */
+  private _updateHearthVisible(): void {
+    const shown =
+      !!this.hearth && this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth';
+    if (shown === this._hearthShown) return;
+    this._hearthShown = shown;
+    this.hearth?.setVisible(shown);
   }
 
   async quitRoom() {
@@ -1546,6 +1603,7 @@ export class RoomView extends LitElement {
     this._ensurePeerVideoStreams();
     this._applyAudioOutput();
     this._requestNewSpeakerLabels();
+    this._updateHearthVisible();
   }
 
   /**
@@ -1792,6 +1850,11 @@ export class RoomView extends LitElement {
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
     this._releasePanelDrag();
+    this._releaseHearthUnread();
+    if (this._hearthShown) {
+      this._hearthShown = false;
+      this.hearth?.setVisible(false);
+    }
     this.removeEventListener('click', this.sideClickListener);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
@@ -1891,6 +1954,101 @@ export class RoomView extends LitElement {
     };
   }
 
+
+  /**
+   * The Hearth's toolbar button: opens the side panel on the Hearth tab (a
+   * second click closes it) and shows the unread count, colored while one
+   * of the unread messages mentions us. Renders only while the room has a
+   * Hearth.
+   */
+  _renderHearthToolbarButton() {
+    const hearth = this.hearth;
+    if (!hearth) return html``;
+    const { count, mentioned } = this._hearthUnread;
+    const open = this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth';
+    const toggle = (e: Event) => {
+      e.stopPropagation();
+      if (open) {
+        this._showAttachmentsPanel = false;
+      } else {
+        this._panelMode = 'hearth';
+        this._showAttachmentsPanel = true;
+      }
+    };
+    return html`
+      <sl-tooltip content=${msg('Hearth')} hoist>
+        <div
+          class="toggle-btn hearth-button ${open ? '' : 'btn-off'}"
+          tabindex="0"
+          role="button"
+          aria-label=${msg('Hearth')}
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggle(e);
+          }}
+        >
+          <sl-icon
+            class="toggle-btn-icon ${open ? '' : 'btn-icon-off'}"
+            .src=${wrapPathInSvg(mdiForumOutline)}
+          ></sl-icon>
+          ${count > 0
+            ? html`<div class="hearth-unread ${mentioned ? 'mentioned' : ''}">${count}</div>`
+            : html``}
+        </div>
+      </sl-tooltip>
+    `;
+  }
+
+  /** The Hearth tab's content. The Moss off switch rides the panel's menu. */
+  _renderHearthPanel() {
+    if (!this.hearth) return html``;
+    return html`
+      <hearth-panel class="hearth-panel" .hearth=${this.hearth}>
+        ${this._host.kind === 'moss'
+          ? html`<sl-menu-item
+              slot="menu"
+              ?disabled=${this._hearthTurnedOff}
+              @click=${() => {
+                setHearthEnabledInMoss(window.localStorage, false);
+                this._hearthTurnedOff = true;
+              }}
+              >${this._hearthTurnedOff
+                ? msg('Applies the next time you join a room.')
+                : msg('Turn off the room Hearth')}</sl-menu-item
+            >`
+          : ''}
+      </hearth-panel>
+    `;
+  }
+
+  /** The Moss switch in the call settings menu (the stand-alone app always
+   *  has the Hearth). It is read when a room is joined, not now. */
+  _renderHearthSwitch() {
+    const on = hearthEnabled('moss', window.localStorage).enabled;
+    const flip = () => {
+      setHearthEnabledInMoss(window.localStorage, !on);
+      this.requestUpdate();
+    };
+    return html`
+      <div class="input-source-title" style="margin-top: 6px;">${msg('Room Hearth')}</div>
+      <div
+        class="audio-source column hearth-switch"
+        tabindex="0"
+        role="switch"
+        aria-checked=${on ? 'true' : 'false'}
+        @click=${flip}
+        @keypress=${(e: KeyboardEvent) => {
+          if (e.key === 'Enter') flip();
+        }}
+      >
+        <div class="row">
+          <div style="${on ? '' : 'color: transparent'}">&#10003;&nbsp;</div>
+          <div>${msg('Room Hearth')}</div>
+        </div>
+        <div class="hearth-switch-note">${msg('Applies the next time you join a room.')}</div>
+      </div>
+    `;
+  }
 
   /**
    * The connection button (2026-11-21), in the bottom toolbar before the
@@ -2533,16 +2691,43 @@ export class RoomView extends LitElement {
               people
             </div>
           </div>
+          ${this.hearth ? html`<div class="sidepanel-tab hearth-tab ${this._effectivePanelMode() ===
+              'hearth'
+                ? 'tab-selected'
+                : ''}"
+                tabindex="0"
+                @click=${() => {
+                  this._panelMode = 'hearth';
+                }}
+                @keypress=${(e: KeyboardEvent) => {
+                  if (e.key === 'Enter' || e.key === ' ')
+                    this._panelMode = 'hearth';
+                }}
+              >
+                <div class="row center-content">
+                  <sl-icon
+                    .src=${wrapPathInSvg(mdiForumOutline)}
+                    style="margin-right: 2px;"
+                  ></sl-icon>
+                  ${msg('hearth')}
+                  ${this._hearthUnread.count > 0
+                    ? html`<span class="hearth-tab-count">${this._hearthUnread.count}</span>`
+                    : ''}
+                </div>
+              </div>`
+            : ''}
         </div>
         ${this.renderAttachmentPanelContent()}
       </div>
     `;
   }
 
-  /** The side panel's tab: 'people' on a host with no asset system,
-   *  which has no assets tab. */
-  _effectivePanelMode(): 'assets' | 'people' {
-    return this._host.assets ? this._panelMode : 'people';
+  /** The side panel's tab: 'hearth' only while the room has a Hearth;
+   *  'people' on a host with no asset system, which has no assets tab. */
+  _effectivePanelMode(): 'assets' | 'people' | 'hearth' {
+    if (this._panelMode === 'hearth' && this.hearth) return 'hearth';
+    const mode = this._panelMode === 'hearth' ? 'assets' : this._panelMode;
+    return this._host.assets ? mode : 'people';
   }
 
   renderAttachmentPanelContent() {
@@ -2570,6 +2755,8 @@ export class RoomView extends LitElement {
         `;
       case 'people':
         return this.renderConnectionStatuses();
+      case 'hearth':
+        return this._renderHearthPanel();
       default:
         return html`unknown tab`;
     }
@@ -2894,6 +3081,8 @@ export class RoomView extends LitElement {
         ${this._renderScreenShareToolbarButton()}
         ${this._renderModuleToolbarButton('timer')}
 
+        ${this._renderHearthToolbarButton()}
+
         ${this._renderTranscriptionToolbarButton()}
 
         ${this._renderConnectionButton()}
@@ -3002,6 +3191,8 @@ export class RoomView extends LitElement {
                         <div>${msg('Video')}</div>
                       </div>
                     </div>
+
+                    ${this._host.kind === 'moss' ? this._renderHearthSwitch() : ''}
 
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('View Shape')}
@@ -4674,7 +4865,9 @@ export class RoomView extends LitElement {
       }
 
       .sidepanel-tab {
-        width: 50%;
+        /* Equal shares of the row: two or three tabs. */
+        flex: 1 1 0;
+        min-width: 0;
         height: 40px;
         /* background: #ffffff10; */
         background: linear-gradient(#6f7599c4, #6f759900);
@@ -4688,6 +4881,48 @@ export class RoomView extends LitElement {
       .sidepanel-tab:hover {
         /* background: #ffffff80; */
         background: linear-gradient(#c6d2ff87, #6f759900);
+      }
+
+      .hearth-tab-count {
+        margin-left: 6px;
+        font-size: 14px;
+        padding: 0 6px;
+        border-radius: 8px;
+        background: #17529f;
+        color: #facece;
+      }
+
+      .hearth-panel {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+      }
+
+      .hearth-unread {
+        position: absolute;
+        top: -2px;
+        right: -2px;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 4px;
+        box-sizing: border-box;
+        border-radius: 9px;
+        border: 2px solid #0e142c;
+        background: #6482c9;
+        color: #fff;
+        font-size: 11px;
+        line-height: 14px;
+        text-align: center;
+      }
+
+      .hearth-unread.mentioned {
+        background: #d0342c;
+      }
+
+      .hearth-switch-note {
+        font-size: 12px;
+        opacity: 0.8;
+        margin-left: 18px;
       }
 
       .tab-selected {
