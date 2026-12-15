@@ -276,6 +276,23 @@ describe('the surface', () => {
     expect((el as any)._surface).toEqual(containedVideoBox(400, 300, 400, 400));
   });
 
+  it('removing the overlay alone releases its frame-size listener', async () => {
+    const el = await mount({
+      isMe: false,
+      shareModuleId: 'screen-share',
+      store: makeStore(viewerStates('screen-share')),
+      video: { w: 0, h: 0, hidden: true },
+      canvas: { w: 800, h: 450 },
+    });
+    const frame = el.parentElement!;
+    const before = (el as any)._surface;
+    el.remove();
+    (frame.querySelector('canvas.share-canvas') as HTMLCanvasElement).width = 400;
+    (frame.querySelector('canvas.share-canvas') as HTMLCanvasElement).height = 400;
+    frame.dispatchEvent(new Event('frame-size', { bubbles: true }));
+    expect((el as any)._surface).toEqual(before);
+  });
+
   it('with both present the visible one wins', async () => {
     const el = await mount({
       isMe: false,

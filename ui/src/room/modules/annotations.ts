@@ -63,6 +63,7 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
   @state() private _drawing: number[] | null = null;
 
   private _counter = 0;
+  private _frameTarget: HTMLElement | null = null;
   private _video: HTMLVideoElement | null = null; // listeners only; measuring uses _surfaceElement()
   private _resizeObserver: ResizeObserver | null = null;
 
@@ -207,7 +208,8 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
     this._video?.addEventListener('loadedmetadata', this._measure);
     this._video?.addEventListener('resize', this._measure);
     // A signals share paints a canvas and announces its size with this event.
-    this.parentElement?.addEventListener('frame-size', this._measure);
+    this._frameTarget = this.parentElement;
+    this._frameTarget?.addEventListener('frame-size', this._measure);
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(this._measure);
       this._resizeObserver.observe(this);
@@ -220,7 +222,8 @@ export class ModuleAnnotationsShareOverlay extends LitElement {
     this._video?.removeEventListener('loadedmetadata', this._measure);
     this._video?.removeEventListener('resize', this._measure);
     this._video = null;
-    this.parentElement?.removeEventListener('frame-size', this._measure);
+    this._frameTarget?.removeEventListener('frame-size', this._measure);
+    this._frameTarget = null;
     this._resizeObserver?.disconnect();
     this._resizeObserver = null;
     this._drawing = null;
