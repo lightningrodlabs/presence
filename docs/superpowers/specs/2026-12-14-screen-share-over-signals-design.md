@@ -165,7 +165,7 @@ The screen carrier logs through the same host `log`. Its `FilmstripRateChange` a
 
 ## 9. The branch and `fix/standalone-webkit-fixes`
 
-This round needs `webrtcSupported` and the capability filter from that branch (C4). Two ways exist. Stack this branch on that branch's tip, or wait for it to merge and rebase. The owner decides (section 11). Until then, the design is written against that branch's tip as the base.
+This round needs `webrtcSupported` and the capability filter from that branch (C4). The owner decided on 2026-12-14 that this branch stacks on that branch's tip (`ac4bad1` at the decision). This branch merges after that one. The design is written against that tip as the base.
 
 ## 10. Testing and enforcement
 
@@ -177,7 +177,7 @@ This round needs `webrtcSupported` and the capability filter from that branch (C
 
 ## 11. Decisions for the owner
 
-- Base branch: stack on `fix/standalone-webkit-fixes` now, or wait for it to merge.
+- Base branch: decided 2026-12-14, stack on `fix/standalone-webkit-fixes` (section 9). No open decision remains.
 
 ## 12. The builder's calls
 
