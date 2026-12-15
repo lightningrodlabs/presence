@@ -35,7 +35,7 @@ export class PeerStatsPanel extends LitElement {
   private _intervalId = 0;
 
   /** Cached rendered state so we only requestUpdate when a number changed */
-  private _lastCarrier: 'webrtc' | 'signals' | 'none' = 'none';
+  private _lastCarrier: 'live' | 'webrtc' | 'signals' | 'none' = 'none';
   private _lastRtt: number | null = null;
   /** Signals only: the round trip shown is an unanswered ping's age, a
    *  lower bound (`StreamsStore.signalsRttFor`). */
@@ -229,7 +229,7 @@ export class PeerStatsPanel extends LitElement {
 
     // Carrier + numbers come from the one authority (Phase 4 item 2):
     // statsFor keys the carrier on `connected` (ICE + DTLS up, via
-    // carrierFor) — the panel used to key on "any _openConnections entry
+    // decideCarrier) — the panel used to key on "any _openConnections entry
     // exists", which claimed webrtc for half-open negotiations while
     // signals carried the audio.
     const peerStats = this.streamsStore.statsFor(this.agentPubKeyB64);

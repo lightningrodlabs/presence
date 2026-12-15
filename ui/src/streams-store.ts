@@ -20,6 +20,7 @@ import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-re
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
+import { DEFAULT_MEDIA_PREFERENCE } from './live-endpoint';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
@@ -808,6 +809,8 @@ export class StreamsStore {
         const result = computePresentPeers({
           activeAgents: Object.keys(active),
           openConnections: connections,
+          // Task 10 replaces this constant with the live links store.
+          liveLinks: {},
           lastVoiceMs: voiceController.peerLastRecvMs,
           lastFilmstripMs: filmstripController.peerLastRecvMs,
           blocked: get(this.blockedAgents),
@@ -847,6 +850,9 @@ export class StreamsStore {
         computeSignalsTargets({
           presentPeers: present,
           openConnections: connections,
+          // Tasks 10 and 12 replace these constants.
+          liveLinks: {},
+          preference: DEFAULT_MEDIA_PREFERENCE,
         }),
     );
     this.diagnosticsHub = new DiagnosticsHub({
@@ -3195,6 +3201,9 @@ export class StreamsStore {
   private _webrtcExpectedFor(peerB64: AgentPubKeyB64): boolean {
     return decideWebrtcEligibility({
       role: 'initiator',
+      // Tasks 10 and 12 replace these constants.
+      hostHasWebrtc: true,
+      attempt: 'webrtc',
       conversationActive: !!get(this._myModuleStates)['conversation'],
       peerWebrtcDisabled: this.webrtcDisabled(peerB64),
       webrtcGloballyDisabled: this.webrtcGloballyDisabled,
@@ -3276,7 +3285,7 @@ export class StreamsStore {
    * can render "how I see each other agent."
    */
   peerLinkFor(peerB64: AgentPubKeyB64): PeerLinkSnapshot {
-    // Field semantics (carrier vs the carrierFor authority, the 'stale'
+    // Field semantics (carrier vs the decideCarrier authority, the 'stale'
     // audio arm) are documented on `buildPeerLinkSnapshot`
     // (`peer-link-policy.ts`); this method only gathers the snapshot.
     const lastFilmstripMs = filmstripController.peerLastRecvMs.get(peerB64);
@@ -3314,6 +3323,7 @@ export class StreamsStore {
   isPeerMediaLive(peerB64: AgentPubKeyB64): boolean {
     return isMediaLive({
       webrtcConnected: !!get(this._openConnections)[peerB64]?.connected,
+      liveConnected: false, // Task 10 reads the live links store.
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
       lastFilmstripMs: filmstripController.peerLastRecvMs.get(peerB64),
       now: this.clock.now(),
@@ -3667,6 +3677,8 @@ export class StreamsStore {
   audioLevelFor(peerB64: AgentPubKeyB64): number {
     return decideMeterLevel({
       slot: get(this._openConnections)[peerB64],
+      liveLink: undefined, // Task 10 reads the live links store.
+      preference: DEFAULT_MEDIA_PREFERENCE,
       webrtcLevel: this.peerAudioLevels.getWebrtcAudioLevel(peerB64),
       signalsLevel: voiceController.peerAudioLevels.get(peerB64),
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
@@ -3691,7 +3703,7 @@ export class StreamsStore {
 
   /**
    * The one per-peer stats answer: which carrier owns the link right now
-   * (the `carrierFor` authority — ICE + DTLS up, never "an attempt
+   * (the `decideCarrier` authority — ICE + DTLS up, never "an attempt
    * exists") and that carrier's rtt/jitter/loss. Decision in
    * `transport/carrier-stats-policy.ts`; the stats panel renders this
    * instead of branching over the raw maps by hand (Phase 4 item 2).
@@ -3701,6 +3713,8 @@ export class StreamsStore {
       slot: get(this._openConnections)[pubKeyB64],
       webrtcStats: this.webrtcStats.get(pubKeyB64),
       signalsStats: this._signalsStatsFor(pubKeyB64),
+      liveLink: undefined, // Task 10 reads the live links store.
+      preference: DEFAULT_MEDIA_PREFERENCE,
     });
   }
 
@@ -4825,6 +4839,8 @@ export class StreamsStore {
       now: this.clock.now(),
       prevEwmaMs: this._peerRecords.get(pubkeyB64)?.signalsRttEwma,
       slot: get(this._openConnections)[pubkeyB64],
+      liveLink: undefined, // Task 10 reads the live links store.
+      preference: DEFAULT_MEDIA_PREFERENCE,
     });
     switch (rttFold.action) {
       case 'no-sample':

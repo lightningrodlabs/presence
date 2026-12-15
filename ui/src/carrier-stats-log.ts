@@ -61,7 +61,7 @@ export function carrierStatsLogIntervalMs(peers: number): number {
  * module state ride signals on either carrier.
  */
 export type PeerStatsRecord = {
-  carrier: 'webrtc' | 'signals' | 'none';
+  carrier: 'live' | 'webrtc' | 'signals' | 'none';
   rttMs: number | null;
   /** The round trip is an unanswered ping's age (`displayRtt`). */
   rttAtLeast: boolean;

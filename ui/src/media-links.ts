@@ -1792,6 +1792,9 @@ export class MediaLinks {
     if (
       decideWebrtcEligibility({
         role: 'initiator',
+        // Tasks 10 and 12 replace these constants.
+        hostHasWebrtc: true,
+        attempt: 'webrtc',
         conversationActive,
         peerWebrtcDisabled,
         webrtcGloballyDisabled: this.bindings.webrtcGloballyDisabled(),
@@ -1910,6 +1913,9 @@ export class MediaLinks {
       // docblock (`decideWebrtcEligibility`, carrier-coverage.ts).
       const eligibility = decideWebrtcEligibility({
         role: 'acceptor',
+        // Tasks 10 and 12 replace these constants.
+        hostHasWebrtc: true,
+        attempt: 'webrtc',
         conversationActive: !!get(this.bindings.myModuleStates())['conversation'],
         // `webrtcDisabled` unions our own intent-sourced disable with the
         // peer's broadcast disable — see the initiator arm's comment.
@@ -1928,6 +1934,8 @@ export class MediaLinks {
             break;
           case 'webrtc-globally-disabled':
           case 'peer-webrtc-disabled':
+          case 'host-lacks-webrtc':
+          case 'attempting-other-carrier':
             break;
           case 'peer-caps-unknown':
             // The peer's conversation payload (and therefore their

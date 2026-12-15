@@ -53,6 +53,11 @@
  */
 
 import type { AgentPubKeyB64 } from '@holochain/client';
+import type {
+  LiveEndpointV1,
+  LiveRxState,
+  MediaPreference,
+} from '../live-endpoint';
 
 /** The `_openConnections` fields this decision reads. Deliberately narrow. */
 export type WebrtcSlot = {
@@ -60,25 +65,176 @@ export type WebrtcSlot = {
   connected: boolean;
 };
 
-export type CarrierCoverage =
+/** One iroh-live link as the carrier decision reads it: our receive half and the peer's. */
+export type LiveLink = {
+  rx: LiveRxState | undefined;
+  peerRx: LiveRxState | undefined;
+};
+
+/**
+ * True only when BOTH halves are connected. Our `rx` alone would send the
+ * peer's media to us while the peer cannot hear us: one-way audio, the
+ * same defect the signals targets rule exists to prevent.
+ */
+export function liveConnected(link: LiveLink | undefined): boolean {
+  return link?.rx === 'connected' && link.peerRx === 'connected';
+}
+
+export type CarrierDecision =
+  /** iroh-live is carrying this peer. Signals stands down. */
+  | { carrier: 'live'; reason: 'live-connected' }
   /** WebRTC is carrying this peer. The signals carrier must stand down. */
   | { carrier: 'webrtc'; reason: 'webrtc-connected' }
-  /** Signals must carry this peer — WebRTC is not up, whatever else is true. */
-  | {
-      carrier: 'signals';
-      reason: 'no-webrtc-attempt' | 'webrtc-not-yet-connected';
-    };
+  /** Signals must carry this peer: no other carrier is up. */
+  | { carrier: 'signals'; reason: 'no-attempt' | 'not-yet-connected' };
 
 /**
  * Which carrier owns this peer right now, given the peer's
- * `_openConnections` entry (or its absence).
+ * `_openConnections` entry, its live link, and our preference. The ONE
+ * carrier decision. Replaces `decideCarrier`.
  */
-export function carrierFor(slot: WebrtcSlot | undefined): CarrierCoverage {
-  if (!slot) return { carrier: 'signals', reason: 'no-webrtc-attempt' };
-  if (slot.connected) return { carrier: 'webrtc', reason: 'webrtc-connected' };
-  // Negotiating, reconnecting, or wedged. In all three cases WebRTC is not
-  // carrying audio, so signals has to.
-  return { carrier: 'signals', reason: 'webrtc-not-yet-connected' };
+export function decideCarrier(s: {
+  webrtcSlot: WebrtcSlot | undefined;
+  liveLink: LiveLink | undefined;
+  preference: MediaPreference;
+}): CarrierDecision {
+  const live = liveConnected(s.liveLink);
+  const webrtc = !!s.webrtcSlot?.connected;
+  if (live && webrtc) {
+    return s.preference === 'live-first'
+      ? { carrier: 'live', reason: 'live-connected' }
+      : { carrier: 'webrtc', reason: 'webrtc-connected' };
+  }
+  if (live) return { carrier: 'live', reason: 'live-connected' };
+  if (webrtc) return { carrier: 'webrtc', reason: 'webrtc-connected' };
+  if (!s.webrtcSlot && !s.liveLink) {
+    return { carrier: 'signals', reason: 'no-attempt' };
+  }
+  // Negotiating, reconnecting, wedged, or one half of a live link up. In
+  // every case no other carrier is carrying audio, so signals has to.
+  return { carrier: 'signals', reason: 'not-yet-connected' };
+}
+
+// ---------------------------------------------------------------------------
+// iroh-live eligibility
+// ---------------------------------------------------------------------------
+
+export type LiveEligibilityInputs = {
+  /** Does the host provide the iroh-live seam? */
+  hostHasSeam: boolean;
+  /** The protocol of our own live session; undefined while none is open. */
+  sessionProtocol: string | undefined;
+  /** Is our own conversation module active? */
+  conversationActive: boolean;
+  /** Is media turned off for this link (kill switch or per-peer disable)? */
+  mediaDisabled: boolean;
+  /** The peer's advertised endpoint, or null when it advertises none. */
+  peerEndpoint: LiveEndpointV1 | null;
+};
+
+export type LiveEligibility =
+  | { eligible: true; reason: 'eligible' }
+  | {
+      eligible: false;
+      reason:
+        | 'no-host-seam'
+        | 'no-session'
+        | 'conversation-inactive'
+        | 'media-disabled'
+        | 'peer-no-endpoint'
+        | 'protocol-mismatch';
+    };
+
+/**
+ * May we use iroh-live with this peer? Conjunct order fixes which reason
+ * wins when several fail: it is the order of the union above.
+ */
+export function decideLiveEligibility(
+  s: LiveEligibilityInputs,
+): LiveEligibility {
+  if (!s.hostHasSeam) return { eligible: false, reason: 'no-host-seam' };
+  if (s.sessionProtocol === undefined) {
+    return { eligible: false, reason: 'no-session' };
+  }
+  if (!s.conversationActive) {
+    return { eligible: false, reason: 'conversation-inactive' };
+  }
+  if (s.mediaDisabled) return { eligible: false, reason: 'media-disabled' };
+  if (s.peerEndpoint === null) {
+    return { eligible: false, reason: 'peer-no-endpoint' };
+  }
+  if (s.peerEndpoint.protocol !== s.sessionProtocol) {
+    return { eligible: false, reason: 'protocol-mismatch' };
+  }
+  return { eligible: true, reason: 'eligible' };
+}
+
+// ---------------------------------------------------------------------------
+// Which media carrier to attempt next
+// ---------------------------------------------------------------------------
+
+export type MediaAttemptInputs = {
+  myPreference: MediaPreference;
+  /** The peer's advertised preference; undefined for a build that sends none. */
+  peerPreference: MediaPreference | undefined;
+  webrtcEligible: boolean;
+  liveEligible: boolean;
+  /** Which attempts already ended without carrying media. */
+  ended: { webrtc: boolean; live: boolean };
+  /** The peer's report of its own live receive half. */
+  peerLiveRx: LiveRxState | undefined;
+};
+
+export type MediaAttempt = {
+  attempt: 'webrtc' | 'live' | 'none';
+  /** The order the two carriers were tried in. */
+  order: MediaPreference;
+  /** True when the caller must forget its ended marks before this attempt. */
+  clearEnded: boolean;
+  reason: 'first' | 'fallback' | 'all-ended-restart' | 'none-eligible';
+};
+
+/**
+ * Which media carrier to attempt next. Either side asking for live-first
+ * makes the order live-first. A carrier whose attempt ended is skipped for
+ * the next eligible one, and when every eligible carrier ended the first
+ * is tried again with the ended marks cleared. A peer that is already
+ * receiving over live (or still connecting) ends our WebRTC attempt when
+ * the order is webrtc-first: the peer chose live and we follow.
+ */
+export function decideMediaAttempt(s: MediaAttemptInputs): MediaAttempt {
+  const order: MediaPreference =
+    s.myPreference === 'live-first' || s.peerPreference === 'live-first'
+      ? 'live-first'
+      : 'webrtc-first';
+  const ranked: Array<'webrtc' | 'live'> =
+    order === 'live-first' ? ['live', 'webrtc'] : ['webrtc', 'live'];
+  const candidates = ranked.filter(c =>
+    c === 'live' ? s.liveEligible : s.webrtcEligible,
+  );
+  if (candidates.length === 0) {
+    return { attempt: 'none', order, clearEnded: false, reason: 'none-eligible' };
+  }
+  const liveEnded = s.ended.live || s.peerLiveRx === 'failed';
+  const webrtcEnded =
+    s.ended.webrtc ||
+    (order === 'webrtc-first' &&
+      (s.peerLiveRx === 'connecting' || s.peerLiveRx === 'connected'));
+  const open = candidates.filter(c => !(c === 'live' ? liveEnded : webrtcEnded));
+  if (open.length === 0) {
+    return {
+      attempt: candidates[0],
+      order,
+      clearEnded: true,
+      reason: 'all-ended-restart',
+    };
+  }
+  return {
+    attempt: open[0],
+    order,
+    clearEnded: false,
+    reason: open[0] === candidates[0] ? 'first' : 'fallback',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -95,6 +251,14 @@ export type WebrtcEligibilityInputs = {
    * omitting a conjunct.
    */
   role: 'initiator' | 'acceptor';
+  /** Does the host provide WebRTC at all? False on a WebKit build without it. */
+  hostHasWebrtc: boolean;
+  /**
+   * Which carrier `decideMediaAttempt` chose for this link. Only
+   * `'webrtc'` may stand up a WebRTC connection; any other value gives
+   * `attempting-other-carrier`.
+   */
+  attempt: 'webrtc' | 'live' | 'none';
   /** Is our own conversation module active (`_myModuleStates['conversation']`)? */
   conversationActive: boolean;
   /**
@@ -133,6 +297,8 @@ export type WebrtcEligibility =
   | {
       eligible: false;
       reason:
+        | 'host-lacks-webrtc'
+        | 'attempting-other-carrier'
         | 'conversation-inactive'
         | 'webrtc-globally-disabled'
         | 'peer-webrtc-disabled'
@@ -177,6 +343,16 @@ export type WebrtcEligibility =
 export function decideWebrtcEligibility(
   input: WebrtcEligibilityInputs,
 ): WebrtcEligibility {
+  // The two carrier-choice checks sit first: they are facts about the
+  // host and the attempt, not about the peer. With `hostHasWebrtc: true`
+  // and `attempt: 'webrtc'` they never fire, so every other reason keeps
+  // its precedence.
+  if (!input.hostHasWebrtc) {
+    return { eligible: false, reason: 'host-lacks-webrtc' };
+  }
+  if (input.attempt !== 'webrtc') {
+    return { eligible: false, reason: 'attempting-other-carrier' };
+  }
   if (!input.conversationActive) {
     return { eligible: false, reason: 'conversation-inactive' };
   }
@@ -207,19 +383,27 @@ export type SignalsTargetsInputs = {
   presentPeers: readonly AgentPubKeyB64[];
   /** `_openConnections`. Only `connected` is read. */
   openConnections: Readonly<Record<AgentPubKeyB64, WebrtcSlot>>;
+  /** Live links by peer. Only a link with both halves connected carries media. */
+  liveLinks: Readonly<Record<AgentPubKeyB64, LiveLink>>;
+  preference: MediaPreference;
 };
 
 /**
  * The set of present peers the signals carrier must transmit to: the
- * complement of *WebRTC actually carrying media*, not the complement of
- * *a WebRTC attempt existing*.
+ * complement of *another carrier actually carrying media*, not the
+ * complement of *an attempt existing*.
  */
 export function computeSignalsTargets(
   input: SignalsTargetsInputs,
 ): Set<AgentPubKeyB64> {
   const targets = new Set<AgentPubKeyB64>();
   for (const pubkey of input.presentPeers) {
-    if (carrierFor(input.openConnections[pubkey]).carrier === 'signals') {
+    const decision = decideCarrier({
+      webrtcSlot: input.openConnections[pubkey],
+      liveLink: input.liveLinks[pubkey],
+      preference: input.preference,
+    });
+    if (decision.carrier === 'signals') {
       targets.add(pubkey);
     }
   }

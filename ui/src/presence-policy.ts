@@ -9,6 +9,7 @@
  */
 import type { AgentPubKeyB64 } from '@holochain/client';
 import type { AgentInfo, LastSeenBucket } from './types';
+import { liveConnected, type LiveLink } from './transport/carrier-coverage';
 
 /**
  * Cadence of the presence clock: pings go out and the staleness tick
@@ -115,6 +116,8 @@ export const MEDIA_LIVE_WINDOW_MS = 3000;
 export interface MediaLiveSnapshot {
   /** `_openConnections[peer]?.connected` — WebRTC media-flowing. */
   webrtcConnected: boolean;
+  /** `liveConnected(liveLinks[peer])` — iroh-live media-flowing. */
+  liveConnected: boolean;
   lastVoiceMs: number | undefined;
   lastFilmstripMs: number | undefined;
   now: number;
@@ -127,7 +130,7 @@ export interface MediaLiveSnapshot {
  * `StreamsStore.isPeerMediaLive` and `computePresentPeers`.
  */
 export function isMediaLive(s: MediaLiveSnapshot): boolean {
-  if (s.webrtcConnected) return true;
+  if (s.webrtcConnected || s.liveConnected) return true;
   if (s.lastVoiceMs !== undefined && s.now - s.lastVoiceMs < s.windowMs) {
     return true;
   }
@@ -247,6 +250,7 @@ export interface PresentPeersSnapshot {
   /** Keys of the ping-fresh set (already excludes self and blocked). */
   activeAgents: AgentPubKeyB64[];
   openConnections: Record<AgentPubKeyB64, { connected: boolean }>;
+  liveLinks: Record<AgentPubKeyB64, LiveLink>;
   lastVoiceMs: ReadonlyMap<AgentPubKeyB64, number>;
   lastFilmstripMs: ReadonlyMap<AgentPubKeyB64, number>;
   blocked: AgentPubKeyB64[];
@@ -278,6 +282,7 @@ export function computePresentPeers(s: PresentPeersSnapshot): AgentPubKeyB64[] {
   const seen = new Set<AgentPubKeyB64>(out);
   const mediaCandidates = new Set<AgentPubKeyB64>([
     ...Object.keys(s.openConnections),
+    ...Object.keys(s.liveLinks),
     ...s.lastVoiceMs.keys(),
     ...s.lastFilmstripMs.keys(),
   ]);
@@ -289,6 +294,7 @@ export function computePresentPeers(s: PresentPeersSnapshot): AgentPubKeyB64[] {
     if (
       isMediaLive({
         webrtcConnected: !!s.openConnections[peer]?.connected,
+        liveConnected: liveConnected(s.liveLinks[peer]),
         lastVoiceMs: s.lastVoiceMs.get(peer),
         lastFilmstripMs: s.lastFilmstripMs.get(peer),
         now: s.now,

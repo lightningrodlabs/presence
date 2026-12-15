@@ -138,7 +138,7 @@ describe('buildPeerLinkSnapshot — wire fields keep their carrier-tagged meanin
     expect(snap).toMatchObject({ carrier: 'signals', audio: 'live' });
   });
 
-  it('no flow but connected slot → carrier webrtc (agrees with carrierFor: a connected slot owns the link)', () => {
+  it('no flow but connected slot → carrier webrtc (agrees with decideCarrier: a connected slot owns the link)', () => {
     const snap = buildPeerLinkSnapshot({
       audioLink: 'down',
       slot: { connected: true, audio: false, video: false },

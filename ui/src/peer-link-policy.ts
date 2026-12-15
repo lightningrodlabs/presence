@@ -136,10 +136,10 @@ export type PeerLinkInputs = {
  * peer"). Field meanings, so wire readers don't re-conflate them:
  *
  *   - `carrier`: which carrier is linking the pair. The `webrtc` arms
- *     agree with the carrier-active authority (`carrierFor`,
+ *     agree with the carrier-active authority (`decideCarrier`,
  *     `transport/carrier-coverage.ts`: a connected slot means WebRTC
  *     owns the link even before audio flows). 'none' means no live
- *     audio and no connected slot — deliberately NOT `carrierFor`'s
+ *     audio and no connected slot — deliberately NOT `decideCarrier`'s
  *     answer, because that function assigns responsibility for present
  *     peers, while this field reports observation for possibly-absent
  *     ones.

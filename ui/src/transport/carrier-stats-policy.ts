@@ -9,7 +9,7 @@
  * `webrtc` with stale/empty `webrtcStats` while signals was actually
  * carrying the audio; the panel's own comment admitted the inference
  * "can lie". The carrier question already has an authority —
- * `carrierFor` (`carrier-coverage.ts`, keyed on ICE + DTLS up) — so this
+ * `decideCarrier` (`carrier-coverage.ts`, keyed on ICE + DTLS up) — so this
  * decision delegates to it and only chooses which stats map to read.
  *
  * The two maps deliberately stay separate upstream (`webrtcStats` from
@@ -22,7 +22,13 @@
  */
 
 import type { CarrierStats } from '../types';
-import { carrierFor, type WebrtcSlot } from './carrier-coverage';
+import {
+  decideCarrier,
+  type CarrierDecision,
+  type LiveLink,
+  type WebrtcSlot,
+} from './carrier-coverage';
+import type { MediaPreference } from '../live-endpoint';
 
 export type PeerStatsSnapshot = {
   /** The peer's `_openConnections` entry (or absence). Only `connected` is read. */
@@ -31,21 +37,34 @@ export type PeerStatsSnapshot = {
   webrtcStats: CarrierStats | undefined;
   /** Signals-side stats: pong-echo RTT EWMA + voice jitter/loss EWMAs. */
   signalsStats: CarrierStats | undefined;
+  /** The peer's iroh-live link, if any. */
+  liveLink: LiveLink | undefined;
+  preference: MediaPreference;
 };
 
 export type PeerStats = {
-  carrier: 'webrtc' | 'signals';
-  /** Why that carrier: the `carrierFor` reason, carried for forensics. */
-  reason: 'webrtc-connected' | 'no-webrtc-attempt' | 'webrtc-not-yet-connected';
+  carrier: CarrierDecision['carrier'];
+  /** Why that carrier: the `decideCarrier` reason, carried for forensics. */
+  reason: CarrierDecision['reason'];
   rttMs: number | null;
   jitterMs: number | null;
   lossPercent: number | null;
 };
 
 export function statsForPeer(snap: PeerStatsSnapshot): PeerStats {
-  const coverage = carrierFor(snap.slot);
+  const coverage = decideCarrier({
+    webrtcSlot: snap.slot,
+    liveLink: snap.liveLink,
+    preference: snap.preference,
+  });
+  // The live carrier has no stats map yet: its numbers read as null rather
+  // than borrowing another carrier's.
   const stats =
-    coverage.carrier === 'webrtc' ? snap.webrtcStats : snap.signalsStats;
+    coverage.carrier === 'webrtc'
+      ? snap.webrtcStats
+      : coverage.carrier === 'signals'
+        ? snap.signalsStats
+        : undefined;
   return {
     carrier: coverage.carrier,
     reason: coverage.reason,
@@ -92,8 +111,10 @@ export type SignalsRttFoldInputs = {
   now: number;
   /** Previous EWMA value for this peer, if any (the peer record's `signalsRttEwma`). */
   prevEwmaMs: number | undefined;
-  /** The peer's `_openConnections` entry — carrier via `carrierFor`. */
+  /** The peer's `_openConnections` entry — carrier via `decideCarrier`. */
   slot: WebrtcSlot | undefined;
+  liveLink: LiveLink | undefined;
+  preference: MediaPreference;
 };
 
 export type SignalsRttFold =
@@ -101,7 +122,7 @@ export type SignalsRttFold =
   | { action: 'drop'; reason: 'implausible'; rawRttMs: number }
   | {
       action: 'fold';
-      reason: 'signals-active' | 'webrtc-active';
+      reason: 'signals-active' | 'webrtc-active' | 'live-active';
       /** The new EWMA value: write it to the map and the stats entry. */
       ewmaMs: number;
       /**
@@ -109,7 +130,7 @@ export type SignalsRttFold =
        * bucket on the signals path ONLY when signals is the active
        * carrier — otherwise the webrtc getStats poll is the source of
        * truth and will emit if the bucket changes. Carrier by
-       * `carrierFor`, the one carrier authority, never a hand-rolled
+       * `decideCarrier`, the one carrier authority, never a hand-rolled
        * slot read.
        */
       emitQualityCheck: boolean;
@@ -136,10 +157,19 @@ export function foldSignalsRtt(input: SignalsRttFoldInputs): SignalsRttFold {
   const ewmaMs = Math.round(
     SIGNALS_RTT_EWMA_ALPHA * raw + (1 - SIGNALS_RTT_EWMA_ALPHA) * prev
   );
-  const carrier = carrierFor(input.slot).carrier;
+  const carrier = decideCarrier({
+    webrtcSlot: input.slot,
+    liveLink: input.liveLink,
+    preference: input.preference,
+  }).carrier;
   return {
     action: 'fold',
-    reason: carrier === 'signals' ? 'signals-active' : 'webrtc-active',
+    reason:
+      carrier === 'signals'
+        ? 'signals-active'
+        : carrier === 'webrtc'
+          ? 'webrtc-active'
+          : 'live-active',
     ewmaMs,
     emitQualityCheck: carrier === 'signals',
   };
@@ -206,7 +236,7 @@ export type FlowGlyph = 'both' | 'tx' | 'rx' | 'idle' | 'muted';
 
 export type FlowGlyphInputs = {
   /** The active carrier, from `statsForPeer` — never re-derived. */
-  carrier: 'webrtc' | 'signals';
+  carrier: 'live' | 'webrtc' | 'signals';
   now: number;
   /**
    * The media-flowing predicate's window (`MEDIA_LIVE_WINDOW_MS`) — the
@@ -239,6 +269,7 @@ export type FlowGlyphDecision = {
     | 'signals-window-empty'
     | 'webrtc-flowing'
     | 'webrtc-not-flowing'
+    | 'live-no-flow-source'
     | 'muted-overrides-idle';
 };
 
@@ -263,7 +294,11 @@ export type FlowGlyphDecision = {
 export function decideFlowGlyph(input: FlowGlyphInputs): FlowGlyphDecision {
   let tx: boolean;
   let rx: boolean;
-  if (input.carrier === 'signals') {
+  if (input.carrier === 'live') {
+    // No live flow source exists yet: the glyph reads idle.
+    tx = false;
+    rx = false;
+  } else if (input.carrier === 'signals') {
     tx =
       input.encoderRunning &&
       input.lastSentMs !== undefined &&
@@ -278,6 +313,9 @@ export function decideFlowGlyph(input: FlowGlyphInputs): FlowGlyphDecision {
   const flow: FlowGlyph = tx && rx ? 'both' : tx ? 'tx' : rx ? 'rx' : 'idle';
   if (flow === 'idle' && input.linkMuted) {
     return { flow: 'muted', reason: 'muted-overrides-idle' };
+  }
+  if (input.carrier === 'live') {
+    return { flow, reason: 'live-no-flow-source' };
   }
   if (input.carrier === 'signals') {
     return {
@@ -307,9 +345,11 @@ export function decideFlowGlyph(input: FlowGlyphInputs): FlowGlyphDecision {
 export const SIGNALS_LEVEL_HOLD_MS = 500;
 
 export type MeterLevelInputs = {
-  /** The `_openConnections` slot — the carrier is `carrierFor(slot)`,
+  /** The `_openConnections` slot — the carrier is `decideCarrier(...)`,
    *  never re-derived here. */
   slot: WebrtcSlot | undefined;
+  liveLink: LiveLink | undefined;
+  preference: MediaPreference;
   /** `PeerAudioLevels.getWebrtcAudioLevel(peer)` — 0 with no analyser,
    *  and exactly 0 for a muted peer's digital silence. */
   webrtcLevel: number;
@@ -323,7 +363,12 @@ export type MeterLevelInputs = {
 
 export type MeterLevel = {
   level: number;
-  reason: 'webrtc' | 'signals-fresh' | 'signals-stale' | 'no-signals-sample';
+  reason:
+    | 'webrtc'
+    | 'live-no-level'
+    | 'signals-fresh'
+    | 'signals-stale'
+    | 'no-signals-sample';
 };
 
 /**
@@ -335,9 +380,16 @@ export type MeterLevel = {
  * last frame's peak, only while that frame is within the paint hold.
  */
 export function decideMeterLevel(s: MeterLevelInputs): MeterLevel {
-  if (carrierFor(s.slot).carrier === 'webrtc') {
+  const carrier = decideCarrier({
+    webrtcSlot: s.slot,
+    liveLink: s.liveLink,
+    preference: s.preference,
+  }).carrier;
+  if (carrier === 'webrtc') {
     return { level: s.webrtcLevel, reason: 'webrtc' };
   }
+  // No live level source exists yet: a live peer's meter reads 0.
+  if (carrier === 'live') return { level: 0, reason: 'live-no-level' };
   if (s.signalsLevel === undefined || s.lastVoiceMs === undefined) {
     return { level: 0, reason: 'no-signals-sample' };
   }
