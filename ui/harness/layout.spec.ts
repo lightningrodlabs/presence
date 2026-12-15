@@ -446,6 +446,31 @@ test('the toolbar stays on one row at every width, for any number of buttons', a
 });
 
 /**
+ * Android test build, 2026-12-15: on a phone the shrunk buttons were about
+ * 26px and a tap on a button opened its chevron menu. On a touch screen
+ * under 600px the buttons keep 46px and the row wraps.
+ */
+test('on a phone the toolbar wraps and its buttons keep a finger size', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 400, height: 800 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+  await page.waitForFunction(() => (window as any).harness);
+  for (const n of [6, 10, 13]) {
+    const t = await page.evaluate(k => (window as any).harness.toolbar(k), n);
+    const at = `n=${n}`;
+    expect(t.w, at).toBeCloseTo(46, 0);
+    expect(t.h, at).toBeCloseTo(46, 0);
+    expect(t.left, at).toBeGreaterThanOrEqual(0);
+    expect(t.right, at).toBeLessThanOrEqual(400);
+    expect(t.rows, at).toBe(Math.ceil(n / 6));
+  }
+  await context.close();
+});
+
+/**
  * Field report 2026-12-12: in split mode with circle tiles, a tall narrow
  * window (people panel under the share: wide and short) left most of the
  * panel empty. The per-count rules sized each circle as if the tiles

@@ -6049,6 +6049,40 @@ export class RoomView extends LitElement {
        * Pinned by "the toolbar stays on one row" in harness/layout.spec.ts.
        */
 
+      /*
+       * A phone (touch, narrow): the buttons keep a size a finger can hit
+       * and the row wraps. Shrinking them, as above, left about 26px
+       * buttons on a 400px screen, and a tap on a button opened its
+       * chevron menu (Android test build, 2026-12-15). The chevron sits
+       * partly outside the button's corner, so more of the button is the
+       * button. Pinned by "on a phone the toolbar wraps" in
+       * harness/layout.spec.ts.
+       */
+      @media (pointer: coarse) and (max-width: 600px) {
+        .toggles-panel {
+          flex-wrap: wrap;
+          left: 10px;
+          padding: 6px 8px;
+          border-radius: 30px;
+        }
+        .toggle-btn,
+        .btn-stop,
+        .toggles-panel sl-dropdown {
+          width: 46px;
+          flex: 0 0 auto;
+          margin: 4px 5px;
+        }
+        .toggles-panel sl-dropdown > .toggle-btn {
+          width: 46px;
+        }
+        .toggle-sub-btn {
+          width: 16px;
+          height: 16px;
+          bottom: -4px;
+          right: -4px;
+        }
+      }
+
       .close-graph-btn {
         all: unset;
         border-radius: 50%;
