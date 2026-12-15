@@ -24,6 +24,19 @@ async function flush() {
   for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0));
 }
 
+/** Starts, and delivers the first audio frame, which `start` waits for. */
+async function begin(
+  s: { dictation: { start: (on: any) => Promise<{ stop(): Promise<void> }> }; on: unknown },
+  frame: unknown = audioFrame([0, 0]),
+) {
+  const before = processor.readers.length;
+  const started = s.dictation.start(s.on);
+  started.catch(() => undefined);
+  for (let i = 0; i < 20 && processor.readers.length === before; i++) await flush();
+  processor.readers[before]?.push(frame);
+  return started;
+}
+
 function setup(
   over: {
     callTrack?: FakeTrack;
@@ -86,7 +99,7 @@ describe('hearthDictationFor', () => {
   it('with a live call track it reads that track and opens no device', async () => {
     const call = new FakeTrack();
     const s = setup({ callTrack: call });
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     expect(s.openMic).not.toHaveBeenCalled();
     expect(processor.readers[0].track).toBe(call);
     await h.stop();
@@ -100,14 +113,14 @@ describe('hearthDictationFor', () => {
     const call = new FakeTrack();
     call.readyState = 'ended';
     const s = setup({ callTrack: call });
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     expect(s.openMic).toHaveBeenCalledTimes(1);
     await h.stop();
   });
 
   it('with no call track it opens the mic once and releases it once on stop', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     expect(s.openMic).toHaveBeenCalledTimes(1);
     expect(s.opened[0].released).toBe(0);
     await h.stop();
@@ -116,7 +129,7 @@ describe('hearthDictationFor', () => {
 
   it('stop() twice is safe: one close, one release', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     await Promise.all([h.stop(), h.stop()]);
     await h.stop();
     expect(s.models.sessions[0].closed).toBe(1);
@@ -125,19 +138,19 @@ describe('hearthDictationFor', () => {
 
   it('pushes the track audio to the session as PCM16 at the track rate', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     expect(s.models.openOptions[0]).toMatchObject({ language: 'en', sampleRate: 48_000, channels: 1 });
     const frame = audioFrame([0, 0.5, -1, 2]);
     processor.readers[0].push(frame);
     await flush();
-    expect(s.models.sessions[0].pushed).toEqual([{ length: 4, end: undefined }]);
+    expect(s.models.sessions[0].pushed.map(p => p.length)).toEqual([2, 4]);
     expect(frame.closed).toBe(true);
     await h.stop();
   });
 
   it('finals reach the callback cleaned of non-speech markers; empty ones are dropped', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     const session = s.models.sessions[0];
     session.final('hello world');
     session.final('[BLANK_AUDIO]');
@@ -149,7 +162,7 @@ describe('hearthDictationFor', () => {
 
   it('a final delivered while the session closes still reaches the callback', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     s.models.sessions[0].finalsOnClose = ['last words'];
     await h.stop();
     expect(s.events.final).toEqual(['last words']);
@@ -157,7 +170,7 @@ describe('hearthDictationFor', () => {
 
   it('partials reach interim', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     s.models.sessions[0].partial('hel');
     expect(s.events.interim).toEqual(['hel']);
     await h.stop();
@@ -165,7 +178,7 @@ describe('hearthDictationFor', () => {
 
   it('a session error calls error and releases the mic; a later stop is a no-op', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     s.models.sessions[0].fail('model crashed');
     await flush();
     expect(s.events.error).toHaveLength(1);
@@ -178,7 +191,7 @@ describe('hearthDictationFor', () => {
 
   it('negative control: a session that never errors keeps the mic until stop', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     await flush();
     expect(s.events.error).toEqual([]);
     expect(s.opened[0].released).toBe(0);
@@ -189,7 +202,7 @@ describe('hearthDictationFor', () => {
   it('a call track that ends mid-session stops with an error and releases nothing it does not own', async () => {
     const call = new FakeTrack();
     const s = setup({ callTrack: call });
-    await s.dictation.start(s.on);
+    await begin(s);
     call.end();
     await flush();
     expect(s.events.error).toHaveLength(1);
@@ -200,7 +213,7 @@ describe('hearthDictationFor', () => {
 
   it('an opened mic that ends mid-session stops with an error and is released', async () => {
     const s = setup();
-    await s.dictation.start(s.on);
+    await begin(s);
     s.opened[0].track.end();
     await flush();
     expect(s.events.error).toHaveLength(1);
@@ -210,7 +223,7 @@ describe('hearthDictationFor', () => {
   it('negative control: stopping removes the ended listener, so a later end reports nothing', async () => {
     const call = new FakeTrack();
     const s = setup({ callTrack: call });
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     await h.stop();
     call.end();
     await flush();
@@ -219,7 +232,7 @@ describe('hearthDictationFor', () => {
 
   it('a pump that ends on its own is an error', async () => {
     const s = setup();
-    await s.dictation.start(s.on);
+    await begin(s);
     processor.readers[0].end();
     await flush();
     expect(s.events.error).toHaveLength(1);
@@ -228,7 +241,7 @@ describe('hearthDictationFor', () => {
 
   it('a refused session releases the mic and rejects', async () => {
     const s = setup({ models: fakeLocalModels({ openFails: true }) });
-    await expect(s.dictation.start(s.on)).rejects.toThrow();
+    await expect(begin(s)).rejects.toThrow();
     expect(s.opened[0].released).toBe(1);
   });
 
@@ -262,37 +275,116 @@ describe('hearthDictationFor', () => {
 
   it('a second start while one runs is refused; it may start again after stop', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     await expect(s.dictation.start(s.on)).rejects.toThrow();
     expect(s.models.sessions).toHaveLength(1);
     await h.stop();
-    const h2 = await s.dictation.start(s.on);
+    const h2 = await begin(s);
     expect(s.models.sessions).toHaveLength(2);
     await h2.stop();
   });
 
-  it('a start while the previous session is still closing waits for the close', async () => {
+  it('a start while the previous session is still closing fails at once; after the close it runs', async () => {
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     let open!: () => void;
     s.models.sessions[0].closeGate = new Promise<void>(r => (open = r));
     const stopping = h.stop();
     await flush();
-    const second = s.dictation.start(s.on);
-    await flush();
+    await expect(s.dictation.start(s.on)).rejects.toThrow('Dictation is still stopping');
     expect(s.models.sessions).toHaveLength(1);
     open();
     await stopping;
-    const h2 = await second;
+    const h2 = await begin(s);
     expect(s.models.sessions).toHaveLength(2);
     await h2.stop();
+  });
+
+  it('the opened mic is released before a close that never resolves, and a new start fails, not hangs', async () => {
+    const s = setup();
+    const h = await begin(s);
+    s.models.sessions[0].closeGate = new Promise<void>(() => {});
+    void h.stop();
+    await flush();
+    expect(s.opened[0].released).toBe(1);
+    await expect(s.dictation.start(s.on)).rejects.toThrow('Dictation is still stopping');
+  });
+
+  it('the opened mic is released when pushAudio never resolves', async () => {
+    const s = setup();
+    const h = await begin(s);
+    s.models.sessions[0].wedgePush = true;
+    processor.readers[0].push(audioFrame([0.1]));
+    await flush();
+    void h.stop();
+    await flush();
+    expect(s.opened[0].released).toBe(1);
+    expect(s.models.sessions[0].pushed.length).toBeGreaterThan(0);
+  });
+
+  it('a call track that is muted (enabled false) refuses to start and opens nothing', async () => {
+    const call = new FakeTrack();
+    call.enabled = false;
+    const s = setup({ callTrack: call });
+    await expect(s.dictation.start(s.on)).rejects.toThrow('Unmute to dictate');
+    expect(s.openMic).not.toHaveBeenCalled();
+    expect(s.models.sessions).toHaveLength(0);
+    expect(processor.readers).toHaveLength(0);
+  });
+
+  it('muting the call track during a session stops it once with an error; the track is untouched', async () => {
+    const call = new FakeTrack();
+    const s = setup({ callTrack: call });
+    await begin(s);
+    call.enabled = false;
+    processor.readers[0].push(audioFrame([0.1]));
+    await flush();
+    expect(s.events.error).toHaveLength(1);
+    expect((s.events.error[0] as Error).message).toBe('The microphone was muted');
+    expect(s.models.sessions[0].closed).toBe(1);
+    expect(call.stopped).toBe(0);
+    expect(call.readyState).toBe('live');
+    expect(call.enabled).toBe(false);
+  });
+
+  it('negative control: an enabled call track keeps running through more frames', async () => {
+    const call = new FakeTrack();
+    const s = setup({ callTrack: call });
+    const h = await begin(s);
+    processor.readers[0].push(audioFrame([0.1]));
+    await flush();
+    expect(s.events.error).toEqual([]);
+    expect(s.models.sessions[0].closed).toBe(0);
+    await h.stop();
+  });
+
+  it('a track dictation opened itself is not watched for mute', async () => {
+    const s = setup();
+    const h = await begin(s);
+    s.opened[0].track.enabled = false;
+    processor.readers[0].push(audioFrame([0.1]));
+    await flush();
+    expect(s.events.error).toEqual([]);
+    await h.stop();
+  });
+
+  it('declares the sample rate of the first frame when it differs from the track setting', async () => {
+    const s = setup();
+    await (await begin(s, audioFrame([0, 0], 44_100))).stop();
+    expect(s.models.openOptions[0]).toMatchObject({ sampleRate: 44_100 });
+  });
+
+  it('negative control: a frame with no rate keeps the track setting', async () => {
+    const s = setup();
+    await (await begin(s, audioFrame([0, 0]))).stop();
+    expect(s.models.openOptions[0]).toMatchObject({ sampleRate: 48_000 });
   });
 
   it('stop() during start releases what start opened', async () => {
     // The caller cannot stop before it has a handle; the element drops a
     // handle that arrives after it went away, by calling stop() on it.
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     await h.stop();
     expect(s.opened[0].released).toBe(1);
     expect(s.models.sessions[0].closed).toBe(1);
@@ -303,7 +395,7 @@ describe('hearthDictationFor', () => {
       vi.spyOn(console, m).mockImplementation(() => {}),
     );
     const s = setup();
-    const h = await s.dictation.start(s.on);
+    const h = await begin(s);
     s.models.sessions[0].final('secret words');
     s.models.sessions[0].partial('secret par');
     await h.stop();

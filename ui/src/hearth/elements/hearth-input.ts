@@ -121,12 +121,13 @@ export class HearthInput extends LitElement {
     if (!dictation) return;
     if (this._dictationState === 'listening') {
       const handle = this._dictationHandle;
-      this._dictationState = 'stopping';
-      this._interim = '';
-      // Finals still in flight land in the text before the stop resolves.
-      await handle?.stop().catch(() => undefined);
       this._dictationHandle = undefined;
       this._dictationState = 'idle';
+      this._interim = '';
+      // Finals still in flight land in the text while the session closes. The
+      // input does not wait for that: a host that never answers must not
+      // leave it stuck, and a start before the close ends says so itself.
+      void handle?.stop().catch(() => undefined);
       return;
     }
     if (this._dictationState !== 'idle' || dictation.blocked()) return;

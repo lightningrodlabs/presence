@@ -13,7 +13,10 @@
 //
 // This file reads no clock and sets no timer.
 
-import type { AsrSession, LocalModelsApi } from '@theweave/api';
+import type { PresenceHost } from '../host/host.js';
+
+type LocalModelsApi = NonNullable<PresenceHost['localModels']>;
+type AsrSession = Awaited<ReturnType<LocalModelsApi['asr']['openSession']>>;
 
 export interface HearthDictation {
   /** Why it cannot start now, or undefined. */
@@ -32,6 +35,7 @@ const DEFAULT_SAMPLE_RATE = 48_000;
 
 type AudioFrame = {
   numberOfFrames: number;
+  sampleRate?: number;
   copyTo(dest: Float32Array, opts?: { planeIndex: number; format?: string }): void;
   close?(): void;
 };
@@ -52,8 +56,8 @@ export function hearthDictationFor(input: {
 
   /** True from `start` until the running session's stop begins. */
   let active = false;
-  /** The previous session's close, still in flight. */
-  let closing: Promise<void> = Promise.resolve();
+  /** True while an earlier session of ours is still closing. */
+  let closing = false;
 
   const blocked = (): 'transcription-running' | undefined =>
     input.transcriptionRunning() ? 'transcription-running' : undefined;
@@ -63,6 +67,9 @@ export function hearthDictationFor(input: {
     async start(on) {
       if (blocked()) throw new Error('Stop the live transcript to dictate');
       if (active) throw new Error('Dictation is already running');
+      // The host allows a limited number of sessions: not while ours closes.
+      // Fails at once: a close that never ends must not hang every start.
+      if (closing) throw new Error('Dictation is still stopping');
       const Processor = (globalThis as { MediaStreamTrackProcessor?: TrackProcessorCtor })
         .MediaStreamTrackProcessor;
       if (!Processor) throw new Error('This app cannot capture audio for dictation');
@@ -70,31 +77,56 @@ export function hearthDictationFor(input: {
       let release: (() => void) | undefined;
       let session: AsrSession | undefined;
       try {
-        // The host allows a limited number of sessions: not before ours closed.
-        await closing;
         const caps = await models.capabilities().catch(() => {
           throw new Error('The speech service cannot be reached');
         });
         if (!caps.asr?.available) throw new Error('No speech model is available');
 
         let track = input.micDeviceTrack();
-        if (!track || track.readyState !== 'live') {
+        // Presence mutes the call's microphone by disabling its track, which
+        // then delivers silence. Dictation reads the track and never touches
+        // it, so a muted call track is refused rather than recorded as silence.
+        let fromCall = false;
+        if (track && track.readyState === 'live') {
+          if (!track.enabled) throw new Error('Unmute to dictate');
+          fromCall = true;
+        } else {
           const mic = await input.openMic();
           track = mic.track;
           release = () => mic.release();
         }
         const reader = new Processor({ track }).readable.getReader();
         try {
+          // The host reads audio at the rate declared here, so the rate is the
+          // first frame's, which can differ from the track's setting.
+          const first = await reader.read();
+          if (first.done || !first.value) throw new Error('The microphone stopped');
           session = await models.asr.openSession({
             language: DICTATION_LANGUAGE,
-            sampleRate: track.getSettings().sampleRate ?? DEFAULT_SAMPLE_RATE,
+            sampleRate:
+              first.value.sampleRate ?? track.getSettings().sampleRate ?? DEFAULT_SAMPLE_RATE,
             channels: 1,
           });
-        } catch {
+          return run({
+            track,
+            fromCall,
+            release,
+            reader,
+            session,
+            first: first.value,
+            on,
+            onStopBegun: () => (active = false),
+            onClosing: (closed: Promise<void>) => {
+              closing = true;
+              void closed.finally(() => (closing = false));
+            },
+          });
+        } catch (e) {
           void reader.cancel().catch(() => undefined);
-          throw new Error('The speech service refused to start');
+          throw e instanceof Error && e.message === 'The microphone stopped'
+            ? e
+            : new Error('The speech service refused to start');
         }
-        return run({ track, release, reader, session, on, onStopBegun: () => (active = false), onClosed: p => (closing = p) });
       } catch (e) {
         active = false;
         try {
@@ -110,12 +142,15 @@ export function hearthDictationFor(input: {
 
 function run(r: {
   track: MediaStreamTrack;
+  /** The call's track: watched for mute. A track we opened never is. */
+  fromCall: boolean;
+  first: AudioFrame;
   release: (() => void) | undefined;
   reader: ReadableStreamDefaultReader<AudioFrame>;
   session: AsrSession;
   on: Parameters<HearthDictation['start']>[0];
   onStopBegun(): void;
-  onClosed(closed: Promise<void>): void;
+  onClosing(closed: Promise<void>): void;
 }): { stop(): Promise<void> } {
   const { track, reader, session, on } = r;
   let stopping: Promise<void> | undefined;
@@ -143,12 +178,21 @@ function run(r: {
 
   const pump = (async () => {
     try {
+      let next: AudioFrame | undefined = r.first;
       for (;;) {
-        const read = await reader.read();
-        if (read.done) break;
-        const frame = read.value;
+        if (!next) {
+          const read = await reader.read();
+          if (read.done) break;
+          next = read.value;
+        }
+        const frame: AudioFrame | undefined = next;
+        next = undefined;
         if (!frame) continue;
         try {
+          if (!stopping && r.fromCall && !track.enabled) {
+            fail(new Error('The microphone was muted'));
+            return;
+          }
           if (!stopping) await session.pushAudio(audioToPcm16(frame));
         } finally {
           try {
@@ -173,6 +217,8 @@ function run(r: {
     stopping = (async () => {
       try {
         await reader.cancel().catch(() => undefined);
+        // The device first: a host that never answers must not keep it open.
+        releaseMic();
         await pump;
         // Closing commits buffered audio; its finals arrive before it resolves.
         await session.close().catch(() => undefined);
@@ -180,15 +226,18 @@ function run(r: {
         offFinal();
         offPartial();
         offError();
-        try {
-          r.release?.();
-        } catch {
-          // The mic is gone either way.
-        }
       }
     })();
-    r.onClosed(stopping);
+    r.onClosing(stopping);
     return stopping;
+  }
+
+  function releaseMic(): void {
+    try {
+      r.release?.();
+    } catch {
+      // The mic is gone either way.
+    }
   }
 
   /** A failure nobody asked for; one that follows a stop belongs to the stop. */

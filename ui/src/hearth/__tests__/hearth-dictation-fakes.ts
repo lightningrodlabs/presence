@@ -3,7 +3,9 @@
  * what happens to them, a track, and a `MediaStreamTrackProcessor` whose
  * frames the test pushes. No real ASR session runs anywhere in the suite.
  */
-import type { LocalModelsApi } from '@theweave/api';
+import type { PresenceHost } from '../../host/host';
+
+type LocalModelsApi = NonNullable<PresenceHost['localModels']>;
 
 export class FakeTrack extends EventTarget {
   readyState: 'live' | 'ended' = 'live';
@@ -35,9 +37,12 @@ export class FakeSession {
   errorCbs = new Set<(e: Error) => void>();
   /** Finals the host delivers while `close()` is in flight. */
   finalsOnClose: string[] = [];
+  /** When set, `pushAudio` never resolves. */
+  wedgePush = false;
   readonly sessionId = 's1';
   async pushAudio(pcm: Int16Array, end?: boolean) {
     this.pushed.push({ length: pcm.length, end });
+    if (this.wedgePush) await new Promise<never>(() => {});
   }
   onFinal(cb: (e: any) => void) {
     this.finalCbs.add(cb);
@@ -88,8 +93,9 @@ export function fakeLocalModels(opts: { available?: boolean; openFails?: boolean
 }
 
 /** One audio frame as `MediaStreamTrackProcessor` yields it. */
-export function audioFrame(samples: number[]) {
+export function audioFrame(samples: number[], sampleRate?: number) {
   return {
+    sampleRate,
     numberOfFrames: samples.length,
     closed: false,
     copyTo(dest: Float32Array) {

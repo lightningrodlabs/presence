@@ -12,7 +12,9 @@ import { insertAtCaret } from '../hearth-dictation';
 
 type Handlers = Parameters<HearthDictation['start']>[0];
 
-function fakeDictation(opts: { blocked?: 'transcription-running'; startFails?: boolean } = {}) {
+function fakeDictation(
+  opts: { blocked?: 'transcription-running'; startFails?: boolean; stopWedges?: boolean } = {},
+) {
   const calls = { start: 0, stop: 0 };
   let handlers!: Handlers;
   let release!: () => void;
@@ -27,6 +29,7 @@ function fakeDictation(opts: { blocked?: 'transcription-running'; startFails?: b
       return {
         async stop() {
           calls.stop += 1;
+          if (opts.stopWedges) await new Promise<never>(() => {});
         },
       };
     },
@@ -178,6 +181,26 @@ describe('dictating in the input', () => {
     expect(el.shadowRoot!.querySelector('.dictation-error')!.textContent).toContain('model crashed');
     expect(interimOf(el)).toBeNull();
     expect(stopButton(el)).toBeNull();
+  });
+
+  it('a start refused because the call is muted shows the reason at the input', async () => {
+    const f = fakeDictation({ startFails: true });
+    f.dictation.start = async () => {
+      throw new Error('Unmute to dictate');
+    };
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    expect(el.shadowRoot!.querySelector('.dictation-error')!.textContent).toContain('Unmute to dictate');
+  });
+
+  it('a stop that never finishes leaves the stop button; a start then shows the reason', async () => {
+    const f = fakeDictation({ stopWedges: true });
+    const el = await mount(f.dictation);
+    await chooseDictate(el);
+    stopButton(el)!.click();
+    await settle(el);
+    expect(stopButton(el)).toBeNull();
+    expect(rowOf(el)).not.toBeNull();
   });
 
   it('a start that fails shows its reason and stays idle', async () => {
