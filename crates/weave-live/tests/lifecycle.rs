@@ -157,3 +157,21 @@ async fn a_subscription_that_cannot_start_fails_and_ends() {
     );
     a.close().await;
 }
+
+#[tokio::test]
+async fn an_origin_that_names_another_relay_is_refused() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    let origin = Origin { relay_url: Some("https://example.invalid./".into()), ..a.origin() };
+    let mut sub = b.subscribe(origin, 180);
+    let (states, _, _) = common::collect(&mut sub, 2000).await;
+    assert_eq!(
+        states,
+        [
+            SubscriptionState::Connecting,
+            SubscriptionState::Failed { reason: "the origin names another relay".into() }
+        ]
+    );
+    a.close().await;
+    b.close().await;
+}

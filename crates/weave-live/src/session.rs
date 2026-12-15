@@ -201,11 +201,18 @@ impl Session {
 
     /// Makes `endpoint_ids` the only endpoints that can read this session's
     /// broadcast. A reader that left the list is cut, and one that joined can read.
+    /// If one id does not parse, nothing changes.
     pub fn set_audience(&self, endpoint_ids: &[String]) -> Result<(), Error> {
         self.open_or_closed()?;
-        let change = self.inner.audience.write().unwrap().replace(endpoint_ids);
+        let peers = endpoint_ids
+            .iter()
+            .map(|id| parse_id(id).ok_or_else(|| Error::BadId(id.clone())))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The audience holds each id in the one form that `to_string` gives.
+        let ids: Vec<String> = peers.iter().map(|p| p.to_string()).collect();
+        let change = self.inner.audience.write().unwrap().replace(&ids);
         for id in change.added.iter().chain(&change.removed) {
-            if let Ok(peer) = id.parse::<iroh::EndpointId>() {
+            if let Some(peer) = parse_id(id) {
                 self.inner.node.reauthorize(peer);
             }
         }
@@ -250,10 +257,21 @@ impl Session {
     /// subscription's events say how it goes.
     pub fn subscribe(&self, origin: Origin, max_height: u32) -> Subscription {
         let inner = &self.inner;
-        let peer: Result<iroh::EndpointId, _> = origin.endpoint_id.parse();
+        let mut peer: Result<iroh::EndpointId, String> =
+            parse_id(&origin.endpoint_id).ok_or_else(|| format!("not an endpoint id: {}", origin.endpoint_id));
+        // A relay that the origin names is used only if it is this session's own.
+        // Any other URL would make this endpoint contact a host that a peer chose.
+        let relay = |url: &Option<String>| url.as_deref().map(str::parse::<RelayUrl>);
+        let own = relay(&inner.config.relay_url).and_then(Result::ok);
+        match relay(&origin.relay_url) {
+            Some(named) if named.as_ref().ok() != own.as_ref() => {
+                peer = peer.and(Err("the origin names another relay".to_string()));
+            }
+            Some(_) | None => {}
+        }
         if let Ok(peer) = peer {
             let mut addr = iroh::EndpointAddr::new(peer);
-            if let Some(Ok(url)) = origin.relay_url.as_deref().map(str::parse::<RelayUrl>) {
+            if let (Some(_), Some(url)) = (&origin.relay_url, own) {
                 addr = addr.with_relay_url(url);
             }
             for ip in origin.direct_addrs {
@@ -265,7 +283,7 @@ impl Session {
             inner.node.clone(),
             inner.layout.clone(),
             inner.name.clone(),
-            peer.map_err(|e| e.to_string()),
+            peer,
             max_height,
             inner.closed.load(Ordering::SeqCst),
         )
@@ -295,4 +313,9 @@ impl Session {
         let _ = self.inner.router.shutdown().await;
         self.inner.endpoint.close().await;
     }
+}
+
+/// An endpoint id in either letter case.
+fn parse_id(id: &str) -> Option<iroh::EndpointId> {
+    id.parse().or_else(|_| id.to_lowercase().parse()).ok()
 }

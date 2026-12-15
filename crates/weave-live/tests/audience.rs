@@ -47,3 +47,40 @@ async fn an_audience_change_takes_effect_within_two_seconds() {
         s.close().await;
     }
 }
+
+#[tokio::test]
+async fn an_id_in_upper_case_is_the_same_peer() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    a.set_publishing(true, true).await.unwrap();
+    a.set_audience(&[b.endpoint_id().to_uppercase()]).unwrap();
+    let pump = common::pump(&a, 320, 180, 15);
+    let mut sub = b.subscribe(a.origin(), 180);
+    let (_, frames, _) = common::collect(&mut sub, 5000).await;
+    assert!(!frames.is_empty(), "b reads when its id is given in upper case");
+    pump.abort();
+    a.close().await;
+    b.close().await;
+}
+
+#[tokio::test]
+async fn an_id_that_does_not_parse_is_an_error_and_changes_nothing() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    a.set_publishing(true, true).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
+    let pump = common::pump(&a, 320, 180, 15);
+    let mut sub = b.subscribe(a.origin(), 180);
+    let (_, frames, _) = common::collect(&mut sub, 4000).await;
+    assert!(!frames.is_empty());
+    assert!(matches!(
+        a.set_audience(&["garbage".into()]),
+        Err(weave_live::Error::BadId(id)) if id == "garbage"
+    ));
+    let (states, frames, _) = common::collect(&mut sub, 3000).await;
+    assert!(states.is_empty(), "{states:?}");
+    assert!(frames.len() >= 15, "b still reads: {}", frames.len());
+    pump.abort();
+    a.close().await;
+    b.close().await;
+}
