@@ -112,6 +112,7 @@ const PINNED_FILES: Array<{
   { relPath: '../peer-profile-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../screen-share-crop.ts', patterns: FULL_PATTERNS },
   { relPath: '../network-stats.ts', patterns: FULL_PATTERNS },
+  { relPath: '../transport/signals-video-priority.ts', patterns: FULL_PATTERNS },
   { relPath: '../lobby/room-online-agents.ts', patterns: FULL_PATTERNS },
   {
     relPath: '../room/elements/peer-stats-panel.ts',

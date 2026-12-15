@@ -120,6 +120,7 @@ import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
+import { decideSignalsVideoPriority } from './transport/signals-video-priority';
 import { screenFilmstripController, screenFilmstripHostFor } from './room/modules/screen-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
 import type { TranscriptEntry } from './room/modules/transcription';
@@ -1470,11 +1471,13 @@ export class StreamsStore {
         ok => {
           if (!ok) {
             this._screenFilmstripRunning = false;
+            this._applyCameraCeiling();
             console.warn('Screen filmstrip capture failed to start');
           }
         },
         e => {
           this._screenFilmstripRunning = false;
+          this._applyCameraCeiling();
           console.warn('Screen filmstrip capture failed to start', e);
         }
       );
@@ -1483,6 +1486,17 @@ export class StreamsStore {
       screenFilmstripController.stopCapture().catch(() => {});
       this._screenFilmstripRunning = false;
     }
+    // After the running flag has settled for start and stop alike, so a
+    // failed start (flag reset) frees the camera.
+    this._applyCameraCeiling();
+  }
+
+  /** The one write of the camera filmstrip's ceiling, from the screen
+   *  carrier's running flag. */
+  private _applyCameraCeiling(): void {
+    filmstripController.setLevelCeiling(
+      decideSignalsVideoPriority({ screenCapturing: this._screenFilmstripRunning }).cameraCeiling
+    );
   }
 
   /**

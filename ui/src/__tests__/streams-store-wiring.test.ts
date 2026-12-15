@@ -5267,9 +5267,10 @@ describe('the signals-media host seam', () => {
     const log = vi.spyOn(logger.asPresenceLogger(), 'logCustomMessage');
     host.log('VoiceSendWindow test line');
     expect(log).toHaveBeenCalledWith('VoiceSendWindow test line');
-    // One send-timing record for both carriers, so the filmstrip rate
-    // policy sees voice sends.
-    expect(host.sendTimings!()).toBe(filmstripHostFor(store).sendTimings!());
+    // Voice writes into a tee over both filmstrip records, so each rate
+    // policy sees voice sends; the camera carrier drains the shared record.
+    expect(host.sendTimings!()).not.toBe(signalsSendTimings);
+    expect(filmstripHostFor(store).sendTimings!()).toBe(signalsSendTimings);
   });
 
   it('videoExpected: a present peer whose camera is on and who has no connected WebRTC link', () => {
@@ -6634,6 +6635,58 @@ describe('screen share over signals (spec 2026-12-14)', () => {
     clock.advance(PING_INTERVAL);
     await flush();
     expect(get(store._presentPeers)).toContain(peerA);
+  });
+
+  it('the camera is capped at 1 fps, 128 px while the screen captures, and freed when it stops; the user mode reads unchanged', async () => {
+    const ceiling = vi.spyOn(filmstripController, 'setLevelCeiling');
+    vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(true);
+    vi.spyOn(screenFilmstripController, 'stopCapture').mockResolvedValue();
+    const { store, clock } = sharingStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    expect(ceiling).toHaveBeenLastCalledWith({ fps: 1, side: 128 });
+    expect(filmstripController.getRateMode()).toEqual({ mode: 'auto', maxFps: 15, maxSide: 384 });
+    store.screenShareOff();
+    expect(ceiling).toHaveBeenLastCalledWith(null);
+  });
+
+  it('a failed screen start frees the camera', async () => {
+    const ceiling = vi.spyOn(filmstripController, 'setLevelCeiling');
+    vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(false);
+    const { store, clock } = sharingStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    await flush();
+    expect(ceiling).toHaveBeenLastCalledWith(null);
+  });
+
+  it('a share ended by the capture track frees the camera too', async () => {
+    const ceiling = vi.spyOn(filmstripController, 'setLevelCeiling');
+    vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(true);
+    const stop = vi.spyOn(screenFilmstripController, 'stopCapture').mockResolvedValue();
+    const { store, clock } = sharingStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: screenCaps(clock, [CAP_SCREEN_FILMSTRIP]) });
+    await store.screenShareOn();
+    expect(ceiling).toHaveBeenLastCalledWith({ fps: 1, side: 128 });
+    (store.screenShareStream as unknown as FakeScreenStream).getTracks()[0].stop();
+    expect(ceiling).toHaveBeenLastCalledWith(null);
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it('voice sends are timed into both filmstrip records; a filmstrip send into its own only', async () => {
+    const { store, clock } = makeStarted();
+    const voice = voiceHostFor(store);
+    const cam = filmstripHostFor(store);
+    signalsSendTimings.drain();
+    screenSendTimings.drain();
+    await voice.sendTimings!().timeSend('voice', 10, () => clock.now(), Promise.resolve());
+    await cam.sendTimings!().timeSend('filmstrip', 20, () => clock.now(), Promise.resolve());
+    expect(signalsSendTimings.drain()).toEqual({ voice: [{ bytes: 10, awaitMs: 0 }], filmstrip: [{ bytes: 20, awaitMs: 0 }] });
+    expect(screenSendTimings.drain()).toEqual({ voice: [{ bytes: 10, awaitMs: 0 }], filmstrip: [] });
+    expect(() => voice.sendTimings!().drain()).toThrow();
   });
 
   it('disconnect stops a running screen capture and unbinds', async () => {
