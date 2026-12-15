@@ -7,7 +7,7 @@
 
 import type { AgentPubKeyB64 } from '@holochain/client';
 import { get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
-import type { FileOffer, ImageAttachment } from './hearth-attachment.js';
+import { parseAttachment, type FileOffer, type ImageAttachment } from './hearth-attachment.js';
 import { HEARTH_PING_INTERVAL_MS, HEARTH_REACHABLE_MS } from './hearth-reach-policy.js';
 import type { HearthMessage, HearthStream } from './hearth-stream.js';
 
@@ -139,16 +139,24 @@ export class HearthHistory {
     this.stopped = true;
   }
 
+  /** Stored values are untrusted: each element is checked, a bad one is skipped. */
   private restore(stored: StoredHearth | undefined) {
     if (!stored) return;
-    for (const { created, text, from, received, hasImage, file } of stored.messages) {
-      this.stream.addMessage({ created, text, from, received, ...(file ? { attachment: file } : {}) });
-      if (hasImage) this.restoreImage(created);
+    for (const entry of stored.messages) {
+      const m = parseStoredMessage(entry);
+      if (!m) continue;
+      this.stream.addMessage(m.message);
+      if (m.hasImage) this.restoreImage(m.message.created);
     }
-    for (const [created, agents] of stored.acks) {
-      for (const agent of agents) this.stream.addAck(created, agent);
+    for (const entry of stored.acks) {
+      if (!Array.isArray(entry) || !Number.isSafeInteger(entry[0]) || !Array.isArray(entry[1])) {
+        continue;
+      }
+      for (const agent of entry[1]) {
+        if (typeof agent === 'string') this.stream.addAck(entry[0], agent);
+      }
     }
-    this._cuts.set(stored.cuts);
+    this._cuts.set(stored.cuts.filter(isCut));
   }
 
   private restoreImage(created: number) {
@@ -156,7 +164,8 @@ export class HearthHistory {
     this.storage.images
       .get(created)
       .then((image) => {
-        if (image) this.stream.setAttachment(created, image);
+        const parsed = parseAttachment(image);
+        if (parsed?.kind === 'image') this.stream.setAttachment(created, parsed);
       })
       .catch(storageFailed);
   }
@@ -169,6 +178,35 @@ export class HearthHistory {
       storageFailed(e);
     }
   }
+}
+
+function isCut(c: unknown): c is HearthCut {
+  if (typeof c !== 'object' || c === null) return false;
+  const { from, to } = c as Record<string, unknown>;
+  return (
+    typeof from === 'number' && typeof to === 'number' && Number.isFinite(from) &&
+    Number.isFinite(to) && from <= to
+  );
+}
+
+function parseStoredMessage(
+  entry: unknown,
+): { message: HearthMessage; hasImage: boolean } | undefined {
+  if (typeof entry !== 'object' || entry === null) return undefined;
+  const { created, text, from, received, hasImage, file } = entry as Record<string, unknown>;
+  if (!Number.isSafeInteger(created) || !Number.isSafeInteger(received)) return undefined;
+  if (typeof text !== 'string' || typeof from !== 'string') return undefined;
+  const offer = file === undefined ? undefined : parseAttachment(file);
+  return {
+    message: {
+      created: created as number,
+      text,
+      from,
+      received: received as number,
+      ...(offer?.kind === 'file' ? { attachment: offer } : {}),
+    },
+    hasImage: hasImage === true,
+  };
 }
 
 function storageFailed(_e: unknown) {

@@ -18,6 +18,9 @@ import {
 import type { Attachment, ImageAttachment } from '../hearth-attachment.js';
 import { HEARTH_PING_INTERVAL_MS, HEARTH_REACHABLE_MS } from '../hearth-reach-policy.js';
 import { HearthStream, type HearthMessage } from '../hearth-stream.js';
+import { webp } from './webp-helper.js';
+
+const GOOD_URL = webp('VP8X', 4, 3);
 
 const ANA = 'uhCAkana';
 const BEN = 'uhCAkben';
@@ -196,9 +199,9 @@ describe('HearthHistory', () => {
     const storage = memoryStorage();
     const image: ImageAttachment = {
       kind: 'image',
-      dataUrl: 'data:image/webp;base64,AAAA',
-      width: 1,
-      height: 1,
+      dataUrl: GOOD_URL,
+      width: 4,
+      height: 3,
     };
     const { receive } = launch(storage, T0);
     receive({ ...message(T0 + 1), attachment: image });
@@ -239,9 +242,9 @@ describe('HearthHistory', () => {
     storage.images = { put: reject, get: reject, keepOnly: reject };
     const image: ImageAttachment = {
       kind: 'image',
-      dataUrl: 'data:image/webp;base64,AAAA',
-      width: 1,
-      height: 1,
+      dataUrl: GOOD_URL,
+      width: 4,
+      height: 3,
     };
     const { stream, history, receive } = launch(storage, T0);
     receive({ ...message(T0 + 1, 'pic'), attachment: image });
@@ -267,7 +270,7 @@ describe('HearthHistory', () => {
 describe('HearthHistory with images', () => {
   const image: ImageAttachment = {
     kind: 'image',
-    dataUrl: 'data:image/webp;base64,AAAA',
+    dataUrl: GOOD_URL,
     width: 4,
     height: 3,
   };
@@ -339,6 +342,116 @@ describe('HearthHistory with images', () => {
     history.beat(T0 + 2 + DAY_MS);
     await settle();
     expect(storage.imageMap.size).toBe(0);
+  });
+});
+
+describe('HearthHistory with a damaged store', () => {
+  const good = { created: T0 + 1, text: 'good', from: ANA, received: T0 + 1 };
+  const file = { kind: 'file', fileId: 'f', name: 'a.pdf', size: 5, sha256: 'a'.repeat(64) };
+  const restoreFrom = (stored: unknown) => {
+    const storage = memoryStorage();
+    storage.stored = stored as StoredHearth;
+    return launch(storage, T0 + 5_000);
+  };
+
+  it('skips a null message and restores the others', () => {
+    const { stream } = restoreFrom({ messages: [null, good], acks: [], cuts: [] });
+    expect(texts(stream)).toEqual(['good']);
+  });
+
+  it('skips a message with a non-string text, so save keeps working', () => {
+    const storage = memoryStorage();
+    storage.stored = {
+      messages: [{ ...good, created: T0 + 2, text: 5 }, good],
+      acks: [],
+      cuts: [],
+    } as unknown as StoredHearth;
+    const { stream, history } = launch(storage, T0 + 5_000);
+    expect(texts(stream)).toEqual(['good']);
+    history.save();
+    expect(storage.stored!.messages.map((m) => m.text)).toEqual(['good']);
+  });
+
+  it('skips messages with a bad created, received or from', () => {
+    const { stream } = restoreFrom({
+      messages: [
+        { ...good, created: 1.5 },
+        { ...good, created: T0 + 3, received: 'x' },
+        { ...good, created: T0 + 4, from: 7 },
+        good,
+      ],
+      acks: [],
+      cuts: [],
+    });
+    expect(texts(stream)).toEqual(['good']);
+  });
+
+  it('drops a bad file offer but keeps the message', () => {
+    const { stream } = restoreFrom({
+      messages: [{ ...good, file: { ...file, sha256: 'nope' } }],
+      acks: [],
+      cuts: [],
+    });
+    expect(texts(stream)).toEqual(['good']);
+    expect(get(stream.messages)[0].attachment).toBeUndefined();
+  });
+
+  it('cleans the name of a stored file offer and refuses an image in the file slot', () => {
+    const { stream } = restoreFrom({
+      messages: [
+        { ...good, file: { ...file, name: '../evil.exe' } },
+        { ...good, created: T0 + 2, file: { kind: 'image', dataUrl: GOOD_URL } },
+      ],
+      acks: [],
+      cuts: [],
+    });
+    const [a, b] = get(stream.messages);
+    expect(a.attachment).toEqual({ ...file, name: 'evil.exe' });
+    expect(b.attachment).toBeUndefined();
+  });
+
+  it('skips a bad cut and keeps the good one', () => {
+    const goodCut = { from: T0 - 40 * MINUTE, to: T0 - 20 * MINUTE };
+    const { history } = restoreFrom({
+      messages: [{ ...good, received: T0 - 60 * MINUTE, created: T0 - 60 * MINUTE }],
+      acks: [],
+      cuts: [null, { from: 'a', to: 2 }, { from: 5, to: 1 }, { from: NaN, to: 3 }, goodCut],
+    });
+    expect(get(history.cuts)).toEqual([goodCut]);
+  });
+
+  it('skips a bad ack entry and keeps the good one', () => {
+    const { stream } = restoreFrom({
+      messages: [good],
+      acks: [null, [T0 + 1, 'not-a-list'], ['x', [BEN]], [T0 + 1, [BEN, 5]]],
+      cuts: [],
+    });
+    expect(get(stream.acks)[T0 + 1]).toEqual([BEN]);
+  });
+});
+
+describe('HearthHistory with an image store that returns a malformed image', () => {
+  it('leaves the message without an attachment', async () => {
+    const storage = memoryStorage();
+    const image: ImageAttachment = { kind: 'image', dataUrl: GOOD_URL, width: 4, height: 3 };
+    launch(storage, T0).receive({ ...message(T0 + 1, '[image]'), attachment: image });
+    storage.images.get = async () =>
+      ({ kind: 'image', dataUrl: 'data:image/webp;base64,AAAA', width: 4, height: 3 }) as ImageAttachment;
+    const second = launch(storage, T0 + 1000);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(get(second.stream.messages)[0].attachment).toBeUndefined();
+    expect(texts(second.stream)).toEqual(['[image]']);
+  });
+
+  it('does not take a file offer from the image store', async () => {
+    const storage = memoryStorage();
+    const image: ImageAttachment = { kind: 'image', dataUrl: GOOD_URL, width: 4, height: 3 };
+    launch(storage, T0).receive({ ...message(T0 + 1, '[image]'), attachment: image });
+    storage.images.get = async () =>
+      ({ kind: 'file', fileId: 'f', name: 'a', size: 1, sha256: 'a'.repeat(64) }) as never;
+    const second = launch(storage, T0 + 1000);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(get(second.stream.messages)[0].attachment).toBeUndefined();
   });
 });
 
