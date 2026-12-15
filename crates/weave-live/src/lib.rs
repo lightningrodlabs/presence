@@ -1,4 +1,5 @@
 //! One iroh-live session per room visit. See ../README.md.
+mod audience;
 mod endpoint_plan;
 mod ladder;
 mod rendition;
@@ -7,6 +8,7 @@ mod subscription;
 mod types;
 
 pub use ladder::{ladder_for, Rung};
+pub use audience::{Audience, AudienceChange};
 pub use endpoint_plan::{broadcast_name, endpoint_plan, EndpointPlan};
 pub use rendition::pick_rendition;
 pub use session::{Session, JOIN_INTERVAL};

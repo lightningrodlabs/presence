@@ -2,7 +2,7 @@
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
     },
     time::Duration,
 };
@@ -18,11 +18,12 @@ use iroh_live::{
         VideoFormat, VideoRendition, VideoSource,
     },
     moq_net::Timestamp,
-    EndpointConfig, Node,
+    node::policy::{self, PeerRequest},
+    EndpointConfig, Node, NodeConfig,
 };
 
 use crate::{
-    broadcast_name, endpoint_plan, ladder_for, AudioBlock, Error, I420Frame, Origin,
+    broadcast_name, endpoint_plan, ladder_for, Audience, AudioBlock, Error, I420Frame, Origin,
     SessionConfig, Subscription, AUDIO_BLOCK_SAMPLES, AUDIO_SAMPLE_RATE,
 };
 
@@ -54,6 +55,7 @@ struct Inner {
     layout: LiveLayout,
     name: String,
     broadcast: LocalBroadcast,
+    audience: Arc<RwLock<Audience>>,
     publishing: Mutex<Publishing>,
     pub(crate) video_frames_pushed: AtomicU64,
     pub(crate) audio_blocks_pushed: AtomicU64,
@@ -79,7 +81,23 @@ impl Session {
         };
         let endpoint = builder.bind().await.map_err(|e| bind(&e))?;
         let layout = LiveLayout::default();
-        let node = Node::new(endpoint.clone(), layout.config());
+        let audience = Arc::new(RwLock::new(Audience::new()));
+        let allowed = audience.clone();
+        let granting = layout.clone();
+        // Every peer may publish under its own path, so we can read any origin.
+        // Only the audience may subscribe, so only it can read us. No session
+        // is refused: a refusal would also cut our own reading of that peer.
+        let policy = policy::from_fn(move |request: &PeerRequest| {
+            let mut grant = iroh_live::layout::grant(&granting, *request.peer());
+            if !allowed.read().unwrap().allows(&request.peer().to_string()) {
+                grant.subscribe = Default::default();
+            }
+            Ok(grant.into())
+        });
+        let node = Node::new(
+            endpoint.clone(),
+            NodeConfig::default().with_policy(policy).with_layout(layout.clone()),
+        );
         let router = node.mount(Router::builder(endpoint.clone())).spawn();
         let name = broadcast_name(&config.room_key);
         let broadcast: LocalBroadcast =
@@ -94,6 +112,7 @@ impl Session {
                 layout,
                 name,
                 broadcast,
+                audience,
                 publishing: Mutex::new(Publishing::default()),
                 video_frames_pushed: AtomicU64::new(0),
                 audio_blocks_pushed: AtomicU64::new(0),
@@ -165,6 +184,19 @@ impl Session {
                 now.audio = None;
             }
             (true, true) | (false, false) => {}
+        }
+        Ok(())
+    }
+
+    /// Makes `endpoint_ids` the only endpoints that can read this session's
+    /// broadcast. A reader that left the list is cut, and one that joined can read.
+    pub fn set_audience(&self, endpoint_ids: &[String]) -> Result<(), Error> {
+        self.open_or_closed()?;
+        let change = self.inner.audience.write().unwrap().replace(endpoint_ids);
+        for id in change.added.iter().chain(&change.removed) {
+            if let Ok(peer) = id.parse::<iroh::EndpointId>() {
+                self.inner.node.reauthorize(peer);
+            }
         }
         Ok(())
     }

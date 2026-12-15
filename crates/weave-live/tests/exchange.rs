@@ -30,6 +30,7 @@ async fn b_receives_the_video_and_audio_that_a_pushes() {
     let a = common::open("room", 320, 180, 15).await;
     let b = common::open("room", 320, 180, 15).await;
     a.set_publishing(true, true).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
     let pump = common::pump(&a, 320, 180, 15);
     let mut sub = b.subscribe(a.origin(), 180);
     let (states, frames, audio) = common::collect(&mut sub, 6000).await;
@@ -72,6 +73,7 @@ async fn video_off_stops_frames_and_keeps_audio() {
     let a = common::open("room", 320, 180, 15).await;
     let b = common::open("room", 320, 180, 15).await;
     a.set_publishing(true, true).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
     let pump = common::pump(&a, 320, 180, 15);
     let mut sub = b.subscribe(a.origin(), 180);
     let (_, frames, _) = common::collect(&mut sub, 4000).await;
