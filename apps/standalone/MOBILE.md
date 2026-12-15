@@ -57,7 +57,8 @@ Not observed: a scan, a second peer, media between peers, the app in the backgro
 
 ## iOS: what is missing
 
-1. The Xcode project. `tauri ios init` runs only on macOS. The `ios-simulator` job of the mobile workflow generates `gen/apple` and uploads it. That job was never run.
+1. The Xcode project. `tauri ios init` runs only on macOS. The `ios-simulator` job of the mobile workflow generates `gen/apple` and uploads it. Its first run, on 2026-12-15, generated the project and uploaded it. The Rust build failed in `sysinfo` 0.38.4, which calls `proc_pidinfo`, and `libc` 0.2.190 and later have that call on macOS only.
+   `Cargo.lock` now holds `human-panic` at 2.0.4, the last version that does not depend on `sysinfo`. Holochain uses `human-panic` only in its own binary. A simulator build with this pin was not run yet.
 2. Signing. An install on a phone needs an Apple team, an app record for `org.lightningrodlabs.presence`, and a provisioning profile or TestFlight.
 
 Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text, and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.
