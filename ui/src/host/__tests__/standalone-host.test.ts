@@ -97,16 +97,16 @@ describe('connectStandaloneHost', () => {
     const { bridge, calls } = fakeBridge({ save_file: () => '/d/a b.bin' });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     const bytes = new Uint8Array([1, 2, 3]);
-    expect(await host.saveFile!('a b/é.bin', bytes)).toBe('/d/a b.bin');
+    expect(await host.saveFile!('a b/é.bin', bytes)).toEqual({ result: 'saved', where: '/d/a b.bin' });
     const call = calls.find(c => c.cmd === 'save_file') as Call & { options?: unknown };
     expect(call.args).toBe(bytes);
     expect(call.options).toEqual({ headers: { 'x-file-name': 'a%20b%2F%C3%A9.bin' } });
   });
 
-  it('saveFile resolves undefined when the command answers null (the user cancelled)', async () => {
+  it('saveFile resolves cancelled when the command answers null (the user cancelled)', async () => {
     const { bridge } = fakeBridge({ save_file: () => null });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
-    expect(await host.saveFile!('a.bin', new Uint8Array(1))).toBeUndefined();
+    expect(await host.saveFile!('a.bin', new Uint8Array(1))).toEqual({ result: 'cancelled' });
   });
 
   it('createCloneCell calls appClient.createCloneCell once with the request, whatever the flag', async () => {

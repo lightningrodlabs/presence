@@ -140,6 +140,7 @@ import {
   profilesViewContext,
   type PresenceHost,
   type ProfilesView,
+  type SaveFileResult,
 } from '../host/host';
 
 declare const __APP_VERSION__: string;
@@ -200,7 +201,7 @@ export class RoomView extends LitElement {
 
   /** The host's save of a received Hearth file; absent where the host has none. */
   @property({ attribute: false })
-  saveFile: ((filename: string, bytes: Uint8Array) => Promise<string | undefined>) | undefined;
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
 
   /** The toolbar badge: Hearth messages received while its tab was not shown. */
   @state()

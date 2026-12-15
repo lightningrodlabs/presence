@@ -16,6 +16,7 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import '../../room/elements/avatar-with-nickname';
 import { decideAckMark } from '../hearth-ack-mark.js';
+import type { SaveFileResult } from '../../host/host.js';
 import { cleanFileName, type FileOffer } from '../hearth-attachment.js';
 import type { DownloadState } from '../hearth-file-downloads.js';
 import { hearthTimeline, type HearthCut } from '../hearth-history.js';
@@ -36,12 +37,14 @@ export class HearthStreamView extends LitElement {
 
   /** The host's save of a received file; without it a file is not downloaded. */
   @property({ attribute: false })
-  saveFile: ((filename: string, bytes: Uint8Array) => Promise<string | undefined>) | undefined;
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
 
   @state() private _downloads: Record<number, DownloadState> = {};
   /** Offers being saved now, and offers whose last save failed (by `created`). */
   @state() private _saving = new Set<number>();
   @state() private _saveFailed = new Set<number>();
+  /** Offers whose last save went to the host's download, which cannot say whether it was kept. */
+  @state() private _handedOff = new Set<number>();
   @state() private _messages: HearthMessage[] = [];
   @state() private _acks: Record<number, AgentPubKeyB64[]> = {};
   @state() private _cuts: HearthCut[] = [];
@@ -162,9 +165,12 @@ export class HearthStreamView extends LitElement {
     if (!hearth || !this.saveFile || download?.state !== 'done' || this._saving.has(created)) return;
     this._saving = new Set(this._saving).add(created);
     this._saveFailed = new Set([...this._saveFailed].filter(c => c !== created));
+    this._handedOff = new Set([...this._handedOff].filter(c => c !== created));
     try {
-      const where = await this.saveFile(cleanFileName(offer.name), download.bytes);
-      if (where !== undefined) hearth.markFileSaved(created);
+      const outcome = await this.saveFile(cleanFileName(offer.name), download.bytes);
+      // Only a save the host vouches for releases the bytes.
+      if (outcome.result === 'saved') hearth.markFileSaved(created);
+      else if (outcome.result === 'handed-off') this._handedOff = new Set(this._handedOff).add(created);
     } catch {
       this._saveFailed = new Set(this._saveFailed).add(created);
     } finally {
@@ -181,6 +187,7 @@ export class HearthStreamView extends LitElement {
       .canSave=${!!this.saveFile}
       .saving=${this._saving.has(created)}
       .saveFailed=${this._saveFailed.has(created)}
+      .handedOff=${this._handedOff.has(created)}
       @accept=${() => this.hearth?.download(created)}
       @cancel=${() => this.hearth?.cancelDownload(created)}
       @save=${() => void this._save(created, offer)}

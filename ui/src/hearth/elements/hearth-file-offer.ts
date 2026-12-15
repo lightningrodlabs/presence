@@ -42,6 +42,10 @@ export class HearthFileOffer extends LitElement {
   @property({ type: Boolean })
   saveFailed = false;
 
+  /** The last save went to the host's download; the file stays here to save again. */
+  @property({ type: Boolean })
+  handedOff = false;
+
   private _fire(name: 'accept' | 'cancel' | 'save') {
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true }));
   }
@@ -95,6 +99,7 @@ export class HearthFileOffer extends LitElement {
           ${this.saveFailed
             ? html`<div class="error" role="status">${msg('Could not save the file')}</div>`
             : ''}
+          ${this.handedOff ? html`<div class="status">${msg('Sent to your downloads')}</div>` : ''}
           <button ?disabled=${this.saving} @click=${() => this._fire('save')}>${msg('Save')}</button>`;
       case 'saved':
         return status(msg('Saved'));

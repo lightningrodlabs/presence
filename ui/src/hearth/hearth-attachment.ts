@@ -78,17 +78,33 @@ function parseFileOffer(fields: Record<string, unknown>): FileOffer | undefined 
   };
 }
 
+/** Device names Windows will not let a file have, with or without an extension. */
+const RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
 /**
- * A name without folders and without invisible characters. Some of those
- * reverse the reading direction and can make `exe.jpg` out of `gpj.exe`.
+ * One plain file name, the same one on every platform and the same one the
+ * stand-alone app saves (`clean_file_name` in `apps/standalone/src-tauri/src/files.rs`;
+ * both are held to one table of cases): only what follows the last folder
+ * separator; no control or invisible characters (some reverse the reading
+ * direction and make `exe.jpg` out of `gpj.exe`); the characters Windows
+ * forbids (`<>:"|?*`, which also stop a drive prefix or an alternate data
+ * stream) replaced by `_`; no leading dots or spaces (no hidden file, no
+ * `..`) and no trailing ones (Windows drops them); a reserved device name
+ * (`CON`, `nul.txt`, `COM1.log`) prefixed with `_`; at most 200 characters
+ * with the extension kept; `file` where nothing is left.
  */
 export function cleanFileName(name: string): string {
   const base = name.split(/[/\\]/).pop()!;
-  const cleaned = base.replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
-  if (/^\.*$/.test(cleaned)) return 'file';
+  const edges = /^[.\s]+|[.\s]+$/g;
+  let cleaned = base
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/[<>:"|?*]/g, '_')
+    .replace(edges, '');
+  if (cleaned === '') return 'file';
+  if (RESERVED_DEVICE_NAME.test(cleaned.split('.')[0].trimEnd())) cleaned = `_${cleaned}`;
   if (cleaned.length <= MAX_FILE_NAME_LENGTH) return cleaned;
   const extension = /\.[^.]{1,20}$/.exec(cleaned)?.[0] ?? '';
-  return cleaned.slice(0, MAX_FILE_NAME_LENGTH - extension.length) + extension;
+  return (cleaned.slice(0, MAX_FILE_NAME_LENGTH - extension.length).replace(edges, '') + extension) || 'file';
 }
 
 function parseImage(fields: Record<string, unknown>): ImageAttachment | undefined {

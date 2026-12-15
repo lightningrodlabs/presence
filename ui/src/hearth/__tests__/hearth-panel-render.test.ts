@@ -13,6 +13,7 @@ import { ContextProvider } from '@lit/context';
 import { html, render } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { readable, writable, type Readable } from '@holochain-open-dev/stores';
+import type { SaveFileResult } from '../../host/host';
 import { MAX_FILE_BYTES } from '../hearth-attachment';
 import type { DownloadState } from '../hearth-file-downloads';
 import { profilesViewContext, type ProfilesView } from '../../host/host';
@@ -33,6 +34,9 @@ const fakeProfiles = {
   config: { avatarMode: 'identicon' },
   client: { getAgentProfile: async () => undefined },
 } as unknown as ProfilesView;
+
+type SaveFile = (name: string, bytes: Uint8Array) => Promise<SaveFileResult>;
+const SAVED: SaveFileResult = { result: 'saved', where: '/d/plan.pdf' };
 
 const mounted: HTMLElement[] = [];
 const hearths: RoomHearth[] = [];
@@ -66,7 +70,7 @@ async function settle(el: Element): Promise<void> {
 
 async function mount(
   hearth: RoomHearth,
-  saveFile?: (name: string, bytes: Uint8Array) => Promise<string | undefined>,
+  saveFile?: SaveFile,
 ): Promise<HTMLElement> {
   const container = document.createElement('div');
   new ContextProvider(container, { context: profilesViewContext, initialValue: fakeProfiles });
@@ -74,7 +78,7 @@ async function mount(
   mounted.push(container);
   const el = document.createElement('hearth-panel') as HTMLElement & {
     hearth: RoomHearth;
-    saveFile?: typeof saveFile;
+    saveFile?: SaveFile;
   };
   el.hearth = hearth;
   el.saveFile = saveFile;
@@ -369,7 +373,7 @@ describe('files', () => {
     };
     return { host, hearth, el, created, download, row, text, button, set };
   }
-  const save = vi.fn(async (_name: string, _bytes: Uint8Array): Promise<string | undefined> => '/d/plan.pdf');
+  const save = vi.fn(async (_name: string, _bytes: Uint8Array): Promise<SaveFileResult> => SAVED);
 
   it('an offer row shows the cleaned name and the size', async () => {
     const { text } = await withOffer(save, { ...OFFER, name: 'plan.pdf' });
@@ -415,7 +419,7 @@ describe('files', () => {
   });
 
   it('done shows Save, which saves the cleaned name and bytes once, then releases them', async () => {
-    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<string | undefined> => '/d/x');
+    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<SaveFileResult> => SAVED);
     const { set, button, hearth, created, el, text } = await withOffer(saveFile);
     const saved = vi.spyOn(hearth, 'markFileSaved').mockImplementation(() => {});
     const bytes = new Uint8Array([1, 2, 3]);
@@ -429,7 +433,7 @@ describe('files', () => {
   });
 
   it('a cancelled save keeps the bytes; a failed save says so and keeps them', async () => {
-    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<string | undefined> => undefined);
+    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<SaveFileResult> => ({ result: 'cancelled' }));
     const { set, button, hearth, el, text } = await withOffer(saveFile);
     const saved = vi.spyOn(hearth, 'markFileSaved').mockImplementation(() => {});
     await set({ state: 'done', bytes: new Uint8Array(1) });
@@ -442,6 +446,37 @@ describe('files', () => {
     await settle(el);
     expect(saved).not.toHaveBeenCalled();
     expect(text()).toContain('Could not save the file');
+  });
+
+  it('handed-off keeps the bytes and the Save button, and says where it went', async () => {
+    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<SaveFileResult> => ({ result: 'handed-off' }));
+    const { set, button, hearth, el, text } = await withOffer(saveFile);
+    const saved = vi.spyOn(hearth, 'markFileSaved').mockImplementation(() => {});
+    await set({ state: 'done', bytes: new Uint8Array(1) });
+    expect(text()).not.toContain('Sent to your downloads');
+    button('Save')!.click();
+    await settle(el);
+    expect(saved).not.toHaveBeenCalled();
+    expect(button('Save')).toBeDefined();
+    expect(text()).toContain('Sent to your downloads');
+    expect(text()).not.toContain('Saved');
+  });
+
+  it('saved releases the bytes; cancelled does not (negative control for the three results)', async () => {
+    for (const [result, released] of [
+      [SAVED, true],
+      [{ result: 'cancelled' } as const, false],
+      [{ result: 'handed-off' } as const, false],
+    ] as const) {
+      const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<SaveFileResult> => result);
+      const { set, button, hearth, el } = await withOffer(saveFile);
+      const saved = vi.spyOn(hearth, 'markFileSaved').mockImplementation(() => {});
+      await set({ state: 'done', bytes: new Uint8Array(1) });
+      button('Save')!.click();
+      await settle(el);
+      expect(saved.mock.calls.length, result.result).toBe(released ? 1 : 0);
+      for (const c of mounted.splice(0)) c.remove();
+    }
   });
 
   it('a saved file reads Saved and has no Save button', async () => {

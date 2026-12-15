@@ -18,6 +18,7 @@ import '@shoelace-style/shoelace/dist/components/menu-label/menu-label.js';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import type SlMenuItem from '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 
+import type { SaveFileResult } from '../../host/host.js';
 import type { RoomHearth } from '../room-hearth.js';
 import type { HearthDraft } from './hearth-draft.js';
 import './hearth-input.js';
@@ -34,7 +35,7 @@ export class HearthPanel extends LitElement {
 
   /** The host's save of a received file. Absent: files cannot be downloaded here. */
   @property({ attribute: false })
-  saveFile: ((filename: string, bytes: Uint8Array) => Promise<string | undefined>) | undefined;
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
 
   @state() private _reachable: AgentPubKeyB64[] = [];
   @state() private _retentionDays = 1;

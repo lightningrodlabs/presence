@@ -28,6 +28,9 @@ import { followOwnProfile } from './own-profile';
 import { browserScreenCropDeps } from '../screen-share-crop';
 import type { ShareArea } from '../screen-share-crop';
 
+/** How long a Blob URL lives after the click, since the download reads it after the click returns. A revocation delay, NOT liveness. */
+const BLOB_URL_REVOKE_DELAY_MS = 60_000;
+
 /** What the host's screen picker returned: a capture source, and the part
  *  of it to share (null = all of it). Same shape as `@theweave/api`'s
  *  `ScreenSelection`. */
@@ -173,17 +176,20 @@ export async function connectMossHost(
       return urls[0];
     },
     requestClose: () => weaveClient.requestClose(),
-    // A Blob URL and a click on `<a download>`, as `saveJsonFile` does: the
-    // browser's own download shows where it went, so the name is the answer.
+    // A Blob URL and a click on `<a download>`, as `downloadJson` does (the
+    // anchor is in the document for the click). The browser's download is out
+    // of our sight, so the answer is `handed-off`, never `saved`.
     async saveFile(filename, bytes) {
       const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
       const link = document.createElement('a');
       link.href = url;
       link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
       link.click();
-      // The download reads the URL after the click returns.
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      return filename;
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), BLOB_URL_REVOKE_DELAY_MS);
+      return { result: 'handed-off' };
     },
     assets,
     // The screen source the user picks in Moss's picker, captured with

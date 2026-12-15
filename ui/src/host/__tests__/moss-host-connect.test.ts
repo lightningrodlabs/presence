@@ -250,11 +250,13 @@ describe('connectMossHost over the real WeaveClient', () => {
     URL.createObjectURL = ((b: Blob) => (created.push(b), 'blob:x')) as typeof URL.createObjectURL;
     URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL;
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.isConnected).toBe(true);
       expect(this.download).toBe('plan.pdf');
       expect(this.href).toBe('blob:x');
     });
     try {
-      expect(await host.saveFile!('plan.pdf', new Uint8Array([1, 2, 3]))).toBe('plan.pdf');
+      expect(await host.saveFile!('plan.pdf', new Uint8Array([1, 2, 3]))).toEqual({ result: 'handed-off' });
+      expect(document.querySelector('a[download]')).toBeNull();
       expect(click).toHaveBeenCalledTimes(1);
       expect(created).toHaveLength(1);
       expect(created[0].size).toBe(3);

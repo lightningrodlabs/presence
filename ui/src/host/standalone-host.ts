@@ -208,10 +208,12 @@ export async function connectStandaloneHost(args: {
     // The bytes go as the raw request body (a `Uint8Array`), so a 100 MB file
     // crosses the IPC once, as bytes, not as a JSON array or base64 text. The
     // name rides in a header, percent-encoded, because headers are ASCII.
-    saveFile: async (filename, bytes) =>
-      ((await bridge.invoke('save_file', bytes, {
+    saveFile: async (filename, bytes) => {
+      const where = (await bridge.invoke('save_file', bytes, {
         headers: { 'x-file-name': encodeURIComponent(filename) },
-      })) as string | null) ?? undefined,
+      })) as string | null;
+      return where ? { result: 'saved', where } : { result: 'cancelled' };
+    },
     // Stops the client's signal subscription (the plugin's
     // `holochain://signal` listener). The window's signals follow the
     // window's binding, so without this a dropped client keeps receiving

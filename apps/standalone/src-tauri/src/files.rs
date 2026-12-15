@@ -42,33 +42,60 @@ pub fn free_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Path
 pub const MAX_SAVED_FILE_BYTES: usize = 100_000_000;
 const MAX_NAME_BYTES: usize = 200;
 
-/// A file name from another member as one plain file name: only what follows
-/// the last path separator, without control and invisible direction
-/// characters, without leading dots (no hidden file, no `..`), at most 200
-/// bytes with its extension kept, and `file` where nothing is left.
+/// Device names Windows will not let a file have, with or without an extension.
+fn is_reserved_device_name(stem: &str) -> bool {
+    let lower = stem.trim_end().to_ascii_lowercase();
+    matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
+        || ((lower.starts_with("com") || lower.starts_with("lpt"))
+            && lower.len() == 4
+            && matches!(lower.as_bytes()[3], b'1'..=b'9'))
+}
+
+fn is_edge(c: char) -> bool {
+    c == '.' || c.is_whitespace()
+}
+
+/// A file name from another member as one plain file name, the same on every
+/// platform and the same one the page shows (`cleanFileName` in
+/// `ui/src/hearth/hearth-attachment.ts`; both are held to one table of cases):
+/// only what follows the last path separator; no control or invisible
+/// direction characters; the characters Windows forbids (`<>:"|?*`, which
+/// also stop a drive prefix like `C:` and an alternate data stream) replaced
+/// by `_`; no leading dots or spaces (no hidden file, no `..`) and no
+/// trailing ones (Windows drops them); a reserved device name prefixed with
+/// `_`; at most 200 bytes with the extension kept; `file` where nothing is
+/// left.
 pub fn clean_file_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
             || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
     };
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base.chars().filter(|c| !invisible(*c)).collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim();
+    let replaced: String = base
+        .chars()
+        .filter(|c| !invisible(*c))
+        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let mut cleaned = replaced.trim_matches(is_edge).to_string();
     if cleaned.is_empty() {
         return "file".to_string();
     }
+    if is_reserved_device_name(cleaned.split('.').next().unwrap_or("")) {
+        cleaned.insert(0, '_');
+    }
     if cleaned.len() <= MAX_NAME_BYTES {
-        return cleaned.to_string();
+        return cleaned;
     }
     let ext = match cleaned.rfind('.') {
-        Some(i) if cleaned.len() - i <= 21 => &cleaned[i..],
-        _ => "",
+        Some(i) if cleaned.len() - i <= 21 => cleaned[i..].to_string(),
+        _ => String::new(),
     };
     let mut keep = MAX_NAME_BYTES - ext.len();
     while !cleaned.is_char_boundary(keep) {
         keep -= 1;
     }
-    format!("{}{}", &cleaned[..keep], ext)
+    let cut = format!("{}{}", cleaned[..keep].trim_end_matches(is_edge), ext);
+    if cut.is_empty() { "file".to_string() } else { cut }
 }
 
 /// Undoes JavaScript's `encodeURIComponent`. `None` for a bad escape or
@@ -101,6 +128,11 @@ fn save_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// returns its path.
 fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let path = free_path(dir, name, |p| p.exists());
+    // Containment does not rest on the cleaner alone: whatever `name` was, the
+    // file lands directly in `dir`.
+    if path.parent() != Some(dir) {
+        return Err(format!("not a file name: {name:?}"));
+    }
     // create_new: never replace a file that appeared since free_path looked.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -159,14 +191,30 @@ mod tests {
 
     #[test]
     fn a_name_from_another_member_is_cleaned_to_one_plain_name() {
-        assert_eq!(clean_file_name("plan.pdf"), "plan.pdf");
-        assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
-        assert_eq!(clean_file_name("C:\\Users\\x\\evil.exe"), "evil.exe");
-        assert_eq!(clean_file_name("a/b/"), "file");
-        assert_eq!(clean_file_name(".."), "file");
-        assert_eq!(clean_file_name("..."), "file");
-        assert_eq!(clean_file_name(".bashrc"), "bashrc");
-        assert_eq!(clean_file_name(""), "file");
+        // The same table is in `hearth-attachment.test.ts`: the name shown is the name saved.
+        let table = [
+            ("plan.pdf", "plan.pdf"),
+            ("../../etc/passwd", "passwd"),
+            ("C:\\Users\\x\\evil.exe", "evil.exe"),
+            ("C:evil.exe", "C_evil.exe"),
+            ("a.txt:s", "a.txt_s"),
+            ("a<b>c\"d|e?f*g.txt", "a_b_c_d_e_f_g.txt"),
+            ("CON", "_CON"),
+            ("nul.txt", "_nul.txt"),
+            ("COM1.log", "_COM1.log"),
+            ("Lpt9", "_Lpt9"),
+            ("CON .txt", "_CON .txt"),
+            ("console.txt", "console.txt"),
+            ("name. . .", "name"),
+            ("name  ", "name"),
+            (".bashrc", "bashrc"),
+            ("..", "file"),
+            ("", "file"),
+            ("a/b/", "file"),
+        ];
+        for (input, expected) in table {
+            assert_eq!(clean_file_name(input), expected, "{input:?}");
+        }
         assert_eq!(clean_file_name("  \n "), "file");
         assert_eq!(clean_file_name("a\u{0}b\nc.txt"), "abc.txt");
         assert_eq!(clean_file_name("gpj.\u{202E}exe"), "gpj.exe");
@@ -176,11 +224,24 @@ mod tests {
         assert!(cleaned.ends_with(".pdf"));
         // A cut never splits a character.
         assert!(clean_file_name(&"é".repeat(150)).len() <= 200);
-        // Whatever comes in, the result is a name `safe_file_name` accepts.
-        for input in ["../x", "a\\b", ".", "\u{7}", "x\u{200B}", "é/ü"] {
+        // Whatever comes in, the result is a name `safe_file_name` accepts and no path can come from it.
+        for input in ["../x", "a\\b", ".", "\u{7}", "x\u{200B}", "é/ü", "C:evil.exe", "a. . .", "CON"] {
             let cleaned = clean_file_name(input);
             assert_eq!(safe_file_name(&cleaned), Some(cleaned.as_str()), "{input:?}");
+            assert_eq!(Path::new(&cleaned).components().count(), 1, "{input:?}");
         }
+    }
+
+    #[test]
+    fn a_name_that_would_leave_the_directory_is_refused_by_write_new() {
+        let dir = std::env::temp_dir().join(format!("presence-contain-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for bad in ["../escape.bin", "sub/x.bin", "/abs.bin"] {
+            assert!(write_new(&dir, bad, b"x").is_err(), "{bad:?}");
+        }
+        assert!(!dir.parent().unwrap().join("escape.bin").exists());
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -108,6 +108,32 @@ describe('parseAttachment for files', () => {
   });
 });
 
+describe('cleanFileName agrees with the Rust cleaner (files.rs clean_file_name)', () => {
+  // The same table is in the Rust test: the name shown is the name saved.
+  it.each([
+    ['plan.pdf', 'plan.pdf'],
+    ['../../etc/passwd', 'passwd'],
+    ['C:\\Users\\x\\evil.exe', 'evil.exe'],
+    ['C:evil.exe', 'C_evil.exe'],
+    ['a.txt:s', 'a.txt_s'],
+    ['a<b>c"d|e?f*g.txt', 'a_b_c_d_e_f_g.txt'],
+    ['CON', '_CON'],
+    ['nul.txt', '_nul.txt'],
+    ['COM1.log', '_COM1.log'],
+    ['Lpt9', '_Lpt9'],
+    ['CON .txt', '_CON .txt'],
+    ['console.txt', 'console.txt'],
+    ['name. . .', 'name'],
+    ['name  ', 'name'],
+    ['.bashrc', 'bashrc'],
+    ['..', 'file'],
+    ['', 'file'],
+    ['a/b/', 'file'],
+  ])('%j -> %j', (input, expected) => {
+    expect(cleanFileName(input)).toBe(expected);
+  });
+});
+
 describe('decideImageLimits', () => {
   it.each([
     [true, { maxSide: 640, maxBytes: 60_000, reason: 'signals-media-target' }],
