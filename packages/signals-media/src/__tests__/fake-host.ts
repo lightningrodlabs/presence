@@ -62,7 +62,7 @@ export function makeFakeHost(
       logs.push(line);
     },
     acquireMic: async () => ({ track, release: () => {} } satisfies TrackHandle),
-    acquireCamera: async () => ({ track, release: () => {} } satisfies TrackHandle),
+    acquireVideo: async () => ({ track, release: () => {} } satisfies TrackHandle),
     audioContext: () => ({ currentTime: 0, sampleRate: 48000 } as unknown as AudioContext),
     batchEligible: () => batchEligible,
     heardFromAgoMs: peer => (heardFromAgo ? heardFromAgo(peer) : null),

@@ -5305,7 +5305,7 @@ describe('the signals-media host seam', () => {
     expect(await voiceHostFor(store).acquireMic(onTrackChanged)).toBeNull();
     expect(micAcquire).toHaveBeenCalledWith({ id: 'voice', outputOnly: true, onTrackChanged });
     const camAcquire = vi.spyOn(store.cameraSource, 'acquire').mockResolvedValue(null);
-    expect(await filmstripHostFor(store).acquireCamera(onTrackChanged)).toBeNull();
+    expect(await filmstripHostFor(store).acquireVideo(onTrackChanged)).toBeNull();
     expect(camAcquire).toHaveBeenCalledWith({ id: 'video-filmstrip', onTrackChanged });
   });
 

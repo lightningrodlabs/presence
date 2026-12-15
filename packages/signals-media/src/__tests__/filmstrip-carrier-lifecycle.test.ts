@@ -271,7 +271,7 @@ describe('FilmstripCarrier lifecycle', () => {
 
     const release = vi.fn();
     const track = { kind: 'video', readyState: 'live' } as unknown as MediaStreamTrack;
-    const acquireCamera = vi.fn(async () => ({ track, release }));
+    const acquireVideo = vi.fn(async () => ({ track, release }));
     const worker = {
       postMessage: vi.fn(),
       terminate: vi.fn(),
@@ -281,13 +281,13 @@ describe('FilmstripCarrier lifecycle', () => {
     const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
     carrier.bind({
       ...f.host,
-      acquireCamera,
+      acquireVideo,
       createWorker: () => worker as unknown as Worker,
     });
 
     expect(await carrier.startCapture()).toBe(false);
 
-    expect(acquireCamera).toHaveBeenCalledTimes(1);
+    expect(acquireVideo).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
     expect(worker.terminate).toHaveBeenCalledTimes(1);
     expect(worker.postMessage).toHaveBeenCalledWith({ type: 'stop' });
@@ -300,7 +300,7 @@ describe('FilmstripCarrier lifecycle', () => {
     // The camera handle was dropped, so a later attempt acquires again
     // instead of short-circuiting on a stale handle.
     expect(await carrier.startCapture()).toBe(false);
-    expect(acquireCamera).toHaveBeenCalledTimes(2);
+    expect(acquireVideo).toHaveBeenCalledTimes(2);
     expect(release).toHaveBeenCalledTimes(2);
   });
 
@@ -332,12 +332,12 @@ describe('FilmstripCarrier lifecycle', () => {
     const releases = [vi.fn(), vi.fn()];
     const track = { kind: 'video', readyState: 'live' } as unknown as MediaStreamTrack;
     let acquired = 0;
-    const acquireCamera = vi.fn(async () => ({ track, release: releases[acquired++] }));
+    const acquireVideo = vi.fn(async () => ({ track, release: releases[acquired++] }));
     const workers: Array<{ terminate: ReturnType<typeof vi.fn> }> = [];
     const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
     carrier.bind({
       ...f.host,
-      acquireCamera,
+      acquireVideo,
       createWorker: () => {
         const w = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: null, onerror: null };
         workers.push(w);
@@ -387,11 +387,11 @@ describe('FilmstripCarrier lifecycle', () => {
     };
     const release = vi.fn();
     const track = { kind: 'video', readyState: 'live' } as unknown as MediaStreamTrack;
-    const acquireCamera = vi.fn(async () => ({ track, release }));
+    const acquireVideo = vi.fn(async () => ({ track, release }));
     const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
     carrier.bind({
       ...f.host,
-      acquireCamera,
+      acquireVideo,
       createWorker: () =>
         ({ postMessage: vi.fn(), terminate: vi.fn(), onmessage: null, onerror: null }) as unknown as Worker,
     });
@@ -403,18 +403,18 @@ describe('FilmstripCarrier lifecycle', () => {
 
     expect(await first).toBe(false);
     expect(await second).toBe(false);
-    expect(acquireCamera).toHaveBeenCalledTimes(1);
+    expect(acquireVideo).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
     err.mockRestore();
   });
 
-  it('contains an acquireCamera REJECTION — resolves false, holds nothing, retries next time', async () => {
+  it('contains an acquireVideo REJECTION — resolves false, holds nothing, retries next time', async () => {
     // A denied permission prompt reaches the carrier as a rejection, not
     // as a resolved null. `startCapture`'s contract is a boolean; an
     // escaping rejection would skip every caller's own unwind (and, under
     // vitest, surface as an unhandled rejection).
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const acquireCamera = vi.fn(async () => {
+    const acquireVideo = vi.fn(async () => {
       throw new Error('NotAllowedError: permission denied');
     });
     const worker = {
@@ -426,25 +426,25 @@ describe('FilmstripCarrier lifecycle', () => {
     const f = makeFakeHost({ targets: [PEER], cadence: 'full' });
     carrier.bind({
       ...f.host,
-      acquireCamera: acquireCamera as never,
+      acquireVideo: acquireVideo as never,
       createWorker: () => worker as unknown as Worker,
     });
 
     await expect(carrier.startCapture()).resolves.toBe(false);
 
-    expect(acquireCamera).toHaveBeenCalledTimes(1);
+    expect(acquireVideo).toHaveBeenCalledTimes(1);
     // Nothing downstream of acquisition ran, and nothing is held.
     expect(worker.postMessage).not.toHaveBeenCalled();
     expect((carrier as any).cameraHandle).toBeNull();
     expect((carrier as any).worker).toBeNull();
     expect(err).toHaveBeenCalledWith(
-      'filmstrip: acquireCamera failed',
+      'filmstrip: acquireVideo failed',
       expect.any(Error)
     );
 
     // The failure did not latch a handle: the next attempt acquires again.
     await expect(carrier.startCapture()).resolves.toBe(false);
-    expect(acquireCamera).toHaveBeenCalledTimes(2);
+    expect(acquireVideo).toHaveBeenCalledTimes(2);
   });
 
   it('a Fixed rate mode sets the sending rate; the rate setters of 0.1.0 are gone', () => {

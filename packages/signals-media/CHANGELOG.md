@@ -4,6 +4,13 @@ All notable changes to `@lightningrodlabs/signals-media`.
 
 ## Unreleased
 
+### Changed
+
+- Breaking: `FilmstripHost.acquireCamera` is renamed `acquireVideo`. The member
+  hands the carrier a video track, and a host may now return a screen share
+  track through it. Rename the member in your host. Same signature and
+  behavior. The carrier's error log reads `filmstrip: acquireVideo failed`.
+
 ### Fixed
 
 - On WebKitGTK, filmstrip capture no longer fails on a working camera.

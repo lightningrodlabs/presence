@@ -193,7 +193,7 @@ const host: VoiceHost & FilmstripHost = {
 
   audioContext: () => sharedAudioContext,              // 48 kHz, gesture-unlocked
   async acquireMic(onTrackChanged) { /* -> { track, release() } | null */ },
-  async acquireCamera(onTrackChanged) { /* -> { track, release() } | null */ },
+  async acquireVideo(onTrackChanged) { /* -> { track, release() } | null */ },
 };
 
 const voice = new VoiceCarrier();

@@ -58,7 +58,7 @@ import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js'
  * ≤7/sec next to voice's 50/sec. The receive path still handles any N
  * for compatibility with older batching senders.
  *
- * Capture: `host.acquireCamera()` track -> `FilmstripSampler` (`<video>` +
+ * Capture: `host.acquireVideo()` track -> `FilmstripSampler` (`<video>` +
  *          createImageBitmap at the sample period) -> the JPEG worker
  *          (`filmstrip-worker.ts`, OffscreenCanvas drawImage +
  *          convertToBlob('image/jpeg') per frame).
@@ -531,7 +531,7 @@ export class FilmstripCarrier {
     this._resetRateForNewCapture();
     let handle: TrackHandle | null;
     try {
-      handle = await this.host.acquireCamera((newTrack: MediaStreamTrack) => {
+      handle = await this.host.acquireVideo((newTrack: MediaStreamTrack) => {
         this.sampler.replaceTrack(newTrack);
       });
     } catch (e) {
@@ -541,11 +541,11 @@ export class FilmstripCarrier {
       // rejection would skip every caller's own unwind. Nothing is held
       // at this point — no handle, no worker, no sampler — so the null
       // arm's bare `return false` is the whole unwind.
-      console.error('filmstrip: acquireCamera failed', e);
+      console.error('filmstrip: acquireVideo failed', e);
       return false;
     }
     if (!handle) {
-      console.error('filmstrip: acquireCamera failed');
+      console.error('filmstrip: acquireVideo failed');
       return false;
     }
     if (gen !== this._captureGen) {

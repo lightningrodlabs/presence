@@ -42,7 +42,7 @@ resolves `false` after logging:
    send gate. See [Guide, Carrier switching](GUIDE.md#carrier-switching).
 
 Neither carrier owns its device or its `AudioContext`: `acquireMic` /
-`acquireCamera` hand back a `TrackHandle` the carrier releases on
+`acquireVideo` hand back a `TrackHandle` the carrier releases on
 `stopCapture`, and the `AudioContext` reference is dropped on `unbind`, never
 closed.
 
@@ -385,7 +385,7 @@ and starts the sampler. The rate is reset for the new capture: Auto restarts at
 and receiver feedback from an earlier capture are cleared.
 
 Returns `true` if already capturing. Resolves `false` — never rejects — when
-unbound, when `acquireCamera` resolves `null` **or rejects**, when the worker
+unbound, when `acquireVideo` resolves `null` **or rejects**, when the worker
 cannot be spawned, or when the sampler cannot start (no `document`, no
 `createImageBitmap`, `video.play()` refused, or no first frame within
 `FILMSTRIP_PLAY_TIMEOUT_MS`); the camera handle is released on every one of
@@ -894,7 +894,7 @@ batch ([Guide, Batching and the capability gate](GUIDE.md#batching-and-the-capab
 
 ```ts
 interface FilmstripHost extends MediaHost {
-  acquireCamera(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
+  acquireVideo(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
   videoExpected?(peer: PeerId): boolean;
 }
