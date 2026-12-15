@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FilmstripCarrier, FILMSTRIP_SEND_STALL_MS } from '../filmstrip-carrier.js';
 import { chunkClip, FILMSTRIP_MAX_EDGE, type ClipHeader } from '../filmstrip-chunking.js';
+import { FILMSTRIP_FEEDBACK_WINDOW_MS } from '../filmstrip-feedback-policy.js';
 import { CAMERA_FILMSTRIP_PROFILE, type FilmstripProfile } from '../filmstrip-profile.js';
 import { SendTimings } from '../send-timing.js';
 import { makeFakeHost } from './fake-host.js';
@@ -270,13 +271,33 @@ describe('a chunked profile: receive', () => {
     expect(frames[0]).toMatchObject({ width: 800, height: 450, frameCount: 1 });
     expect(carrier.peerLastRecvMs.has(PEER)).toBe(true);
     expect(record.mock.calls.map(c => [c[1], c[3]])).toEqual([
-      [parts[1].length, 1],
-      [parts[0].length, 1],
+      [parts[1].length, undefined],
+      [parts[0].length, undefined],
       [parts[2].length, 1],
     ]);
     const w = (carrier as any)._rxWindows.get(PEER);
     expect(w.bytes).toBe(parts.reduce((s, p) => s + p.length, 0));
     expect(w.highestSeq).toBe(1);
+  });
+
+  it('a report acknowledges a chunked seq only once its last part arrived', () => {
+    const reports = () =>
+      h.pending.filter(p => p.kind === 'filmstrip-feedback').map(p => JSON.parse(p.body).seq as number);
+    const partsOf = (seq: number) => chunkClip(header(seq), jpeg, 30).map(p => JSON.stringify(p));
+    // Seq 1 complete: the baseline. Its window closes on the idle timer.
+    for (const part of partsOf(1)) carrier.receiveFrame(PEER, part);
+    h.clock.advance(FILMSTRIP_FEEDBACK_WINDOW_MS + 100);
+    expect(reports()).toEqual([1]);
+    // Seq 2: parts 0 and 1 only. The window that holds them reports no advance.
+    const two = partsOf(2);
+    carrier.receiveFrame(PEER, two[0]);
+    carrier.receiveFrame(PEER, two[1]);
+    h.clock.advance(FILMSTRIP_FEEDBACK_WINDOW_MS + 100);
+    expect(reports()).toEqual([1, 1]);
+    // The last part completes seq 2, and the next report acknowledges it.
+    carrier.receiveFrame(PEER, two[2]);
+    h.clock.advance(FILMSTRIP_FEEDBACK_WINDOW_MS + 100);
+    expect(reports()).toEqual([1, 1, 2]);
   });
 
   it('a chunk with a bad part index, and a clip with w over FILMSTRIP_MAX_EDGE, are dropped before any state', () => {

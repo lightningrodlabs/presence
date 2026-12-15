@@ -438,8 +438,9 @@ and the check that keeps a remote sender from wedging `FilmstripPlayback`.
 The same check drops, with the same once-per-peer warning, a clip whose `w` or
 `h` fails `validEdges` and a part that fails `validChunkFields`. A valid part of
 a chunked clip waits in the peer's assembly (`assembleChunks`); each part's
-bytes reach the report as it arrives, and the complete clip is then handled as
-a whole clip. A whole clip with no part fields (the 0.3.0 wire) is handled as
+bytes reach the report as it arrives, but the report acknowledges the clip's
+seq only once its last part arrived, when the complete clip is handled as a
+whole clip. A whole clip with no part fields (the 0.3.0 wire) is handled as
 before.
 
 #### `FilmstripCarrier.receiveFeedback(peer, payload)`

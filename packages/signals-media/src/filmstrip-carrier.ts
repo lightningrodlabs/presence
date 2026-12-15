@@ -937,8 +937,11 @@ export class FilmstripCarrier {
     this._applyDecision(from, decision, null);
   }
 
-  /** Records one received clip and, once per window, reports back to its sender. */
-  private _recordArrival(peer: PeerId, bytes: number, transitMs: number, seq: number): void {
+  /** Records one received clip and, once per window, reports back to its
+   *  sender. `seq` is absent for a part of an incomplete chunked clip: its
+   *  bytes count, but the report acknowledges no seq until the clip's last
+   *  part arrived (spec 2026-12-14, D4). */
+  private _recordArrival(peer: PeerId, bytes: number, transitMs: number, seq?: number): void {
     const { state, report } = recordClipArrival(
       this._rxWindows.get(peer) ?? initialRxWindow(),
       { nowMs: this._clock.now(), bytes, transitMs, seq },
@@ -1256,13 +1259,15 @@ export class FilmstripCarrier {
       this.peers.set(peer, state);
     }
     // A part of a chunked clip waits for the rest. Each part's bytes reach
-    // the report as they arrive; the complete clip goes on down the path
-    // below as a whole clip, where the final part's bytes are recorded.
+    // the report as they arrive, with no seq, so the report acknowledges
+    // nothing of an incomplete clip; the complete clip goes on down the
+    // path below as a whole clip, where the final part's bytes are
+    // recorded with its seq.
     if (payload.kind !== 'stop' && isChunkPayload(payload)) {
       const assembled = assembleChunks(state.assembly, payload, this._clock.now());
       state.assembly = assembled.state;
       if (assembled.complete === null) {
-        this._recordArrival(peer, chunk.length, Date.now() - payload.ts, payload.seq);
+        this._recordArrival(peer, chunk.length, Date.now() - payload.ts);
         return;
       }
       payload = assembled.complete;
