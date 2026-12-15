@@ -1,7 +1,7 @@
 //! Reading one origin's broadcast.
 use std::{
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc,
     },
     time::Duration,
@@ -9,12 +9,12 @@ use std::{
 
 use iroh_live::{
     layout::LiveLayout,
-    media::{AudioMode, Delay, PlayerConfig, SubscriptionExt},
+    media::{AudioMode, Delay, PlayerConfig, RenditionMode, SubscriptionExt},
     BroadcastTicket, Node,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
-use crate::{AudioBlock, I420Frame};
+use crate::{pick_rendition, AudioBlock, I420Frame};
 
 /// The player's hold. Not liveness: it trades delay for smooth playout, and
 /// 60 to 100 ms are the values of every Stage 0 run.
@@ -52,7 +52,7 @@ pub struct Subscription {
 }
 
 pub(crate) struct Shared {
-    pub(crate) max_height: AtomicU32,
+    pub(crate) max_height: watch::Sender<u32>,
     pub(crate) video_frames: AtomicU64,
     pub(crate) video_frames_dropped: AtomicU64,
     pub(crate) audio_blocks: AtomicU64,
@@ -70,7 +70,7 @@ impl Subscription {
     ) -> Subscription {
         let (tx, events) = mpsc::channel(EVENT_QUEUE);
         let shared = Arc::new(Shared {
-            max_height: AtomicU32::new(max_height),
+            max_height: watch::Sender::new(max_height),
             video_frames: AtomicU64::new(0),
             video_frames_dropped: AtomicU64::new(0),
             audio_blocks: AtomicU64::new(0),
@@ -105,7 +105,7 @@ impl Subscription {
 
     /// The tallest picture the reader wants.
     pub fn set_max_height(&self, height: u32) {
-        self.shared.max_height.store(height, Ordering::Relaxed);
+        self.shared.max_height.send_replace(height);
     }
 
     /// Stops reading. The event stream ends with `Closed`.
@@ -137,7 +137,18 @@ async fn run(
     catalog.wait_for(|c| c.is_some()).await.map_err(|x| e(&x))?;
     let _ = tx.send(SubscriptionEvent::State(SubscriptionState::Connected)).await;
 
+    let mut max_height = shared.max_height.subscribe();
+    // The rendition for the catalog and the limit as they are now.
+    type CatalogRx = watch::Receiver<Option<std::sync::Arc<iroh_live::media::Catalog>>>;
+    let pick = |catalog: &CatalogRx, max_height: &watch::Receiver<u32>| {
+        let available = renditions(catalog.borrow().as_deref());
+        match pick_rendition(&available, *max_height.borrow()) {
+            Some(name) => RenditionMode::Pinned(name),
+            None => RenditionMode::Auto,
+        }
+    };
     let config = PlayerConfig::default()
+        .with_rendition(pick(&catalog, &max_height))
         .with_latency(Delay { min: Some(PLAYOUT_DELAY_MIN), max: Some(PLAYOUT_DELAY_MAX) })
         .with_audio(AudioMode::Decode);
     let player = remote.play(config).map_err(|x| e(&x))?;
@@ -145,6 +156,14 @@ async fn run(
     let mut audio = player.audio_frames();
     loop {
         tokio::select! {
+            changed = max_height.changed() => {
+                if changed.is_err() { return Ok(()) }
+                player.set_rendition(pick(&catalog, &max_height));
+            }
+            changed = catalog.changed() => {
+                if changed.is_err() { return Ok(()) }
+                player.set_rendition(pick(&catalog, &max_height));
+            }
             frame = video.next() => {
                 let Some(frame) = frame else { return Ok(()) };
                 let i420 = frame.surface.to_i420().map_err(|x| e(&x))?;
@@ -170,4 +189,15 @@ async fn run(
             }
         }
     }
+}
+
+/// The video renditions a catalog offers, as `(name, height)`.
+fn renditions(catalog: Option<&iroh_live::media::Catalog>) -> Vec<(String, u32)> {
+    let Some(catalog) = catalog else { return vec![] };
+    catalog
+        .video
+        .renditions
+        .iter()
+        .filter_map(|(name, config)| Some((name.clone(), config.coded_height?)))
+        .collect()
 }
