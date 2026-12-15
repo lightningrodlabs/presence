@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+/**
+ * The peer side of the screen-share module's `renderShare`: while the
+ * peer's incoming WebRTC screen slot is not connected it mounts
+ * `<peer-screen-filmstrip>` beside the hidden `<video>`; once the slot is
+ * connected only the video shows. `held` is computed here, at render time,
+ * from `screenFilmstripController.shownFrameAgeMs` against
+ * `FILMSTRIP_HELD_NOTICE_MS` (spec D8).
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render } from 'lit';
+
+import '../room/modules/screen-share';
+import type { PeerScreenFilmstrip } from '../room/elements/peer-screen-filmstrip';
+import { getModule } from '../room/modules/registry';
+import type { ModuleRenderContext } from '../room/modules/types';
+import { screenFilmstripController } from '../room/modules/screen-filmstrip';
+import { FILMSTRIP_HELD_NOTICE_MS } from '../peer-tile-policy';
+import { StreamsStore } from '../streams-store';
+import { makeFakeDeps } from '../store-deps.testing';
+import type { PresenceLogger } from '../logging';
+
+const PEER = 'uhCAkscreenpeer';
+
+function setup(slot: { connected: boolean } | null) {
+  const { deps } = makeFakeDeps();
+  const store = new StreamsStore(deps, {} as PresenceLogger);
+  if (slot) {
+    store._screenShareConnectionsIncoming.set({
+      [PEER]: { connectionId: 'c1', connected: slot.connected } as any,
+    });
+  }
+  const context: ModuleRenderContext = {
+    isMe: false,
+    connected: true,
+    circleView: false,
+    streamsStore: store,
+    myPubKeyB64: 'uhCAkme',
+  };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const mod = getModule('screen-share')!;
+  render(mod.renderShare!(PEER, null, context), container);
+  return container;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  document.body.innerHTML = '';
+});
+
+describe('screen-share renderShare, peer side', () => {
+  it('with no slot: a peer-screen-filmstrip and a hidden video', () => {
+    const c = setup(null);
+    const el = c.querySelector('peer-screen-filmstrip') as PeerScreenFilmstrip | null;
+    expect(el).not.toBeNull();
+    expect(el!.agentPubKeyB64).toBe(PEER);
+    const video = c.querySelector('video')!;
+    expect(video.style.display).toBe('none');
+  });
+
+  it('with a slot that is not connected: the filmstrip too', () => {
+    const c = setup({ connected: false });
+    expect(c.querySelector('peer-screen-filmstrip')).not.toBeNull();
+    expect(c.querySelector('video')!.style.display).toBe('none');
+  });
+
+  it('with a connected slot: no filmstrip and a shown video', () => {
+    const c = setup({ connected: true });
+    expect(c.querySelector('peer-screen-filmstrip')).toBeNull();
+    expect(c.querySelector('video')!.style.display).toBe('');
+  });
+
+  it('the module no longer renders its own establishing line', () => {
+    const c = setup(null);
+    const own = Array.from(c.children).filter(
+      n => n.tagName !== 'PEER-SCREEN-FILMSTRIP' && n.textContent?.includes('establishing'),
+    );
+    expect(own).toEqual([]);
+  });
+
+  it('held reflects shownFrameAgeMs over FILMSTRIP_HELD_NOTICE_MS', () => {
+    const age = vi.spyOn(screenFilmstripController, 'shownFrameAgeMs');
+    const held = () =>
+      (setup(null).querySelector('peer-screen-filmstrip') as PeerScreenFilmstrip).held;
+
+    age.mockReturnValue(FILMSTRIP_HELD_NOTICE_MS + 1);
+    expect(held()).toBe(true);
+    expect(age).toHaveBeenCalledWith(PEER);
+
+    age.mockReturnValue(FILMSTRIP_HELD_NOTICE_MS);
+    expect(held()).toBe(false);
+
+    age.mockReturnValue(null);
+    expect(held()).toBe(false);
+  });
+});

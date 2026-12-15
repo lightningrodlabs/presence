@@ -671,3 +671,42 @@ describe('module-annotations-share-overlay teardown (share annotations)', () => 
     }
   });
 });
+
+describe('PeerScreenFilmstrip teardown (screen share over signals)', () => {
+  it('every carrier subscription taken on connect is released on disconnect, across a move', async () => {
+    await import('../room/elements/peer-screen-filmstrip');
+    const { screenFilmstripController } = await import('../room/modules/screen-filmstrip');
+    let subscribes = 0;
+    let unsubscribes = 0;
+    const spy = vi.spyOn(screenFilmstripController, 'subscribe').mockImplementation(() => {
+      subscribes += 1;
+      return () => {
+        unsubscribes += 1;
+      };
+    });
+    try {
+      const frame = document.createElement('div');
+      const el = document.createElement('peer-screen-filmstrip') as any;
+      el.agentPubKeyB64 = 'uhCAksharer';
+      frame.appendChild(el);
+      document.body.appendChild(frame);
+      await el.updateComplete;
+      expect(subscribes).toBeGreaterThan(0);
+      expect(subscribes - unsubscribes).toBe(1);
+
+      frame.remove();
+      expect(unsubscribes).toBe(subscribes);
+
+      // Reconnect (a repeat() move): one live subscription again.
+      const frame2 = document.createElement('div');
+      frame2.appendChild(el);
+      document.body.appendChild(frame2);
+      await el.updateComplete;
+      expect(subscribes - unsubscribes).toBe(1);
+      frame2.remove();
+      expect(unsubscribes).toBe(subscribes);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

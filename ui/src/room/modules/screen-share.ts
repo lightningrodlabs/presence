@@ -4,6 +4,9 @@ import { mdiMonitorScreenshot, mdiPhoneRefresh } from '@mdi/js';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { registerModule } from './registry';
 import type { ModuleDefinition, ModuleRenderContext, ModuleStateEnvelope } from './types';
+import { screenFilmstripController } from './screen-filmstrip';
+import { FILMSTRIP_HELD_NOTICE_MS } from '../../peer-tile-policy';
+import '../elements/peer-screen-filmstrip';
 
 /**
  * DOM ids for screen-share <video> elements. These are referenced both by
@@ -52,15 +55,28 @@ const screenShareModule: ModuleDefinition = {
     const incomingConn = incomingConnections[agentPubKeyB64];
     const videoElId = peerScreenVideoId(agentPubKeyB64);
 
+    // Not connected over WebRTC: the share may be coming over signals.
+    // `<peer-screen-filmstrip>` paints those frames and carries the
+    // establishing line until one painted. `held` is decided here, at render
+    // time, so the element only reflects it (spec D8). Pinned in
+    // `screen-share-render.test.ts`.
+    const connected = !!incomingConn?.connected;
+    const held =
+      !connected &&
+      (screenFilmstripController.shownFrameAgeMs(agentPubKeyB64) ?? 0) > FILMSTRIP_HELD_NOTICE_MS;
+
     return html`
       <video
-        style="${incomingConn?.connected ? '' : 'display: none;'}"
+        style="${connected ? '' : 'display: none;'}"
         id="${videoElId}"
         class="video-el"
       ></video>
-      <div style="color: #b98484; ${incomingConn?.connected ? 'display: none' : ''}">
-        establishing connection...
-      </div>
+      ${connected
+        ? ''
+        : html`<peer-screen-filmstrip
+            .agentPubKeyB64=${agentPubKeyB64}
+            .held=${held}
+          ></peer-screen-filmstrip>`}
     `;
   },
 

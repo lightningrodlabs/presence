@@ -73,6 +73,7 @@ import './elements/audio-level-meter';
 import './elements/peer-stats-panel';
 import './elements/own-stats-panel';
 import './elements/peer-filmstrip';
+import './elements/peer-screen-filmstrip';
 import './elements/toggle-switch';
 import { filmstripController } from './modules/video-filmstrip';
 import {
@@ -6231,6 +6232,31 @@ export class RoomView extends LitElement {
 
       .video-container.screen-share .video-el {
         object-fit: contain;
+      }
+
+      /* A screen share received over signals (peer-screen-filmstrip,
+         light DOM). The canvas is hidden until a frame painted, so the
+         annotations overlay finds the shown surface by computed display;
+         a held frame is dimmed. The element's painted/held attributes are
+         pinned in peer-screen-filmstrip.test.ts and
+         screen-share-render.test.ts; these rules are not. */
+      .video-container.screen-share .share-canvas {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      peer-screen-filmstrip[held] .share-canvas {
+        filter: brightness(0.6);
+      }
+      peer-screen-filmstrip[painted] .share-establishing {
+        display: none;
+      }
+      peer-screen-filmstrip:not([painted]) .share-canvas {
+        display: none;
+      }
+      peer-screen-filmstrip .share-establishing {
+        color: #b98484;
       }
 
       /* Split-mode layout for screen shares */
