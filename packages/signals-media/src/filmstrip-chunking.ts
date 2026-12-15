@@ -104,6 +104,8 @@ export function chunkClip(header: ClipHeader, data: string, chunkBytes: number):
   return out;
 }
 
+/** One incomplete clip: its header, the parts received so far by index,
+ *  how many, and when its first part arrived (host clock). */
 export type AssemblyEntry = {
   header: ClipHeader;
   parts: Array<string | undefined>;

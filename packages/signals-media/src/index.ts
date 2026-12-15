@@ -167,6 +167,7 @@ export {
 export type {
   ChunkPayload,
   ClipHeader,
+  AssemblyEntry,
   AssemblyState,
 } from './filmstrip-chunking.js';
 

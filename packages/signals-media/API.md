@@ -2042,6 +2042,14 @@ type AssemblyEntry = { header: ClipHeader; parts: Array<string | undefined>; rec
 
 A sender's incomplete chunked clips.
 
+### `AssemblyEntry`
+
+```ts
+type AssemblyEntry = { header: ClipHeader; parts: Array<string | undefined>; received: number; firstAtMs: number }
+```
+
+One incomplete clip in an `AssemblyState`: its header, the parts received so far by index, how many, and when its first part arrived (host clock).
+
 ### `emptyAssembly`
 
 ```ts

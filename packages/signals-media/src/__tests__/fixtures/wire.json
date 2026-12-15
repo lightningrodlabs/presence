@@ -44,7 +44,7 @@
     },
     "filmstripChunk": {
       "origin": "packages/signals-media/src/filmstrip-chunking.ts",
-      "description": "One part of a clip larger than the profile's chunkBytes. Every part repeats the clip header and adds part (0-based) and parts",
+      "description": "One part of a clip larger than the profile's chunkBytes. Every part repeats the clip header and adds part (0-based) and parts.",
       "fields": ["seq", "ts", "w", "h", "n", "p", "t0", "part", "parts", "data"],
       "nested": {},
       "json": "{\"seq\":14,\"ts\":1757548802500,\"w\":800,\"h\":450,\"n\":1,\"p\":1000,\"t0\":1757548802333,\"part\":0,\"parts\":2,\"data\":\"/9j/4AAQSkZJRgABAQAAAQAB\"}"
