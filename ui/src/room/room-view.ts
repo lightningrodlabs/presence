@@ -6312,6 +6312,7 @@ export class RoomView extends LitElement {
       }
       .sheet-row-label {
         flex: 1;
+        text-align: left;
       }
       .sheet-row-chevron {
         font-size: 22px;
