@@ -6236,8 +6236,12 @@ export class RoomView extends LitElement {
 
       /* A screen share received over signals (peer-screen-filmstrip,
          light DOM). The element is a bounded flex box filling the column
-         flex .share-body, so the canvas's max-width/max-height resolve
-         against the frame and a portrait or wide share fits it. The
+         flex .share-body, and the canvas fills it under object-fit:
+         contain, as .video-el does: the picture is scaled up or down to
+         the frame, so it is where the annotations overlay's
+         surfaceBox('contained-video', ...) puts it (annotations.ts
+         _measure; pinned in harness/screen-share-signals.spec.ts with a
+         frame larger than the clip). The
          canvas is hidden until a frame painted (and again after a stop),
          so the annotations overlay finds the shown surface by computed
          display; the hide rule carries the three-class prefix so it
@@ -6253,8 +6257,9 @@ export class RoomView extends LitElement {
         justify-content: center;
       }
       .video-container.screen-share .share-canvas {
-        max-width: 100%;
-        max-height: 100%;
+        width: 100%;
+        height: 100%;
+        min-height: 0;
         object-fit: contain;
         display: block;
       }

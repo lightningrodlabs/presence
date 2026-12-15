@@ -12,7 +12,9 @@
  * `<peer-screen-filmstrip>` under `RoomView`'s styles.
  *
  * Asserts: clips cross as `ModuleData` and none as `SdpFsmScreen`; the
- * viewer's canvas paints and fits its 400 by 300 frame; the camera
+ * viewer's canvas paints and fits its 400 by 300 frame, and in a 1600 by
+ * 800 frame (larger than the clip) its picture is scaled up to where the
+ * annotations overlay puts the surface; the camera
  * filmstrip's ceiling is the screen-priority level while the screen
  * carrier runs and null after; `screenShareOff()` clears the viewer's
  * canvas. Negative control: with WebRTC on both pages the share crosses
@@ -58,6 +60,13 @@ type HarnessState = {
     box: { x: number; y: number; w: number; h: number } | null;
   };
   frameBox: { x: number; y: number; w: number; h: number };
+  largeFrame: {
+    painted: boolean;
+    w: number;
+    h: number;
+    picture: { x: number; y: number; w: number; h: number } | null;
+    surface: { x: number; y: number; w: number; h: number } | null;
+  };
   cameraCeiling: { fps: number; side: number } | null;
   screenSignalTypes: Record<string, number>;
   moduleDataById: Record<string, number>;
@@ -140,6 +149,21 @@ test.describe('screen share over the signals carrier', () => {
     expect(box.y).toBeGreaterThanOrEqual(frame.y - 0.5);
     expect(box.x + box.w).toBeLessThanOrEqual(frame.x + frame.w + 0.5);
     expect(box.y + box.h).toBeLessThanOrEqual(frame.y + frame.h + 0.5);
+
+    // A frame larger than the clip (the real share-frame classes, 1600 by
+    // 800): the picture is scaled UP to where the annotations overlay's
+    // surfaceBox('contained-video', ...) puts it. With the canvas sized by
+    // max-width/max-height only, it stayed at its own size, centred, and
+    // strokes landed at the wrong share pixels.
+    const large = v.largeFrame;
+    expect(large.painted).toBe(true);
+    expect(large.w).toBeGreaterThan(0);
+    expect(large.w).toBeLessThan(1600);
+    const pic = large.picture!;
+    const surf = large.surface!;
+    for (const k of ['x', 'y', 'w', 'h'] as const) {
+      expect(Math.abs(pic[k] - surf[k])).toBeLessThanOrEqual(1);
+    }
 
     const seconds = (v.lastFrameAtMs! - v.firstFrameAtMs!) / 1000;
     const imagesPerSec = (v.frameImagesReceived - 1) / seconds;

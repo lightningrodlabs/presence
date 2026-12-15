@@ -110,6 +110,17 @@ describe('room-view CSS for the signals screen canvas (source pins)', () => {
     );
     expect(src).not.toMatch(/^\s*peer-screen-filmstrip:not\(\[painted\]\)/m);
   });
+  it('the canvas fills its box under object-fit: contain, as .video-el does', () => {
+    // With max-width/max-height only, a clip smaller than the frame renders
+    // at its own size while the annotations overlay assumes it fills the
+    // frame (surfaceBox 'contained-video'); the browser case with a frame
+    // larger than the clip is in harness/screen-share-signals.spec.ts.
+    const rule = src.match(/\.video-container\.screen-share \.share-canvas \{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toMatch(/\bwidth: 100%;/);
+    expect(rule).toMatch(/\bheight: 100%;/);
+    expect(rule).toMatch(/object-fit: contain;/);
+    expect(rule).not.toMatch(/max-width|max-height/);
+  });
   it('the element is a bounded flex box in the share body', () => {
     expect(src).toMatch(
       /\.video-container\.screen-share peer-screen-filmstrip \{[^}]*flex: 1;[^}]*min-height: 0;[^}]*display: flex;/,

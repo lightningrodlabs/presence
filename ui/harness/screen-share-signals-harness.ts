@@ -23,7 +23,12 @@
  *     key inside a 400 by 300 share frame (`.video-container.screen-share`
  *     over `.share-body`), in a shadow root that adopts `RoomView`'s own
  *     styles, so `canvas.painted` and the canvas's box are read from the
- *     production element under the production CSS.
+ *     production element under the production CSS. A second instance
+ *     sits in a 1600 by 800 frame built with the real share-frame classes
+ *     (`.shared-panel-frame` over `.share-header` and `.share-body`), larger
+ *     than the clip, so the spec can check that the canvas is scaled up to
+ *     where the annotations overlay's `surfaceBox('contained-video', ...)`
+ *     puts the picture (`annotations.ts` `_measure`).
  *
  * Observe-only tallies: `screenSignalTypes` counts every `SdpFsmScreen`
  * and `ModuleData` message this page sent or received on the bus;
@@ -50,6 +55,7 @@ import { screenFilmstripController } from '../src/room/modules/screen-filmstrip'
 import '../src/room/modules/screen-share';
 import '../src/room/elements/peer-screen-filmstrip';
 import { RoomView } from '../src/room/room-view';
+import { surfaceBox } from '../src/room/annotation-geometry';
 import type { StreamsStoreDeps } from '../src/store-deps';
 import type { RoomSignal } from '../src/types';
 
@@ -186,6 +192,39 @@ const filmstripEl = document.createElement('peer-screen-filmstrip');
 filmstripEl.agentPubKeyB64 = PEER_B64;
 (frameRoot.querySelector('.share-body') as HTMLElement).appendChild(filmstripEl);
 
+// The large frame: the real share-frame classes, larger than any clip.
+const largeHost = document.getElementById('large-frame-host')!;
+const largeRoot = largeHost.attachShadow({ mode: 'open' });
+adoptStyles(largeRoot, RoomView.elementStyles);
+largeRoot.innerHTML = `
+  <div class="video-container screen-share shared-panel-frame"
+       style="width: 1600px; height: 800px; position: relative;">
+    <div class="share-header"></div>
+    <div class="share-body"></div>
+  </div>`;
+const largeBody = largeRoot.querySelector('.share-body') as HTMLElement;
+const largeFilmstripEl = document.createElement('peer-screen-filmstrip');
+largeFilmstripEl.agentPubKeyB64 = PEER_B64;
+largeBody.appendChild(largeFilmstripEl);
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/** Where the canvas's picture is drawn: its element box, with the picture
+ *  contained in it when object-fit is contain (as the CSS sets it). */
+function pictureBox(canvas: HTMLCanvasElement): Box | null {
+  const r = canvas.getBoundingClientRect();
+  if (getComputedStyle(canvas).objectFit !== 'contain') return { x: r.x, y: r.y, w: r.width, h: r.height };
+  const inner = surfaceBox('contained-video', r.width, r.height, canvas.width, canvas.height);
+  return inner ? { x: r.x + inner.left, y: r.y + inner.top, w: inner.width, h: inner.height } : null;
+}
+
+/** Where the annotations overlay, which fills `.share-body`, puts the picture. */
+function overlaySurface(body: HTMLElement, canvas: HTMLCanvasElement): Box | null {
+  const r = body.getBoundingClientRect();
+  const s = surfaceBox('contained-video', r.width, r.height, canvas.width, canvas.height);
+  return s ? { x: r.x + s.left, y: r.y + s.top, w: s.width, h: s.height } : null;
+}
+
 // --- observe-only counters on the received side ---
 let framesReceived = 0;
 let frameImagesReceived = 0;
@@ -292,6 +331,16 @@ function state() {
         : null,
     },
     frameBox: { x: frameRect.x, y: frameRect.y, w: frameRect.width, h: frameRect.height },
+    largeFrame: (() => {
+      const c = largeFilmstripEl.querySelector('canvas.share-canvas') as HTMLCanvasElement | null;
+      return {
+        painted: largeFilmstripEl.hasAttribute('painted'),
+        w: c?.width ?? 0,
+        h: c?.height ?? 0,
+        picture: c ? pictureBox(c) : null,
+        surface: c ? overlaySurface(largeBody, c) : null,
+      };
+    })(),
     cameraCeiling: filmstripController.getLevelCeiling(),
     screenSignalTypes: { ...screenSignalTypes },
     moduleDataById: { ...moduleDataById },
