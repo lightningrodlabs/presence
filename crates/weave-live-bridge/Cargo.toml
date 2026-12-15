@@ -1,0 +1,23 @@
+[package]
+name = "weave-live-bridge"
+version = "0.0.0"
+description = "A localhost WebSocket in front of weave-live, for a page that pushes and plays raw media"
+edition = "2021"
+license = "CAL-1.0"
+publish = false
+
+# Its own workspace root, as crates/weave-live is.
+[workspace]
+
+[features]
+vaapi = ["weave-live/vaapi"]
+nvidia = ["weave-live/nvidia"]
+
+[dependencies]
+weave-live = { path = "../weave-live" }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.2"
