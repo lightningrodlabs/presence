@@ -1202,8 +1202,8 @@ class TranscriptionController {
       lang: ev.lang,
     };
 
-    // Broadcast to everyone else. No targets argument → all known
-    // agents minus self (sendModuleData's default behavior).
+    // Broadcast to everyone else. No targets argument → the present
+    // peers (sendModuleData's default behavior).
     const json = JSON.stringify(frame);
     this.store.sendModuleData('transcription', json).catch(e =>
       console.error('transcription: broadcast failed', e),
