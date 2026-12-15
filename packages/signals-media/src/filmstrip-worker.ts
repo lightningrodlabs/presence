@@ -19,7 +19,7 @@
  * Wire (postMessage) protocol with the main thread:
  *
  *   main → worker:
- *     { type: 'frame', bitmap, t0, capturePeriodMs, captureSide }  transfer: [bitmap]
+ *     { type: 'frame', bitmap, t0, capturePeriodMs, captureSide, geometry, jpegQuality }  transfer: [bitmap]
  *     { type: 'stop' }
  *
  *   worker → main:
@@ -50,6 +50,10 @@ interface FrameMessage {
   t0: number;
   capturePeriodMs: number;
   captureSide: number;
+  /** 'square' center-crops to side x side; 'fit' keeps the aspect ratio with the long edge at side. Absent reads as 'square'. */
+  geometry?: 'square' | 'fit';
+  /** JPEG quality 0..1. Absent reads as JPEG_QUALITY. */
+  jpegQuality?: number;
 }
 interface StopMessage {
   type: 'stop';
@@ -60,7 +64,22 @@ type WorkerInputMessage = FrameMessage | StopMessage;
 // convertToBlob; runtime is fine.
 let canvas: any = null;
 let cctx: any = null;
-let side = DEFAULT_CAPTURE_SIDE;
+let canvasW = 0;
+let canvasH = 0;
+
+/**
+ * Size of a frame that keeps the bitmap's aspect ratio with its long edge at
+ * `side`, each edge rounded down to even and at least 2.
+ */
+export function fitDimensions(
+  bw: number,
+  bh: number,
+  side: number
+): { w: number; h: number } {
+  const scale = side / Math.max(bw, bh);
+  const even = (v: number) => Math.max(2, Math.floor(v / 2) * 2);
+  return { w: even(Math.min(side, bw * scale)), h: even(Math.min(side, bh * scale)) };
+}
 
 // Rolling-window stats. "frames" here = sent 1-frame clips; the message
 // field names keep the historical clip terminology so the main thread's
@@ -107,11 +126,16 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
   if (lastFrameAt !== null) maxGapMs = Math.max(maxGapMs, start - lastFrameAt);
   lastFrameAt = start;
   const wanted = msg.captureSide || DEFAULT_CAPTURE_SIDE;
-  // Re-read the side each frame so a rate change on the main thread
+  const fit = msg.geometry === 'fit';
+  const bw = msg.bitmap.width || wanted;
+  const bh = msg.bitmap.height || wanted;
+  // Re-read the size each frame so a rate change on the main thread
   // applies to the next frame.
-  if (!canvas || side !== wanted) {
-    side = wanted;
-    canvas = new (self as any).OffscreenCanvas(side, side);
+  const { w, h } = fit ? fitDimensions(bw, bh, wanted) : { w: wanted, h: wanted };
+  if (!canvas || canvasW !== w || canvasH !== h) {
+    canvasW = w;
+    canvasH = h;
+    canvas = new (self as any).OffscreenCanvas(w, h);
     cctx = canvas.getContext('2d');
   }
   if (!cctx) {
@@ -122,12 +146,14 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
   }
 
   try {
-    const bw = msg.bitmap.width || side;
-    const bh = msg.bitmap.height || side;
-    const s = Math.min(bw, bh);
-    const sx = (bw - s) / 2;
-    const sy = (bh - s) / 2;
-    cctx.drawImage(msg.bitmap, sx, sy, s, s, 0, 0, side, side);
+    if (fit) {
+      cctx.drawImage(msg.bitmap, 0, 0, w, h);
+    } else {
+      const s = Math.min(bw, bh);
+      const sx = (bw - s) / 2;
+      const sy = (bh - s) / 2;
+      cctx.drawImage(msg.bitmap, sx, sy, s, s, 0, 0, w, h);
+    }
   } finally {
     try {
       msg.bitmap.close();
@@ -136,7 +162,7 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
 
   const blob = await canvas.convertToBlob({
     type: 'image/jpeg',
-    quality: JPEG_QUALITY,
+    quality: msg.jpegQuality ?? JPEG_QUALITY,
   });
   const encodeEnd = performance.now();
   if (!blob) return;
@@ -151,8 +177,8 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
     {
       type: 'clip',
       bytes: buf,
-      w: side,
-      h: side,
+      w: canvasW,
+      h: canvasH,
       n: 1,
       p: msg.capturePeriodMs,
       t0: msg.t0,
@@ -187,6 +213,8 @@ async function encodeFrame(msg: FrameMessage): Promise<void> {
 function stopCapture(): void {
   canvas = null;
   cctx = null;
+  canvasW = 0;
+  canvasH = 0;
   framesThisWindow = 0;
   bytesThisWindow = 0;
   encodeSumMs = 0;
