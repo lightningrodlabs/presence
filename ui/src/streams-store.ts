@@ -4004,8 +4004,9 @@ export class StreamsStore {
               bufferDepth: srx.bufferDepth,
             }
           : null,
-      screenTx:
-        signals && this._screenFilmstripRunning ? screenFilmstripController.getAckState(peer) : null,
+      // Not gated on the media carrier: a peer whose media link is on
+      // WebRTC can still get our screen over signals (its screen slot).
+      screenTx: this._screenFilmstripRunning ? screenFilmstripController.getAckState(peer) : null,
       rtc: rtc
         ? {
             kbps: rtc.kbps,
