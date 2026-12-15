@@ -20,7 +20,7 @@ name: standalone-mobile-build
 # iOS: a pull request builds for the simulator on the org's self-hosted Mac,
 # unsigned, from the committed Xcode project (gen/apple). That proves the app
 # compiles and links for iOS. A run by hand builds a signed app for phones and
-# uploads it to TestFlight, if the four Apple secrets exist (see the
+# uploads it to TestFlight, if the org's four Apple secrets are set (see the
 # ios-testflight job and apps/standalone/MOBILE.md, "iOS: signing"). Without
 # them that job does nothing.
 on:
@@ -202,11 +202,12 @@ jobs:
       - name: Build for the simulator
         run: npm run tauri -w apps/standalone -- ios build --target aarch64-sim --debug --ci
 
-  # A signed build for phones, uploaded to TestFlight. Repository secrets:
-  #   APPLE_DEVELOPMENT_TEAM  the ten-character team id
-  #   APPLE_API_ISSUER        the App Store Connect API issuer id
-  #   APPLE_API_KEY           the API key id
-  #   APPLE_API_KEY_P8        the text of the AuthKey_<key id>.p8 file
+  # A signed build for phones, uploaded to TestFlight. It reads the org's
+  # secrets, the ones the Moss notarization uses:
+  #   APPLE_TEAM_ID      the ten-character team id
+  #   APPLE_API_ISSUER   the App Store Connect API issuer id
+  #   APPLE_API_KEY_ID   the API key id
+  #   APPLE_API_KEY_P8   the AuthKey_<key id>.p8 file, as text or as base64
   # With the key, Xcode creates the certificate and the provisioning profile
   # itself (automatic signing). Never run with secrets present at this writing.
   ios-testflight:
@@ -219,9 +220,9 @@ jobs:
       run:
         shell: bash
     env:
-      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
     steps:
       - name: Are the Apple secrets set
@@ -258,7 +259,10 @@ jobs:
         run: |
           mkdir -p "$HOME/private_keys"
           KEY="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
-          printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY"
+          case "$APPLE_API_KEY_P8" in
+            *BEGIN*) printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY" ;;
+            *) printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$KEY" ;;
+          esac
           chmod 600 "$KEY"
           echo "APPLE_API_KEY_PATH=$KEY" >> "$GITHUB_ENV"
 

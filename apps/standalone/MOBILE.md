@@ -85,12 +85,14 @@ Do these steps one time, in a browser:
 5. Download the `AuthKey_<key id>.p8` file. Apple lets you download it one time.
 6. Copy the key id and the issuer id from that page.
 
-To build from CI, add four repository secrets on GitHub (Settings, then Secrets and variables, then Actions):
+CI reads four secrets of the `lightningrodlabs` organization, the ones the Moss notarization uses. On 2026-12-15 all four were visible to this repository.
 
-- `APPLE_DEVELOPMENT_TEAM`: the team id.
+- `APPLE_TEAM_ID`: the team id.
 - `APPLE_API_ISSUER`: the issuer id.
-- `APPLE_API_KEY`: the key id.
-- `APPLE_API_KEY_P8`: the full text of the `.p8` file.
+- `APPLE_API_KEY_ID`: the key id.
+- `APPLE_API_KEY_P8`: the `.p8` file, as text or as base64.
+
+Steps 4 to 6 are needed only if that key cannot upload apps. The key must belong to the team that owns the app record, with the App Manager or Admin role.
 
 Then run the `standalone-mobile-build` workflow by hand. The `ios-testflight` job builds the app, signs it with the key, and uploads it to TestFlight. GitHub shows the run button only for a workflow on the default branch. That job was never run with the secrets present.
 
