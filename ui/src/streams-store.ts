@@ -104,6 +104,7 @@ import {
   type SystemAudioRequestDecision,
 } from './mic-output-policy';
 import { CameraSource } from './camera-source';
+import { awaitFirstFrame, CAMERA_NO_FRAMES_ERROR, CAMERA_NO_PICTURE_COPY } from './camera-first-frame';
 import { CaptureReconciler } from './capture-reconciler';
 import { PeerAudioLevels } from './peer-audio-levels';
 import { MediaSettings } from './media-settings';
@@ -1124,6 +1125,7 @@ export class StreamsStore {
         if (lifecycle.state === 'failed') this._cameraOpenFailed(lifecycle.error);
       },
       now: () => this.clock.now(),
+      firstFrame: track => awaitFirstFrame(track, this.clock),
     });
 
     // Polls the sources' lifecycle on the tick (onLifecycleChange stays a
@@ -2538,7 +2540,13 @@ export class StreamsStore {
     this._syncCameraOnPayload();
     this._reconcileSignalsVideo();
     this.logger.logCustomMessage(`CameraOpenFailed: camera turned off; error=${error}`);
-    this.eventCallback({ type: 'error', error: 'Camera unavailable — click the camera to try again' });
+    this.eventCallback({
+      type: 'error',
+      error:
+        error === CAMERA_NO_FRAMES_ERROR
+          ? CAMERA_NO_PICTURE_COPY
+          : 'Camera unavailable — click the camera to try again',
+    });
   }
 
   /** The menu row's off gesture: stop the host grant and swap back to the device track. */

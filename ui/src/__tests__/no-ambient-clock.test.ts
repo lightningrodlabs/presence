@@ -101,6 +101,7 @@ const PINNED_FILES: Array<{
   // for ambient time.
   { relPath: '../mic-source.ts', patterns: FULL_PATTERNS },
   { relPath: '../camera-source.ts', patterns: FULL_PATTERNS },
+  { relPath: '../camera-first-frame.ts', patterns: FULL_PATTERNS },
   // Peer-tile round: the policy takes `now` as an input and the stamps
   // come from the store's clock; no ambient time anywhere in it.
   { relPath: '../peer-tile-policy.ts', patterns: FULL_PATTERNS },
