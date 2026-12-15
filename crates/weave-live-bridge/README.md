@@ -78,11 +78,11 @@ Before the hello, one connection can make the bridge hold one message of up to `
 ## Not covered by the tests
 
 - A message above `SOCKET_MESSAGE_LIMIT`. The library ends the socket, and with it the session.
-- The `Origin` header that the stand-alone app's page sends. If WebKitGTK or WKWebView sends `null` for the app's page, the bridge refuses the app. Nobody ran the app with the feature.
+- The `Origin` header that a release build's page sends. If a webview sends `null` for the app's page, the bridge refuses the app. A dev build on WebKitGTK was admitted in one run by hand on 2026-12-15.
 - `Bridge::stop()` with a session open, and a bridge that is dropped without `stop()`. Neither tells a reader that the session ended.
 - The order of control before media in the writer. No test fails if it is removed.
 - A page that pushes faster than the bridge reads. The page's client does not bound its send buffer.
 - The `vaapi` and `nvidia` features. The tests run the software codec.
 - A relay. Every test runs two bridges on one machine with no relay.
 - Two pages with open sessions on one bridge at the same time.
-- The bridge inside the stand-alone app, with a real page in WebKitGTK. The page tests use a fake socket, and the end-to-end test uses Node's WebSocket.
+- The page's client inside the stand-alone app. The page tests use a fake socket, and the end-to-end test uses Node's WebSocket. One run by hand on 2026-12-15 opened a session from a dev seat's console with a plain WebSocket.

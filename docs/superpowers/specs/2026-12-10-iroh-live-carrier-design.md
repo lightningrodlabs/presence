@@ -333,12 +333,12 @@ These come from the documentation or from inference. Stage 0 checks each one.
 Not run for Stage 2, observed 2026-12-15:
 
 - Two seats of the stand-alone app on the new lock. So Holochain network traffic on iroh 1.7.0 is still not checked, in a `live` build or in a default one.
-- The app with the `live` feature in a window. No page in WebKitGTK opened the bridge's socket. The page tests use a fake socket, and the end-to-end test uses Node's WebSocket (`ui/live-bridge/live-bridge.e2e.test.ts`).
+- The app with the `live` feature in a window. Run by the owner on 2026-12-15 in one dev seat (`npm run start:standalone:live`, Linux, WebKitGTK): from the page's console, `live_endpoint` named the bridge, the page opened the socket, and `hello` and `open` were answered with a 64-character endpoint id and an origin on the dev relay. So the dev page's `Origin` is admitted and the dev build lets the page open `ws://127.0.0.1`. Not run: the page's own client (`liveMediaOver`) in a window, media through the socket in a window, and any release build.
 - The release CSP with the bridge. The conf was read by a test (`ui/src/__tests__/standalone-csp.test.ts`). No release build was started.
 - The bridge on a relay. Every test runs two bridges on one machine with no relay.
 - The `live-vaapi` and `live-nvidia` features.
 - The fork's commit was built only through the app's lock, on one machine.
-- The `Origin` header that the app's page sends to the bridge. The bridge refuses `null`. If WebKitGTK or WKWebView sends `null` for the app's page, the carrier does not start in the app.
-- That WebKitGTK and WKWebView let the app's page open `ws://127.0.0.1` at all (mixed content rules).
+- The `Origin` header that a release build's page sends to the bridge, and the one that WKWebView sends. The bridge refuses `null`. If a webview sends `null` for the app's page, the carrier does not start in the app. A dev build on WebKitGTK is admitted (the item above).
+- That a release build's page (WebKitGTK or WKWebView) can open `ws://127.0.0.1` under the release CSP and the mixed content rules.
 
 Section names in this list are sections of `spikes/iroh-live/RESULTS.md`.
