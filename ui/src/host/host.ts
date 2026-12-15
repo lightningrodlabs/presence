@@ -5,7 +5,7 @@
  * implements the same interface.
  */
 import { createContext } from '@lit/context';
-import type { LiveMediaApi } from './live-media.js';
+import type { LiveMediaApi } from './live-media';
 import type {
   AppClient,
   ClonedCell,

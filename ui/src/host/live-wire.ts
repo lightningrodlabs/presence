@@ -8,7 +8,7 @@
  * subscription 0. The bridge sends the number of the subscription that the
  * media belongs to.
  */
-import type { RawVideoFrame } from './live-media.js';
+import type { RawVideoFrame } from './live-media';
 
 export const HEADER_BYTES = 12;
 export const KIND_VIDEO = 1;

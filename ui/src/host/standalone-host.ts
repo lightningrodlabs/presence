@@ -21,6 +21,8 @@ import { AppWebsocket, encodeHashToBase64 } from '@holochain/client';
 import { parsePeerProfile, type PeerProfileV1 } from '../peer-profile-policy';
 import type { JoinFailure } from '../share-code';
 import type { PresenceHost } from './host';
+import type { LiveMediaApi } from './live-media';
+import { liveMediaOver, type LiveSocket } from './live-media-client';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
 
@@ -149,6 +151,29 @@ export function standaloneOwnProfile(storage: Storage): StandaloneOwnProfile {
   return own;
 }
 
+/**
+ * The live media seam of this app, or undefined. The app's `live_endpoint`
+ * command names the bridge it started (`apps/standalone/src-tauri/src/live.rs`).
+ * A build without the `live` feature answers null, and an app from before the
+ * command rejects: both give a host without `liveMedia`. Asked once: the
+ * bridge runs for the life of the app.
+ */
+async function liveMediaOf(
+  bridge: StandaloneBridge,
+  openSocket: (url: string) => LiveSocket,
+): Promise<LiveMediaApi | undefined> {
+  let endpoint: unknown;
+  try {
+    endpoint = await bridge.invoke('live_endpoint');
+  } catch {
+    return undefined;
+  }
+  const { url, token } = (endpoint ?? {}) as { url?: unknown; token?: unknown };
+  // The token goes only to a bridge on this machine.
+  if (typeof url !== 'string' || typeof token !== 'string' || !url.startsWith('ws://127.0.0.1:')) return undefined;
+  return liveMediaOver({ url, token, openSocket });
+}
+
 export async function connectStandaloneHost(args: {
   bridge: StandaloneBridge;
   storage: Storage;
@@ -157,8 +182,12 @@ export async function connectStandaloneHost(args: {
    *  (`PresenceRoot.switchSpace`): it leaves the call first. Without it
    *  the host has no `leaveSpace`. */
   switchSpace?: (appId: string | null) => Promise<void>;
+  /** How the live media client opens its socket. Tests pass a fake. */
+  openSocket?: (url: string) => LiveSocket;
 }): Promise<PresenceHost> {
   const { bridge, storage, mediaDevices, switchSpace } = args;
+  const openSocket = args.openSocket ?? (url => new WebSocket(url) as unknown as LiveSocket);
+  const liveMedia = await liveMediaOf(bridge, openSocket);
   const api = spacesApi(bridge);
   const appClient = await AppWebsocket.connect();
   const myPubKey = appClient.myPubKey;
@@ -189,6 +218,7 @@ export async function connectStandaloneHost(args: {
     async bootstrapUrl() {
       return (await api.networkUrls()).bootstrapUrl || undefined;
     },
+    ...(liveMedia ? { liveMedia } : {}),
     async relayUrl() {
       return (await api.networkUrls()).relayUrl || undefined;
     },

@@ -19,8 +19,8 @@ import {
   type LiveSubscriptionStats,
   type LiveVideoConfig,
   type RawVideoFrame,
-} from './live-media.js';
-import { decodeMedia, encodeAudio, encodeVideo } from './live-wire.js';
+} from './live-media';
+import { decodeMedia, encodeAudio, encodeVideo } from './live-wire';
 
 /** The part of a WebSocket that the client uses. */
 export type LiveSocket = {

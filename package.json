@@ -26,6 +26,8 @@
     "test:weave-live": "cargo test --manifest-path crates/weave-live/Cargo.toml && cargo test --manifest-path crates/weave-live-bridge/Cargo.toml",
     "test:live-bridge": "npm run test:live-bridge -w ui",
     "start:standalone": "npm run tauri dev -w apps/standalone",
+    "//standalone:live": "The stand-alone app with the live media bridge (cargo feature live). Run it from `nix develop .#tauriLive`.",
+    "start:standalone:live": "npm run tauri dev -w apps/standalone -- --features live",
     "build:standalone": "npm run tauri build -w apps/standalone",
     "help": "weave --help",
     "launch:happ": "hc-spin --ui-port $UI_PORT -n $AGENTS workdir/presence.happ",

@@ -17,6 +17,16 @@ publish = false
 name = "presence_standalone_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
+# `live` links iroh-live and starts the live media bridge (src/live.rs). Off by
+# default: the carrier is not part of a release until its stages land
+# (docs/superpowers/specs/2026-12-10-iroh-live-carrier-design.md). The lock is
+# the same with the feature on or off, so every build resolves iroh-live's
+# dependencies (iroh 1.7 among them).
+[features]
+live = ["dep:weave-live-bridge"]
+live-vaapi = ["live", "weave-live-bridge/vaapi"]
+live-nvidia = ["live", "weave-live-bridge/nvidia"]
+
 [build-dependencies]
 tauri-build = { version = "2.2.0", default-features = false , features = [] }
 
@@ -35,6 +45,14 @@ holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holo
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
+weave-live-bridge = { path = "../../../crates/weave-live-bridge", optional = true }
+
+# iroh-live asks for serde ^1.0.229 and Holochain pins serde =1.0.228
+# (holochain_serialized_bytes). The fork's branch presence-serde-228 is
+# iroh-live at the revision crates/weave-live names, with that floor lowered
+# and nothing else changed.
+[patch."https://github.com/n0-computer/iroh-live"]
+iroh-live = { git = "https://github.com/lightningrodlabs/iroh-live", rev = "24d342eb4b026670d446762ee1671e8d2d560c8e" }
 
 # From the tauri-plugin-holochain README: without it the conductor, wasmer and
 # lair run unoptimized in dev builds (a new cell's first zome call ~30 s instead

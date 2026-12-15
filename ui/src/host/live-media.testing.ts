@@ -3,7 +3,7 @@
  * reads what the client sent and delivers what the bridge would send, in any
  * order it chooses.
  */
-import type { LiveSocket } from './live-media-client.js';
+import type { LiveSocket } from './live-media-client';
 
 export class FakeLiveSocket implements LiveSocket {
   binaryType = 'blob';

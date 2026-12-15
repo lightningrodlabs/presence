@@ -5,6 +5,7 @@
  * environment and reaches the conductor over Tauri IPC, which the node
  * suite does not have.
  */
+import { FakeLiveSocket } from '../live-media.testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeHashToBase64 } from '@holochain/client';
 import type { AgentPubKey } from '@holochain/client';
@@ -170,7 +171,8 @@ describe('connectStandaloneHost', () => {
     });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     expect(await host.bootstrapUrl()).toBe('http://192.168.1.5:8888');
-    expect(calls.map(c => c.cmd)).toEqual(['network_in_use']);
+    // The connect asks live_endpoint once; bootstrapUrl itself reads network_in_use only.
+    expect(calls.map(c => c.cmd)).toEqual(['live_endpoint', 'network_in_use']);
   });
 
   it.each([
@@ -212,6 +214,48 @@ describe('connectStandaloneHost', () => {
     } finally {
       delete (fakeAppClient as any).client;
     }
+  });
+});
+
+describe('connectStandaloneHost: liveMedia', () => {
+  const connect = (bridge: StandaloneBridge, openSocket?: (url: string) => FakeLiveSocket) =>
+    connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen, openSocket });
+
+  it('a live_endpoint gives a host whose liveMedia opens a socket to it and says hello with its token', async () => {
+    const { bridge, calls } = fakeBridge({ live_endpoint: () => ({ url: 'ws://127.0.0.1:4567', token: 'secret' }) });
+    const sockets: FakeLiveSocket[] = [];
+    const urls: string[] = [];
+    const host = await connect(bridge, url => {
+      urls.push(url);
+      sockets.push(new FakeLiveSocket());
+      return sockets[sockets.length - 1];
+    });
+    expect(host.liveMedia).toBeDefined();
+    expect(calls.filter(c => c.cmd === 'live_endpoint')).toHaveLength(1);
+    // No socket until a session is asked for.
+    expect(sockets).toEqual([]);
+    void host.liveMedia!.open({ roomKey: 'r', video: { width: 640, height: 360, fps: 15 } }).catch(() => {});
+    expect(urls).toEqual(['ws://127.0.0.1:4567']);
+    sockets[0].deliverOpen();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sockets[0].last('hello')).toMatchObject({ token: 'secret' });
+  });
+
+  it.each([
+    ['null (a build without the feature)', () => null],
+    ['nothing', () => undefined],
+    ['an endpoint with no token', () => ({ url: 'ws://127.0.0.1:4567' })],
+    ['an endpoint that is not on this machine', () => ({ url: 'ws://example.com:4567', token: 'secret' })],
+  ])('a live_endpoint that answers %s gives a host without liveMedia', async (_name, answer) => {
+    const { bridge } = fakeBridge({ live_endpoint: answer });
+    expect((await connect(bridge)).liveMedia).toBeUndefined();
+  });
+
+  it('a live_endpoint that rejects (an app without the command) gives a host without liveMedia, and no error', async () => {
+    const { bridge } = fakeBridge({ live_endpoint: () => Promise.reject('command live_endpoint not found') });
+    const host = await connect(bridge);
+    expect(host.liveMedia).toBeUndefined();
+    expect(host.kind).toBe('standalone');
   });
 });
 
