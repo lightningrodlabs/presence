@@ -123,12 +123,15 @@ export function makeFakeHearthHost(overrides: FakeHearthHostOverrides = {}): Fak
  * Delivers each side's sends to the other, with `from` set to the sender and
  * the chunk through a JSON round trip, as the wire does. Delivery is on a
  * microtask, because a real send is asynchronous; await a macrotask to settle.
+ * With `delayMs`, delivery is that long later on the receiver's clock instead,
+ * so it comes after the send has settled, as on a real network.
  */
-export function wirePair(a: FakeHearthHost, b: FakeHearthHost): void {
+export function wirePair(a: FakeHearthHost, b: FakeHearthHost, opts: { delayMs?: number } = {}): void {
   const forward = (from: FakeHearthHost, to: FakeHearthHost) => (s: FakeSend) => {
     if (!s.to.includes(to.myPubKey)) return;
     const wire = JSON.parse(JSON.stringify(s.chunk)) as unknown;
-    queueMicrotask(() => to.deliver(from.myPubKey, wire));
+    if (opts.delayMs === undefined) queueMicrotask(() => to.deliver(from.myPubKey, wire));
+    else to.clock.setTimeout(() => to.deliver(from.myPubKey, wire), opts.delayMs);
   };
   a.afterSend.push(forward(a, b));
   b.afterSend.push(forward(b, a));

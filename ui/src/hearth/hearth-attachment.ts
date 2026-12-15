@@ -24,7 +24,10 @@ export type Attachment = ImageAttachment | FileOffer;
 export const MAX_FILE_BYTES = 100_000_000;
 /** The most bytes one `FileChunk` carries (a file transfer size, not liveness). */
 export const HEARTH_FILE_CHUNK_BYTES = 131_072;
-const MAX_FILE_NAME_LENGTH = 200;
+/** The longest file name, in bytes of UTF-8 (the Rust cleaner's cap). A file name bound, NOT liveness. */
+const MAX_FILE_NAME_BYTES = 200;
+/** The longest extension kept at a cut, in bytes after the dot. Same predicate. */
+const MAX_FILE_EXTENSION_BYTES = 20;
 
 export const MAX_IMAGE_DATA_URL_LENGTH = 500_000;
 /** The longest side of an image, in pixels. */
@@ -85,29 +88,58 @@ function parseFileOffer(fields: Record<string, unknown>): FileOffer | undefined 
 const RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /**
- * One plain file name, the same one on every platform and the same one the
- * stand-alone app saves (`clean_file_name` in `apps/standalone/src-tauri/src/files.rs`;
- * both are held to one table of cases): only what follows the last folder
- * separator; no control or invisible characters (some reverse the reading
- * direction and make `exe.jpg` out of `gpj.exe`); the characters Windows
- * forbids (`<>:"|?*`, which also stop a drive prefix or an alternate data
- * stream) replaced by `_`; no leading dots or spaces (no hidden file, no
- * `..`) and no trailing ones (Windows drops them); a reserved device name
- * (`CON`, `nul.txt`, `COM1.log`) prefixed with `_`; at most 200 characters
- * with the extension kept; `file` where nothing is left.
+ * One plain file name, the same on every platform: only what follows the last
+ * folder separator; no control, format (invisible) or lone surrogate
+ * characters (some reverse the reading direction and make `exe.jpg` out of
+ * `gpj.exe`; a lone surrogate cannot be encoded, so the stand-alone app could
+ * not take the name); the characters Windows forbids (`<>:"|?*`, which also
+ * stop a drive prefix or an alternate data stream) replaced by `_`; no leading
+ * dots or spaces (no hidden file, no `..`) and no trailing ones (Windows drops
+ * them); a reserved device name (`CON`, `nul.txt`, `COM1.log`) prefixed with
+ * `_`; at most 200 bytes of UTF-8, cut between characters, with an extension
+ * of up to 20 bytes kept; `file` where nothing is left.
+ *
+ * The stand-alone app cleans the name it is given again (`clean_file_name` in
+ * `apps/standalone/src-tauri/src/files.rs`; both are held to one table of
+ * cases in `__tests__/hearth-attachment.test.ts` and the Rust test). The two
+ * differ in what they remove as invisible: this one removes every format
+ * character (`\p{Cf}`), the Rust one only the direction and zero-width ones
+ * it lists. The Rust one removes nothing more from a name this one cleaned
+ * and keeps it at 200 bytes, so the name shown is the name saved.
  */
 export function cleanFileName(name: string): string {
   const base = name.split(/[/\\]/).pop()!;
   const edges = /^[.\s]+|[.\s]+$/g;
   let cleaned = base
-    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, '')
     .replace(/[<>:"|?*]/g, '_')
     .replace(edges, '');
   if (cleaned === '') return 'file';
   if (RESERVED_DEVICE_NAME.test(cleaned.split('.')[0].trimEnd())) cleaned = `_${cleaned}`;
-  if (cleaned.length <= MAX_FILE_NAME_LENGTH) return cleaned;
-  const extension = /\.[^.]{1,20}$/.exec(cleaned)?.[0] ?? '';
-  return (cleaned.slice(0, MAX_FILE_NAME_LENGTH - extension.length).replace(edges, '') + extension) || 'file';
+  if (utf8Length(cleaned) <= MAX_FILE_NAME_BYTES) return cleaned;
+  const dot = cleaned.lastIndexOf('.');
+  const extension =
+    dot >= 0 && utf8Length(cleaned.slice(dot)) <= MAX_FILE_EXTENSION_BYTES + 1 ? cleaned.slice(dot) : '';
+  const head = firstBytes(cleaned, MAX_FILE_NAME_BYTES - utf8Length(extension));
+  return (head.replace(edges, '') + extension) || 'file';
+}
+
+const encoder = new TextEncoder();
+
+function utf8Length(text: string): number {
+  return encoder.encode(text).length;
+}
+
+/** The longest start of `text` (whole characters) that fits in `bytes` of UTF-8. */
+function firstBytes(text: string, bytes: number): string {
+  let out = '';
+  let used = 0;
+  for (const char of text) {
+    used += utf8Length(char);
+    if (used > bytes) break;
+    out += char;
+  }
+  return out;
 }
 
 function parseImage(fields: Record<string, unknown>): ImageAttachment | undefined {

@@ -213,8 +213,8 @@ export class FileDownloads {
   }
 
   private progress(transfer: Transfer): void {
-    const slow = [...transfer.open.values()].some(r => r.attempt > 0) ||
-      transfer.todo.some(r => (transfer.attempts.get(r.offset) ?? 0) > 0);
+    // "Slower during this call": our own media is on signals, so requests are small and one at a time.
+    const slow = this.b.shape().reason === 'my-media-on-signals';
     this._states.update(s => ({
       ...s,
       [transfer.created]: {

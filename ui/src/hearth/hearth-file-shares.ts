@@ -11,6 +11,7 @@ import {
   decideFileChunkSend,
   HEARTH_FILE_CHUNK_BYTES,
   HEARTH_FILE_QUEUE_MAX,
+  HEARTH_FILE_SIGNALS_GAP_MS,
   HEARTH_FILE_TRANSFERS_MAX,
 } from './hearth-file-pacing.js';
 import type { HearthChunk } from './hearth-payload.js';
@@ -86,6 +87,8 @@ type Queue = {
   active: Set<string>;
   lastSettledAt: number | undefined;
   timer: number | undefined;
+  /** Requests dropped while this queue lived; logged once, when it goes. */
+  dropped: number;
 };
 
 export type FileSenderBindings = {
@@ -113,7 +116,15 @@ export class FileSender {
     }
     let queue = this.queues.get(from);
     if (!queue) {
-      queue = { requests: [], inFlight: 0, serving: new Map(), active: new Set(), lastSettledAt: undefined, timer: undefined };
+      queue = {
+        requests: [],
+        inFlight: 0,
+        serving: new Map(),
+        active: new Set(),
+        lastSettledAt: undefined,
+        timer: undefined,
+        dropped: 0,
+      };
       this.queues.set(from, queue);
     }
     const held =
@@ -135,7 +146,8 @@ export class FileSender {
       repeat ||
       total >= HEARTH_FILE_TRANSFERS_MAX * HEARTH_FILE_QUEUE_MAX
     ) {
-      this.b.log(`HearthFile request dropped held=${held}`);
+      // Counted, not logged one by one: a flooding peer must not grow the log.
+      queue.dropped++;
     } else {
       queue.requests.push(request);
     }
@@ -144,7 +156,10 @@ export class FileSender {
 
   stop(): void {
     this.stopped = true;
-    for (const queue of this.queues.values()) this.b.clock.clearTimeout(queue.timer);
+    for (const queue of this.queues.values()) {
+      this.b.clock.clearTimeout(queue.timer);
+      this.logDropped(queue);
+    }
     this.queues.clear();
   }
 
@@ -175,7 +190,27 @@ export class FileSender {
       queue.serving.set(request.transferId, (queue.serving.get(request.transferId) ?? 0) + 1);
       void this.serve(from, queue, request);
     }
-    if (queue.inFlight === 0 && queue.timer === undefined) this.queues.delete(from);
+    if (queue.inFlight > 0 || queue.timer !== undefined) return;
+    // The queue holds `lastSettledAt`: while the signals gap runs, it stays, so
+    // the requester's next request (one round trip after our send settled)
+    // still waits out the gap. The timer drains again, which then deletes it.
+    const gapLeft =
+      queue.lastSettledAt !== undefined && this.b.onSignalsMedia(from)
+        ? queue.lastSettledAt + HEARTH_FILE_SIGNALS_GAP_MS - this.b.clock.now()
+        : 0;
+    if (gapLeft > 0) {
+      queue.timer = this.b.clock.setTimeout(() => {
+        queue.timer = undefined;
+        this.drain(from);
+      }, gapLeft);
+      return;
+    }
+    this.logDropped(queue);
+    this.queues.delete(from);
+  }
+
+  private logDropped(queue: Queue): void {
+    if (queue.dropped > 0) this.b.log(`HearthFile requests dropped count=${queue.dropped}`);
   }
 
   private async serve(from: AgentPubKeyB64, queue: Queue, request: FileReq): Promise<void> {

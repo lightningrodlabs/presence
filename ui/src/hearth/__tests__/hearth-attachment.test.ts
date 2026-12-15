@@ -129,8 +129,22 @@ describe('cleanFileName agrees with the Rust cleaner (files.rs clean_file_name)'
     ['..', 'file'],
     ['', 'file'],
     ['a/b/', 'file'],
+    // The cap is 200 bytes of UTF-8, cut between characters (final review B2).
+    ['a'.repeat(199) + '\u{1F600}\u{1F600}', 'a'.repeat(199)],
+    ['\u00e9'.repeat(150), '\u00e9'.repeat(100)],
+    ['x'.repeat(190) + '\u00e9'.repeat(10) + '.pdf', 'x'.repeat(190) + '\u00e9'.repeat(3) + '.pdf'],
   ])('%j -> %j', (input, expected) => {
     expect(cleanFileName(input)).toBe(expected);
+  });
+
+  // Not in the Rust table: a Rust string cannot hold a lone surrogate.
+  it('drops a lone surrogate, so the stand-alone app can percent-encode the name (final review B2)', () => {
+    expect(cleanFileName('a\uD83Db.txt')).toBe('ab.txt');
+    expect(cleanFileName('a\uDE00b.txt')).toBe('ab.txt');
+    expect(cleanFileName('\u{1F600}.txt')).toBe('\u{1F600}.txt');
+    for (const name of ['a\uD83D', 'x'.repeat(199) + '\u{1F600}', 'y'.repeat(150) + '\u{1F600}'.repeat(30) + '.txt']) {
+      expect(() => encodeURIComponent(cleanFileName(name))).not.toThrow();
+    }
   });
 });
 

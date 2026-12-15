@@ -33,13 +33,13 @@ async function run(clock: ManualClock, ms: number, step = 10): Promise<void> {
   await flush();
 }
 
-async function setup(opts: { aOnSignals?: boolean; bOnSignals?: boolean } = {}) {
+async function setup(opts: { aOnSignals?: boolean; bOnSignals?: boolean; delayMs?: number } = {}) {
   const clock = new ManualClock(1_700_000_000_000);
   const hostA = makeFakeHearthHost({ myPubKey: ANA, clock, agents: [ANA, BEN] });
   const hostB = makeFakeHearthHost({ myPubKey: BEN, clock, agents: [ANA, BEN] });
   if (opts.aOnSignals) hostA.signalsMediaTargets = () => [BEN];
   if (opts.bOnSignals) hostB.signalsMediaTargets = () => [ANA];
-  wirePair(hostA, hostB);
+  wirePair(hostA, hostB, { delayMs: opts.delayMs });
   const a = new RoomHearth(hostA);
   const b = new RoomHearth(hostB);
   a.start();
@@ -104,6 +104,40 @@ describe('file transfer between two RoomHearths', () => {
     const times = chunksOf(hostA, 'FileChunk').map(s => s.at);
     expect(times.length).toBe(4);
     for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(250);
+  });
+
+  it('with both on signals and delivery after the send settles, A still sends chunks at least 250 ms apart (final review B1)', async () => {
+    const { clock, hostA, a, b } = await setup({ aOnSignals: true, bOnSignals: true, delayMs: 20 });
+    await run(clock, 100, 10); // the first pings arrive: each side reaches the other
+    await a.offerFile(fileOf(bytesOf(4 * 16_384)));
+    await run(clock, 100, 10);
+    const created = offeredCreated(b);
+    b.download(created);
+    await run(clock, 3000, 10);
+    expect(stateOf(b, created)).toMatchObject({ state: 'done' });
+    const times = chunksOf(hostA, 'FileChunk').map(s => s.at);
+    expect(times.length).toBe(4);
+    for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeGreaterThanOrEqual(250);
+  });
+
+  it("'slow' says that our call media is on signals (final review B3)", async () => {
+    const { a, b } = await setup({ bOnSignals: true });
+    await a.offerFile(fileOf(bytesOf(100_000)));
+    await flush();
+    const created = offeredCreated(b);
+    b.download(created);
+    expect(stateOf(b, created)).toMatchObject({ state: 'downloading', slow: true });
+  });
+
+  it("'slow' is not set by a retried request off signals (final review B3)", async () => {
+    const { clock, hostA, a, b } = await setup();
+    await a.offerFile(fileOf(bytesOf(100_000)));
+    await flush();
+    const created = offeredCreated(b);
+    hostA.blocked.add(BEN); // A answers nothing, so B's first requests time out and are retried
+    b.download(created);
+    clock.advance(HEARTH_FILE_REQUEST_TIMEOUT_MS);
+    expect(stateOf(b, created)).toMatchObject({ state: 'downloading', slow: false });
   });
 
   it('gives up with timeout after two tries, and download again restarts it', async () => {
@@ -406,6 +440,31 @@ describe('what the sender reads', () => {
     await run(clock, 20_000, 50);
     expect(chunksOf(hostA, 'FileChunk').length).toBe(HEARTH_FILE_QUEUE_MAX);
     expect(read).toHaveBeenCalledTimes(HEARTH_FILE_QUEUE_MAX);
+  });
+
+  it('dropped requests are logged as one count per queue, not one line each (final review B4)', async () => {
+    const { clock, hostA, a } = await setup({ aOnSignals: true });
+    await a.offerFile(fileOf(bytesOf(100_000)));
+    const fileId = (get(a.stream.messages)[0].attachment as { fileId: string }).fileId;
+    for (let i = 0; i < 40; i++) {
+      hostA.deliver(BEN, { t: 'FileReq', fileId, transferId: 't-1', offset: i * 100, length: 100 });
+    }
+    await run(clock, 20_000, 50);
+    const lines = hostA.logs.filter(l => l.includes('dropped'));
+    expect(lines).toEqual([`HearthFile requests dropped count=${40 - HEARTH_FILE_QUEUE_MAX}`]);
+  });
+
+  it('a queue still open at stop logs its drops', async () => {
+    const { hostA, a } = await setup({ aOnSignals: true });
+    await a.offerFile(fileOf(bytesOf(100_000)));
+    const fileId = (get(a.stream.messages)[0].attachment as { fileId: string }).fileId;
+    for (let i = 0; i < 10; i++) {
+      hostA.deliver(BEN, { t: 'FileReq', fileId, transferId: 't-1', offset: i * 100, length: 100 });
+    }
+    a.stop();
+    expect(hostA.logs.filter(l => l.includes('dropped'))).toEqual([
+      `HearthFile requests dropped count=${10 - HEARTH_FILE_QUEUE_MAX}`,
+    ]);
   });
 
   it('a requester with more transfers than the cap gets nothing for the extra ones', async () => {

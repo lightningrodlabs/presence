@@ -56,15 +56,21 @@ fn is_edge(c: char) -> bool {
 }
 
 /// A file name from another member as one plain file name, the same on every
-/// platform and the same one the page shows (`cleanFileName` in
-/// `ui/src/hearth/hearth-attachment.ts`; both are held to one table of cases):
-/// only what follows the last path separator; no control or invisible
-/// direction characters; the characters Windows forbids (`<>:"|?*`, which
-/// also stop a drive prefix like `C:` and an alternate data stream) replaced
-/// by `_`; no leading dots or spaces (no hidden file, no `..`) and no
-/// trailing ones (Windows drops them); a reserved device name prefixed with
-/// `_`; at most 200 bytes with the extension kept; `file` where nothing is
-/// left.
+/// platform: only what follows the last path separator; no control or
+/// invisible direction characters; the characters Windows forbids
+/// (`<>:"|?*`, which also stop a drive prefix like `C:` and an alternate data
+/// stream) replaced by `_`; no leading dots or spaces (no hidden file, no
+/// `..`) and no trailing ones (Windows drops them); a reserved device name
+/// prefixed with `_`; at most 200 bytes, cut between characters, with an
+/// extension of up to 20 bytes kept; `file` where nothing is left.
+///
+/// The page cleans the name first (`cleanFileName` in
+/// `ui/src/hearth/hearth-attachment.ts`, which caps at the same 200 bytes;
+/// both are held to one table of cases). The two differ in what they remove
+/// as invisible: the page removes every Unicode format character and lone
+/// surrogates, this one only the control characters and the direction and
+/// zero-width ones listed here. This one removes nothing more from a name the
+/// page cleaned, so the name the page shows is the name saved.
 pub fn clean_file_name(name: &str) -> String {
     let invisible = |c: char| {
         c.is_control()
@@ -192,6 +198,12 @@ mod tests {
     #[test]
     fn a_name_from_another_member_is_cleaned_to_one_plain_name() {
         // The same table is in `hearth-attachment.test.ts`: the name shown is the name saved.
+        let emoji_cut = (format!("{}\u{1F600}\u{1F600}", "a".repeat(199)), "a".repeat(199));
+        let accents = ("\u{e9}".repeat(150), "\u{e9}".repeat(100));
+        let accents_ext = (
+            format!("{}{}.pdf", "x".repeat(190), "\u{e9}".repeat(10)),
+            format!("{}{}.pdf", "x".repeat(190), "\u{e9}".repeat(3)),
+        );
         let table = [
             ("plan.pdf", "plan.pdf"),
             ("../../etc/passwd", "passwd"),
@@ -211,6 +223,10 @@ mod tests {
             ("..", "file"),
             ("", "file"),
             ("a/b/", "file"),
+            // The cap is 200 bytes of UTF-8, cut between characters.
+            (emoji_cut.0.as_str(), emoji_cut.1.as_str()),
+            (accents.0.as_str(), accents.1.as_str()),
+            (accents_ext.0.as_str(), accents_ext.1.as_str()),
         ];
         for (input, expected) in table {
             assert_eq!(clean_file_name(input), expected, "{input:?}");
