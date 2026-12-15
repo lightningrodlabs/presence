@@ -58,6 +58,8 @@ pub struct SubscriptionStats {
     /// Frames dropped because the reader was slow.
     pub video_frames_dropped: u64,
     pub audio_blocks: u64,
+    /// Blocks dropped because the reader was slow.
+    pub audio_blocks_dropped: u64,
     /// How far behind the live edge the player runs.
     pub playout_delay_ms: Option<f64>,
 }
@@ -81,6 +83,7 @@ pub(crate) struct Shared {
     pub(crate) video_frames: AtomicU64,
     pub(crate) video_frames_dropped: AtomicU64,
     pub(crate) audio_blocks: AtomicU64,
+    pub(crate) audio_blocks_dropped: AtomicU64,
     report: watch::Sender<PlayerReport>,
     closing: tokio::sync::Notify,
 }
@@ -102,6 +105,7 @@ impl Subscription {
             video_frames: AtomicU64::new(0),
             video_frames_dropped: AtomicU64::new(0),
             audio_blocks: AtomicU64::new(0),
+            audio_blocks_dropped: AtomicU64::new(0),
             report: watch::Sender::new((None, None, None)),
             closing: tokio::sync::Notify::new(),
         });
@@ -159,6 +163,7 @@ impl Subscription {
             video_frames: self.shared.video_frames.load(Ordering::Relaxed),
             video_frames_dropped: self.shared.video_frames_dropped.load(Ordering::Relaxed),
             audio_blocks: self.shared.audio_blocks.load(Ordering::Relaxed),
+            audio_blocks_dropped: self.shared.audio_blocks_dropped.load(Ordering::Relaxed),
             playout_delay_ms,
         }
     }
@@ -244,10 +249,13 @@ async fn run(
             block = audio.next() => {
                 let Some(block) = block else { return Ok(()) };
                 let out = AudioBlock { samples: block.samples.to_vec(), capture_micros: 0 };
-                if tx.send(SubscriptionEvent::Audio(out)).await.is_err() {
-                    return Ok(());
+                // Never wait for a slow reader: waiting delivers this audio late
+                // and stops the video arm from running, so it drops nothing.
+                match tx.try_send(SubscriptionEvent::Audio(out)) {
+                    Ok(()) => { shared.audio_blocks.fetch_add(1, Ordering::Relaxed); }
+                    Err(mpsc::error::TrySendError::Full(_)) => { shared.audio_blocks_dropped.fetch_add(1, Ordering::Relaxed); }
+                    Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
                 }
-                shared.audio_blocks.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

@@ -9,17 +9,22 @@ pub struct Rung {
     pub height: u32,
 }
 
-/// The sizes below the source that a ladder can hold.
-const STANDARD: [(u32, u32); 2] = [(320, 180), (640, 360)];
+/// The heights below the source that a ladder can hold.
+const STANDARD_HEIGHTS: [u32; 2] = [180, 360];
 
 /// The renditions for a source, lowest first. The source's own size is the top
-/// rung, and each standard size under the source's height is a rung below it.
+/// rung, and each standard height under the source's height is a rung below it.
+/// A lower rung keeps the source's shape, with an even width.
 pub fn ladder_for(source: &VideoConfig) -> Vec<Rung> {
     let rung = |width: u32, height: u32| Rung { name: format!("{height}p"), width, height };
-    STANDARD
+    let width_at = |height: u32| {
+        let exact = source.width as f64 * height as f64 / source.height as f64;
+        ((exact / 2.0).round() as u32 * 2).max(2)
+    };
+    STANDARD_HEIGHTS
         .iter()
-        .filter(|(_, h)| *h < source.height)
-        .map(|&(w, h)| rung(w, h))
+        .filter(|h| **h < source.height)
+        .map(|&h| rung(width_at(h), h))
         .chain([rung(source.width, source.height)])
         .collect()
 }
@@ -41,6 +46,9 @@ mod tests {
         assert_eq!(h(320, 180), [(320, 180)]);
         assert_eq!(h(854, 480), [(320, 180), (640, 360), (854, 480)]);
         assert_eq!(h(160, 90), [(160, 90)]);
+        // A rung keeps the source's shape and is never wider than the source.
+        assert_eq!(h(640, 480), [(240, 180), (480, 360), (640, 480)]);
+        assert_eq!(h(360, 640), [(102, 180), (202, 360), (360, 640)]);
     }
 
     #[test]

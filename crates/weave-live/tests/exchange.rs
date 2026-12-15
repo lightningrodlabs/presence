@@ -59,7 +59,7 @@ async fn a_frame_of_the_wrong_size_is_refused() {
 }
 
 #[tokio::test]
-async fn nothing_is_published_until_set_publishing_and_nothing_works_after_close() {
+async fn a_push_before_publishing_is_accepted_and_nothing_works_after_close() {
     let a = common::open("room", 320, 180, 15).await;
     assert!(a.push_video(common::pattern(320, 180, 0)).is_ok());
     a.close().await;

@@ -12,7 +12,7 @@ Run from the repository root:
 nix develop .#irohLiveSpike -c cargo test --manifest-path crates/weave-live/Cargo.toml
 ```
 
-`npm run test:weave-live` runs the same command. A first build takes about ten minutes. The tests are not part of `npm run verify` and no CI job runs them yet.
+Inside that shell, `npm run test:weave-live` runs the same `cargo test`. A first build takes about ten minutes. The tests are not part of `npm run verify` and no CI job runs them yet.
 
 ## API
 
@@ -39,10 +39,14 @@ session.close().await;
 - One endpoint and one node per session. The endpoint key is new for each session and is never stored.
 - The audience is empty at first, so nobody can read a new session's broadcast.
 - The audience limits who can read us. It does not limit whom we can read.
-- A source is published at its own size and at each of 320x180 and 640x360 that is under its height (`ladder_for`).
+- A source is published at its own size and at each of the heights 180 and 360 that is under its height (`ladder_for`).
 - A reader plays the tallest rendition at or under its height limit, or the lowest one if every rendition is taller (`pick_rendition`).
 - The n0 address lookup is never used. A subscriber gets the origin's relay URL and direct addresses from the host.
-- A subscription is `Connected` after a session to the origin is up and its catalog (the list of its tracks) was read. This does not depend on media bytes.
+- A subscription is `Connected` after a session to the origin is up and its catalog (the list of its tracks) was read. This does not depend on media bytes. The origin writes its catalog when it first publishes, so a reader of an origin that never published stays `Connecting`. An origin that turned its media off stays `Connected`.
+- A reader outside the origin's audience stays `Connecting` and starts when the origin admits it.
+- An origin that removes a reader from its audience ends that subscription with `Failed`. If the origin admits the reader again, the host must subscribe again. The same is true after the origin closes. The reason text does not tell these cases apart.
+- A slow reader loses media. The event queue holds 8 events, and a video frame or audio block that finds it full is dropped and counted (`video_frames_dropped`, `audio_blocks_dropped`). State events are never dropped.
+- A lower rung keeps the source's shape. A 640x480 source is published at 240x180, 480x360 and 640x480.
 - Received frames and blocks carry `capture_micros` 0. The broadcast re-anchors timestamps, so the sender's capture time does not arrive.
 
 ## Constants
@@ -51,6 +55,7 @@ None of these is a liveness threshold.
 
 - `PLAYOUT_DELAY_MIN` (60 ms) and `PLAYOUT_DELAY_MAX` (100 ms): the player's hold.
 - `JOIN_INTERVAL` (1 s): the keyframe interval, which is how long a new reader waits for a picture.
+- The event queue length (8) and the player report interval (15 frames), both private to `src/subscription.rs`.
 
 ## Measured
 
@@ -62,3 +67,4 @@ None of these is a liveness threshold.
 - A hardware codec. The tests assert the software codec `openh264`.
 - A real network, and more than three sessions.
 - `set_publishing` turned on again after it was turned off.
+- `origin()` is a snapshot. After a network change the host must read it again and tell the readers.
