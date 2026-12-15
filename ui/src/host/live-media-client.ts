@@ -26,6 +26,8 @@ import { decodeMedia, encodeAudio, encodeVideo } from './live-wire';
 export type LiveSocket = {
   binaryType: string;
   readonly readyState: number;
+  /** Bytes queued and not yet sent. */
+  readonly bufferedAmount: number;
   send(data: string | ArrayBuffer): void;
   close(): void;
   onopen: (() => void) | null;
@@ -34,6 +36,31 @@ export type LiveSocket = {
   onmessage: ((e: { data: string | ArrayBuffer }) => void) | null;
 };
 
+/**
+ * The most bytes the page lets wait in the socket's send queue before it skips
+ * a video push. About three 640x360 frames. It bounds memory and delay on the
+ * page side and is not liveness. Audio is always sent.
+ */
+export const LIVE_SEND_BUFFER_MAX_BYTES = 1_048_576;
+
+/**
+ * How long `LiveSession.close()` waits for the bridge's reply. A teardown
+ * budget, not liveness.
+ */
+export const LIVE_CLOSE_TIMEOUT_MS = 2000;
+
+/** The timer functions the client uses. */
+export type LiveTimers = Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'>;
+
+/** Runs a callback that belongs to the page. A throw is logged and goes no further. */
+function safely<A extends unknown[]>(cb: (...args: A) => void, ...args: A): void {
+  try {
+    cb(...args);
+  } catch (e) {
+    console.error('live media: a callback threw', e);
+  }
+}
+
 /** The reason every party is given when the socket ended under the session. */
 const ENDED = 'the session ended';
 
@@ -41,11 +68,13 @@ export function liveMediaOver(args: {
   url: string;
   token: string;
   openSocket: (url: string) => LiveSocket;
+  timers?: LiveTimers;
 }): LiveMediaApi {
+  const timers = args.timers ?? globalThis;
   return {
     async open(opts) {
       const video = videoOf(opts.video);
-      const link = new Link(args.openSocket(args.url));
+      const link = new Link(args.openSocket(args.url), timers);
       try {
         await link.opened;
         await link.call('hello', { token: args.token });
@@ -123,15 +152,15 @@ class Sub implements LiveSubscription {
       this.final = true;
       this.link.subs.delete(this.id);
     }
-    for (const cb of this.states) cb(state);
+    for (const cb of this.states) safely(cb, state);
   }
 
   video(frame: RawVideoFrame): void {
-    if (!this.final) for (const cb of this.videos) cb(frame);
+    if (!this.final) for (const cb of this.videos) safely(cb, frame);
   }
 
   audio(samples: Float32Array): void {
-    if (!this.final) for (const cb of this.audios) cb(samples);
+    if (!this.final) for (const cb of this.audios) safely(cb, samples);
   }
 }
 
@@ -145,11 +174,20 @@ class Link {
   closing = false;
   /** Pushes that never reached the socket. */
   unsent = 0;
+  /** What the page dropped, merged into the answer of `stats()`. */
+  pageBadMessages = 0;
+  pageUnknownSub = 0;
+  pageSkippedPushes = 0;
+  /** Why the session was lost, once it was. A late `onLost` callback gets it. */
+  lostReason: string | null = null;
   private nextId = 1;
   private nextSub = 1;
   private waiting = new Map<number, Waiting>();
 
-  constructor(private readonly socket: LiveSocket) {
+  constructor(
+    private readonly socket: LiveSocket,
+    private readonly timers: LiveTimers,
+  ) {
     socket.binaryType = 'arraybuffer';
     this.opened = new Promise<void>((resolve, reject) => {
       socket.onopen = () => resolve();
@@ -178,8 +216,13 @@ class Link {
     });
   }
 
-  push(encode: () => ArrayBuffer): void {
+  /** A video push is skipped while the send queue is over its limit. */
+  push(encode: () => ArrayBuffer, skippable = false): void {
     if (this.ended) return;
+    if (skippable && this.socket.bufferedAmount > LIVE_SEND_BUFFER_MAX_BYTES) {
+      this.pageSkippedPushes += 1;
+      return;
+    }
     try {
       this.socket.send(encode());
     } catch {
@@ -201,7 +244,12 @@ class Link {
   async close(): Promise<void> {
     if (this.closing || this.ended) return;
     this.closing = true;
-    await this.call('close').catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<void>(resolve => {
+      timer = this.timers.setTimeout(resolve, LIVE_CLOSE_TIMEOUT_MS);
+    });
+    await Promise.race([this.call('close').catch(() => {}), budget]);
+    this.timers.clearTimeout(timer);
     this.abandon();
   }
 
@@ -216,8 +264,14 @@ class Link {
   private receive(data: string | ArrayBuffer): void {
     if (typeof data !== 'string') {
       const media = decodeMedia(data);
-      if (media.kind === 'video') this.subs.get(media.sub)?.video(media.frame);
-      else if (media.kind === 'audio') this.subs.get(media.sub)?.audio(media.samples);
+      if (media.kind === 'bad') {
+        this.pageBadMessages += 1;
+        return;
+      }
+      const sub = this.subs.get(media.sub);
+      if (!sub) this.pageUnknownSub += 1;
+      else if (media.kind === 'video') sub.video(media.frame);
+      else sub.audio(media.samples);
       return;
     }
     let msg: any;
@@ -245,7 +299,10 @@ class Link {
     for (const w of waiting) w.reject(new LiveError('closed', ENDED));
     const state: LiveState = this.closing ? { state: 'closed' } : { state: 'failed', reason: ENDED };
     for (const sub of [...this.subs.values()]) sub.state(state);
-    if (!this.closing) for (const cb of this.lost) cb(ENDED);
+    if (!this.closing) {
+      this.lostReason = ENDED;
+      for (const cb of this.lost) safely(cb, ENDED);
+    }
   }
 }
 
@@ -261,6 +318,9 @@ function stateOf(msg: { state?: string; reason?: string }): LiveState {
   }
 }
 
+/** What the bridge answers: the page adds its own counts. */
+type BridgePublishStats = Omit<LivePublishStats, 'pageBadMessages' | 'pageUnknownSub' | 'pageSkippedPushes'>;
+
 function sessionOver(link: Link, endpointId: string, protocol: string): LiveSession {
   return {
     endpointId,
@@ -269,13 +329,22 @@ function sessionOver(link: Link, endpointId: string, protocol: string): LiveSess
     setAudience: async endpointIds => void (await link.call('setAudience', { endpointIds })),
     setPublishing: async kinds => void (await link.call('setPublishing', { audio: kinds.audio, video: kinds.video })),
     pushAudio: samples => link.push(() => encodeAudio(samples)),
-    pushVideo: frame => link.push(() => encodeVideo(frame)),
+    pushVideo: frame => link.push(() => encodeVideo(frame), true),
     subscribe: (origin, opts) => link.subscribe(origin, opts.maxHeight),
     stats: async () => {
-      const stats = (await link.call('stats')) as LivePublishStats;
-      return { ...stats, pushErrors: stats.pushErrors + link.unsent };
+      const stats = (await link.call('stats')) as BridgePublishStats;
+      return {
+        ...stats,
+        pushErrors: stats.pushErrors + link.unsent,
+        pageBadMessages: link.pageBadMessages,
+        pageUnknownSub: link.pageUnknownSub,
+        pageSkippedPushes: link.pageSkippedPushes,
+      };
     },
     close: () => link.close(),
-    onLost: cb => void link.lost.push(cb),
+    onLost: cb => {
+      if (link.lostReason !== null) safely(cb, link.lostReason);
+      else link.lost.push(cb);
+    },
   };
 }

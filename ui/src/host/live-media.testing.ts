@@ -14,6 +14,8 @@ export class FakeLiveSocket implements LiveSocket {
   onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null;
   readonly sent: (string | ArrayBuffer)[] = [];
   closeCalls = 0;
+  /** Bytes queued and not yet sent, as a real socket reports them. A test sets it. */
+  bufferedAmount = 0;
 
   send(data: string | ArrayBuffer): void {
     if (this.readyState !== 1) throw new Error('the socket is not open');

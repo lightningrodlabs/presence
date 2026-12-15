@@ -3,7 +3,7 @@
 // (crates/weave-live-bridge/src/control.rs).
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { liveMediaOver } from '../live-media-client.js';
+import { liveMediaOver, LIVE_CLOSE_TIMEOUT_MS, LIVE_SEND_BUFFER_MAX_BYTES } from '../live-media-client.js';
 import { FakeLiveSocket } from '../live-media.testing.js';
 import { LiveError, type LiveSession, type LiveState } from '../live-media.js';
 import { encodeAudio, encodeVideo, decodeMedia } from '../live-wire.js';
@@ -19,13 +19,15 @@ const noId = ({ id: _id, ...rest }: Record<string, any>) => rest;
 /** Lets the promise chain of the client run. */
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+const NO_PAGE_COUNTS = { pageBadMessages: 0, pageUnknownSub: 0, pageSkippedPushes: 0 };
 const VIDEO = { width: 640, height: 360, fps: 15 };
 const ORIGIN = request('subscribe').origin;
 
-function start() {
+function start(timers?: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout }) {
   const sockets: FakeLiveSocket[] = [];
   const urls: string[] = [];
   const api = liveMediaOver({
+    ...(timers ? { timers } : {}),
     url: 'ws://127.0.0.1:1234',
     token: 't0',
     openSocket: url => {
@@ -38,9 +40,18 @@ function start() {
   return { api, sockets, urls };
 }
 
+/** The merged answer of `session.stats()`, with the bridge replying as in the fixture. */
+async function statsOf(session: LiveSession, socket: FakeLiveSocket) {
+  const stats = session.stats();
+  socket.ok('stats', reply('stats').ok);
+  return stats;
+}
+
 /** A session whose hello and open were answered with the fixture's replies. */
-async function opened(): Promise<{ session: LiveSession; socket: FakeLiveSocket }> {
-  const { api, sockets } = start();
+async function opened(
+  timers?: Parameters<typeof start>[0],
+): Promise<{ session: LiveSession; socket: FakeLiveSocket }> {
+  const { api, sockets } = start(timers);
   const pending = api.open({ roomKey: 'room', video: VIDEO });
   const socket = sockets[0];
   socket.deliverOpen();
@@ -128,7 +139,7 @@ describe('liveMediaOver: requests', () => {
     const stats = session.stats();
     expect(noId(socket.last('stats'))).toEqual(noId(request('stats')));
     socket.ok('stats', reply('stats').ok);
-    expect(await stats).toEqual(reply('stats').ok);
+    expect(await stats).toEqual({ ...reply('stats').ok, ...NO_PAGE_COUNTS });
 
     const ids = socket.sentJson().map(m => m.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -152,7 +163,7 @@ describe('liveMediaOver: requests', () => {
     socket.deliver({ id: statsId, ok: reply('stats').ok });
     socket.deliver({ id: originId, ok: reply('origin without a relay').ok });
     expect(await first).toEqual({ endpointId: 'aa', directAddrs: [] });
-    expect(await second).toEqual(reply('stats').ok);
+    expect(await second).toEqual({ ...reply('stats').ok, ...NO_PAGE_COUNTS });
   });
 
   it('ignores a reply to no request and a message that is not JSON', async () => {
@@ -162,7 +173,7 @@ describe('liveMediaOver: requests', () => {
     socket.deliver({ ev: 'state', sub: 42, state: 'connected' });
     const stats = session.stats();
     socket.ok('stats', reply('stats').ok);
-    expect(await stats).toEqual(reply('stats').ok);
+    expect(await stats).toEqual({ ...reply('stats').ok, ...NO_PAGE_COUNTS });
   });
 });
 
@@ -372,6 +383,172 @@ describe('liveMediaOver: the end of a session', () => {
     expect(lost).toHaveBeenCalledWith('the session ended');
     socket.deliverClose();
     expect(lost).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('liveMediaOver: what the page drops', () => {
+  const frame = { width: 4, height: 2, data: new Uint8Array(12) };
+
+  it('counts a bad binary message and media for an unknown subscription', async () => {
+    const { session, socket } = await opened();
+    socket.deliver(new ArrayBuffer(3));
+    socket.deliver(withSub(encodeAudio(new Float32Array(960)), 99));
+    expect(await statsOf(session, socket)).toMatchObject({ pageBadMessages: 1, pageUnknownSub: 1 });
+  });
+
+  it('counts a video message of an odd size as a bad message', async () => {
+    const { session, socket } = await opened();
+    // The encoder refuses an odd width, so the message is made even and patched.
+    const odd = encodeVideo({ width: 4, height: 2, data: new Uint8Array(12) });
+    new DataView(odd).setUint16(2, 3, true);
+    socket.deliver(withSub(odd, 1));
+    expect(await statsOf(session, socket)).toMatchObject({ pageBadMessages: 1, pageUnknownSub: 0 });
+  });
+
+  it('media for a known subscription counts as neither', async () => {
+    const { session, socket } = await opened();
+    session.subscribe(ORIGIN, { maxHeight: 360 });
+    socket.deliver(withSub(encodeAudio(new Float32Array(960)), 1));
+    expect(await statsOf(session, socket)).toMatchObject(NO_PAGE_COUNTS);
+  });
+
+  it('skips a video push above the send buffer limit and counts it, and sends audio', async () => {
+    const { session, socket } = await opened();
+    socket.bufferedAmount = LIVE_SEND_BUFFER_MAX_BYTES + 1;
+    session.pushVideo(frame);
+    session.pushAudio(new Float32Array(960));
+    expect(socket.sentBinary()).toHaveLength(1);
+    expect(decodeMedia(socket.sentBinary()[0]).kind).toBe('audio');
+    expect(await statsOf(session, socket)).toMatchObject({ pageSkippedPushes: 1 });
+  });
+
+  it('sends a video push at the limit (negative control: nothing is skipped under it)', async () => {
+    const { session, socket } = await opened();
+    session.pushVideo(frame);
+    session.pushAudio(new Float32Array(960));
+    expect(socket.sentBinary()).toHaveLength(2);
+    socket.bufferedAmount = LIVE_SEND_BUFFER_MAX_BYTES;
+    session.pushVideo(frame);
+    expect(socket.sentBinary()).toHaveLength(3);
+    expect(await statsOf(session, socket)).toMatchObject({ pageSkippedPushes: 0 });
+  });
+});
+
+describe('liveMediaOver: callbacks that throw', () => {
+  it('a state callback that throws at session end does not stop the others', async () => {
+    const { session, socket } = await opened();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const lost: string[] = [];
+    session.onLost(r => lost.push(r));
+    const first = session.subscribe(ORIGIN, { maxHeight: 360 });
+    first.on('state', () => {
+      throw new Error('boom');
+    });
+    const secondStates: LiveState[] = [];
+    session.subscribe(ORIGIN, { maxHeight: 360 }).on('state', s => secondStates.push(s));
+    socket.deliverClose();
+    expect(secondStates[secondStates.length - 1]).toEqual({ state: 'failed', reason: 'the session ended' });
+    expect(lost).toEqual(['the session ended']);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('a lost callback that throws does not stop the next one', async () => {
+    const { session, socket } = await opened();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const second = vi.fn();
+    session.onLost(() => {
+      throw new Error('boom');
+    });
+    session.onLost(second);
+    socket.deliverClose();
+    expect(second).toHaveBeenCalledWith('the session ended');
+    error.mockRestore();
+  });
+
+  it('a video and an audio callback that throw do not stop the next ones or the message loop', async () => {
+    const { session, socket } = await opened();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sub = session.subscribe(ORIGIN, { maxHeight: 360 });
+    const audio = vi.fn();
+    const video = vi.fn();
+    sub.on('audio', () => {
+      throw new Error('boom');
+    });
+    sub.on('audio', audio);
+    sub.on('video', () => {
+      throw new Error('boom');
+    });
+    sub.on('video', video);
+    expect(() => socket.deliver(withSub(encodeAudio(new Float32Array(960)), 1))).not.toThrow();
+    expect(() => socket.deliver(withSub(encodeVideo({ width: 4, height: 2, data: new Uint8Array(12) }), 1))).not.toThrow();
+    expect(audio).toHaveBeenCalledTimes(1);
+    expect(video).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
+
+  it('onLost registered after the loss runs at once with the reason', async () => {
+    const { session, socket } = await opened();
+    socket.deliverClose();
+    const late = vi.fn();
+    session.onLost(late);
+    expect(late).toHaveBeenCalledTimes(1);
+    expect(late).toHaveBeenCalledWith('the session ended');
+  });
+
+  it('onLost registered after our own close does not run', async () => {
+    const { session, socket } = await opened();
+    const closing = session.close();
+    socket.ok('close');
+    await closing;
+    const late = vi.fn();
+    session.onLost(late);
+    expect(late).not.toHaveBeenCalled();
+  });
+});
+
+/** Timers that run only when the test says so. */
+function manualTimers() {
+  const pending = new Map<number, { cb: () => void; ms: number }>();
+  let next = 1;
+  return {
+    pending,
+    timers: {
+      setTimeout: ((cb: () => void, ms: number) => {
+        pending.set(next, { cb, ms });
+        return next++;
+      }) as unknown as typeof setTimeout,
+      clearTimeout: ((id: number) => void pending.delete(id)) as unknown as typeof clearTimeout,
+    },
+  };
+}
+
+describe('liveMediaOver: close without a reply', () => {
+  it('resolves when LIVE_CLOSE_TIMEOUT_MS runs out and closes the socket', async () => {
+    const { pending, timers } = manualTimers();
+    const { session, socket } = await opened(timers);
+    const lost = vi.fn();
+    session.onLost(lost);
+    let done = false;
+    void session.close().then(() => (done = true));
+    await settle();
+    expect([...pending.values()].map(t => t.ms)).toEqual([LIVE_CLOSE_TIMEOUT_MS]);
+    expect(done).toBe(false);
+    expect(socket.closeCalls).toBe(0);
+    [...pending.values()][0].cb();
+    await settle();
+    expect(done).toBe(true);
+    expect(socket.closeCalls).toBe(1);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it('a reply in time clears the timer', async () => {
+    const { pending, timers } = manualTimers();
+    const { session, socket } = await opened(timers);
+    const closing = session.close();
+    socket.ok('close');
+    await closing;
+    expect(pending.size).toBe(0);
   });
 });
 

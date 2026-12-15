@@ -51,6 +51,12 @@ export interface LivePublishStats {
   badMessages: number;
   /** Received media that the host dropped because the page read slowly. */
   mediaDropped: number;
+  /** Binary messages the page could not decode as media. Counted by the page. */
+  pageBadMessages: number;
+  /** Media for a subscription the page no longer holds. Counted by the page. */
+  pageUnknownSub: number;
+  /** Video pushes the page skipped because its send queue was full. Counted by the page. */
+  pageSkippedPushes: number;
 }
 
 export interface LiveSubscriptionStats {
