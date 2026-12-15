@@ -63,6 +63,8 @@ export class HearthPanel extends LitElement {
       hearth.reachable.subscribe(reachable => {
         this._reachable = reachable;
       }),
+      // The input's popup list is read through a new function at each render.
+      hearth.nicknameChanges.subscribe(() => this.requestUpdate()),
     );
   }
 

@@ -3,7 +3,7 @@
 // `ui/src/hearth/` that knows `RoomClient`; agents on the wire are bytes and
 // become base64 strings here, at the boundary.
 
-import { get } from '@holochain-open-dev/stores';
+import { writable, type Readable } from '@holochain-open-dev/stores';
 import {
   decodeHashFromBase64,
   encodeHashToBase64,
@@ -42,32 +42,81 @@ export interface HearthHost {
   myNickname(): string | undefined;
   /** An agent's nickname; undefined until its profile has loaded. Never logged. */
   nicknameOf(agent: AgentPubKeyB64): string | undefined;
+  /** Ticks when a nickname arrives or changes, so a view reads them again. */
+  nicknameChanges: Readable<number>;
   saveFile?(name: string, bytes: Uint8Array): Promise<void>;
   /** Counts and states only: never message text, file names or nicknames. */
   log(line: string): void;
 }
 
 /**
- * The two synchronous nickname reads of a `HearthHost`, over the profiles the
- * views read. A profile that has not loaded (or has no nickname) gives
- * undefined.
+ * The synchronous nickname reads of a `HearthHost`, over the profiles the
+ * views read. The profile stores load on first subscribe and reset when the
+ * last subscriber leaves, so a one-shot read can only see `pending`: this
+ * holds one subscription to our own profile, and one to each agent's profile
+ * the first time it is asked about, until `dispose`. A profile that has not
+ * loaded (or has no nickname) gives undefined; `changes` ticks when a
+ * nickname arrives or changes, so a view can read again.
  */
 export function nicknameReaders(
   profiles: ProfilesView,
-): Pick<HearthHost, 'myNickname' | 'nicknameOf'> {
+): Pick<HearthHost, 'myNickname' | 'nicknameOf' | 'nicknameChanges'> & { dispose(): void } {
   const nicknameIn = (status: unknown): string | undefined => {
     const s = status as { status?: string; value?: { entry?: { nickname?: unknown } } } | undefined;
     const nickname = s?.status === 'complete' ? s.value?.entry?.nickname : undefined;
     return typeof nickname === 'string' && nickname.trim() !== '' ? nickname : undefined;
   };
+  const changes = writable(0);
+  const known = new Map<string, string | undefined>();
+  const unsubscribes: Array<() => void> = [];
+  let disposed = false;
+  let subscribing = false;
+
+  /** Holds a subscription that keeps `known[key]` current. */
+  const hold = (key: string, store: Readable<unknown>) => {
+    known.set(key, undefined);
+    subscribing = true;
+    try {
+      unsubscribes.push(
+        store.subscribe(status => {
+          const nickname = nicknameIn(status);
+          if (known.get(key) === nickname) return;
+          known.set(key, nickname);
+          // Not for the value a subscribe hands over at once: the caller reads the cache.
+          if (!subscribing) changes.update(n => n + 1);
+        }),
+      );
+    } finally {
+      subscribing = false;
+    }
+  };
+
+  const ME = ' me';
+  const ensureMe = () => {
+    if (disposed || known.has(ME)) return;
+    hold(ME, profiles.myProfile);
+  };
+  ensureMe();
   return {
-    myNickname: () => nicknameIn(get(profiles.myProfile)),
+    myNickname: () => {
+      ensureMe();
+      return known.get(ME);
+    },
     nicknameOf: agent => {
-      try {
-        return nicknameIn(get(profiles.profiles.get(decodeHashFromBase64(agent))!));
-      } catch {
-        return undefined;
+      if (disposed) return undefined;
+      if (!known.has(agent)) {
+        try {
+          hold(agent, profiles.profiles.get(decodeHashFromBase64(agent))!);
+        } catch {
+          known.set(agent, undefined);
+        }
       }
+      return known.get(agent);
+    },
+    nicknameChanges: { subscribe: changes.subscribe },
+    dispose() {
+      disposed = true;
+      for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
     },
   };
 }
@@ -98,6 +147,7 @@ export function hearthHostFor(input: {
   idb: IDBFactory | undefined;
   myNickname: HearthHost['myNickname'];
   nicknameOf: HearthHost['nicknameOf'];
+  nicknameChanges: HearthHost['nicknameChanges'];
   log: (line: string) => void;
 }): { host: HearthHost; slots: HearthHostSlots; dispose(): void } {
   const { roomClient, roomKey, local, session } = input;
@@ -138,6 +188,7 @@ export function hearthHostFor(input: {
     },
     myNickname: input.myNickname,
     nicknameOf: input.nicknameOf,
+    nicknameChanges: input.nicknameChanges,
     log: input.log,
   };
 

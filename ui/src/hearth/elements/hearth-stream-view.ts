@@ -87,6 +87,8 @@ export class HearthStreamView extends LitElement {
       hearth.reachable.subscribe(reachable => {
         this._reachable = reachable;
       }),
+      // A nickname that arrives late re-marks the mentions.
+      hearth.nicknameChanges.subscribe(() => this.requestUpdate()),
     );
   }
 

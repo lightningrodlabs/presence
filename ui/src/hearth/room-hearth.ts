@@ -114,6 +114,11 @@ export class RoomHearth {
     });
   }
 
+  /** Ticks when a nickname arrives or changes. */
+  get nicknameChanges(): HearthHost['nicknameChanges'] {
+    return this.host.nicknameChanges;
+  }
+
   myNickname(): string | undefined {
     return this.host.myNickname();
   }

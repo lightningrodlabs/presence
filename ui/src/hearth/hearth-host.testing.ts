@@ -4,6 +4,7 @@
  * `hearth-host.ts` so it cannot reach the production bundle.
  */
 import type { AgentPubKeyB64 } from '@holochain/client';
+import { readable } from '@holochain-open-dev/stores';
 import { ManualClock } from '../clock.testing.js';
 import { FakeKeyValueStore } from '../store-deps.testing.js';
 import type { ImageAttachment } from './hearth-attachment.js';
@@ -84,6 +85,7 @@ export function makeFakeHearthHost(overrides: FakeHearthHostOverrides = {}): Fak
     failSends: false,
     myNickname: () => undefined,
     nicknameOf: agent => host.nicknames[agent],
+    nicknameChanges: readable(0),
     afterSend: [],
     send(to, chunk) {
       const record: FakeSend = { to: [...to], chunk, at: clock.now() };

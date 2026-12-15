@@ -100,7 +100,8 @@ async function mountContainer(
   const fake = fakeClient(gate);
   const el = document.createElement('room-container') as any;
   el.client = fake.client;
-  el._host = { kind };
+  const pending = readable({ status: 'pending' } as const);
+  el._host = { kind, profiles: { myProfile: pending, profiles: { get: () => pending } } };
   el.roleName = 'presence';
   el.render = () => html``;
   document.body.appendChild(el);

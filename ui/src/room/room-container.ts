@@ -162,6 +162,7 @@ export class RoomContainer extends LitElement {
       new IndexedDbHearthImageStore(window.indexedDB),
       systemClock.now(),
     );
+    const nicknames = nicknameReaders(this._host.profiles);
     const { host, slots, dispose } = hearthHostFor({
       roomClient: this.roomStore.client,
       roomAgents: () => agents,
@@ -170,12 +171,15 @@ export class RoomContainer extends LitElement {
       local: window.localStorage,
       session: window.sessionStorage,
       idb: window.indexedDB,
-      ...nicknameReaders(this._host.profiles),
+      myNickname: nicknames.myNickname,
+      nicknameOf: nicknames.nicknameOf,
+      nicknameChanges: nicknames.nicknameChanges,
       log: line => this._presenceLogger?.logCustomMessage(line),
     });
     this._hearthSlots = slots;
     this._disposeHearth = () => {
       dispose();
+      nicknames.dispose();
       unsubscribeAgents();
     };
     this.roomHearth = new RoomHearth(host);

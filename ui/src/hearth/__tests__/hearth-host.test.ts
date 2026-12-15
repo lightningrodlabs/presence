@@ -4,7 +4,7 @@ import { ManualClock } from '../../clock.testing.js';
 import type { RoomClient } from '../../room/room-client.js';
 import { FakeKeyValueStore } from '../../store-deps.testing.js';
 import type { RoomSignal } from '../../types.js';
-import { readable } from '@holochain-open-dev/stores';
+import { get, lazyLoad, readable } from '@holochain-open-dev/stores';
 import type { ProfilesView } from '../../host/host.js';
 import { hearthHostFor, nicknameReaders } from '../hearth-host.js';
 import { HEARTH_MODULE_ID, type HearthChunk } from '../hearth-payload.js';
@@ -50,6 +50,7 @@ function setup() {
     idb: undefined,
     myNickname: () => 'Me',
     nicknameOf: agent => (agent === encodeHashToBase64(ANA) ? 'Ana' : undefined),
+    nicknameChanges: readable(0),
     log: () => {},
   });
   const received: Array<[string, unknown]> = [];
@@ -152,32 +153,84 @@ describe('hearthHostFor nicknames', () => {
 });
 
 describe('nicknameReaders', () => {
-  const profiles = (answers: Record<string, unknown>) =>
-    ({
-      myProfile: readable(answers.me),
-      profiles: { get: (agent: AgentPubKey) => readable(answers[encodeHashToBase64(agent)]) },
-    }) as unknown as ProfilesView;
-  const loaded = (nickname: string) => ({ status: 'complete', value: { entry: { nickname } } });
-
-  it('reads a loaded profile synchronously', () => {
-    const r = nicknameReaders(
-      profiles({ me: loaded('Me'), [encodeHashToBase64(ANA)]: loaded('Ana') }),
+  /** Loads on first subscribe, resets to pending when the last subscriber leaves, as the library's stores do. */
+  const lazyProfile = (nickname: string | undefined) => {
+    let subscribers = 0;
+    const store = lazyLoad<unknown>(async () =>
+      nickname === undefined ? undefined : { entry: { nickname } },
     );
+    return {
+      get subscribers() {
+        return subscribers;
+      },
+      subscribe(run: (v: unknown) => void) {
+        subscribers++;
+        const unsubscribe = store.subscribe(run);
+        return () => {
+          subscribers--;
+          unsubscribe();
+        };
+      },
+    };
+  };
+  const view = (answers: Record<string, ReturnType<typeof lazyProfile>>) =>
+    ({
+      myProfile: answers.me,
+      profiles: { get: (agent: AgentPubKey) => answers[encodeHashToBase64(agent)] },
+    }) as unknown as ProfilesView;
+  const settle = () => new Promise<void>(r => setTimeout(r, 0));
+
+  it('reads the nickname of a lazily loaded profile with no other subscriber', async () => {
+    const ana = encodeHashToBase64(ANA);
+    const r = nicknameReaders(view({ me: lazyProfile('Me'), [ana]: lazyProfile('Ana') }));
+    expect(r.nicknameOf(ana)).toBeUndefined();
+    await settle();
     expect(r.myNickname()).toBe('Me');
-    expect(r.nicknameOf(encodeHashToBase64(ANA))).toBe('Ana');
+    expect(r.nicknameOf(ana)).toBe('Ana');
+    r.dispose();
   });
 
-  it('gives undefined for a profile not loaded, missing or blank', () => {
-    const r = nicknameReaders(
-      profiles({
-        me: { status: 'pending' },
-        [encodeHashToBase64(ANA)]: { status: 'complete', value: undefined },
-        [encodeHashToBase64(key(3))]: loaded('  '),
-      }),
-    );
+  it('negative control: a one-shot get() of the same store sees only pending', async () => {
+    const store = lazyProfile('Me');
+    expect((get(store as never) as { status: string }).status).toBe('pending');
+    await settle();
+    expect(store.subscribers).toBe(0);
+  });
+
+  it('ticks nicknameChanges when a nickname arrives, not for a value read at once', async () => {
+    const ana = encodeHashToBase64(ANA);
+    const r = nicknameReaders(view({ me: lazyProfile('Me'), [ana]: lazyProfile('Ana') }));
+    const ticks: number[] = [];
+    r.nicknameChanges.subscribe(n => ticks.push(n));
+    const before = ticks.length;
+    r.nicknameOf(ana);
+    expect(ticks.length).toBe(before);
+    await settle();
+    expect(ticks.length).toBeGreaterThan(before);
+    r.dispose();
+  });
+
+  it('gives undefined for a profile that is missing or blank', async () => {
+    const ana = encodeHashToBase64(ANA);
+    const r = nicknameReaders(view({ me: lazyProfile(undefined), [ana]: lazyProfile('  ') }));
+    r.nicknameOf(ana);
+    await settle();
     expect(r.myNickname()).toBeUndefined();
-    expect(r.nicknameOf(encodeHashToBase64(ANA))).toBeUndefined();
-    expect(r.nicknameOf(encodeHashToBase64(key(3)))).toBeUndefined();
+    expect(r.nicknameOf(ana)).toBeUndefined();
+    r.dispose();
+  });
+
+  it('dispose releases every subscription it took', async () => {
+    const ana = encodeHashToBase64(ANA);
+    const me = lazyProfile('Me');
+    const anaP = lazyProfile('Ana');
+    const r = nicknameReaders(view({ me, [ana]: anaP }));
+    r.nicknameOf(ana);
+    expect(me.subscribers).toBe(1);
+    expect(anaP.subscribers).toBe(1);
+    r.dispose();
+    expect(me.subscribers).toBe(0);
+    expect(anaP.subscribers).toBe(0);
+    expect(r.nicknameOf(ana)).toBeUndefined();
   });
 });
-
