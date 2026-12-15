@@ -195,26 +195,9 @@ jobs:
       - name: The released happ of this version
         run: npm run fetch:happ
 
-      # Needs full Xcode. `tauri ios init` installs xcodegen and
-      # libimobiledevice through Homebrew if they are missing. It reads
-      # bundle.iOS.frameworks and merges Info.plist and Info.ios.plist.
-      - name: Generate the Xcode project
-        run: npm run tauri -w apps/standalone -- ios init
-
+      # Needs full Xcode. The Xcode project is committed in gen/apple.
       - name: Build for the simulator
         run: npm run tauri -w apps/standalone -- ios build --target aarch64-sim --debug --ci
-
-      - name: Collect the generated project
-        if: always()
-        run: |
-          cd apps/standalone/src-tauri/gen
-          tar --exclude apple/Externals --exclude apple/build -czf "$RUNNER_TEMP/gen-apple.tar.gz" apple
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: presence-standalone-gen-apple-${{ github.run_number }}
-          path: ${{ runner.temp }}/gen-apple.tar.gz
 
   upload-release:
     needs: [create-release, android]
