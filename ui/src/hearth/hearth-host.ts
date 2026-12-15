@@ -1,0 +1,116 @@
+// The one record a `RoomHearth` reaches the world through, and the one place
+// it is built from the room's `RoomClient`. This is the only file under
+// `ui/src/hearth/` that knows `RoomClient`; agents on the wire are bytes and
+// become base64 strings here, at the boundary.
+
+import {
+  decodeHashFromBase64,
+  encodeHashToBase64,
+  type AgentPubKeyB64,
+} from '@holochain/client';
+import type { Clock } from '../clock.js';
+import type { RoomClient } from '../room/room-client.js';
+import { parseSignalPayload } from '../signal-payload.js';
+import type { KeyValueStore } from '../store-deps.js';
+import type { RoomSignal } from '../types.js';
+import type { HearthHistoryStorage } from './hearth-history.js';
+import { IndexedDbHearthImageStore } from './hearth-image-store.js';
+import { HEARTH_MODULE_ID, type HearthChunk } from './hearth-payload.js';
+import {
+  hearthHistoryStorage,
+  hearthRetentionDays,
+  setHearthRetentionDays,
+} from './hearth-storage.js';
+
+export interface HearthHost {
+  myPubKey: AgentPubKeyB64;
+  roomKey: string;
+  clock: Clock;
+  /** Resolves when the local conductor took the request; delivery is best effort. */
+  send(to: AgentPubKeyB64[], chunk: HearthChunk): Promise<void>;
+  /** `chunk` is untrusted: the listener parses it. Returns the unsubscribe. */
+  onChunk(listener: (from: AgentPubKeyB64, chunk: unknown) => void): () => void;
+  isBlocked(agent: AgentPubKeyB64): boolean;
+  roomAgents(): AgentPubKeyB64[];
+  /** The peers our call media reaches over signals; empty with no call. */
+  signalsMediaTargets(): AgentPubKeyB64[];
+  storage: HearthHistoryStorage;
+  retention: { get(): number; set(days: number): void };
+  saveFile?(name: string, bytes: Uint8Array): Promise<void>;
+  /** Counts and states only: never message text, file names or nicknames. */
+  log(line: string): void;
+}
+
+/** Filled by `room-container.ts` while a call is open. */
+export type HearthHostSlots = { signalsMediaTargets: () => AgentPubKeyB64[] };
+
+/** The session-storage key the call's block list is kept under (`StreamsStore.blockAgent`). */
+const BLOCKED_AGENTS_KEY = 'blockedAgents';
+
+function readBlocked(session: KeyValueStore): AgentPubKeyB64[] {
+  try {
+    const raw = session.getItem(BLOCKED_AGENTS_KEY);
+    const parsed: unknown = raw === null ? [] : JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((a): a is string => typeof a === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function hearthHostFor(input: {
+  roomClient: RoomClient;
+  roomAgents: () => AgentPubKeyB64[];
+  roomKey: string;
+  clock: Clock;
+  local: Storage;
+  session: KeyValueStore;
+  idb: IDBFactory | undefined;
+  log: (line: string) => void;
+}): { host: HearthHost; slots: HearthHostSlots; dispose(): void } {
+  const { roomClient, roomKey, local, session } = input;
+  const slots: HearthHostSlots = { signalsMediaTargets: () => [] };
+  const unsubscribes = new Set<() => void>();
+
+  const host: HearthHost = {
+    myPubKey: encodeHashToBase64(roomClient.client.myPubKey),
+    roomKey,
+    clock: input.clock,
+    send: (to, chunk) =>
+      roomClient.sendMessage(
+        to.map(agent => decodeHashFromBase64(agent)),
+        'ModuleData',
+        JSON.stringify({ moduleId: HEARTH_MODULE_ID, chunk }),
+      ),
+    onChunk(listener) {
+      const unsubscribe = roomClient.onSignal((signal: RoomSignal) => {
+        if (signal.type !== 'Message' || signal.msg_type !== 'ModuleData') return;
+        const parsed = parseSignalPayload<{ moduleId?: unknown; chunk?: unknown }>(signal.payload);
+        if (!parsed.ok || parsed.value.moduleId !== HEARTH_MODULE_ID) return;
+        listener(encodeHashToBase64(signal.from_agent), parsed.value.chunk);
+      });
+      const remove = () => {
+        unsubscribes.delete(remove);
+        unsubscribe();
+      };
+      unsubscribes.add(remove);
+      return remove;
+    },
+    isBlocked: agent => readBlocked(session).includes(agent),
+    roomAgents: input.roomAgents,
+    signalsMediaTargets: () => slots.signalsMediaTargets(),
+    storage: hearthHistoryStorage(local, new IndexedDbHearthImageStore(input.idb), roomKey),
+    retention: {
+      get: () => hearthRetentionDays(local),
+      set: days => setHearthRetentionDays(local, days),
+    },
+    log: input.log,
+  };
+
+  return {
+    host,
+    slots,
+    dispose() {
+      for (const remove of [...unsubscribes]) remove();
+    },
+  };
+}

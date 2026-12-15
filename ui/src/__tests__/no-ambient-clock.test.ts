@@ -85,6 +85,8 @@ const PINNED_FILES: Array<{
   { relPath: '../hearth/hearth-history.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-storage.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-image-store.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-host.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/room-hearth.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/host-kind.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
   { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },
