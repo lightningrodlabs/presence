@@ -68,9 +68,12 @@ writing.
   at the capture side (`fitDimensions`), and the clip's `w`/`h` report the real
   size. `square` is the camera's centre crop, as before. Pinned in
   `__tests__/filmstrip-worker-geometry.test.ts`.
-  Known at this writing: `fit` scales a source smaller than the side up to
-  the side (a 640 by 360 source went out as 1280 by 720 in the Presence
-  harness).
+  `fit` never scales a source up: a source smaller than the side keeps its
+  own size (a 640 by 360 source had gone out as 1280 by 720 in the Presence
+  harness), and when it scales down the long edge is exactly the side, not
+  the product's floor (which gave 798 for 800). The rate policy learns the
+  real clip sizes (`updateEstimate`), so it needs no change for a source
+  smaller than the level's side.
 - Chunked clips (`filmstrip-chunking.ts`): a profile with `chunkBytes` sends a
   clip larger than one part as parts of at most that many base64 characters
   (`SCREEN_CHUNK_BYTES`, 8192), one in flight, so voice can go out between two

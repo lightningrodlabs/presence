@@ -21,13 +21,13 @@
  * as `SdpFsmScreen`, and once the outgoing screen slot is `connected` the
  * viewer is no screen signals target and no further clip arrives.
  *
- * Measured 2026-12-15, headless Chromium on one machine, two runs (the
- * `[measured]` line this spec prints): the first frame painted on the
- * viewer 1117 and 1127 ms after the sharer's `screenShareOn()` call; over
- * the next 9 s the viewer received 2.1 to 2.2 clips per second, one frame
- * each, from a 10 fps source, and the sender's rate policy stood at 3 fps,
- * side 1280, with no drops. The source is 640 by 360 and the clips arrive
- * 1280 by 720.
+ * Measured 2026-12-15, headless Chromium on one machine (the `[measured]`
+ * line this spec prints): before `fit` stopped scaling a source up, two
+ * runs painted the first frame 1117 and 1127 ms after the sharer's
+ * `screenShareOn()` call and received 2.1 to 2.2 clips per second, one
+ * frame each, from a 10 fps source, as 1280 by 720 clips of the 640 by 360
+ * source. After it, one run: first paint 1116 ms, 4.0 clips per second,
+ * 640 by 360 clips, the policy at 3 fps and side 1280, no drops.
  *
  * The negative control needs real ICE on loopback; inside the command
  * sandbox (a private network namespace) no WebRTC link connects, so that

@@ -69,16 +69,24 @@ let canvasH = 0;
 
 /**
  * Size of a frame that keeps the bitmap's aspect ratio with its long edge at
- * `side`, each edge rounded down to even and at least 2.
+ * `side`, never larger than the bitmap: a source smaller than `side` keeps
+ * its own size (scaling it up adds bytes and no detail). When it scales
+ * down, the long edge is exactly `side` (rounded down to even), not the
+ * product's floor. Each edge is rounded down to even and at least 2.
  */
 export function fitDimensions(
   bw: number,
   bh: number,
   side: number
 ): { w: number; h: number } {
-  const scale = side / Math.max(bw, bh);
   const even = (v: number) => Math.max(2, Math.floor(v / 2) * 2);
-  return { w: even(Math.min(side, bw * scale)), h: even(Math.min(side, bh * scale)) };
+  const long = Math.max(bw, bh);
+  if (long <= side) return { w: even(bw), h: even(bh) };
+  const scale = side / long;
+  return {
+    w: bw === long ? even(side) : even(bw * scale),
+    h: bw === long ? even(bh * scale) : even(side),
+  };
 }
 
 // Rolling-window stats. "frames" here = sent 1-frame clips; the message
