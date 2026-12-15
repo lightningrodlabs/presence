@@ -6622,6 +6622,20 @@ describe('screen share over signals (spec 2026-12-14)', () => {
     ]);
   });
 
+  it('a peer known only by received screen frames is present; without a clip it is not', async () => {
+    const { bus, store, clock } = makeStarted();
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(get(store._presentPeers)).not.toContain(peerA);
+    const clip = JSON.stringify({ seq: 1, ts: clock.now(), w: 2, h: 2, n: 1, p: 1000, data: 'AA==' });
+    await bus.deliver(
+      message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: 'screen-filmstrip', chunk: clip }))
+    );
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(get(store._presentPeers)).toContain(peerA);
+  });
+
   it('disconnect stops a running screen capture and unbinds', async () => {
     vi.spyOn(screenFilmstripController, 'startCapture').mockResolvedValue(true);
     const stop = vi.spyOn(screenFilmstripController, 'stopCapture').mockResolvedValue();

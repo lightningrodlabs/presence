@@ -117,6 +117,12 @@ export interface MediaLiveSnapshot {
   webrtcConnected: boolean;
   lastVoiceMs: number | undefined;
   lastFilmstripMs: number | undefined;
+  /**
+   * When a screen-share frame last completed from this peer
+   * (`screenFilmstripController.peerLastRecvMs`). Same window as the
+   * camera filmstrip; absent counts as none.
+   */
+  lastScreenMs?: number;
   now: number;
   windowMs: number;
 }
@@ -135,6 +141,9 @@ export function isMediaLive(s: MediaLiveSnapshot): boolean {
     s.lastFilmstripMs !== undefined &&
     s.now - s.lastFilmstripMs < s.windowMs
   ) {
+    return true;
+  }
+  if (s.lastScreenMs !== undefined && s.now - s.lastScreenMs < s.windowMs) {
     return true;
   }
   return false;
@@ -249,6 +258,8 @@ export interface PresentPeersSnapshot {
   openConnections: Record<AgentPubKeyB64, { connected: boolean }>;
   lastVoiceMs: ReadonlyMap<AgentPubKeyB64, number>;
   lastFilmstripMs: ReadonlyMap<AgentPubKeyB64, number>;
+  /** `screenFilmstripController.peerLastRecvMs`; see `MediaLiveSnapshot.lastScreenMs`. */
+  lastScreenMs?: ReadonlyMap<AgentPubKeyB64, number>;
   blocked: AgentPubKeyB64[];
   myPubKey: AgentPubKeyB64;
   now: number;
@@ -280,6 +291,7 @@ export function computePresentPeers(s: PresentPeersSnapshot): AgentPubKeyB64[] {
     ...Object.keys(s.openConnections),
     ...s.lastVoiceMs.keys(),
     ...s.lastFilmstripMs.keys(),
+    ...(s.lastScreenMs?.keys() ?? []),
   ]);
   const extras: AgentPubKeyB64[] = [];
   for (const peer of mediaCandidates) {
@@ -291,6 +303,7 @@ export function computePresentPeers(s: PresentPeersSnapshot): AgentPubKeyB64[] {
         webrtcConnected: !!s.openConnections[peer]?.connected,
         lastVoiceMs: s.lastVoiceMs.get(peer),
         lastFilmstripMs: s.lastFilmstripMs.get(peer),
+        lastScreenMs: s.lastScreenMs?.get(peer),
         now: s.now,
         windowMs: s.mediaLiveWindowMs,
       })

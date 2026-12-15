@@ -833,6 +833,7 @@ export class StreamsStore {
           openConnections: connections,
           lastVoiceMs: voiceController.peerLastRecvMs,
           lastFilmstripMs: filmstripController.peerLastRecvMs,
+          lastScreenMs: screenFilmstripController.peerLastRecvMs,
           blocked: get(this.blockedAgents),
           myPubKey: this.myPubKeyB64,
           now: this.clock.now(),
@@ -3459,6 +3460,7 @@ export class StreamsStore {
       webrtcConnected: !!get(this._openConnections)[peerB64]?.connected,
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
       lastFilmstripMs: filmstripController.peerLastRecvMs.get(peerB64),
+      lastScreenMs: screenFilmstripController.peerLastRecvMs.get(peerB64),
       now: this.clock.now(),
       windowMs: MEDIA_LIVE_WINDOW_MS,
     });
