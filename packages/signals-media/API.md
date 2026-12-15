@@ -2088,7 +2088,7 @@ Base64 characters per message part of a screen clip. Send pacing, NOT liveness.
 function budgetUnitBytes(profile: FilmstripProfile, clipBytes: number): number
 ```
 
-The bytes the transmit-time budgets measure: one part's JPEG bytes (3/4 of `chunkBytes`) when the profile sends in parts, else the whole clip.
+The bytes the transmit-time budgets measure, in wire characters like every byte quantity of the rate policy: `chunkBytes` when the profile sends in parts and the clip is larger than one part, else the whole clip.
 
 ### `FILMSTRIP_FPS_STEPS`
 

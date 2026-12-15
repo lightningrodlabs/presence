@@ -96,8 +96,15 @@ export const SCREEN_FILMSTRIP_PROFILE: FilmstripProfile = {
   prefer: 'size',
 };
 
-/** The bytes the transmit-time budgets measure: the chunk's JPEG bytes (3/4 of `chunkBytes`) or the whole clip. */
+/**
+ * The bytes the transmit-time budgets measure, in wire characters like
+ * every byte quantity of the rate policy (`updateEstimate` folds the
+ * carrier's `body.length`): one part (`chunkBytes`) when the profile sends
+ * in parts, the whole clip otherwise, and the whole clip when it is no
+ * larger than one part. Spec D4 does the same arithmetic on the bare
+ * 8192 characters; the part's envelope is not counted.
+ */
 export function budgetUnitBytes(profile: FilmstripProfile, clipBytes: number): number {
   if (profile.chunkBytes === null) return clipBytes;
-  return Math.min(clipBytes, (profile.chunkBytes * 3) / 4);
+  return Math.min(clipBytes, profile.chunkBytes);
 }

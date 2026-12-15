@@ -40,7 +40,7 @@ describe('the screen profile', () => {
     expect(p.cutFraction).toBe(DEFAULT_TARGET_LINK_PARAMS.cutFraction);
   });
   it('measures the chunk, not the clip', () => {
-    expect(budgetUnitBytes(SCREEN_TEST, 40_000)).toBe(6144);
+    expect(budgetUnitBytes(SCREEN_TEST, 40_000)).toBe(8192);
     expect(budgetUnitBytes(SCREEN_TEST, 5000)).toBe(5000);
   });
   it('a 0.5 fps sender has a longer stale window; the camera floor is unchanged', () => {
@@ -85,9 +85,9 @@ describe('chooseEncodeLevel with prefer: size', () => {
     expect(r.side).toBe(800);
     expect(r.reason).toBe('size-hold');
   });
-  it('rule 1 measures the chunk: a 300 kbps ceiling allows 1280 px', () => {
-    const r = chooseEncodeLevel({
-      demand: { bps: rate(5, 1280), searching: true, ceilingsBps: [300_000] },
+  const underCeiling = (ceilingBps: number) =>
+    chooseEncodeLevel({
+      demand: { bps: rate(5, 1280), searching: true, ceilingsBps: [ceilingBps] },
       current: { fps: 1, side: 800 },
       lastSizeChangeAtMs: null,
       nowMs: 100_000,
@@ -96,7 +96,14 @@ describe('chooseEncodeLevel with prefer: size', () => {
       clipBytes: null,
       profile: SCREEN_TEST,
     });
-    expect(r.side).toBe(1280); // 6144 B * 8 / 300 kbps = 164 ms, under FILMSTRIP_CLIP_BLOCK_MAX_MS
+  it('rule 1 measures the chunk: a 400 kbps ceiling allows 1280 px', () => {
+    // 8192 chars * 8 / 400 kbps = 164 ms, under the step-up limit (200 ms).
+    // A whole 1280 px clip (about 58 000 chars) would take 1.2 s.
+    expect(underCeiling(400_000).side).toBe(1280);
+  });
+  it('rule 1 at a 300 kbps ceiling: the chunk takes 218 ms, over the step-up limit, so the size stays', () => {
+    const r = underCeiling(300_000);
+    expect(r.side).toBe(800);
   });
   it('negative control: with the camera profile a 100 kbps ceiling blocks 384 px', () => {
     const r = chooseEncodeLevel({
@@ -115,9 +122,14 @@ describe('chooseEncodeLevel with prefer: size', () => {
 describe('chooseByEstimate with the screen profile', () => {
   const estimate = { recentAwaits: [], perSendMs: 5, capacityBytesPerSec: 125_000, clipBytes: null }; // 1 Mbps
   it('fits the chunk in the voice budget and derives fps from the whole frame', () => {
+    // 1.2 Mbps: 8192 / 150000 * 1000 = 55 ms, under 60. The frame is 8 parts:
+    // 8 * 5 ms + 58 490 / 142 000 * 1000 = 452 ms per clip, so 1 fps fits 80% busy and 2 do not.
+    const r = chooseByEstimate({ ...estimate, capacityBytesPerSec: 150_000 }, true, 5, 1280, SCREEN_TEST)!;
+    expect([r.fps, r.side]).toEqual([1, 1280]);
+  });
+  it('at 1 Mbps one chunk takes 65.5 ms, over the 60 ms voice budget: the smallest side', () => {
     const r = chooseByEstimate(estimate, true, 5, 1280, SCREEN_TEST)!;
-    expect(r.side).toBe(1280); // 6144 / 125000 * 1000 = 49 ms, under 60
-    expect(r.fps).toBeLessThanOrEqual(5);
+    expect(r.side).toBe(480);
   });
   it('negative control: the camera profile at the same link gives the 0.3.0 answer', () => {
     const r = chooseByEstimate(estimate, true, 15, 384)!;
