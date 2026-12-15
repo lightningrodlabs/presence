@@ -90,6 +90,7 @@ const PINNED_FILES: Array<{
   { relPath: '../hearth/hearth-file-pacing.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-file-shares.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-file-downloads.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/file-size.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-enabled.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-ack-mark.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-mentions.ts', patterns: FULL_PATTERNS },

@@ -2,8 +2,7 @@
 // network: `send` is given by the panel. Behavior follows Moss
 // `src/renderer/src/groups/elements/foyer-input.ts` at 3ae5522c (Enter sends,
 // Shift+Enter is a new line, an unsent draft is given back); not a copy: a
-// native textarea, text only (mentions, images, files and dictation come in
-// later tasks), plus a pasted image (`hearth-image-scale.ts`). The `@` popup follows the same file: `hearth-mentions.ts`
+// native textarea, text only (dictation comes in a later task), plus a pasted image (`hearth-image-scale.ts`). The `@` popup follows the same file: `hearth-mentions.ts`
 // finds the query, `hearth-mention-popup.ts` shows the candidates.
 
 import { css, html, LitElement } from 'lit';
@@ -13,7 +12,8 @@ import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { mdiClose, mdiSend } from '@mdi/js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 
-import { decideImageLimits, type ImageAttachment } from '../hearth-attachment.js';
+import { decideImageLimits, MAX_FILE_BYTES, type ImageAttachment } from '../hearth-attachment.js';
+import { formatFileSize } from '../file-size.js';
 import { MAX_MESSAGE_CHARACTERS } from '../hearth-payload.js';
 import { giveBack, type HearthDraft } from './hearth-draft.js';
 import {
@@ -24,6 +24,7 @@ import {
 } from '../hearth-mentions.js';
 import { canEncodeWebp, scaleImage } from './hearth-image-scale.js';
 import { inputKeyAction } from './hearth-input-keys.js';
+import './hearth-attach-menu.js';
 import './hearth-mention-popup.js';
 
 @localized()
@@ -40,6 +41,10 @@ export class HearthInput extends LitElement {
   /** Whether a message sent now would reach an agent on signals media (smaller images then). */
   @property({ attribute: false })
   anyTargetOnSignalsMedia: () => boolean = () => false;
+
+  /** Offers a file to the room; rejects for a file that cannot be sent. */
+  @property({ attribute: false })
+  offerFile: ((file: File) => Promise<void>) | undefined;
 
   /** Injected so tests need no canvas; the defaults are the browser's. */
   @property({ attribute: false })
@@ -61,6 +66,10 @@ export class HearthInput extends LitElement {
   /** Why the last paste held nothing. */
   @state()
   private _imageError: string | undefined;
+
+  /** Why the last chosen file was not offered. */
+  @state()
+  private _fileError: string | undefined;
 
   /** The mention being typed, if any: where its `@` is and what follows it. */
   @state()
@@ -155,10 +164,24 @@ export class HearthInput extends LitElement {
     this._image = image;
   }
 
+  private async _onFileChosen(file: File) {
+    this._fileError = undefined;
+    if (file.size > MAX_FILE_BYTES) {
+      this._fileError = msg(str`A file can be at most ${formatFileSize(MAX_FILE_BYTES)}`);
+      return;
+    }
+    try {
+      await this.offerFile?.(file);
+    } catch {
+      this._fileError = msg('This file cannot be sent');
+    }
+  }
+
   private _renderAttachment() {
     return html`${this._imageError
       ? html`<div class="image-error" role="status">${this._imageError}</div>`
       : ''}
+    ${this._fileError ? html`<div class="file-error" role="status">${this._fileError}</div>` : ''}
     ${this._image
       ? html`<div class="attachment">
           <img src=${this._image.dataUrl} alt=${msg('Pasted image')} />
@@ -222,6 +245,9 @@ export class HearthInput extends LitElement {
         : ''}
       ${this._renderAttachment()}
       <div class="row">
+        <hearth-attach-menu
+          @file-chosen=${(e: CustomEvent<File>) => void this._onFileChosen(e.detail)}
+        ></hearth-attach-menu>
         <textarea
           rows="1"
           aria-label=${msg('Message to the room')}
@@ -327,6 +353,7 @@ export class HearthInput extends LitElement {
       outline: 2px solid currentColor;
     }
     .image-error,
+    .file-error,
     .too-long {
       font-size: 12px;
       color: #ffb4b4;

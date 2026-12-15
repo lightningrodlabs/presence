@@ -65,6 +65,7 @@ pub fn run() {
             spaces::remove_space,
             network::network_in_use,
             files::save_text_file,
+            files::save_file,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {

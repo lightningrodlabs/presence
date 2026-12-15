@@ -12,7 +12,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContextProvider } from '@lit/context';
 import { html, render } from 'lit';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import { readable, type Readable } from '@holochain-open-dev/stores';
+import { readable, writable, type Readable } from '@holochain-open-dev/stores';
+import { MAX_FILE_BYTES } from '../hearth-attachment';
+import type { DownloadState } from '../hearth-file-downloads';
 import { profilesViewContext, type ProfilesView } from '../../host/host';
 import '../elements/hearth-panel';
 import { makeFakeHearthHost, type FakeHearthHost } from '../hearth-host.testing';
@@ -62,13 +64,20 @@ async function settle(el: Element): Promise<void> {
   }
 }
 
-async function mount(hearth: RoomHearth): Promise<HTMLElement> {
+async function mount(
+  hearth: RoomHearth,
+  saveFile?: (name: string, bytes: Uint8Array) => Promise<string | undefined>,
+): Promise<HTMLElement> {
   const container = document.createElement('div');
   new ContextProvider(container, { context: profilesViewContext, initialValue: fakeProfiles });
   document.body.appendChild(container);
   mounted.push(container);
-  const el = document.createElement('hearth-panel') as HTMLElement & { hearth: RoomHearth };
+  const el = document.createElement('hearth-panel') as HTMLElement & {
+    hearth: RoomHearth;
+    saveFile?: typeof saveFile;
+  };
   el.hearth = hearth;
+  el.saveFile = saveFile;
   container.appendChild(el);
   await settle(el);
   return el;
@@ -328,6 +337,196 @@ describe('mentions', () => {
     host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'hey @Ann' });
     const el = await mount(hearth);
     expect(queryDeep(el, '.mention-me')).toBeUndefined();
+  });
+});
+
+describe('files', () => {
+  const OFFER = {
+    kind: 'file' as const,
+    fileId: 'f1',
+    name: 'plan.pdf',
+    size: 2_440_000,
+    sha256: 'a'.repeat(64),
+  };
+  /** A room with one offer from Ana, and a downloads store the test drives. */
+  async function withOffer(saveFile?: Parameters<typeof mount>[1], offer: object = OFFER) {
+    const { host, hearth } = setup();
+    const created = host.clock.now();
+    host.deliver(ANA, { t: 'Msg', created, text: '', attachment: offer });
+    const downloads = writable<Record<number, DownloadState>>({});
+    Object.defineProperty(hearth, 'downloads', { value: downloads });
+    const download = vi.spyOn(hearth, 'download').mockImplementation(() => {});
+    const el = await mount(hearth, saveFile);
+    const row = () => queryDeep(el, 'hearth-file-offer') as HTMLElement;
+    const text = () => row().shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    const button = (label: string) =>
+      Array.from(row().shadowRoot!.querySelectorAll('button')).find(b => b.textContent!.trim() === label) as
+        | HTMLButtonElement
+        | undefined;
+    const set = async (state: DownloadState) => {
+      downloads.set({ [created]: state });
+      await settle(el);
+    };
+    return { host, hearth, el, created, download, row, text, button, set };
+  }
+  const save = vi.fn(async (_name: string, _bytes: Uint8Array): Promise<string | undefined> => '/d/plan.pdf');
+
+  it('an offer row shows the cleaned name and the size', async () => {
+    const { text } = await withOffer(save, { ...OFFER, name: 'plan.pdf' });
+    expect(text()).toContain('plan.pdf');
+    expect(text()).toContain('2.4 MB');
+  });
+
+  it('Accept starts the download of that message', async () => {
+    const { button, download, created, el } = await withOffer(save);
+    button('Accept')!.click();
+    await settle(el);
+    expect(download).toHaveBeenCalledWith(created);
+  });
+
+  it('downloading shows a progress bar and, only when slow, the slow line', async () => {
+    const { set, row, text } = await withOffer(save);
+    await set({ state: 'downloading', done: 50, total: 200, slow: false });
+    const bar = row().shadowRoot!.querySelector('progress') as HTMLProgressElement;
+    expect(bar.max).toBe(200);
+    expect(bar.value).toBe(50);
+    expect(text()).toContain('25%');
+    expect(text()).not.toContain('Slower during this call');
+    await set({ state: 'downloading', done: 50, total: 200, slow: true });
+    expect(text()).toContain('Slower during this call');
+  });
+
+  it('Cancel on a running download cancels it', async () => {
+    const { set, button, hearth, created, el } = await withOffer(save);
+    const cancel = vi.spyOn(hearth, 'cancelDownload').mockImplementation(() => {});
+    await set({ state: 'downloading', done: 1, total: 2, slow: false });
+    button('Cancel')!.click();
+    await settle(el);
+    expect(cancel).toHaveBeenCalledWith(created);
+  });
+
+  it('an error shows its reason and Retry, which downloads again', async () => {
+    const { set, text, button, download, created, el } = await withOffer(save);
+    await set({ state: 'error', reason: 'hash-mismatch' });
+    expect(text()).toContain('The file arrived damaged');
+    button('Retry')!.click();
+    await settle(el);
+    expect(download).toHaveBeenCalledWith(created);
+  });
+
+  it('done shows Save, which saves the cleaned name and bytes once, then releases them', async () => {
+    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<string | undefined> => '/d/x');
+    const { set, button, hearth, created, el, text } = await withOffer(saveFile);
+    const saved = vi.spyOn(hearth, 'markFileSaved').mockImplementation(() => {});
+    const bytes = new Uint8Array([1, 2, 3]);
+    await set({ state: 'done', bytes });
+    expect(text()).toContain('Received');
+    button('Save')!.click();
+    await settle(el);
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(saveFile).toHaveBeenCalledWith('plan.pdf', bytes);
+    expect(saved).toHaveBeenCalledWith(created);
+  });
+
+  it('a cancelled save keeps the bytes; a failed save says so and keeps them', async () => {
+    const saveFile = vi.fn(async (_n: string, _b: Uint8Array): Promise<string | undefined> => undefined);
+    const { set, button, hearth, el, text } = await withOffer(saveFile);
+    const saved = vi.spyOn(hearth, 'markFileSaved').mockImplementation(() => {});
+    await set({ state: 'done', bytes: new Uint8Array(1) });
+    button('Save')!.click();
+    await settle(el);
+    expect(saved).not.toHaveBeenCalled();
+    expect(button('Save')).toBeDefined();
+    saveFile.mockRejectedValueOnce(new Error('disk full'));
+    button('Save')!.click();
+    await settle(el);
+    expect(saved).not.toHaveBeenCalled();
+    expect(text()).toContain('Could not save the file');
+  });
+
+  it('a saved file reads Saved and has no Save button', async () => {
+    const { set, text, button } = await withOffer(save);
+    await set({ state: 'saved' });
+    expect(text()).toContain('Saved');
+    expect(button('Save')).toBeUndefined();
+  });
+
+  it('without a host saveFile, Accept and Retry are disabled and a tooltip says why', async () => {
+    const { button, row, set, download, el } = await withOffer(undefined);
+    expect(button('Accept')!.disabled).toBe(true);
+    button('Accept')!.click();
+    await settle(el);
+    expect(download).not.toHaveBeenCalled();
+    expect(row().shadowRoot!.querySelector('sl-tooltip')!.getAttribute('content')).toBe(
+      'This app cannot save files',
+    );
+    await set({ state: 'error', reason: 'timeout' });
+    expect(button('Retry')!.disabled).toBe(true);
+  });
+
+  it('negative control: with a saveFile, Accept is enabled and has no tooltip', async () => {
+    const { button, row } = await withOffer(save);
+    expect(button('Accept')!.disabled).toBe(false);
+    expect(row().shadowRoot!.querySelector('sl-tooltip')).toBeNull();
+  });
+
+  it('a name from the wire is shown cleaned: no folders, no direction marks', async () => {
+    const { row } = await withOffer(save, { ...OFFER, name: '../../etc/\u202Epasswd' });
+    expect(row().shadowRoot!.textContent).toContain('passwd');
+    expect(row().shadowRoot!.textContent).not.toContain('..');
+    expect(row().shadowRoot!.textContent).not.toContain('\u202E');
+  });
+
+  it('our own offer reads Available while this room stays open, with no Accept', async () => {
+    const { hearth } = setup();
+    const el = await mount(hearth, save);
+    await hearth.sendText('', { ...OFFER, fileId: 'mine' });
+    await settle(el);
+    const row = queryDeep(el, 'hearth-file-offer') as HTMLElement;
+    expect(row.shadowRoot!.textContent).toContain('Available while this room stays open');
+    expect(Array.from(row.shadowRoot!.querySelectorAll('button'))).toHaveLength(0);
+  });
+
+  describe('the attach menu', () => {
+    async function withMenu() {
+      const { hearth } = setup();
+      const offer = vi.spyOn(hearth, 'offerFile').mockResolvedValue();
+      const el = await mount(hearth, save);
+      const menu = queryDeep(el, 'hearth-attach-menu') as HTMLElement;
+      const choose = async (file: File) => {
+        menu.dispatchEvent(new CustomEvent('file-chosen', { detail: file, bubbles: true, composed: true }));
+        await settle(el);
+      };
+      return { el, menu, offer, choose };
+    }
+
+    it('has Send file', async () => {
+      const { menu } = await withMenu();
+      expect(menu.shadowRoot!.textContent).toContain('Send file');
+    });
+
+    it('offers a chosen file', async () => {
+      const { offer, choose } = await withMenu();
+      const file = new File([new Uint8Array(5)], 'a.bin');
+      await choose(file);
+      expect(offer).toHaveBeenCalledWith(file);
+    });
+
+    it('refuses a file over 100 MB with a line and no offer', async () => {
+      const { el, offer, choose } = await withMenu();
+      const big = new File([new Uint8Array(1)], 'big.bin');
+      Object.defineProperty(big, 'size', { value: MAX_FILE_BYTES + 1 });
+      await choose(big);
+      expect(offer).not.toHaveBeenCalled();
+      expect(queryDeep(el, '.file-error')!.textContent).toContain('100 MB');
+    });
+
+    it('says so when the offer is rejected', async () => {
+      const { el, offer, choose } = await withMenu();
+      offer.mockRejectedValueOnce(new Error('empty'));
+      await choose(new File([], 'empty.txt'));
+      expect(queryDeep(el, '.file-error')).toBeDefined();
+    });
   });
 });
 

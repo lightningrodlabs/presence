@@ -198,6 +198,10 @@ export class RoomView extends LitElement {
   @property({ attribute: false })
   hearth: RoomHearth | undefined;
 
+  /** The host's save of a received Hearth file; absent where the host has none. */
+  @property({ attribute: false })
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<string | undefined>) | undefined;
+
   /** The toolbar badge: Hearth messages received while its tab was not shown. */
   @state()
   _hearthUnread: HearthUnread = { count: 0, mentioned: false };
@@ -2003,7 +2007,7 @@ export class RoomView extends LitElement {
   _renderHearthPanel() {
     if (!this.hearth) return html``;
     return html`
-      <hearth-panel class="hearth-panel" .hearth=${this.hearth}>
+      <hearth-panel class="hearth-panel" .hearth=${this.hearth} .saveFile=${this.saveFile}>
         ${this._host.kind === 'moss'
           ? html`<sl-menu-item
               slot="menu"

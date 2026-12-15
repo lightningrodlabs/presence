@@ -232,6 +232,9 @@ export class RoomContainer extends LitElement {
         ?private=${this._private}
         .wal=${this.wal}
         .hearth=${this.roomHearth}
+        .saveFile=${this._host.saveFile
+          ? (name: string, bytes: Uint8Array) => this._host.saveFile!(name, bytes)
+          : undefined}
       ></room-view>
     `;
   }

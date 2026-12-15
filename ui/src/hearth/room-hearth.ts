@@ -118,6 +118,11 @@ export class RoomHearth {
     this.fileDownloads.start(created, message.from, offer);
   }
 
+  /** Releases the bytes of a downloaded file once the host has saved it. */
+  markFileSaved(created: number): void {
+    this.fileDownloads.markSaved(created);
+  }
+
   cancelDownload(created: number): void {
     this.fileDownloads.cancel(created);
   }

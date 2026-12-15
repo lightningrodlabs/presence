@@ -426,3 +426,21 @@ describe('what the sender reads', () => {
     expect(chunks.includes(`t-${HEARTH_FILE_TRANSFERS_MAX + 1}`)).toBe(false);
   });
 });
+
+describe('releasing a saved file', () => {
+  it('markFileSaved turns done into saved and drops the bytes; other states are untouched', async () => {
+    const { clock, a, b } = await setup();
+    await a.offerFile(fileOf(bytesOf(1000)));
+    await flush();
+    const created = offeredCreated(b);
+    b.markFileSaved(created);
+    expect(stateOf(b, created)).toBeUndefined();
+    b.download(created);
+    b.markFileSaved(created);
+    expect(stateOf(b, created)).toMatchObject({ state: 'downloading' });
+    await run(clock, 200);
+    expect(stateOf(b, created)).toMatchObject({ state: 'done' });
+    b.markFileSaved(created);
+    expect(stateOf(b, created)).toEqual({ state: 'saved' });
+  });
+});

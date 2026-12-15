@@ -23,6 +23,8 @@ export type DownloadState =
   | { state: 'offered' }
   | { state: 'downloading'; done: number; total: number; slow: boolean }
   | { state: 'done'; bytes: Uint8Array }
+  /** The host saved the file; the bytes are released. */
+  | { state: 'saved' }
   | { state: 'error'; reason: 'timeout' | 'gone' | 'hash-mismatch' | 'cancelled' };
 
 type Open = { length: number; attempt: number; timer: number };
@@ -104,6 +106,12 @@ export class FileDownloads {
     next.waiting = false;
     this.pump(next);
     this.promote(sender);
+  }
+
+  /** After the host saved a `done` file: drops its bytes (up to 100 MB) from the store. Any other state is left alone. */
+  markSaved(created: number): void {
+    if (get(this._states)[created]?.state !== 'done') return;
+    this._states.update(s => ({ ...s, [created]: { state: 'saved' } }));
   }
 
   cancel(created: number): void {

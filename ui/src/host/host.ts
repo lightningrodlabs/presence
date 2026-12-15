@@ -74,6 +74,11 @@ export interface PresenceHost {
    *  download uses. Absent in Moss, where `saveJsonFile` (`utils.ts`)
    *  downloads through the page. */
   saveTextFile?(filename: string, text: string): Promise<string>;
+  /** Save a file a member sent (a Hearth download) and say where it went,
+   *  or undefined if the user cancelled. `filename` is already cleaned;
+   *  an implementation still keeps it inside its target folder. Absent: the
+   *  Hearth does not offer to download. */
+  saveFile?(filename: string, bytes: Uint8Array): Promise<string | undefined>;
   assets?: HostAssets;
   /** The host's picker, then the capture of the chosen source. `area` is
    *  the part of it the user chose to share, null for all of it. */

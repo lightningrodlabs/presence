@@ -243,6 +243,27 @@ describe('connectMossHost over the real WeaveClient', () => {
     expect(api.requestClose).toHaveBeenCalledTimes(1);
   });
 
+  it('saveFile downloads the bytes under the given name through an <a download> click', async () => {
+    const { host } = await connect();
+    const created: Blob[] = [];
+    const urls = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    URL.createObjectURL = ((b: Blob) => (created.push(b), 'blob:x')) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('plan.pdf');
+      expect(this.href).toBe('blob:x');
+    });
+    try {
+      expect(await host.saveFile!('plan.pdf', new Uint8Array([1, 2, 3]))).toBe('plan.pdf');
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(created).toHaveLength(1);
+      expect(created[0].size).toBe(3);
+    } finally {
+      click.mockRestore();
+      Object.assign(URL, urls);
+    }
+  });
+
   describe('canCreateSharedRooms', () => {
     const roles = (...names: string[]) => names.map(name => ({ role: { name } }));
     const ROWS: Array<[

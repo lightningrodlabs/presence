@@ -16,9 +16,12 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import '../../room/elements/avatar-with-nickname';
 import { decideAckMark } from '../hearth-ack-mark.js';
+import { cleanFileName, type FileOffer } from '../hearth-attachment.js';
+import type { DownloadState } from '../hearth-file-downloads.js';
 import { hearthTimeline, type HearthCut } from '../hearth-history.js';
 import type { HearthMessage } from '../hearth-stream.js';
 import type { RoomHearth } from '../room-hearth.js';
+import './hearth-file-offer.js';
 import { hearthMessageParts, type HearthMentionName } from './hearth-text.js';
 import { hearthTime } from './hearth-time.js';
 
@@ -31,6 +34,14 @@ export class HearthStreamView extends LitElement {
   @property({ attribute: false })
   hearth: RoomHearth | undefined;
 
+  /** The host's save of a received file; without it a file is not downloaded. */
+  @property({ attribute: false })
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<string | undefined>) | undefined;
+
+  @state() private _downloads: Record<number, DownloadState> = {};
+  /** Offers being saved now, and offers whose last save failed (by `created`). */
+  @state() private _saving = new Set<number>();
+  @state() private _saveFailed = new Set<number>();
   @state() private _messages: HearthMessage[] = [];
   @state() private _acks: Record<number, AgentPubKeyB64[]> = {};
   @state() private _cuts: HearthCut[] = [];
@@ -83,6 +94,9 @@ export class HearthStreamView extends LitElement {
       }),
       hearth.history.cuts.subscribe(cuts => {
         this._cuts = cuts;
+      }),
+      hearth.downloads.subscribe(downloads => {
+        this._downloads = downloads;
       }),
       hearth.reachable.subscribe(reachable => {
         this._reachable = reachable;
@@ -141,6 +155,38 @@ export class HearthStreamView extends LitElement {
     });
   }
 
+  /** Saves the downloaded bytes through the host, then releases them. A cancelled or failed save keeps them. */
+  private async _save(created: number, offer: FileOffer) {
+    const hearth = this.hearth;
+    const download = this._downloads[created];
+    if (!hearth || !this.saveFile || download?.state !== 'done' || this._saving.has(created)) return;
+    this._saving = new Set(this._saving).add(created);
+    this._saveFailed = new Set([...this._saveFailed].filter(c => c !== created));
+    try {
+      const where = await this.saveFile(cleanFileName(offer.name), download.bytes);
+      if (where !== undefined) hearth.markFileSaved(created);
+    } catch {
+      this._saveFailed = new Set(this._saveFailed).add(created);
+    } finally {
+      this._saving = new Set([...this._saving].filter(c => c !== created));
+    }
+  }
+
+  private _renderFile(message: HearthMessage, offer: FileOffer, mine: boolean) {
+    const { created } = message;
+    return html`<hearth-file-offer
+      .offer=${offer}
+      .state=${this._downloads[created]}
+      .mine=${mine}
+      .canSave=${!!this.saveFile}
+      .saving=${this._saving.has(created)}
+      .saveFailed=${this._saveFailed.has(created)}
+      @accept=${() => this.hearth?.download(created)}
+      @cancel=${() => this.hearth?.cancelDownload(created)}
+      @save=${() => void this._save(created, offer)}
+    ></hearth-file-offer>`;
+  }
+
   private _renderMark(message: HearthMessage) {
     const confirmed = this._acks[message.created] ?? [];
     const mark = decideAckMark({ confirmed, reachable: this._reachable });
@@ -197,6 +243,7 @@ export class HearthStreamView extends LitElement {
               alt=${msg('Image in the message')}
             />`
           : ''}
+        ${message.attachment?.kind === 'file' ? this._renderFile(message, message.attachment, mine) : ''}
         <div class="msg-body">
           <div class="msg-text">${this._renderText(message.text, names)}</div>
           ${mine ? this._renderMark(message) : ''}

@@ -173,6 +173,18 @@ export async function connectMossHost(
       return urls[0];
     },
     requestClose: () => weaveClient.requestClose(),
+    // A Blob URL and a click on `<a download>`, as `saveJsonFile` does: the
+    // browser's own download shows where it went, so the name is the answer.
+    async saveFile(filename, bytes) {
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      // The download reads the URL after the click returns.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return filename;
+    },
     assets,
     // The screen source the user picks in Moss's picker, captured with
     // Electron's desktop source constraints, and the part of it to share

@@ -32,6 +32,10 @@ export class HearthPanel extends LitElement {
   @property({ attribute: false })
   hearth: RoomHearth | undefined;
 
+  /** The host's save of a received file. Absent: files cannot be downloaded here. */
+  @property({ attribute: false })
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<string | undefined>) | undefined;
+
   @state() private _reachable: AgentPubKeyB64[] = [];
   @state() private _retentionDays = 1;
 
@@ -110,7 +114,7 @@ export class HearthPanel extends LitElement {
           </sl-menu>
         </sl-dropdown>
       </div>
-      <hearth-stream-view .hearth=${this.hearth}></hearth-stream-view>
+      <hearth-stream-view .hearth=${this.hearth} .saveFile=${this.saveFile}></hearth-stream-view>
       ${this._reachable.length === 0
         ? html`<div class="nobody-here" role="status">
             ${msg('Nobody else is here now. Messages reach only people who are here.')}
@@ -120,6 +124,7 @@ export class HearthPanel extends LitElement {
         .send=${this._send}
         .anyTargetOnSignalsMedia=${() => this.hearth?.anyTargetOnSignalsMedia() ?? false}
         .members=${() => this.hearth?.mentionMembers() ?? []}
+        .offerFile=${(file: File) => this.hearth?.offerFile(file) ?? Promise.resolve()}
       ></hearth-input>
     `;
   }
