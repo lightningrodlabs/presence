@@ -20,7 +20,7 @@ export type FileOffer = {
 
 export type Attachment = ImageAttachment | FileOffer;
 
-/** The receiver assembles the file in memory. */
+/** The largest file offered or accepted: the receiver assembles the file in memory (a size bound, NOT liveness). */
 export const MAX_FILE_BYTES = 100_000_000;
 /** The most bytes one `FileChunk` carries (a file transfer size, not liveness). */
 export const HEARTH_FILE_CHUNK_BYTES = 131_072;
@@ -106,8 +106,11 @@ const RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
  * cases in `__tests__/hearth-attachment.test.ts` and the Rust test). The two
  * differ in what they remove as invisible: this one removes every format
  * character (`\p{Cf}`), the Rust one only the direction and zero-width ones
- * it lists. The Rust one removes nothing more from a name this one cleaned
- * and keeps it at 200 bytes, so the name shown is the name saved.
+ * it lists. For the names in the shared table the Rust one removes nothing
+ * more, so the name shown is the name saved. One known exception (final
+ * re-review, 2026-12-15): both check reserved device names before the length
+ * cut, so a name the cut turns into one (`nul` + 200 spaces + `x.txt`) is
+ * shown as `nul.txt` and saved as `_nul.txt`.
  */
 export function cleanFileName(name: string): string {
   const base = name.split(/[/\\]/).pop()!;

@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_name_from_another_member_is_cleaned_to_one_plain_name() {
-        // The same table is in `hearth-attachment.test.ts`: the name shown is the name saved.
+        // The same table is in `hearth-attachment.test.ts`: for these names the name shown is the name saved.
         let emoji_cut = (format!("{}\u{1F600}\u{1F600}", "a".repeat(199)), "a".repeat(199));
         let accents = ("\u{e9}".repeat(150), "\u{e9}".repeat(100));
         let accents_ext = (

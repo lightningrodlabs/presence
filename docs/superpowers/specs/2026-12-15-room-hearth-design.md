@@ -9,8 +9,10 @@ Worktree `../presence-room-hearth`.
 (`20c101d..142f8ed`), each reviewed by a session that did not write it. Not
 merged. The whole-branch adversarial review ran on 2026-12-15: three reviewers
 by area plus a claim check, by sessions that did not write the branch. It
-found no Critical and ten Important. The final fix wave fixed all ten, and the
-fixes were re-reviewed once. The wave ends with the commit `docs: room Hearth
+found no Critical and eleven Important (ten from the three reviewers, one from
+the claim check). The final fix wave fixed them. One re-review of the wave, by
+a session that did not write it, found them addressed, with Minor findings
+that the `CLAUDE.md` bullet records. The wave ends with the commit `docs: room Hearth
 round, final-review fixes`. Each Goal and each call below carries its mark. What was not verified, what is
 declared and what is recorded but not fixed are listed in the "Room Hearth"
 fact bullet of `CLAUDE.md`.
