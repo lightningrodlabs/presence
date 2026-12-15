@@ -7,8 +7,11 @@ Worktree `../presence-room-hearth`.
 
 2026-12-15: Tasks 1 to 10 of the plan landed on `feat/room-hearth`
 (`20c101d..142f8ed`), each reviewed by a session that did not write it. Not
-merged; the whole-branch adversarial review had not run at this writing. Each
-Goal and each call below carries its mark. What was not verified, what is
+merged. The whole-branch adversarial review ran on 2026-12-15: three reviewers
+by area plus a claim check, by sessions that did not write the branch. It
+found no Critical and ten Important. The final fix wave fixed all ten, and the
+fixes were re-reviewed once. The wave ends with the commit `docs: room Hearth
+round, final-review fixes`. Each Goal and each call below carries its mark. What was not verified, what is
 declared and what is recorded but not fixed are listed in the "Room Hearth"
 fact bullet of `CLAUDE.md`.
 
@@ -336,6 +339,10 @@ disabled with the reason.
 `hearth-mentions.ts` is the Moss `mentions` and its tests. The popup lists
 hearth-reachable members that have a nickname. Text renders as text nodes
 with links detected, never as HTML (Moss `foyer-text.ts`).
+Mark: landed with a change: a link opens only through the host's
+`openExternal`, for http and https (`isOpenableLink`,
+`elements/hearth-text.ts`). Moss has an opener. The stand-alone app has
+none yet, so there a link is plain text (`hearth-panel-render.test.ts`).
 
 ### Dictation
 
@@ -413,6 +420,8 @@ serve:
 | `HEARTH_FILE_SIGNALS_GAP_MS` | 250 ms | file send pacing, NOT liveness |
 | `HEARTH_FILE_SIGNALS_CHUNK_BYTES` | 16 KiB | file send pacing |
 | retention, storage limits | as Moss | storage bounds |
+| `MAX_STREAM_MESSAGES` | 2 × `MAX_STORED_MESSAGES` | memory bound, NOT liveness (added in the final fix wave, `room-hearth.ts`) |
+| `HISTORY_SAVE_COALESCE_MS` | 1 s | write coalescing, NOT liveness (added in the final fix wave, `room-hearth.ts`) |
 
 ## Testing
 
@@ -428,6 +437,9 @@ serve:
 - A two-instance test: two `RoomHearth`s wired back to back.
 - Render pins for the panel tab rule, the Moss switch, the unread count and
   that text renders as text (a `<script>` payload stays text).
+  Mark: landed in the final fix wave
+  (`ui/src/hearth/__tests__/room-view-hearth-render.test.ts`,
+  `hearth-panel-render.test.ts`).
 - `view-teardown-symmetry.test.ts` gains the panel's subscriptions.
 - Review focus, from the Moss plan: hostile attachments; Enter with the
   popup open or during IME composition; `@Anna` must not match Ann.
