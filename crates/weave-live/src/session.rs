@@ -14,7 +14,7 @@ use iroh::{
 use iroh_live::{
     layout::LiveLayout,
     media::{
-        audio, video, AudioEncoding, AudioFormat, AudioSource, LocalBroadcast, VideoEncoding,
+        audio, video, AudioEncoding, RenditionState, AudioFormat, AudioSource, LocalBroadcast, VideoEncoding,
         VideoFormat, VideoRendition, VideoSource,
     },
     moq_net::Timestamp,
@@ -32,6 +32,17 @@ pub const JOIN_INTERVAL: Duration = Duration::from_secs(1);
 
 type VideoSender = iroh_live::media::FrameSender<video::Frame>;
 type AudioSender = iroh_live::media::FrameSender<audio::Frame>;
+
+/// What a session pushed so far.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublishStats {
+    /// Frames accepted while video was on.
+    pub video_frames_pushed: u64,
+    pub audio_blocks_pushed: u64,
+    /// The encoder of a rendition that is being read, such as `openh264`.
+    pub encoder: Option<String>,
+    pub source_fps: Option<f32>,
+}
 
 /// What is being published now. `None`: that kind is off.
 #[derive(Default)]
@@ -57,8 +68,8 @@ struct Inner {
     broadcast: LocalBroadcast,
     audience: Arc<RwLock<Audience>>,
     publishing: Mutex<Publishing>,
-    pub(crate) video_frames_pushed: AtomicU64,
-    pub(crate) audio_blocks_pushed: AtomicU64,
+    video_frames_pushed: AtomicU64,
+    audio_blocks_pushed: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -258,6 +269,21 @@ impl Session {
             max_height,
             inner.closed.load(Ordering::SeqCst),
         )
+    }
+
+    /// What this session pushed, and what encodes it.
+    pub fn stats(&self) -> PublishStats {
+        let status = self.inner.broadcast.status().borrow().clone();
+        let encoder = status.renditions.values().find_map(|state| match state {
+            RenditionState::Encoding { encoder } => Some(encoder.clone()),
+            RenditionState::Idle | RenditionState::Failed(_) => None,
+        });
+        PublishStats {
+            video_frames_pushed: self.inner.video_frames_pushed.load(Ordering::Relaxed),
+            audio_blocks_pushed: self.inner.audio_blocks_pushed.load(Ordering::Relaxed),
+            encoder,
+            source_fps: self.inner.broadcast.stats().source_fps,
+        }
     }
 
     /// Ends the session. Every later call returns [`Error::Closed`].

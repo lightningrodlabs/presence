@@ -14,7 +14,7 @@ use iroh_live::{
 };
 use tokio::sync::{mpsc, watch};
 
-use crate::{pick_rendition, AudioBlock, I420Frame};
+use crate::{path_kind, pick_rendition, AudioBlock, I420Frame, PathKind};
 
 /// The player's hold. Not liveness: it trades delay for smooth playout, and
 /// 60 to 100 ms are the values of every Stage 0 run.
@@ -45,7 +45,32 @@ pub enum SubscriptionEvent {
     Audio(AudioBlock),
 }
 
+/// What a subscription received so far, and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubscriptionStats {
+    pub path: PathKind,
+    /// The rendition on screen.
+    pub rendition: Option<String>,
+    /// The decoder in use, such as `openh264`.
+    pub decoder: Option<String>,
+    /// Frames handed to the reader.
+    pub video_frames: u64,
+    /// Frames dropped because the reader was slow.
+    pub video_frames_dropped: u64,
+    pub audio_blocks: u64,
+    /// How far behind the live edge the player runs.
+    pub playout_delay_ms: Option<f64>,
+}
+
+/// What the player last reported: the rendition, the decoder, the delay in ms.
+type PlayerReport = (Option<String>, Option<String>, Option<f64>);
+
+/// How many video frames pass between two reads of the player's report.
+const REPORT_EVERY_FRAMES: u64 = 15;
+
 pub struct Subscription {
+    endpoint: iroh::Endpoint,
+    peer: Option<iroh::EndpointId>,
     events: mpsc::Receiver<SubscriptionEvent>,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
@@ -56,6 +81,7 @@ pub(crate) struct Shared {
     pub(crate) video_frames: AtomicU64,
     pub(crate) video_frames_dropped: AtomicU64,
     pub(crate) audio_blocks: AtomicU64,
+    report: watch::Sender<PlayerReport>,
     closing: tokio::sync::Notify,
 }
 
@@ -69,11 +95,14 @@ impl Subscription {
         session_closed: bool,
     ) -> Subscription {
         let (tx, events) = mpsc::channel(EVENT_QUEUE);
+        let endpoint = node.endpoint().clone();
+        let peer_id = peer.as_ref().ok().copied();
         let shared = Arc::new(Shared {
             max_height: watch::Sender::new(max_height),
             video_frames: AtomicU64::new(0),
             video_frames_dropped: AtomicU64::new(0),
             audio_blocks: AtomicU64::new(0),
+            report: watch::Sender::new((None, None, None)),
             closing: tokio::sync::Notify::new(),
         });
         let task = tokio::spawn({
@@ -95,7 +124,7 @@ impl Subscription {
                 let _ = tx.send(SubscriptionEvent::State(end)).await;
             }
         });
-        Subscription { events, shared, task }
+        Subscription { endpoint, peer: peer_id, events, shared, task }
     }
 
     /// The next event. `None` after `Failed` or `Closed`.
@@ -106,6 +135,32 @@ impl Subscription {
     /// The tallest picture the reader wants.
     pub fn set_max_height(&self, height: u32) {
         self.shared.max_height.send_replace(height);
+    }
+
+    /// A snapshot of the counters, the player's last report and the path in use.
+    pub async fn stats(&self) -> SubscriptionStats {
+        let active: Vec<(bool, bool)> = match self.peer {
+            Some(peer) => self
+                .endpoint
+                .remote_info(peer)
+                .await
+                .iter()
+                .flat_map(|info| info.addrs())
+                .filter(|a| matches!(a.usage(), iroh::endpoint::TransportAddrUsage::Active))
+                .map(|a| (a.addr().is_ip(), a.addr().is_relay()))
+                .collect(),
+            None => vec![],
+        };
+        let (rendition, decoder, playout_delay_ms) = self.shared.report.borrow().clone();
+        SubscriptionStats {
+            path: path_kind(&active),
+            rendition,
+            decoder,
+            video_frames: self.shared.video_frames.load(Ordering::Relaxed),
+            video_frames_dropped: self.shared.video_frames_dropped.load(Ordering::Relaxed),
+            audio_blocks: self.shared.audio_blocks.load(Ordering::Relaxed),
+            playout_delay_ms,
+        }
     }
 
     /// Stops reading. The event stream ends with `Closed`.
@@ -154,6 +209,7 @@ async fn run(
     let player = remote.play(config).map_err(|x| e(&x))?;
     let mut video = player.video_frames();
     let mut audio = player.audio_frames();
+    let mut seen = 0u64;
     loop {
         tokio::select! {
             changed = max_height.changed() => {
@@ -166,6 +222,12 @@ async fn run(
             }
             frame = video.next() => {
                 let Some(frame) = frame else { return Ok(()) };
+                seen += 1;
+                if seen % REPORT_EVERY_FRAMES == 1 {
+                    let status = player.status().borrow().clone();
+                    let delay = player.stats().latency.as_secs_f64() * 1000.0;
+                    shared.report.send_replace((status.rendition, status.decoder, Some(delay)));
+                }
                 let i420 = frame.surface.to_i420().map_err(|x| e(&x))?;
                 let out = I420Frame {
                     width: i420.width(),
