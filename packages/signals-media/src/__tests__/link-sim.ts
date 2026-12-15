@@ -25,12 +25,22 @@
  * delivery in clumps instead: what is ready waits for the next release
  * instant and arrives together.
  *
+ * A profile (`filmstrip-profile.ts`) sets the start level, the bytes
+ * model, the ladders, the maximums and the target link parameters
+ * (`targetLinkParamsFor`); with none the run is the camera's. A profile
+ * with `chunkBytes` sends each clip as parts of at most `budgetUnitBytes`
+ * characters (`filmstrip-chunking.ts`): each part arrives when its own
+ * bytes have crossed the link, carries those bytes into the receiver's
+ * window, and the clip's `seq` is reported only by the part that
+ * completes it, as the carrier's receiver does.
+ *
  * Not modelled: the sender's own upload limit (`decideFilmstripRate`'s
  * send-await half), voice.
  */
 import { feedbackStaleMs, closeIdleWindow, initialRxWindow, recordClipArrival, type RxReport, type RxWindowState } from '../filmstrip-feedback-policy.js';
-import { chooseEncodeLevel, clipBytesModel, maxLevelBps, FILMSTRIP_START } from '../filmstrip-rate-policy.js';
-import { DEFAULT_TARGET_LINK_PARAMS, type TargetLinkParams, type TargetLinkPhase } from '../filmstrip-target-link.js';
+import { budgetUnitBytes, CAMERA_FILMSTRIP_PROFILE, type FilmstripProfile } from '../filmstrip-profile.js';
+import { chooseEncodeLevel, clipBytesModel, maxLevelBps } from '../filmstrip-rate-policy.js';
+import { targetLinkParamsFor, type TargetLinkParams, type TargetLinkPhase } from '../filmstrip-target-link.js';
 import {
   admitClip,
   applyReport,
@@ -103,7 +113,7 @@ export type SimSample = {
 
 type Event =
   | { atMs: number; n: number; type: 'encode' }
-  | { atMs: number; n: number; type: 'arrive'; peer: string; seq: number; bytes: number; sentAtMs: number }
+  | { atMs: number; n: number; type: 'arrive'; peer: string; seq: number; bytes: number; sentAtMs: number; parts: number }
   | { atMs: number; n: number; type: 'idle'; peer: string; windowStartMs: number }
   | { atMs: number; n: number; type: 'report'; peer: string; report: RxReport }
   | { atMs: number; n: number; type: 'second' };
@@ -158,6 +168,8 @@ export function simulateFilmstrip(input: {
   params?: TargetLinkParams;
   maxFps?: number;
   maxSide?: number;
+  /** The carrier's profile. Default the camera. */
+  profile?: FilmstripProfile;
   /** Seed of the noise generator. Default 1. */
   seed?: number;
   /** Called for each change of a target's rate or phase, for reading a run. */
@@ -174,17 +186,20 @@ export function simulateFilmstrip(input: {
     releases.set(key, r);
     return r;
   };
-  const params = input.params ?? DEFAULT_TARGET_LINK_PARAMS;
-  const maxFps = input.maxFps ?? 15;
-  const maxSide = input.maxSide ?? 384;
-  const maxBps = maxLevelBps(maxFps, maxSide, null);
+  const profile = input.profile ?? CAMERA_FILMSTRIP_PROFILE;
+  const params = input.params ?? targetLinkParamsFor(profile);
+  const maxFps = input.maxFps ?? profile.maxFps;
+  const maxSide = input.maxSide ?? profile.maxSide;
+  const maxBps = maxLevelBps(maxFps, maxSide, null, profile);
   const peers = Object.keys(input.targets);
 
   let targets: TargetsState = syncTargets(emptyTargets(), peers, params);
-  let level: { fps: number; side: number } = { fps: FILMSTRIP_START.fps, side: FILMSTRIP_START.side };
+  let level: { fps: number; side: number } = { fps: profile.start.fps, side: profile.start.side };
   let lastSizeChangeAtMs: number | null = null;
   let seq = 0;
 
+  /** Parts of a clip still to arrive, by `${peer}:${seq}`. */
+  const partsLeft = new Map<string, number>();
   const link = new Map<string, { freeAtMs: number; rx: RxWindowState; sentBytes: number; queueMs: number; waitMs: number }>();
   for (const p of peers) link.set(p, { freeAtMs: 0, rx: initialRxWindow(), sentBytes: 0, queueMs: 0, waitMs: 0 });
 
@@ -211,6 +226,7 @@ export function simulateFilmstrip(input: {
       maxFps,
       maxSide,
       clipBytes: null,
+      profile,
     });
     if (next.side !== level.side) lastSizeChangeAtMs = nowMs;
     level = { fps: next.fps, side: next.side };
@@ -234,7 +250,9 @@ export function simulateFilmstrip(input: {
     const now = e.atMs;
     switch (e.type) {
       case 'encode': {
-        const bytes = clipBytesModel(level.side, null);
+        const bytes = clipBytesModel(level.side, null, profile.bytesModel);
+        const unit = budgetUnitBytes(profile, bytes);
+        const parts = Math.ceil(bytes / unit);
         const admission = admitClip(targets, bytes, now);
         targets = admission.state;
         if (admission.admitted.length > 0) {
@@ -245,21 +263,29 @@ export function simulateFilmstrip(input: {
             const start = Math.max(now, l.freeAtMs);
             l.waitMs = Math.max(l.waitMs, start - now);
             const free = Math.max(1000, model.capacityBps(start) - (model.crossLoadBps?.(start) ?? 0));
-            l.freeAtMs = start + ((bytes * 8) / free) * 1000;
+            if (parts > 1) partsLeft.set(`${peer}:${seq}`, parts);
+            let partStart = start;
+            for (let i = 0; i < parts; i++) {
+              const partBytes = i < parts - 1 ? unit : bytes - unit * (parts - 1);
+              const partEnd = partStart + ((partBytes * 8) / free) * 1000;
+              queue.push({
+                atMs: released(
+                  `clip:${peer}`,
+                  stalledUntil(peer, partEnd) + late(model.noise?.clipJitterMeanMs),
+                  model.noise?.clumpGapMeanMs,
+                ),
+                type: 'arrive',
+                peer,
+                seq,
+                bytes: partBytes,
+                sentAtMs: now,
+                parts,
+              });
+              partStart = partEnd;
+            }
+            l.freeAtMs = partStart;
             l.sentBytes += bytes;
             l.queueMs = Math.max(l.queueMs, l.freeAtMs - now);
-            queue.push({
-              atMs: released(
-                `clip:${peer}`,
-                stalledUntil(peer, l.freeAtMs) + late(model.noise?.clipJitterMeanMs),
-                model.noise?.clumpGapMeanMs,
-              ),
-              type: 'arrive',
-              peer,
-              seq,
-              bytes,
-              sentAtMs: now,
-            });
           }
           seq++;
         }
@@ -268,11 +294,21 @@ export function simulateFilmstrip(input: {
       }
       case 'arrive': {
         const l = link.get(e.peer)!;
+        // A part that does not complete its clip records its bytes and no
+        // seq (the carrier's receiver rule for chunked clips).
+        let complete = true;
+        if (e.parts > 1) {
+          const key = `${e.peer}:${e.seq}`;
+          const left = (partsLeft.get(key) ?? 1) - 1;
+          complete = left === 0;
+          if (complete) partsLeft.delete(key);
+          else partsLeft.set(key, left);
+        }
         const r = recordClipArrival(l.rx, {
           nowMs: now,
           bytes: e.bytes,
           transitMs: now - e.sentAtMs,
-          seq: e.seq,
+          ...(complete ? { seq: e.seq } : {}),
         });
         l.rx = r.state;
         if (r.report) sendReport(e.peer, r.report, now);
@@ -309,7 +345,7 @@ export function simulateFilmstrip(input: {
         break;
       }
       case 'second': {
-        const ticked = tickTargets(targets, now, feedbackStaleMs(level.fps), maxBps, params);
+        const ticked = tickTargets(targets, now, feedbackStaleMs(level.fps, profile.fpsSteps[0]), maxBps, params);
         targets = ticked.state;
         for (const c of ticked.changes) input.onChange?.(c, now);
         follow(now);

@@ -25,6 +25,7 @@ guide and the code disagree, the code is what ships.
 - [Wire format](#wire-format)
 - [Receiving video](#receiving-video)
 - [Send pacing and acknowledgements](#send-pacing-and-acknowledgements)
+- [Screen share](#screen-share)
 - [Stats and forensics](#stats-and-forensics)
 - [Worker and worklet delivery](#worker-and-worklet-delivery)
 - [Opus backends](#opus-backends)
@@ -517,6 +518,58 @@ and size in use.
 anything arrived from the signals target heard most recently, from
 `host.heardFromAgoMs`) and `prevReason`. At `SIGNALS_SILENCE_VIDEO_MS` (2.5 s)
 of silence it returns `voice-only` with reason `peers-silent`.
+
+---
+
+## Screen share
+
+Since 0.4.0 a second `FilmstripCarrier` can send a screen share over the same
+channel. It is the same class with a different profile.
+
+**The profile.** `new FilmstripCarrier(SCREEN_FILMSTRIP_PROFILE)` sends frames
+that keep their aspect, with the longer edge at the capture side (`fit`
+geometry, `fitDimensions` in `filmstrip-worker.ts`). Its sides are 480 to
+1280 px and its frame rates 0.5 to 5 fps. It starts at 800 px and 1 fps. When
+the rate falls it gives up frame rate before size, so text stays readable. The
+camera carrier keeps `CAMERA_FILMSTRIP_PROFILE`, the default. Both profiles are
+in `filmstrip-profile.ts`, pinned in `__tests__/filmstrip-profile.test.ts`.
+
+**The track is borrowed.** `FilmstripHost.acquireVideo` hands the carrier a
+video track. For the screen carrier, return the share's own track. The share
+still owns it. The handle's `release()` must not stop that track, because the
+carrier calls `release()` at every capture stop, while the share may go on (on
+WebRTC, or to other peers). Use a separate host record per carrier, since
+`acquireVideo` and `targets()` differ.
+
+**Chunking.** A screen clip is far larger than a camera clip, and the channel
+is one ordered stream shared with voice. The screen profile has `chunkBytes`
+(`SCREEN_CHUNK_BYTES`, 8192 base64 characters), so a larger clip goes out as
+parts, one in flight. A voice batch can go out between two parts. Each part
+carries `part` and `parts`. The receiver assembles them and acknowledges the
+clip only when its last part arrives (`filmstrip-chunking.ts`, pinned in
+`__tests__/filmstrip-chunking.test.ts` and
+`__tests__/filmstrip-chunk-carrier.test.ts`). A 0.3.0 receiver cannot read
+parts, so send screen clips only to peers that declare they can (see the
+CHANGELOG's 0.4.0 Interop paragraph).
+
+**The ceiling.** `setLevelCeiling({ fps, side })` caps a carrier's level,
+whatever its rate mode, until it is set to `null`. Use it to give one carrier
+priority on a shared upload: for example, cap the camera while a screen is
+shared. `getRateMode()` still reads the user's own mode, and `unbind()` clears
+the ceiling. Pinned in `__tests__/filmstrip-level-ceiling.test.ts`.
+
+**The tee.** Each filmstrip carrier's rate policy drains its own send timings.
+With one shared `SendTimings`, whichever carrier drains first empties it for
+the other. Give the voice carrier `teeSendTimings(cameraTimings,
+screenTimings)` (`send-timing.ts`) as its `sendTimings()`, and give each
+filmstrip carrier its own record. Voice then writes its sends into both. The
+tee's own `drain()` throws. Pinned in `__tests__/send-timing-tee.test.ts`.
+
+**What to expect.** The link simulation
+`__tests__/filmstrip-screen-link-sim.test.ts` runs the screen profile on steady
+links. On 1 Mbps it reaches 1280 px and takes about 78% of the link. On
+300 kbps it stays at 1280 px and 0.5 fps and takes about 39%, under the 50% the
+test wants (a `test.fails` case).
 
 ---
 
