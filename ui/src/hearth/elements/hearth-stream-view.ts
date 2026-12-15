@@ -19,7 +19,7 @@ import { decideAckMark } from '../hearth-ack-mark.js';
 import { hearthTimeline, type HearthCut } from '../hearth-history.js';
 import type { HearthMessage } from '../hearth-stream.js';
 import type { RoomHearth } from '../room-hearth.js';
-import { hearthMessageParts } from './hearth-text.js';
+import { hearthMessageParts, type HearthMentionName } from './hearth-text.js';
 import { hearthTime } from './hearth-time.js';
 
 /** How close to the end the view must be to follow new messages, in pixels. */
@@ -101,13 +101,34 @@ export class HearthStreamView extends LitElement {
     return s.scrollHeight - (s.scrollTop + s.clientHeight) < AT_BOTTOM_SLACK_PX;
   }
 
-  private _renderText(text: string) {
-    return hearthMessageParts(text).map(part => {
+  /** Who a mention is marked for: us, then everyone whose nickname we know. */
+  private _mentionNames(): HearthMentionName[] {
+    const hearth = this.hearth;
+    if (!hearth) return [];
+    const names: HearthMentionName[] = [];
+    const seen = new Set<string>();
+    const add = (nickname: string | undefined, me: boolean) => {
+      if (!nickname || seen.has(nickname.toLowerCase())) return;
+      seen.add(nickname.toLowerCase());
+      names.push({ nickname, me });
+    };
+    add(hearth.myNickname(), true);
+    for (const agent of this._reachable) add(hearth.nicknameOf(agent), false);
+    for (const message of this._messages) {
+      if (message.from !== hearth.myPubKey) add(hearth.nicknameOf(message.from), false);
+    }
+    return names;
+  }
+
+  private _renderText(text: string, names: HearthMentionName[]) {
+    return hearthMessageParts(text, names).map(part => {
       switch (part.kind) {
         case 'text':
           return part.text;
         case 'link':
           return html`<a href=${part.href} target="_blank" rel="noopener noreferrer">${part.text}</a>`;
+        case 'mention':
+          return html`<span class="mention ${part.me ? 'mention-me' : ''}">${part.text}</span>`;
         case 'break':
           return html`<br />`;
         default: {
@@ -146,7 +167,12 @@ export class HearthStreamView extends LitElement {
     `;
   }
 
-  private _renderMessage(message: HearthMessage, beforeCut: boolean, now: number) {
+  private _renderMessage(
+    message: HearthMessage,
+    beforeCut: boolean,
+    now: number,
+    names: HearthMentionName[],
+  ) {
     const mine = message.from === this.hearth?.myPubKey;
     return html`
       <div class="msg ${mine ? 'mine' : ''} ${beforeCut ? 'before-cut' : ''}">
@@ -161,7 +187,7 @@ export class HearthStreamView extends LitElement {
           <span class="time">${hearthTime(message.created, now)}</span>
         </div>
         <div class="msg-body">
-          <div class="msg-text">${this._renderText(message.text)}</div>
+          <div class="msg-text">${this._renderText(message.text, names)}</div>
           ${mine ? this._renderMark(message) : ''}
         </div>
       </div>
@@ -181,6 +207,7 @@ export class HearthStreamView extends LitElement {
     // message times are wall-clock times, so "today" is decided on the same clock.
     const now = Date.now();
     const items = hearthTimeline(this._messages, this._cuts);
+    const names = this._mentionNames();
     return html`
       <div class="stream">
         ${repeat(
@@ -189,7 +216,7 @@ export class HearthStreamView extends LitElement {
           item =>
             item.type === 'cut'
               ? this._renderCut(item.cuts, now)
-              : this._renderMessage(item.message, item.beforeCut, now),
+              : this._renderMessage(item.message, item.beforeCut, now, names),
         )}
       </div>
     `;
@@ -249,6 +276,16 @@ export class HearthStreamView extends LitElement {
       flex: 1;
       font-size: 15px;
       white-space: pre-wrap;
+    }
+    .mention {
+      font-weight: 600;
+      color: #c6d2ff;
+    }
+    .mention-me {
+      background: #facece40;
+      color: #facece;
+      border-radius: 4px;
+      padding: 0 2px;
     }
     a {
       color: inherit;

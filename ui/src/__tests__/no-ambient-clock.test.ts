@@ -89,6 +89,7 @@ const PINNED_FILES: Array<{
   { relPath: '../hearth/room-hearth.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-enabled.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-ack-mark.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-mentions.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/elements/hearth-text.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/elements/hearth-draft.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/elements/hearth-input-keys.ts', patterns: FULL_PATTERNS },

@@ -67,3 +67,22 @@ describe('hearthMessageParts', () => {
     expect(hearthMessageParts('')).toEqual([]);
   });
 });
+
+describe('hearthMessageParts with names', () => {
+  it('splits a whole @nickname out of text and keeps the rest', () => {
+    expect(
+      hearthMessageParts('hi @Ann, see https://x.org @Anna', [{ nickname: 'Ann', me: true }]),
+    ).toEqual([
+      { kind: 'text', text: 'hi ' },
+      { kind: 'mention', text: '@Ann', me: true },
+      { kind: 'text', text: ', see ' },
+      { kind: 'link', href: 'https://x.org', text: 'https://x.org' },
+      { kind: 'text', text: ' @Anna' },
+    ]);
+  });
+
+  it('without names the parts are as before', () => {
+    expect(hearthMessageParts('hi @Ann')).toEqual([{ kind: 'text', text: 'hi @Ann' }]);
+  });
+});
+

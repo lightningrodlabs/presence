@@ -3,7 +3,8 @@
 // `src/renderer/src/groups/elements/foyer-input.ts` at 3ae5522c (Enter sends,
 // Shift+Enter is a new line, an unsent draft is given back); not a copy: a
 // native textarea, text only (mentions, images, files and dictation come in
-// later tasks).
+// later tasks). The `@` popup follows the same file: `hearth-mentions.ts`
+// finds the query, `hearth-mention-popup.ts` shows the candidates.
 
 import { css, html, LitElement } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
@@ -14,7 +15,14 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 
 import { MAX_MESSAGE_CHARACTERS } from '../hearth-payload.js';
 import { giveBack, type HearthDraft } from './hearth-draft.js';
+import {
+  insertMention,
+  mentionCandidates,
+  mentionQuery,
+  type MentionMember,
+} from '../hearth-mentions.js';
 import { inputKeyAction } from './hearth-input-keys.js';
+import './hearth-mention-popup.js';
 
 @localized()
 @customElement('hearth-input')
@@ -23,11 +31,25 @@ export class HearthInput extends LitElement {
   @property({ attribute: false })
   send: ((draft: HearthDraft) => Promise<HearthDraft | undefined>) | undefined;
 
+  /** The members that can be mentioned now; read on each keystroke, because profiles load late. */
+  @property({ attribute: false })
+  members: () => MentionMember[] = () => [];
+
   @query('textarea')
   private _textarea!: HTMLTextAreaElement;
 
   @state()
   private _text = '';
+
+  /** The mention being typed, if any: where its `@` is and what follows it. */
+  @state()
+  private _mention: { start: number; query: string } | undefined;
+
+  @state()
+  private _selectedCandidate = 0;
+
+  /** The `@` whose popup the user closed with Escape. */
+  private _dismissedMention: number | undefined;
 
   focusInput() {
     this._textarea?.focus();
@@ -36,6 +58,36 @@ export class HearthInput extends LitElement {
   private _setText(text: string) {
     if (this._textarea) this._textarea.value = text;
     this._text = text;
+    this._mention = undefined;
+    this._dismissedMention = undefined;
+  }
+
+  private get _candidates(): MentionMember[] {
+    return this._mention ? mentionCandidates(this._mention.query, this.members()) : [];
+  }
+
+  private _updateMention() {
+    const mention = mentionQuery(this._textarea.value, this._textarea.selectionStart ?? 0);
+    if (mention?.start !== this._dismissedMention) this._dismissedMention = undefined;
+    if (mention?.start !== this._mention?.start || mention?.query !== this._mention?.query) {
+      this._selectedCandidate = 0;
+    }
+    this._mention = this._dismissedMention === undefined ? mention : undefined;
+  }
+
+  private async _pickMention(member: MentionMember) {
+    const textarea = this._textarea;
+    if (!this._mention || !textarea) return;
+    const { text, caret } = insertMention(
+      textarea.value,
+      textarea.selectionStart,
+      this._mention.start,
+      member.nickname,
+    );
+    this._setText(text);
+    await this.updateComplete;
+    this.focusInput();
+    textarea.setSelectionRange(caret, caret);
   }
 
   private get _overBy(): number {
@@ -57,16 +109,44 @@ export class HearthInput extends LitElement {
   }
 
   private _onKeydown(e: KeyboardEvent) {
-    const action = inputKeyAction(e, false);
-    if (action !== 'send') return;
+    const candidates = this._candidates;
+    const action = inputKeyAction(e, candidates.length > 0);
+    if (!action) return;
     e.preventDefault();
     e.stopPropagation();
-    void this._send();
+    const selected = Math.min(this._selectedCandidate, candidates.length - 1);
+    switch (action) {
+      case 'send':
+        void this._send();
+        break;
+      case 'pick':
+        void this._pickMention(candidates[selected]);
+        break;
+      case 'next':
+        this._selectedCandidate = (selected + 1) % candidates.length;
+        break;
+      case 'previous':
+        this._selectedCandidate = (selected + candidates.length - 1) % candidates.length;
+        break;
+      case 'dismiss':
+        this._dismissedMention = this._mention?.start;
+        this._mention = undefined;
+        break;
+      default: {
+        const _exhaustive: never = action;
+        return _exhaustive;
+      }
+    }
   }
 
   render() {
     const over = this._overBy;
     return html`
+      <hearth-mention-popup
+        .candidates=${this._candidates}
+        .selected=${this._selectedCandidate}
+        @pick=${(e: CustomEvent<MentionMember>) => void this._pickMention(e.detail)}
+      ></hearth-mention-popup>
       ${over > 0
         ? html`<div class="too-long" role="status">
             ${msg(str`${over} characters over the limit`)}
@@ -79,6 +159,16 @@ export class HearthInput extends LitElement {
           placeholder=${msg('Write to the room…')}
           @input=${(e: Event) => {
             this._text = (e.target as HTMLTextAreaElement).value;
+            this._updateMention();
+          }}
+          @keyup=${(e: KeyboardEvent) => {
+            if (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End') {
+              this._updateMention();
+            }
+          }}
+          @click=${() => this._updateMention()}
+          @blur=${() => {
+            this._mention = undefined;
           }}
           @keydown=${this._onKeydown}
         ></textarea>

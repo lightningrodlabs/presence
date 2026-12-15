@@ -114,7 +114,10 @@ export class HearthPanel extends LitElement {
             ${msg('Nobody else is here now. Messages reach only people who are here.')}
           </div>`
         : ''}
-      <hearth-input .send=${this._send}></hearth-input>
+      <hearth-input
+        .send=${this._send}
+        .members=${() => this.hearth?.mentionMembers() ?? []}
+      ></hearth-input>
     `;
   }
 

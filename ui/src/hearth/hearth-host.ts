@@ -3,6 +3,7 @@
 // `ui/src/hearth/` that knows `RoomClient`; agents on the wire are bytes and
 // become base64 strings here, at the boundary.
 
+import { get } from '@holochain-open-dev/stores';
 import {
   decodeHashFromBase64,
   encodeHashToBase64,
@@ -13,6 +14,7 @@ import type { RoomClient } from '../room/room-client.js';
 import { parseSignalPayload } from '../signal-payload.js';
 import type { KeyValueStore } from '../store-deps.js';
 import type { RoomSignal } from '../types.js';
+import type { ProfilesView } from '../host/host.js';
 import type { HearthHistoryStorage } from './hearth-history.js';
 import { IndexedDbHearthImageStore } from './hearth-image-store.js';
 import { HEARTH_MODULE_ID, type HearthChunk } from './hearth-payload.js';
@@ -36,9 +38,38 @@ export interface HearthHost {
   signalsMediaTargets(): AgentPubKeyB64[];
   storage: HearthHistoryStorage;
   retention: { get(): number; set(days: number): void };
+  /** Our own nickname; undefined until our profile has loaded. Never logged. */
+  myNickname(): string | undefined;
+  /** An agent's nickname; undefined until its profile has loaded. Never logged. */
+  nicknameOf(agent: AgentPubKeyB64): string | undefined;
   saveFile?(name: string, bytes: Uint8Array): Promise<void>;
   /** Counts and states only: never message text, file names or nicknames. */
   log(line: string): void;
+}
+
+/**
+ * The two synchronous nickname reads of a `HearthHost`, over the profiles the
+ * views read. A profile that has not loaded (or has no nickname) gives
+ * undefined.
+ */
+export function nicknameReaders(
+  profiles: ProfilesView,
+): Pick<HearthHost, 'myNickname' | 'nicknameOf'> {
+  const nicknameIn = (status: unknown): string | undefined => {
+    const s = status as { status?: string; value?: { entry?: { nickname?: unknown } } } | undefined;
+    const nickname = s?.status === 'complete' ? s.value?.entry?.nickname : undefined;
+    return typeof nickname === 'string' && nickname.trim() !== '' ? nickname : undefined;
+  };
+  return {
+    myNickname: () => nicknameIn(get(profiles.myProfile)),
+    nicknameOf: agent => {
+      try {
+        return nicknameIn(get(profiles.profiles.get(decodeHashFromBase64(agent))!));
+      } catch {
+        return undefined;
+      }
+    },
+  };
 }
 
 /** Filled by `room-container.ts` while a call is open. */
@@ -65,6 +96,8 @@ export function hearthHostFor(input: {
   local: Storage;
   session: KeyValueStore;
   idb: IDBFactory | undefined;
+  myNickname: HearthHost['myNickname'];
+  nicknameOf: HearthHost['nicknameOf'];
   log: (line: string) => void;
 }): { host: HearthHost; slots: HearthHostSlots; dispose(): void } {
   const { roomClient, roomKey, local, session } = input;
@@ -103,6 +136,8 @@ export function hearthHostFor(input: {
       get: () => hearthRetentionDays(local),
       set: days => setHearthRetentionDays(local, days),
     },
+    myNickname: input.myNickname,
+    nicknameOf: input.nicknameOf,
     log: input.log,
   };
 

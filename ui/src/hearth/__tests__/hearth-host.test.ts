@@ -4,7 +4,9 @@ import { ManualClock } from '../../clock.testing.js';
 import type { RoomClient } from '../../room/room-client.js';
 import { FakeKeyValueStore } from '../../store-deps.testing.js';
 import type { RoomSignal } from '../../types.js';
-import { hearthHostFor } from '../hearth-host.js';
+import { readable } from '@holochain-open-dev/stores';
+import type { ProfilesView } from '../../host/host.js';
+import { hearthHostFor, nicknameReaders } from '../hearth-host.js';
 import { HEARTH_MODULE_ID, type HearthChunk } from '../hearth-payload.js';
 
 const key = (fill: number) => new Uint8Array(39).fill(fill) as AgentPubKey;
@@ -46,6 +48,8 @@ function setup() {
     local,
     session,
     idb: undefined,
+    myNickname: () => 'Me',
+    nicknameOf: agent => (agent === encodeHashToBase64(ANA) ? 'Ana' : undefined),
     log: () => {},
   });
   const received: Array<[string, unknown]> = [];
@@ -137,3 +141,43 @@ describe('hearthHostFor', () => {
     expect(host.retention.get()).toBe(7);
   });
 });
+
+describe('hearthHostFor nicknames', () => {
+  it('hands on the two nickname readers it was given', () => {
+    const { host } = setup();
+    expect(host.myNickname()).toBe('Me');
+    expect(host.nicknameOf(encodeHashToBase64(ANA))).toBe('Ana');
+    expect(host.nicknameOf('uhCAkother')).toBeUndefined();
+  });
+});
+
+describe('nicknameReaders', () => {
+  const profiles = (answers: Record<string, unknown>) =>
+    ({
+      myProfile: readable(answers.me),
+      profiles: { get: (agent: AgentPubKey) => readable(answers[encodeHashToBase64(agent)]) },
+    }) as unknown as ProfilesView;
+  const loaded = (nickname: string) => ({ status: 'complete', value: { entry: { nickname } } });
+
+  it('reads a loaded profile synchronously', () => {
+    const r = nicknameReaders(
+      profiles({ me: loaded('Me'), [encodeHashToBase64(ANA)]: loaded('Ana') }),
+    );
+    expect(r.myNickname()).toBe('Me');
+    expect(r.nicknameOf(encodeHashToBase64(ANA))).toBe('Ana');
+  });
+
+  it('gives undefined for a profile not loaded, missing or blank', () => {
+    const r = nicknameReaders(
+      profiles({
+        me: { status: 'pending' },
+        [encodeHashToBase64(ANA)]: { status: 'complete', value: undefined },
+        [encodeHashToBase64(key(3))]: loaded('  '),
+      }),
+    );
+    expect(r.myNickname()).toBeUndefined();
+    expect(r.nicknameOf(encodeHashToBase64(ANA))).toBeUndefined();
+    expect(r.nicknameOf(encodeHashToBase64(key(3)))).toBeUndefined();
+  });
+});
+

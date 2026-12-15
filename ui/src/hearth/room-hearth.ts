@@ -8,6 +8,7 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
 import { derived, get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import type { Attachment } from './hearth-attachment.js';
+import { mentions, type MentionMember } from './hearth-mentions.js';
 import { HearthHistory } from './hearth-history.js';
 import type { HearthHost } from './hearth-host.js';
 import { MAX_MESSAGE_CHARACTERS, parseHearthChunk, type HearthChunk } from './hearth-payload.js';
@@ -113,6 +114,24 @@ export class RoomHearth {
     });
   }
 
+  myNickname(): string | undefined {
+    return this.host.myNickname();
+  }
+
+  nicknameOf(agent: AgentPubKeyB64): string | undefined {
+    return this.host.nicknameOf(agent);
+  }
+
+  /** The reachable agents with a nickname: who the `@` popup offers. */
+  mentionMembers(): MentionMember[] {
+    const members: MentionMember[] = [];
+    for (const agent of get(this._reachable)) {
+      const nickname = this.host.nicknameOf(agent);
+      if (nickname) members.push({ agent, nickname });
+    }
+    return members;
+  }
+
   markRead(): void {
     this._unread.set({ count: 0, mentioned: false });
   }
@@ -142,7 +161,13 @@ export class RoomHearth {
         });
         if (isNew) {
           this.history.save();
-          if (!this.visible) this._unread.update(u => ({ ...u, count: u.count + 1 }));
+          if (!this.visible) {
+            const mentioned = mentions(chunk.text, this.host.myNickname() ?? '');
+            this._unread.update(u => ({
+              count: u.count + 1,
+              mentioned: u.mentioned || mentioned,
+            }));
+          }
         }
         // A repeat is acked again: our earlier Ack can have been lost.
         this.sendQuietly([from], { t: 'Ack', created: chunk.created });

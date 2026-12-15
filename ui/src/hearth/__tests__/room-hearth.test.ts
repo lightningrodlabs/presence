@@ -237,3 +237,23 @@ describe('RoomHearth', () => {
     expect(hearth.myPubKey).toBe(ME);
   });
 });
+
+describe('RoomHearth mentions', () => {
+  it('marks unread as mentioned for a mention of me, not for a longer nickname', () => {
+    const { host, hearth, clock } = setup();
+    host.myNickname = () => 'Ann';
+    host.deliver(ANA, { t: 'Msg', created: clock.now() - 2, text: 'hi @Anna' });
+    expect(get(hearth.unread)).toEqual({ count: 1, mentioned: false });
+    host.deliver(ANA, { t: 'Msg', created: clock.now() - 1, text: 'hi @ann!' });
+    expect(get(hearth.unread)).toEqual({ count: 2, mentioned: true });
+    hearth.markRead();
+    expect(get(hearth.unread)).toEqual({ count: 0, mentioned: false });
+  });
+
+  it('with no nickname of mine nothing is a mention', () => {
+    const { host, hearth, clock } = setup();
+    host.deliver(ANA, { t: 'Msg', created: clock.now(), text: '@undefined @' });
+    expect(get(hearth.unread).mentioned).toBe(false);
+  });
+});
+

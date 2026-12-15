@@ -239,6 +239,98 @@ describe('<hearth-panel>', () => {
   });
 });
 
+describe('mentions', () => {
+  const key = (textarea: HTMLTextAreaElement, init: KeyboardEventInit) =>
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true, ...init }));
+  const type = (textarea: HTMLTextAreaElement, text: string) => {
+    textarea.value = text;
+    textarea.setSelectionRange(text.length, text.length);
+    textarea.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  };
+  /** A room where Ana (reachable, named) can be mentioned. */
+  async function withAna() {
+    const { host, hearth } = setup();
+    host.nicknames[ANA] = 'Anna Lee';
+    host.deliver(ANA, { t: 'Ping', created: host.clock.now() });
+    const send = vi.spyOn(hearth, 'sendText');
+    const el = await mount(hearth);
+    const textarea = queryDeep(el, 'textarea') as HTMLTextAreaElement;
+    return { host, hearth, el, textarea, send };
+  }
+
+  it('opens a popup of reachable named members at @, and Enter picks instead of sending', async () => {
+    const { el, textarea, send } = await withAna();
+    type(textarea, 'hi @an');
+    await settle(el);
+    expect(queryDeep(el, '.mention-option')?.textContent).toContain('Anna Lee');
+
+    key(textarea, { key: 'Enter' });
+    await settle(el);
+    expect(send).not.toHaveBeenCalled();
+    expect(textarea.value).toBe('hi @Anna Lee ');
+    expect(queryDeep(el, '.mention-option')).toBeUndefined();
+  });
+
+  it('lists nobody who is not reachable or has no nickname', async () => {
+    const { host, el, textarea } = await withAna();
+    host.nicknames[BEN] = 'Anders';
+    type(textarea, '@an');
+    await settle(el);
+    expect(queryAllDeep(el.shadowRoot!, '.mention-option')).toHaveLength(1);
+  });
+
+  it('Enter while composing neither picks nor sends', async () => {
+    const { el, textarea, send } = await withAna();
+    type(textarea, 'hi @an');
+    await settle(el);
+    key(textarea, { key: 'Enter', isComposing: true });
+    await settle(el);
+    expect(send).not.toHaveBeenCalled();
+    expect(textarea.value).toBe('hi @an');
+    expect(queryDeep(el, '.mention-option')).toBeDefined();
+  });
+
+  it('Escape closes the popup and keeps the text', async () => {
+    const { el, textarea, send } = await withAna();
+    type(textarea, '@an');
+    await settle(el);
+    key(textarea, { key: 'Escape' });
+    await settle(el);
+    expect(queryDeep(el, '.mention-option')).toBeUndefined();
+    expect(textarea.value).toBe('@an');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('negative control: with no popup Enter sends', async () => {
+    const { el, textarea, send } = await withAna();
+    type(textarea, 'plain');
+    await settle(el);
+    key(textarea, { key: 'Enter' });
+    await settle(el);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a mention of me renders with class mention-me, a mention of another without it', async () => {
+    const { host, hearth } = setup();
+    host.myNickname = () => 'Ann';
+    host.nicknames[BEN] = 'Ben';
+    host.deliver(BEN, { t: 'Ping', created: host.clock.now() });
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'hey @Ann and @Ben, @Anna' });
+    const el = await mount(hearth);
+    const marks = queryAllDeep(el.shadowRoot!, '.msg-text .mention');
+    expect(marks.map(m => m.textContent)).toEqual(['@Ann', '@Ben']);
+    expect(marks.map(m => m.classList.contains('mention-me'))).toEqual([true, false]);
+    expect(queryDeep(el, '.msg-text')!.textContent).toBe('hey @Ann and @Ben, @Anna');
+  });
+
+  it('negative control: no nickname of mine, no mention-me', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'hey @Ann' });
+    const el = await mount(hearth);
+    expect(queryDeep(el, '.mention-me')).toBeUndefined();
+  });
+});
+
 describe('source pins', () => {
   const roomView = readFileSync(join(__dirname, '../../room/room-view.ts'), 'utf8');
 

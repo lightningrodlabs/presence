@@ -31,7 +31,7 @@ import { PresenceLogger } from '../logging';
 import { roomTranscriptKey } from './transcripts/store';
 import { systemClock } from '../clock';
 import { hearthEnabled } from '../hearth/hearth-enabled';
-import { hearthHostFor, type HearthHostSlots } from '../hearth/hearth-host';
+import { hearthHostFor, nicknameReaders, type HearthHostSlots } from '../hearth/hearth-host';
 import { IndexedDbHearthImageStore } from '../hearth/hearth-image-store';
 import { removeExpiredHearthHistories } from '../hearth/hearth-storage';
 import { RoomHearth } from '../hearth/room-hearth';
@@ -170,6 +170,7 @@ export class RoomContainer extends LitElement {
       local: window.localStorage,
       session: window.sessionStorage,
       idb: window.indexedDB,
+      ...nicknameReaders(this._host.profiles),
       log: line => this._presenceLogger?.logCustomMessage(line),
     });
     this._hearthSlots = slots;

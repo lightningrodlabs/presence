@@ -28,6 +28,8 @@ export type FakeHearthHost = HearthHost & {
   agents: AgentPubKeyB64[];
   /** The agents `isBlocked` answers true for; tests may change it. */
   blocked: Set<AgentPubKeyB64>;
+  /** `nicknameOf` answers from this; tests may change it. */
+  nicknames: Record<AgentPubKeyB64, string>;
   /** When true, `send` rejects. */
   failSends: boolean;
   /** The local store the history is kept in; pass it to a second host to restart. */
@@ -78,7 +80,10 @@ export function makeFakeHearthHost(overrides: FakeHearthHostOverrides = {}): Fak
     logs: [],
     agents: overrides.agents ?? [],
     blocked: new Set(),
+    nicknames: {},
     failSends: false,
+    myNickname: () => undefined,
+    nicknameOf: agent => host.nicknames[agent],
     afterSend: [],
     send(to, chunk) {
       const record: FakeSend = { to: [...to], chunk, at: clock.now() };
