@@ -485,7 +485,28 @@ async fn watch(
     let mut frames = player.video_frames();
     let mut delays: Vec<f64> = Vec::new();
     let mut first = None;
+    // Which kind of address carries the data: sampled every 30 frames.
+    let peer = ticket.parse::<BroadcastTicket>().ok().map(|t| t.peer());
+    let (mut direct, mut relayed, mut unknown) = (0u32, 0u32, 0u32);
     for i in 1..=count {
+        if i % 30 == 0 {
+            let info = match peer {
+                Some(p) => endpoint.remote_info(p).await,
+                None => None,
+            };
+            let active: Vec<_> = info
+                .iter()
+                .flat_map(|r| r.addrs())
+                .filter(|a| format!("{:?}", a.usage()) == "Active")
+                .collect();
+            if active.iter().any(|a| a.addr().is_ip()) {
+                direct += 1;
+            } else if active.iter().any(|a| a.addr().is_relay()) {
+                relayed += 1;
+            } else {
+                unknown += 1;
+            }
+        }
         let frame = tokio::time::timeout(Duration::from_secs(10), frames.next())
             .await?
             .ok_or("the video ended")?;
@@ -521,7 +542,7 @@ async fn watch(
     delays.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let pick = |q: f64| delays.get(((delays.len() as f64 - 1.0) * q) as usize).copied();
     println!(
-        "summary frames={count} fps={:.1} delay_p50={:?} delay_p99={:?} delay_max={:?} audio_frames={} decoder={:?}",
+        "summary frames={count} fps={:.1} delay_p50={:?} delay_p99={:?} delay_max={:?} audio_frames={} decoder={:?} path_samples=direct:{direct},relay:{relayed},unknown:{unknown}",
         (count.saturating_sub(1)) as f64 / secs.max(0.001),
         pick(0.5),
         pick(0.99),
