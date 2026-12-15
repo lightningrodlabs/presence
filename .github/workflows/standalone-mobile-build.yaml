@@ -287,7 +287,10 @@ jobs:
           echo "log bundle: $D"
           [ -n "$D" ] || exit 0
           ls -l "$D"
-          grep -h -iE 'error|fail|bundle identifier|bundleId|teamID|team id|register|profile|unauthor|forbidden|status' "$D"/*.log | grep -v -iE 'BEGIN|PRIVATE KEY' | cut -c1-600 | tail -150
+          for f in IDEDistributionAppStoreConnect.log IDEDistributionProvisioning.log DVTITunesSoftwareService.log; do
+            echo "=== $f"
+            grep -v -iE 'BEGIN|PRIVATE KEY|token|Bearer' "$D/$f" | cut -c1-1500
+          done
 
       - name: Upload to TestFlight
         if: steps.have.outputs.yes == 'true'
