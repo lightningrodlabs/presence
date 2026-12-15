@@ -6,6 +6,14 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::connection;
 
+/// The connections one bridge holds at a time. One more is closed at once.
+/// It bounds what programs on this machine can make the bridge hold before a
+/// hello. Not a liveness threshold.
+pub const MAX_CONNECTIONS: usize = 16;
+/// The pause after a failed accept, so that a lasting error (no file
+/// descriptor left) does not spin. Not a liveness threshold.
+const ACCEPT_ERROR_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// What the host gives the bridge.
 #[derive(Debug, Clone, Default)]
 pub struct BridgeConfig {
@@ -36,7 +44,14 @@ impl Bridge {
                 loop {
                     tokio::select! {
                         accepted = listener.accept() => {
-                            let Ok((stream, _)) = accepted else { continue };
+                            let Ok((stream, _)) = accepted else {
+                                tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+                                continue;
+                            };
+                            if connections.len() >= MAX_CONNECTIONS {
+                                // Dropping the stream closes it.
+                                continue;
+                            }
                             connections.spawn(connection::run(stream, token.clone(), config.relay_url.clone()));
                         }
                         Some(_) = connections.join_next() => {}

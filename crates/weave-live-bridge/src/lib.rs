@@ -7,4 +7,5 @@ mod server;
 pub mod wire;
 
 pub use connection::{HELLO_TIMEOUT, MEDIA_QUEUE};
+pub use server::MAX_CONNECTIONS;
 pub use server::{Bridge, BridgeConfig};

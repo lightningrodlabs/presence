@@ -8,6 +8,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::handshake::server::{
+    ErrorResponse, Request as HandshakeRequest, Response as HandshakeResponse,
+};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use weave_live::{
@@ -18,14 +22,41 @@ use weave_live::{
 use crate::control::{self, BridgeCounters, Code, Op, Request};
 use crate::wire::{self, Media, MAX_MESSAGE_BYTES};
 
-/// How long a new connection has to say hello. Handshake timing, not a liveness threshold.
+/// How long a new connection has to upgrade to a WebSocket and say hello.
+/// Handshake timing, not a liveness threshold.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Media messages that can wait for the page. One more is dropped and counted.
 /// It bounds how late media can reach a slow page. Not a liveness threshold.
 pub const MEDIA_QUEUE: usize = 16;
 /// The WebSocket library ends the connection above this size. A message
 /// between `MAX_MESSAGE_BYTES` and this is counted as bad and the socket stays.
-const SOCKET_MESSAGE_LIMIT: usize = 4 * MAX_MESSAGE_BYTES;
+const SOCKET_MESSAGE_LIMIT: usize = 2 * MAX_MESSAGE_BYTES;
+
+/// Whether a connection with this `Origin` header gets a handshake. A browser
+/// sets the header and a page cannot change it. So a page of a web site
+/// (`http` or `https` on a host that is not this machine) is refused, and so
+/// is the opaque origin `null`, which a sandboxed frame of any site sends.
+/// The app's own page is admitted: a custom scheme (`tauri://localhost`), or
+/// `http` on this machine (`http://localhost:1420` under `tauri dev`,
+/// `http://tauri.localhost`). A program that is not a browser sends no header
+/// or any header it likes: the token is what stops it.
+pub fn origin_admitted(origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    let Some((scheme, rest)) = origin.split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return true;
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    }
+    .to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "::1"
+}
 
 #[derive(Default)]
 struct Counters {
@@ -80,13 +111,29 @@ pub(crate) async fn run(stream: TcpStream, token: Arc<str>, relay_url: Option<St
     let mut config = WebSocketConfig::default();
     config.max_message_size = Some(SOCKET_MESSAGE_LIMIT);
     config.max_frame_size = Some(SOCKET_MESSAGE_LIMIT);
-    let Ok(socket) = tokio_tungstenite::accept_async_with_config(stream, Some(config)).await else { return };
-    let (mut sink, mut source) = socket.split();
-
-    // The hello comes before anything else exists for this connection.
-    let hello = tokio::time::timeout(HELLO_TIMEOUT, source.next()).await;
-    let said = match hello {
-        Ok(Some(Ok(Message::Text(text)))) => Some(text),
+    // One limit for the upgrade and the hello: a connection that does neither
+    // holds nothing after it.
+    let greeted = tokio::time::timeout(HELLO_TIMEOUT, async {
+        let refuse_other_sites = |request: &HandshakeRequest, response: HandshakeResponse| {
+            let origin = request.headers().get("origin").map(|v| v.to_str().unwrap_or("null"));
+            if origin_admitted(origin) {
+                Ok(response)
+            } else {
+                let mut refusal = ErrorResponse::new(None);
+                *refusal.status_mut() = StatusCode::FORBIDDEN;
+                Err(refusal)
+            }
+        };
+        let socket = tokio_tungstenite::accept_hdr_async_with_config(stream, refuse_other_sites, Some(config)).await.ok()?;
+        let (sink, mut source) = socket.split();
+        // The hello comes before anything else exists for this connection.
+        let first = source.next().await;
+        Some((sink, source, first))
+    })
+    .await;
+    let Ok(Some((mut sink, mut source, first))) = greeted else { return };
+    let said = match first {
+        Some(Ok(Message::Text(text))) => Some(text),
         _ => None,
     };
     let request = said.as_deref().map(control::parse);
@@ -304,6 +351,37 @@ async fn forward(
                 Some(SubCommand::Close) => subscription.close(),
                 None => return,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin_admitted;
+
+    #[test]
+    fn origin_table() {
+        for (origin, admitted) in [
+            (None, true),
+            (Some("tauri://localhost"), true),
+            (Some("happ://anything"), true),
+            (Some("http://localhost"), true),
+            (Some("http://localhost:1420"), true),
+            (Some("HTTP://LOCALHOST:1420"), true),
+            (Some("http://tauri.localhost"), true),
+            (Some("https://tauri.localhost"), true),
+            (Some("http://127.0.0.1:8080"), true),
+            (Some("http://[::1]:8080"), true),
+            (Some("null"), false),
+            (Some(""), false),
+            (Some("https://evil.example"), false),
+            (Some("http://evil.example:1420"), false),
+            (Some("https://localhost.evil.example"), false),
+            (Some("https://evil.example.localhost.evil.example"), false),
+            (Some("http://localhost@evil.example"), false),
+            (Some("http://127.0.0.1.evil.example"), false),
+        ] {
+            assert_eq!(origin_admitted(origin), admitted, "{origin:?}");
         }
     }
 }

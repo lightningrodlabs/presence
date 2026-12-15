@@ -90,3 +90,79 @@ async fn ops_out_of_order_get_their_codes() {
     a.stop().await;
     b.stop().await;
 }
+
+/// A connection that sends this `Origin` header, as a browser does.
+async fn connect_from(url: &str, origin: &str) -> bool {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = url.into_client_request().unwrap();
+    request.headers_mut().insert("Origin", origin.parse().unwrap());
+    tokio_tungstenite::connect_async(request).await.is_ok()
+}
+
+#[tokio::test]
+async fn a_web_page_of_another_site_is_refused_at_the_handshake() {
+    let b = bridge().await;
+    for (origin, admitted) in [
+        ("https://evil.example", false),
+        ("http://evil.example:1420", false),
+        // A sandboxed frame of any site sends this.
+        ("null", false),
+        ("http://localhost:1420", true),
+        ("http://tauri.localhost", true),
+        ("tauri://localhost", true),
+    ] {
+        assert_eq!(connect_from(&b.url(), origin).await, admitted, "{origin}");
+    }
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn a_tcp_connection_that_never_upgrades_is_closed() {
+    use tokio::io::AsyncReadExt;
+    let b = bridge().await;
+    let started = std::time::Instant::now();
+    let mut tcp = tokio::net::TcpStream::connect(b.url().trim_start_matches("ws://")).await.unwrap();
+    let mut buf = [0u8; 16];
+    let read = tokio::time::timeout(common::LIMIT, tcp.read(&mut buf)).await;
+    assert!(matches!(read, Ok(Ok(0)) | Ok(Err(_))), "the bridge kept the connection: {read:?}");
+    let waited = started.elapsed();
+    assert!(waited >= weave_live_bridge::HELLO_TIMEOUT && waited.as_secs() < 15, "{waited:?}");
+    b.stop().await;
+}
+
+#[tokio::test]
+async fn connections_above_the_limit_are_closed_at_once() {
+    let b = bridge().await;
+    let mut held = Vec::new();
+    for _ in 0..weave_live_bridge::MAX_CONNECTIONS {
+        held.push(Client::connect(&b).await);
+    }
+    // One more gets no handshake, or a socket that ends with no message.
+    match tokio_tungstenite::connect_async(b.url()).await {
+        Err(_) => {}
+        Ok((mut extra, _)) => {
+            use futures_util::StreamExt;
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), extra.next()).await;
+            assert!(matches!(next, Ok(None) | Ok(Some(Err(_)))), "the extra connection lives: {next:?}");
+        }
+    }
+    // A place that frees is usable again.
+    held.pop();
+    let started = std::time::Instant::now();
+    loop {
+        if let Ok((ws, _)) = tokio_tungstenite::connect_async(b.url()).await {
+            use futures_util::{SinkExt, StreamExt};
+            let (mut sink, mut stream) = ws.split();
+            let hello = json!({ "id": 1, "op": "hello", "token": b.token() }).to_string();
+            if sink.send(tokio_tungstenite::tungstenite::Message::Text(hello)).await.is_ok() {
+                if let Some(Ok(reply)) = stream.next().await {
+                    assert!(reply.to_string().contains("\"ok\""), "{reply}");
+                    break;
+                }
+            }
+        }
+        assert!(started.elapsed() < common::LIMIT, "the freed place was never usable");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    b.stop().await;
+}
