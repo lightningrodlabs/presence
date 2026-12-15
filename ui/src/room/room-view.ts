@@ -552,6 +552,25 @@ export class RoomView extends LitElement {
   _unsubscribe: (() => void) | undefined;
 
 
+  /**
+   * The ONE toggle of the four toolbar chevron menus (microphone, camera,
+   * connection, transcription). Opening one closes the others: each
+   * chevron stops the click from reaching `closeClosables`, so before
+   * this a second menu opened beside the first (field report 2026-12-15).
+   */
+  _toggleToolbarMenu(which: 'audio' | 'video' | 'connection' | 'transcription'): void {
+    const open = {
+      audio: this._showAudioSources,
+      video: this._showVideoSources,
+      connection: this._showConnectionMenu,
+      transcription: this._showTranscriptionMenu,
+    }[which];
+    this._showAudioSources = which === 'audio' && !open;
+    this._showVideoSources = which === 'video' && !open;
+    this._showConnectionMenu = which === 'connection' && !open;
+    this._showTranscriptionMenu = which === 'transcription' && !open;
+  }
+
   closeClosables = () => {
     if (this._showAttachmentsPanel) {
       this._showAttachmentsPanel = false;
@@ -922,7 +941,7 @@ export class RoomView extends LitElement {
 
     const toggleMenu = (e: Event) => {
       e.stopPropagation();
-      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+      this._toggleToolbarMenu('transcription');
     };
 
     return html`
@@ -1003,7 +1022,7 @@ export class RoomView extends LitElement {
     if (!this.streamsStore.localModels) {
       // Nothing to transcribe with: the click opens the menu instead.
       e.stopPropagation();
-      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+      this._toggleToolbarMenu('transcription');
       return;
     }
     if (!this._asrAvailable) {
@@ -1910,7 +1929,7 @@ export class RoomView extends LitElement {
     };
     const toggleMenu = (e: Event) => {
       e.stopPropagation();
-      this._showConnectionMenu = !this._showConnectionMenu;
+      this._toggleToolbarMenu('connection');
     };
     const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
     const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
@@ -2627,13 +2646,13 @@ export class RoomView extends LitElement {
               tabindex="0"
               @click=${async (e: any) => {
                 e.stopPropagation();
-                this._showAudioSources = !this._showAudioSources;
+                this._toggleToolbarMenu('audio');
                 await this.streamsStore.updateMediaDevices();
               }}
               @keypress=${async (e: KeyboardEvent) => {
                 if (e.key === 'Enter') {
                   e.stopPropagation();
-                  this._showAudioSources = !this._showAudioSources;
+                  this._toggleToolbarMenu('audio');
                   await this.streamsStore.updateMediaDevices();
                 }
               }}
@@ -2761,13 +2780,13 @@ export class RoomView extends LitElement {
               tabindex="0"
               @click=${async (e: any) => {
                 e.stopPropagation();
-                this._showVideoSources = !this._showVideoSources;
+                this._toggleToolbarMenu('video');
                 await this.streamsStore.updateMediaDevices();
               }}
               @keypress=${async (e: KeyboardEvent) => {
                 if (e.key === 'Enter') {
                   e.stopPropagation();
-                  this._showVideoSources = !this._showVideoSources;
+                  this._toggleToolbarMenu('video');
                   await this.streamsStore.updateMediaDevices();
                 }
               }}
