@@ -36,9 +36,14 @@ export const CARRIER_STATS_LOG_INTERVAL_MS = 10_000;
 
 /** The interval for a room with `peers` other people: one base interval
  *  per four peers, so the export stays inside its budget at any size
- *  (pinned in carrier-stats-log.test.ts). */
-export function carrierStatsLogIntervalMs(peers: number): number {
-  return CARRIER_STATS_LOG_INTERVAL_MS * Math.max(1, Math.ceil(peers / 4));
+ *  (pinned in carrier-stats-log.test.ts). While a screen goes over
+ *  signals in the room (`screenOverSignals`, we share over signals or
+ *  receive a screen over signals), a peer's record can carry the `srx` and
+ *  `stx` parts, so each peer counts as two. A reporting cadence, NOT a
+ *  liveness threshold. */
+export function carrierStatsLogIntervalMs(peers: number, screenOverSignals = false): number {
+  const units = screenOverSignals ? 2 * peers : peers;
+  return CARRIER_STATS_LOG_INTERVAL_MS * Math.max(1, Math.ceil(units / 4));
 }
 
 /**
@@ -251,6 +256,9 @@ export type CarrierStatsLogBindings = {
   myPubKeyB64: () => string;
   /** The people present now (`_presentPeers`). */
   peers: () => Iterable<string>;
+  /** A screen goes over signals in the room: the records can carry the
+   *  screen parts, and the interval counts each peer as two. */
+  screenOverSignals: () => boolean;
   /** Gathers one peer's record. Takes the window peaks, so it is called
    *  once per record and only by this log. */
   peerRecord: (peer: string) => PeerStatsRecord;
@@ -272,7 +280,7 @@ export class CarrierStatsLog {
       return;
     }
     const peers = [...this.bindings.peers()];
-    if (now - this._windowStartedAt < carrierStatsLogIntervalMs(peers.length)) return;
+    if (now - this._windowStartedAt < carrierStatsLogIntervalMs(peers.length, this.bindings.screenOverSignals())) return;
     this._windowStartedAt = now;
     for (const peer of peers) {
       this.bindings.logger.logAgentEvent({

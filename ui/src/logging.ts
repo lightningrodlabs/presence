@@ -267,7 +267,13 @@ export type SimpleEventType =
   // `stx unacked=<bytes>/<window> allow= ceil= ph=<search|track>` follow
   // `vtx`, in the same form, for the screen filmstrip: `srx` while the
   // peer's screen reaches us over signals, `stx` while our own screen goes
-  // to them over signals. Both are absent otherwise.
+  // to them over signals, whatever the media carrier. Both are absent
+  // otherwise. While a screen goes over signals in the room (we share
+  // over signals, or a screen reaches us over signals), the interval
+  // counts each present peer as two (`carrierStatsLogIntervalMs`, a
+  // reporting cadence, NOT liveness), so the export stays inside its
+  // budget with both parts on every record (pinned in
+  // carrier-stats-log.test.ts).
   | 'CarrierStats'
   // The conductor's connection to this peer (network-stats.ts,
   // 2026-12-07), logged when it changes and every

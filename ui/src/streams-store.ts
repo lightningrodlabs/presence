@@ -889,6 +889,8 @@ export class StreamsStore {
       now: () => this.clock.now(),
       myPubKeyB64: () => this.myPubKeyB64,
       peers: () => get(this._presentPeers),
+      screenOverSignals: () =>
+        this._screenFilmstripRunning || screenFilmstripController.signalsVideoStats.size > 0,
       peerRecord: peer => this._carrierStatsPeerRecord(peer),
       seatRecord: () => this._carrierStatsSeatRecord(),
       logger: this.logger,
@@ -3968,7 +3970,10 @@ export class StreamsStore {
     const rxPeaks = signals ? voiceController.takeReceivePeaks(peer) : null;
     const txCounters = signals ? voiceController.getSendCounters(peer) : null;
     const vrx = signals ? filmstripController.signalsVideoStats.get(peer) : undefined;
-    const srx = signals ? screenFilmstripController.signalsVideoStats.get(peer) : undefined;
+    // Not gated on the media carrier, like `screenTx` below: a viewer
+    // whose media is on WebRTC can still get the peer's screen over
+    // signals (no connected incoming screen slot).
+    const srx = screenFilmstripController.signalsVideoStats.get(peer);
     const rtc = this.webrtcSendFor(peer);
     return {
       carrier: stats.carrier,

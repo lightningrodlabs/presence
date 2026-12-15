@@ -4852,6 +4852,28 @@ describe('the periodic stats record (2026-11-23)', () => {
     (store as any)._screenFilmstripRunning = true;
     expect(record().screenTx).toEqual(ack);
   });
+
+  it('the screen receive record follows the screen carrier, not the media carrier', () => {
+    const { store, clock, transports } = makeStarted();
+    const media = transports.media!;
+    store._knownAgents.set(knownFresh(clock, peerA));
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    const record = () => (store as any)._carrierStatsPeerRecord(peerA);
+    expect(record().carrier).toBe('webrtc');
+    expect(record().screenRx).toBeNull();
+    screenFilmstripController.signalsVideoStats.set(peerA, {
+      jitterMs: 1, kbps: 180, fpsActual: 1, bufferDepth: 1, transitMs: 400,
+    } as any);
+    try {
+      expect(record().screenRx).toMatchObject({ fps: 1, kbps: 180, transitMs: 400 });
+      // A screen over signals counts each peer as two in the interval rule.
+      expect((store as any).carrierStatsLog.bindings.screenOverSignals()).toBe(true);
+    } finally {
+      screenFilmstripController.signalsVideoStats.delete(peerA);
+    }
+    expect((store as any).carrierStatsLog.bindings.screenOverSignals()).toBe(false);
+  });
 });
 
 describe('the conductor\'s connections in the log (2026-12-07)', () => {
