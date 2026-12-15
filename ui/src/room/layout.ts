@@ -79,3 +79,13 @@ export function gridShape(
   const cols = bestColumns(W, H, n, aspect);
   return { cols, rows: Math.ceil(n / cols) };
 }
+
+/**
+ * The people grid on a phone: one column, each tile sized as if at most
+ * two shared the screen. More tiles keep that size and the grid scrolls
+ * (the auto grid's rows hug their tiles and its container scrolls).
+ * `rows` is the CSS sizing input (`--rows`), not the number of rows laid out.
+ */
+export function phoneGridShape(n: number): { cols: number; rows: number } {
+  return { cols: 1, rows: Math.min(Math.max(n, 1), 2) };
+}

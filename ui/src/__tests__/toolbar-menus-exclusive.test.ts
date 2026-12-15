@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * The four toolbar chevron menus (field report 2026-12-15: a second menu
+ * The five toolbar menus (field report 2026-12-15: a second menu
  * opened beside the first). `_toggleToolbarMenu` is the one toggle.
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -9,8 +9,8 @@ import { resolve } from 'node:path';
 
 vi.mock('../room/logs-graph', () => ({}));
 
-const FIELDS = ['_showAudioSources', '_showVideoSources', '_showConnectionMenu', '_showTranscriptionMenu'] as const;
-const KIND = { _showAudioSources: 'audio', _showVideoSources: 'video', _showConnectionMenu: 'connection', _showTranscriptionMenu: 'transcription' } as const;
+const FIELDS = ['_showAudioSources', '_showVideoSources', '_showConnectionMenu', '_showTranscriptionMenu', '_showViewSettings'] as const;
+const KIND = { _showAudioSources: 'audio', _showVideoSources: 'video', _showConnectionMenu: 'connection', _showTranscriptionMenu: 'transcription', _showViewSettings: 'settings' } as const;
 
 describe('toolbar chevron menus', () => {
   it('opening one closes the others, and a second toggle closes it', async () => {

@@ -447,27 +447,24 @@ test('the toolbar stays on one row at every width, for any number of buttons', a
 
 /**
  * Android test build, 2026-12-15: on a phone the shrunk buttons were about
- * 26px and a tap on a button opened its chevron menu. On a touch screen
- * under 600px the buttons keep 46px and the row wraps.
+ * 26px and a tap on a button opened its chevron menu. The phone row
+ * (.toggles-panel.phone) is five 54px buttons on one row, with no chevron.
  */
-test('on a phone the toolbar wraps and its buttons keep a finger size', async ({ browser }) => {
-  const context = await browser.newContext({
-    viewport: { width: 400, height: 800 },
-    hasTouch: true,
-  });
-  const page = await context.newPage();
-  await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
-  await page.waitForFunction(() => (window as any).harness);
-  for (const n of [6, 10, 13]) {
-    const t = await page.evaluate(k => (window as any).harness.toolbar(k), n);
-    const at = `n=${n}`;
-    expect(t.w, at).toBeCloseTo(46, 0);
-    expect(t.h, at).toBeCloseTo(46, 0);
+test('on a phone the toolbar is one row of five large buttons with no chevron', async ({ page }) => {
+  for (const width of [360, 400, 430]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+    await page.waitForFunction(() => (window as any).harness);
+    const t = await page.evaluate(() => (window as any).harness.toolbar(5, true));
+    const at = `width=${width}`;
+    expect(t.rows, at).toBe(1);
+    expect(t.w, at).toBeCloseTo(54, 0);
+    expect(t.h, at).toBeCloseTo(54, 0);
     expect(t.left, at).toBeGreaterThanOrEqual(0);
-    expect(t.right, at).toBeLessThanOrEqual(400);
-    expect(t.rows, at).toBe(Math.ceil(n / 6));
+    expect(t.right, at).toBeLessThanOrEqual(width);
+    expect(t.panelH, at).toBeLessThanOrEqual(70);
+    expect(t.subShown, at).toBe(0);
   }
-  await context.close();
 });
 
 /**

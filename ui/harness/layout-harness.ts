@@ -809,11 +809,12 @@ function measurePeerTile(): PeerTileMeasure {
    * the production classes. Returns how many rows the buttons take, the
    * buttons' box, and the panel's horizontal extent.
    */
-  toolbar: async (n: number): Promise<{ rows: number; w: number; h: number; iconW: number; left: number; right: number }> => {
+  toolbar: async (n: number, phone = false): Promise<{ rows: number; w: number; h: number; iconW: number; left: number; right: number; panelH: number; subShown: number }> => {
     rvShadow.querySelector('.toggles-panel')?.remove();
     const panel = document.createElement('div');
-    panel.className = 'toggles-panel';
-    for (let i = 0; i < n - 2; i++) {
+    // The phone row (RoomView._renderPhoneToolbar) has no dropdown button.
+    panel.className = phone ? 'toggles-panel phone' : 'toggles-panel';
+    for (let i = 0; i < (phone ? n - 1 : n - 2); i++) {
       panel.insertAdjacentHTML(
         'beforeend',
         '<div class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span><div class="toggle-sub-btn"></div></div>',
@@ -821,14 +822,14 @@ function measurePeerTile(): PeerTileMeasure {
     }
     // One button inside a real <sl-dropdown>, as the timer's start button
     // is (modules/timer.ts): the dropdown is then the flex item.
-    panel.children[Math.min(2, panel.children.length - 1)]?.insertAdjacentHTML(
+    if (!phone) panel.children[Math.min(2, panel.children.length - 1)]?.insertAdjacentHTML(
       'afterend',
       '<sl-dropdown><div slot="trigger" class="toggle-btn"><span class="toggle-btn-icon" style="display:inline-block"></span></div></sl-dropdown>',
     );
     panel.insertAdjacentHTML('beforeend', '<div class="btn-stop"><span class="hangup-icon" style="display:inline-block"></span></div>');
     rvShadow.appendChild(panel);
     await customElements.whenDefined('sl-dropdown');
-    await (panel.querySelector('sl-dropdown') as any).updateComplete;
+    await (panel.querySelector('sl-dropdown') as any)?.updateComplete;
     await new Promise(r => requestAnimationFrame(() => r(null)));
     const btns = Array.from(panel.querySelectorAll('.toggle-btn, .btn-stop')) as HTMLElement[];
     const sizes = btns.map(x => x.getBoundingClientRect().width);
@@ -839,7 +840,7 @@ function measurePeerTile(): PeerTileMeasure {
     const icon = (btns[0].firstElementChild as HTMLElement).getBoundingClientRect();
     const pr = panel.getBoundingClientRect();
     if (Math.abs(first.width - last.width) > 0.5) throw new Error('leave button differs in size');
-    return { rows: tops.size, w: first.width, h: first.height, iconW: icon.width, left: Math.min(pr.left, first.left), right: Math.max(pr.right, last.right) };
+    return { rows: tops.size, w: first.width, h: first.height, iconW: icon.width, left: Math.min(pr.left, first.left), right: Math.max(pr.right, last.right), panelH: pr.height, subShown: Array.from(panel.querySelectorAll('.toggle-sub-btn')).filter(e => (e as HTMLElement).getBoundingClientRect().width > 0).length };
   },
   /**
    * mode=maximized-person, turned into "a share is maximized": the people
