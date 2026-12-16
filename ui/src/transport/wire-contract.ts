@@ -201,6 +201,7 @@ export function emittableSignalTypes(
 export const CONVERSATION_PAYLOAD_WRITES = [
   'micMuted',
   'cameraOn',
+  'receiveVideo',
   'webrtcDisabled',
   'disableWebrtcWith',
   'webrtcImpl',

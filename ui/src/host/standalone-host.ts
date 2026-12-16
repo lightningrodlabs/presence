@@ -24,7 +24,10 @@ import type { PresenceHost } from './host';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
 
-export type StandaloneBridge = { invoke(cmd: string, args?: unknown): Promise<unknown> };
+/** `options.headers` go with a raw (`Uint8Array`) payload, where the payload has no room for named arguments. */
+export type StandaloneBridge = {
+  invoke(cmd: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown>;
+};
 
 /** Where the stand-alone app keeps our own profile, as `{ nickname }`. */
 export const OWN_PROFILE_KEY = 'standaloneProfile';
@@ -33,7 +36,14 @@ export const OWN_PROFILE_KEY = 'standaloneProfile';
 export function tauriBridge(): StandaloneBridge | undefined {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals) return undefined;
-  return { invoke: (cmd, args) => internals.invoke(cmd, args as Record<string, unknown> | undefined) };
+  // The client's type declares two parameters; Tauri's `invoke` takes the
+  // request options (headers) as a third.
+  const invoke = internals.invoke as (
+    cmd: string,
+    args?: unknown,
+    options?: { headers?: Record<string, string> },
+  ) => Promise<unknown>;
+  return { invoke: (cmd, args, options) => invoke(cmd, args, options) };
 }
 
 /** A space as `list_spaces` and `join_space` serialize it. */
@@ -248,6 +258,15 @@ export async function connectStandaloneHost(args: {
     leaveSpace: switchSpace ? () => switchSpace(null) : undefined,
     saveTextFile: async (filename, text) =>
       (await bridge.invoke('save_text_file', { filename, text })) as string,
+    // The bytes go as the raw request body (a `Uint8Array`), so a 100 MB file
+    // crosses the IPC once, as bytes, not as a JSON array or base64 text. The
+    // name rides in a header, percent-encoded, because headers are ASCII.
+    saveFile: async (filename, bytes) => {
+      const where = (await bridge.invoke('save_file', bytes, {
+        headers: { 'x-file-name': encodeURIComponent(filename) },
+      })) as string | null;
+      return where ? { result: 'saved', where } : { result: 'cancelled' };
+    },
     // Stops the client's signal subscription (the plugin's
     // `holochain://signal` listener). The window's signals follow the
     // window's binding, so without this a dropped client keeps receiving

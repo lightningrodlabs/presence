@@ -44,8 +44,22 @@ export class ListOnlineAgents extends LitElement {
   private _onlineAgents = new StoreSubscriber(
     this,
     () => this.store.agentsProfiles(this.agents),
-    () => [this.store, this.agents]
+    // Keyed on WHO is in the list, not on the array: `room-online-agents`
+    // passes a new array on every render, and a resubscribe makes the
+    // profile read of an agent with no group profile pending again.
+    () => [this.store, this._agentsKey()]
   );
+
+  private _agentsKey(): string {
+    return (this.agents ?? []).map(a => encodeHashToBase64(a)).sort().join(',');
+  }
+
+  /**
+   * The last list that completed. Shown while a new read is pending, so a
+   * change of membership does not blank the row for the length of a
+   * profile fetch (field report 2026-12-15: the row flashed after Leave).
+   */
+  private _lastList: ReadonlyMap<AgentPubKey, EntryRecord<Profile> | undefined> | undefined;
 
   initials(nickname: string): string {
     return nickname
@@ -96,7 +110,7 @@ export class ListOnlineAgents extends LitElement {
   render() {
     switch (this._onlineAgents.value.status) {
       case 'pending':
-        return html``;
+        return this._lastList ? this.renderList(this._lastList) : html``;
       case 'error':
         console.error(
           `Failed to fetch profiles: ${JSON.stringify(
@@ -105,7 +119,8 @@ export class ListOnlineAgents extends LitElement {
         );
         return html``;
       case 'complete':
-        return this.renderList(this._onlineAgents.value.value);
+        this._lastList = this._onlineAgents.value.value;
+        return this.renderList(this._lastList);
       default:
         return html``;
     }

@@ -46,6 +46,7 @@ function baseIntent(): LocalIntent {
     mic: { wanted: false, muted: true, includeSystemAudio: false },
     camera: { wanted: false },
     screenShare: { wanted: false },
+    receiveVideo: true,
     webrtc: { enabled: true, disabledWith: new Set() },
   };
 }

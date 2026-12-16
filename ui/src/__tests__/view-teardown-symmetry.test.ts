@@ -39,6 +39,8 @@ import '../room/elements/own-stats-panel';
 import { StreamsStore } from '../streams-store';
 import { transcriptionController } from '../room/modules/transcription';
 import { PresenceLogger } from '../logging';
+import { RoomHearth } from '../hearth/room-hearth';
+import { makeFakeHearthHost } from '../hearth/hearth-host.testing';
 
 function makeRoomView(): any {
   const el = document.createElement('room-view') as any;
@@ -215,6 +217,44 @@ describe('RoomView system-audio subscription (spec Section 4)', () => {
     expect(active).toBe(1);
     el.disconnectedCallback();
     expect(active).toBe(0);
+  });
+});
+
+describe('RoomView Hearth unread subscription (room Hearth)', () => {
+  it('a room-view with a hearth subscribes to unread once and releases it on disconnect', () => {
+    const el = makeRoomView();
+    const hearth = new RoomHearth(makeFakeHearthHost());
+    let active = 0;
+    let taken = 0;
+    const unread = hearth.unread;
+    (hearth as any).unread = {
+      subscribe(cb: (v: unknown) => void) {
+        taken += 1;
+        active += 1;
+        const unsubscribe = unread.subscribe(cb);
+        return () => {
+          active -= 1;
+          unsubscribe();
+        };
+      },
+    };
+    el.hearth = hearth;
+    // What connectedCallback and willUpdate do.
+    el._syncHearthUnread();
+    el._syncHearthUnread();
+    expect(taken).toBe(1);
+    expect(active).toBe(1);
+
+    el.disconnectedCallback();
+    expect(active).toBe(0);
+    hearth.stop();
+  });
+
+  it('negative control: with no hearth nothing is taken', () => {
+    const el = makeRoomView();
+    el._syncHearthUnread();
+    expect(el._hearthUnreadUnsub).toBeUndefined();
+    el.disconnectedCallback();
   });
 });
 
