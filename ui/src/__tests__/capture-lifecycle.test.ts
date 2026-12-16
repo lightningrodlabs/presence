@@ -3,6 +3,7 @@ import { MicSource, isLiveTrack } from '../mic-source';
 import type { CaptureLifecycle, MicSourceBindings } from '../mic-source';
 import { CameraSource } from '../camera-source';
 import type { CameraSourceBindings } from '../camera-source';
+import { CAMERA_NO_FRAMES_ERROR } from '../camera-first-frame';
 import { ManualClock } from '../clock.testing';
 
 /**
@@ -287,5 +288,88 @@ describe('negative control: the fake track can transition to ended and fire its 
 
     track.stop(); // idempotent — a real track's second stop() is a no-op
     expect(fired).toBe(1);
+  });
+});
+
+/**
+ * A camera that opens and delivers no picture (field report 2026-12-15:
+ * another program held the camera, WebKitGTK's getUserMedia resolved, the
+ * tile stayed black). The `firstFrame` binding makes that a failed open.
+ */
+describe('CameraSource: an open that delivers no frame is a failed open', () => {
+  afterEach(() => {
+    delete (globalThis as { navigator?: unknown }).navigator;
+  });
+
+  function makeWithFirstFrame(
+    clock: ManualClock,
+    firstFrame: CameraSourceBindings['firstFrame'],
+  ) {
+    const lifecycleEvents: CaptureLifecycle[] = [];
+    const trackChanges: Array<[unknown, unknown]> = [];
+    const source = new CameraSource({
+      getDeviceId: () => undefined,
+      setDeviceId: () => {},
+      onTrackChange: (n, o) => trackChanges.push([n, o]),
+      onLifecycleChange: l => lifecycleEvents.push(l),
+      now: () => clock.now(),
+      firstFrame,
+    });
+    return { source, lifecycleEvents, trackChanges };
+  }
+
+  it('no frame on open: failed, the track is stopped, nothing is fanned out', async () => {
+    const clock = new ManualClock(1_000);
+    const track = new FakeTrack('video');
+    installFakeNavigator(async () => new FakeStream([track]));
+    const { source, lifecycleEvents, trackChanges } = makeWithFirstFrame(clock, async () => 'no-frame');
+
+    const result = await source.acquire({ id: 'c1' });
+
+    expect(result).toBeNull();
+    expect(source.lifecycle).toEqual({ state: 'failed', error: CAMERA_NO_FRAMES_ERROR, failedAt: 1_000 });
+    expect(lifecycleEvents.map(l => l.state)).toEqual(['acquiring', 'failed']);
+    expect(track.readyState).toBe('ended');
+    expect(trackChanges).toEqual([]);
+  });
+
+  it.each(['frame', 'unknown'] as const)('control: outcome %s is a live camera', async outcome => {
+    const clock = new ManualClock(1_000);
+    const track = new FakeTrack('video');
+    installFakeNavigator(async () => new FakeStream([track]));
+    const { source, trackChanges } = makeWithFirstFrame(clock, async () => outcome);
+
+    const result = await source.acquire({ id: 'c1' });
+
+    expect(result?.track).toBe(track);
+    expect(source.lifecycle).toEqual({ state: 'live', track });
+    expect(trackChanges).toEqual([[track, null]]);
+  });
+
+  it('a firstFrame that throws counts as a working camera', async () => {
+    const clock = new ManualClock(1_000);
+    const track = new FakeTrack('video');
+    installFakeNavigator(async () => new FakeStream([track]));
+    const { source } = makeWithFirstFrame(clock, async () => {
+      throw new Error('boom');
+    });
+
+    expect((await source.acquire({ id: 'c1' }))?.track).toBe(track);
+  });
+
+  it('no frame on a device change: the old track stays, the new one is stopped', async () => {
+    const clock = new ManualClock(1_000);
+    const trackA = new FakeTrack('video');
+    const trackB = new FakeTrack('video');
+    installFakeNavigator(sequentialStreams(new FakeStream([trackA]), new FakeStream([trackB])));
+    let call = 0;
+    const { source } = makeWithFirstFrame(clock, async () => (++call === 1 ? 'frame' : 'no-frame'));
+    await source.acquire({ id: 'c1' });
+
+    await source.changeDevice('other');
+
+    expect(source.lifecycle).toEqual({ state: 'live', track: trackA });
+    expect(trackA.readyState).toBe('live');
+    expect(trackB.readyState).toBe('ended');
   });
 });

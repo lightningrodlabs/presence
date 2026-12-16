@@ -1,6 +1,7 @@
 name: standalone-desktop-build
 # Test builds of the stand-alone Presence app (apps/standalone) for Linux,
-# macOS (Apple silicon and Intel) and Windows. Unsigned, on Moss's production bootstrap
+# macOS (Apple silicon and Intel) and Windows. A run by hand signs and notarizes
+# the macOS builds (Windows is unsigned), on Moss's production bootstrap
 # server and relay (a release build; network.rs), bundling the RELEASED happ of
 # ui/package.json's version (scripts/fetch-released-happ.mjs), so a share code
 # from a Moss group joins.
@@ -61,7 +62,7 @@ jobs:
 
           ## Read before installing
 
-          - These builds are not signed. On macOS, open the app the first time with right-click, then Open. On Windows, SmartScreen asks first: choose More info, then Run anyway.
+          - The macOS builds are signed and notarized. The Windows build is not signed: SmartScreen asks first, choose More info, then Run anyway.
           - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
           - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
@@ -176,9 +177,51 @@ jobs:
           rm -rf "$B"
           echo "BUNDLE_DIR=$B" >> "$GITHUB_ENV"
 
+      # Developer ID signing and notarization of the macOS builds, as Moss
+      # does on the same Mac (scripts/macos-signing-keychain.sh, copied from
+      # Moss): the certificate goes into a keychain that exists for this job
+      # only, and codesign uses it with no dialog. Only a run by hand signs;
+      # a pull request build keeps the ad-hoc signature (signingIdentity "-").
+      # Without the secrets, the run fails here rather than shipping an
+      # ad-hoc build under a release that says it is signed.
+      #
+      # Notarization authenticates with the team's App Store Connect API key
+      # (organization secrets APPLE_API_ISSUER, APPLE_API_KEY_ID and
+      # APPLE_API_KEY_P8, created 2026-12-14), not with a person's Apple ID:
+      # Moss's APPLE_ID_EMAIL and APPLE_ID_PASSWORD are repository secrets of
+      # Moss only, and this repository saw them empty (Apple answered 401,
+      # run 49349817119). The key file is written to the job's temporary
+      # directory and passed to Tauri as APPLE_API_KEY_PATH.
+      - name: Import the macOS signing certificate and the notarization key
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        env:
+          P12_BASE64: ${{ secrets.HBE_APPLE_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.HBE_APPLE_CERTIFICATE_PASS }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          for name in API_ISSUER API_KEY_ID API_KEY_P8; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret APPLE_$name is not available to this repository; notarization needs it."
+              exit 1
+            fi
+          done
+          key_path="$RUNNER_TEMP/AuthKey_${API_KEY_ID}.p8"
+          (umask 077 && printf '%s\n' "$API_KEY_P8" > "$key_path")
+          {
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+            echo "APPLE_API_KEY=$API_KEY_ID"
+            echo "APPLE_API_KEY_PATH=$key_path"
+          } >> "$GITHUB_ENV"
+          bash ./scripts/macos-signing-keychain.sh create
+
       - name: Build
         # bundle.active is false in tauri.conf.json, so a local `tauri build`
-        # makes only the binary; CI turns bundling on.
+        # makes only the binary; CI turns bundling on. Tauri signs with
+        # APPLE_SIGNING_IDENTITY and notarizes and staples with the
+        # APPLE_API_* variables, all set by the step above on a macOS run by
+        # hand and absent otherwise.
         run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 
       - name: Collect installers
@@ -186,12 +229,28 @@ jobs:
         run: |
           mkdir -p out
           find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
+          # Put the run number in each file name, so the installers of two
+          # test builds download under different names
+          # (Presence_0.17.4_amd64-test.19.AppImage).
+          for f in out/*; do
+            case "$f" in
+              *-setup.exe) ext=-setup.exe ;;
+              *) ext=".${f##*.}" ;;
+            esac
+            mv "$f" "${f%"$ext"}-test.${{ github.run_number }}${ext}"
+          done
           ls -l out
           test -n "$(ls out)"
 
+      - name: Remove the macOS signing keychain and the notarization key
+        if: always() && github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        run: |
+          bash ./scripts/macos-signing-keychain.sh delete
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
       - uses: actions/upload-artifact@v4
         with:
-          name: presence-standalone-${{ matrix.name }}
+          name: presence-standalone-${{ matrix.name }}-test.${{ github.run_number }}
           path: out/*
 
   # One hosted job attaches every platform's installers to the prerelease,

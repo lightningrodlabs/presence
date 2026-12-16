@@ -1,0 +1,55 @@
+{
+  "msg": {
+    "t": "Msg",
+    "created": 1700000000000,
+    "text": "hello"
+  },
+  "msgWithImage": {
+    "t": "Msg",
+    "created": 1700000000000,
+    "text": "look",
+    "attachment": {
+      "kind": "image",
+      "dataUrl": "data:image/webp;base64,UklGRgAAAABXRUJQVlA4IAAAAAAAAACdASoKAAUAAAAAAAAAAAAAAA==",
+      "width": 10,
+      "height": 5
+    }
+  },
+  "msgWithFile": {
+    "t": "Msg",
+    "created": 1700000000000,
+    "text": "here",
+    "attachment": {
+      "kind": "file",
+      "fileId": "f-1",
+      "name": "a.pdf",
+      "size": 5,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "ack": {
+    "t": "Ack",
+    "created": 1700000000000
+  },
+  "ping": {
+    "t": "Ping",
+    "created": 1700000000000
+  },
+  "fileReq": {
+    "t": "FileReq",
+    "fileId": "f-1",
+    "transferId": "t-1",
+    "offset": 0,
+    "length": 131072
+  },
+  "fileChunk": {
+    "t": "FileChunk",
+    "transferId": "t-1",
+    "offset": 0,
+    "bytes": "AAAA"
+  },
+  "fileGone": {
+    "t": "FileGone",
+    "transferId": "t-1"
+  }
+}

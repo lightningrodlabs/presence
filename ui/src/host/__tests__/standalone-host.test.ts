@@ -38,13 +38,13 @@ import {
   type StandaloneBridge,
 } from '../standalone-host';
 
-type Call = { cmd: string; args?: unknown };
+type Call = { cmd: string; args?: unknown; options?: unknown };
 
 function fakeBridge(answers: Record<string, (args: unknown) => unknown> = {}) {
   const calls: Call[] = [];
   const bridge: StandaloneBridge = {
-    async invoke(cmd, args) {
-      calls.push({ cmd, args });
+    async invoke(cmd, args, options) {
+      calls.push({ cmd, args, ...(options ? { options } : {}) });
       const answer = answers[cmd];
       return answer ? answer(args) : undefined;
     },
@@ -91,6 +91,28 @@ describe('connectStandaloneHost', () => {
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     expect(await host.saveTextFile!('a.json', 'text')).toBe('/d/a.json');
     expect(calls).toContainEqual({ cmd: 'save_text_file', args: { filename: 'a.json', text: 'text' } });
+  });
+
+  it('saveFile sends the bytes raw with the name in a percent-encoded header, and returns the path the user picked', async () => {
+    const { bridge, calls } = fakeBridge({ save_file: () => '/d/a b.bin' });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    const bytes = new Uint8Array([1, 2, 3]);
+    expect(await host.saveFile!('a b/é.bin', bytes)).toEqual({ result: 'saved', where: '/d/a b.bin' });
+    const call = calls.find(c => c.cmd === 'save_file') as Call & { options?: unknown };
+    expect(call.args).toBe(bytes);
+    expect(call.options).toEqual({ headers: { 'x-file-name': 'a%20b%2F%C3%A9.bin' } });
+  });
+
+  it('has no openExternal: the app has no opener command yet (final review C2)', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(host.openExternal).toBeUndefined();
+  });
+
+  it('saveFile resolves cancelled when the command answers null (the user cancelled)', async () => {
+    const { bridge } = fakeBridge({ save_file: () => null });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await host.saveFile!('a.bin', new Uint8Array(1))).toEqual({ result: 'cancelled' });
   });
 
   it('createCloneCell calls appClient.createCloneCell once with the request, whatever the flag', async () => {

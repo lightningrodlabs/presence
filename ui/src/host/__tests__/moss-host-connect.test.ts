@@ -243,6 +243,46 @@ describe('connectMossHost over the real WeaveClient', () => {
     expect(api.requestClose).toHaveBeenCalledTimes(1);
   });
 
+  it('openExternal opens http and https links in a new window, and nothing else (final review C2)', async () => {
+    const { host } = await connect();
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      host.openExternal!('https://example.org/x');
+      host.openExternal!('http://example.org');
+      host.openExternal!('javascript:alert(1)');
+      host.openExternal!('file:///etc/passwd');
+      expect(open.mock.calls).toEqual([
+        ['https://example.org/x', '_blank', 'noopener'],
+        ['http://example.org', '_blank', 'noopener'],
+      ]);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('saveFile downloads the bytes under the given name through an <a download> click', async () => {
+    const { host } = await connect();
+    const created: Blob[] = [];
+    const urls = { createObjectURL: URL.createObjectURL, revokeObjectURL: URL.revokeObjectURL };
+    URL.createObjectURL = ((b: Blob) => (created.push(b), 'blob:x')) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.isConnected).toBe(true);
+      expect(this.download).toBe('plan.pdf');
+      expect(this.href).toBe('blob:x');
+    });
+    try {
+      expect(await host.saveFile!('plan.pdf', new Uint8Array([1, 2, 3]))).toEqual({ result: 'handed-off' });
+      expect(document.querySelector('a[download]')).toBeNull();
+      expect(click).toHaveBeenCalledTimes(1);
+      expect(created).toHaveLength(1);
+      expect(created[0].size).toBe(3);
+    } finally {
+      click.mockRestore();
+      Object.assign(URL, urls);
+    }
+  });
+
   describe('canCreateSharedRooms', () => {
     const roles = (...names: string[]) => names.map(name => ({ role: { name } }));
     const ROWS: Array<[

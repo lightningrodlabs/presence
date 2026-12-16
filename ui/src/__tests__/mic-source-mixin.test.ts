@@ -637,3 +637,26 @@ describe('MicSource mixin: device swaps and close', () => {
     expect(h!.track).toBe(mixed as unknown as MediaStreamTrack);
   });
 });
+
+describe('MicSource device request (WebKitGTK device choice)', () => {
+  // WebKitGTK 2.50 with GStreamer 1.20 (the Linux AppImage) treats any
+  // `sampleRate` constraint, even `{ ideal: 48000 }`, as a reason to pick
+  // another input: on the 2026-12-14 test machine it chose the
+  // motherboard's empty analog jack over the default USB microphone, and
+  // every signals peer heard silence. The 48 kHz rate is the
+  // AudioContext's (`ensureAudioContext`), which resamples the track.
+  it('asks for no sample rate, on the first open and on a device change', async () => {
+    const { calls } = installGlobals(async () => new FakeStream([new FakeTrack('audio', 'device')]));
+    const r = rig();
+    await r.mic.acquire({ id: 'c' });
+    await r.mic.changeDevice('other-mic');
+    expect(calls.length).toBe(2);
+    for (const c of calls) {
+      const audio = (c as { audio: MediaTrackConstraints }).audio;
+      expect(audio).toBeTypeOf('object');
+      expect('sampleRate' in audio).toBe(false);
+      expect(audio.echoCancellation).toBe(true);
+    }
+    expect((calls[1] as { audio: MediaTrackConstraints }).audio.deviceId).toBe('other-mic');
+  });
+});
