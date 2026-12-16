@@ -5,7 +5,6 @@
 
 mod asr;
 mod files;
-mod lair_config;
 mod network;
 mod spaces;
 
@@ -60,10 +59,6 @@ pub fn run() {
 
     let paths = tauri_plugin_holochain::app_paths(APP_NAME, env!("CARGO_PKG_AUTHORS"))
         .expect("could not set up the Presence data directory");
-    // Before the plugin spawns lair: iOS can move the data container between
-    // launches, and lair's saved config names the old one (lair_config.rs).
-    let lair_repoint = lair_config::repoint_in(&paths.holochain_dir);
-    let lair_dir = paths.holochain_dir.display().to_string();
 
     let mut network = if tauri::is_dev() {
         tauri_plugin_holochain::dev_network_config(&tauri_plugin_holochain::dev_network_url!())
@@ -114,14 +109,7 @@ pub fn run() {
             files::save_file,
             files::can_save_files,
         ])
-        .setup(move |app| {
-            match &lair_repoint {
-                Ok(Some(previous)) => log::warn!(
-                    "lair config named store file {previous}; repointed into {lair_dir}"
-                ),
-                Ok(None) => {}
-                Err(e) => log::error!("could not check the lair config: {e}"),
-            }
+        .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {
                 log::error!("holochain setup failed: {}", event.payload());
             });
