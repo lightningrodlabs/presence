@@ -80,6 +80,13 @@ const rawQuery =
 const params = new URLSearchParams(rawQuery);
 
 const mode = params.get('mode') ?? 'selftest';
+// The sampler-element probe (probe.js) replaces the whole page: the
+// top-level await keeps the rest of this module from running.
+if (mode === 'probe') {
+  const { runProbe } = await import('./probe.js');
+  await runProbe(invokeReport);
+  await new Promise(() => {});
+}
 const inline = params.get('inline') === '1';
 const tone = params.get('tone') === '1';
 const auto = params.get('auto') === '1';

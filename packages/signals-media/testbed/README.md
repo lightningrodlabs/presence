@@ -134,6 +134,32 @@ DISPLAY=:1 TESTBED_EXIT_ON_SUMMARY=1 \
 Add `&tone=1` to both for a deterministic audio level. Across machines, point
 `relay=` at the relay host and run the relay with `HOST=0.0.0.0` (the default).
 
+### 3a. The sampler-element probe (WebKitGTK)
+
+`?mode=probe` (`ui/probe.js`) replaces the page with a probe of the hidden
+`<video>` that `FilmstripSampler` plays. It shows the camera in a visible
+self-view. Then it times `play()` on a hidden element on the same track and
+records its `readyState` and the self-view's video size. A round reopens the
+camera on even rounds and keeps it running on odd rounds.
+
+```bash
+DISPLAY=:1 TESTBED_EXIT_ON_SUMMARY=1 \
+  TESTBED_URL_QUERY='mode=probe&rounds=6' \
+  testbed/src-tauri/target/debug/signals-media-testbed
+```
+
+- `cond=1` runs three conditions with a fresh camera each time: `nowait` (the
+  self-view and the hidden element start in the same tick), `noself` (no
+  self-view) and `load` (a busy main thread).
+- `cond=mutate,mutate-swap` binds one stream to the self-view and adds the
+  camera track to it while it plays, as Presence does with `mainStream`.
+  `mutate-swap` also swaps the camera track twice.
+
+Observed 2026-12-16 on the Linux laptop (WebKitGTK 2.52): every hidden
+element played, in 22 to 391 ms: 67 elements in 51 trials. After a camera track was
+added to a stream already bound to the self-view, the self-view reported
+`videoWidth`/`videoHeight` 0x0.
+
 ### 4. The Chromium gate
 
 ```bash
