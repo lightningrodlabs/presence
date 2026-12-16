@@ -142,6 +142,7 @@ import { applyAudioSink } from '../audio-sink';
 import '../hearth/elements/hearth-panel';
 import type { RoomHearth, HearthUnread } from '../hearth/room-hearth';
 import { hearthEnabled, setHearthEnabledInMoss } from '../hearth/hearth-enabled';
+import { decideAudioMenuLayout, type AudioMenuLayout } from './audio-menu-policy';
 import {
   presenceHostContext,
   profilesViewContext,
@@ -428,6 +429,12 @@ export class RoomView extends LitElement {
     this,
     () => this.streamsStore.videoInputDevices(),
     () => [this.streamsStore]
+  );
+
+  /** Android lists call routes as inputs and no outputs
+   *  (`audio-menu-policy.ts`); read once, the platform does not change. */
+  _audioMenuLayout: AudioMenuLayout = decideAudioMenuLayout(
+    typeof navigator === 'undefined' ? '' : navigator.userAgent
   );
 
   _audioOutputDevices = new StoreSubscriber(
@@ -1370,6 +1377,7 @@ export class RoomView extends LitElement {
    * through `_applyAudioOutput` on the re-render that follows.
    */
   private _renderAudioOutputRows() {
+    if (this._audioMenuLayout.kind === 'unified') return html``;
     const devices = this._audioOutputDevices.value ?? [];
     if (devices.length === 0) return html``;
     const selectedId = this._audioOutputId.value;
@@ -3098,6 +3106,7 @@ export class RoomView extends LitElement {
 
   /** The body of a toolbar menu. On a phone it renders in the sheet. */
   _renderAudioSourcesMenu() {
+    const unified = this._audioMenuLayout.kind === 'unified';
     return html`
                   <div
                     class="column audio-input-sources secondary-font"
@@ -3113,7 +3122,7 @@ export class RoomView extends LitElement {
                     @focus=${() => {}}
                   >
                     <div class="input-source-title">
-                      ${msg('Audio Input Source')}
+                      ${unified ? msg('Audio via') : msg('Audio Input Source')}
                     </div>
                     ${this._audioInputDevices.value.map(device => {
                       let isSelected = false;
@@ -3154,7 +3163,10 @@ export class RoomView extends LitElement {
                             >
                               &#10003;&nbsp;
                             </div>
-                            <div>${deviceLabel(device.label, msg('Default microphone'))}</div>
+                            <div>${deviceLabel(
+                              device.label,
+                              unified ? msg('Default') : msg('Default microphone')
+                            )}</div>
                           </div>
                         </div>
                       `;
