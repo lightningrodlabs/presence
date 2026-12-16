@@ -68,7 +68,7 @@ import {
   closeGuardOutcome,
 } from './transport/close-cleanup-policy';
 import type {
-  CloseCleanupContext,
+  NonLiveCloseCleanupContext,
   CloseCleanupPlan,
 } from './transport/close-cleanup-policy';
 import { decideWebrtcEligibility } from './transport/carrier-coverage';
@@ -815,7 +815,7 @@ export class MediaLinks {
    * `_applyCloseCleanup` bare delegate.
    */
   applyCloseCleanup(
-    ctx: CloseCleanupContext,
+    ctx: NonLiveCloseCleanupContext,
     plan: CloseCleanupPlan,
     pubKeyB64: AgentPubKeyB64,
     connectionId: string,
@@ -959,7 +959,7 @@ export class MediaLinks {
       connectionId,
       get(this._openConnections)[pubKeyB64],
     );
-    const ctx: CloseCleanupContext = {
+    const ctx: NonLiveCloseCleanupContext = {
       target: 'media',
       via: 'close-event',
       outcome: closeGuardOutcome(slotWrite),
@@ -1388,7 +1388,7 @@ export class MediaLinks {
     // The supervisor only fires against an existing slot
     // (`hasExistingConn` is the first input to the predicate), so the
     // outcome axis is 'live' by construction here.
-    const ctx: CloseCleanupContext = {
+    const ctx: NonLiveCloseCleanupContext = {
       target,
       via: 'stale-teardown',
       outcome: 'live',

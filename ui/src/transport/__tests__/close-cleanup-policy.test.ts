@@ -30,6 +30,7 @@ const TARGETS: CloseCleanupTarget[] = [
   'media',
   'screen-share-outgoing',
   'screen-share-incoming',
+  'live',
 ];
 const VIAS: CloseCleanupVia[] = [
   'close-event',
@@ -260,6 +261,29 @@ describe('closeCleanupPlan — the peer-leave rows (handleLeaveUi semantics, pre
   });
 });
 
+describe('closeCleanupPlan — the live rows', () => {
+  const rows: Array<[CloseCleanupVia, CloseCleanupOutcome, Partial<CloseCleanupPlan> & { reason: string }]> = [
+    ['close-event', 'live', { reason: 'live-fail', clearSlot: true, recordReset: 'live-fail', emitCarrierSwitch: true }],
+    ['close-event', 'superseded', { reason: 'live-close-superseded' }],
+    ['close-event', 'no-slot', { reason: 'live-close-duplicate' }],
+    ['stale-teardown', 'live', {
+      reason: 'live-frozen', closeTransport: 'before-slot-clear', clearSlot: true,
+      recordReset: 'live-fail', emitCarrierSwitch: true,
+    }],
+    ['stale-teardown', 'superseded', { reason: 'live-frozen-unreachable' }],
+    ['stale-teardown', 'no-slot', { reason: 'live-frozen-unreachable' }],
+    ['peer-leave', 'live', {
+      reason: 'live-leave', closeTransport: 'before-slot-clear', clearSlot: true,
+      recordReset: 'media-leave-residue',
+    }],
+    ['peer-leave', 'no-slot', { reason: 'live-leave-no-slot', recordReset: 'media-leave-residue' }],
+    ['peer-leave', 'superseded', { reason: 'live-leave-unreachable' }],
+  ];
+  it.each(rows)('live %s %s', (via, outcome, expected) => {
+    expect(closeCleanupPlan({ target: 'live', via, outcome })).toEqual({ ...OFF, ...expected });
+  });
+});
+
 describe('closeCleanupPlan — cross-table invariants', () => {
   it('only a live outcome may clear a slot, fire a view event, or emit CarrierSwitch', () => {
     for (const ctx of allCells) {
@@ -295,7 +319,9 @@ describe('closeCleanupPlan — cross-table invariants', () => {
     const MEDIA_ARMS = ['media-close-full', 'media-stale-residue', 'media-leave-residue'];
     for (const ctx of allCells) {
       const plan = closeCleanupPlan(ctx);
-      if (ctx.target !== 'media') {
+      // The live target's leave rows name 'media-leave-residue' by design
+      // (the leave runs both targets, so it is idempotent); pinned below.
+      if (ctx.target !== 'media' && ctx.target !== 'live') {
         expect(MEDIA_ARMS, JSON.stringify(ctx)).not.toContain(plan.recordReset);
         expect(plan.teardownOutgoingScreenShare, JSON.stringify(ctx)).toBe(false);
         expect(plan.fireEvent, JSON.stringify(ctx)).not.toBe('peer-disconnected');

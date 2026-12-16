@@ -50,7 +50,7 @@ import type { PeerStats } from './transport/carrier-stats-policy';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
 import { closeCleanupPlan } from './transport/close-cleanup-policy';
 import type {
-  CloseCleanupContext,
+  NonLiveCloseCleanupContext,
   CloseCleanupPlan,
 } from './transport/close-cleanup-policy';
 import { decideModuleStateMerge } from './module-state-policy';
@@ -2822,7 +2822,7 @@ export class StreamsStore {
    * `_logSdpDataEvent` bare delegate below.)
    */
   private _applyCloseCleanup(
-    ctx: CloseCleanupContext,
+    ctx: NonLiveCloseCleanupContext,
     plan: CloseCleanupPlan,
     pubKeyB64: AgentPubKeyB64,
     connectionId: string,
@@ -4754,7 +4754,7 @@ export class StreamsStore {
           : target === 'screen-share-incoming'
             ? get(this._screenShareConnectionsIncoming)[pubkeyB64]
             : get(this._screenShareConnectionsOutgoing)[pubkeyB64];
-      const ctx: CloseCleanupContext = {
+      const ctx: NonLiveCloseCleanupContext = {
         target,
         via: 'peer-leave',
         outcome: slot ? 'live' : 'no-slot',

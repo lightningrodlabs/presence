@@ -13,6 +13,8 @@
  */
 import type { PendingInit } from './types';
 import type { ConnectionPhase } from './transport/types';
+import type { LiveSubscription, LiveSubscriptionStats } from './host/live-media';
+import type { LiveRxState } from './live-endpoint';
 
 export type PeerRecord = {
   // — media-session bookkeeping: reset on media close
@@ -102,6 +104,26 @@ export type PeerRecord = {
    * touches it.
    */
   outageState?: { startedAt: number; emitted: boolean };
+  // — live session (the iroh-live carrier): reset on the live close rows
+  /** The subscription handle. Live session. */
+  liveSub?: LiveSubscription;
+  /** The endpoint the handle reads. */
+  liveSubEndpointId?: string;
+  /** Our receive half, and what we report to the peer. */
+  liveRx?: LiveRxState;
+  /** The peer's last report about us. A close survivor, wiped on leave. */
+  livePeerRx?: LiveRxState;
+  /** Store clock, last audio block. */
+  liveLastAudioMs?: number;
+  /** Store clock, last video frame. */
+  liveLastVideoMs?: number;
+  /** Frozen-link polls in a row. Live session. */
+  liveStaleCycles: number;
+  liveStats?: LiveSubscriptionStats;
+  /** Which media carrier we last tried. A close survivor, wiped on leave. */
+  mediaAttempt?: 'webrtc' | 'live' | 'none';
+  /** Which media carriers ended for this peer. A close survivor, wiped on leave. */
+  mediaEnded: { webrtc: boolean; live: boolean };
   // — screen-share session: reset on the screen-share close rows
   screenShareStream?: MediaStream; // incoming
   /**
@@ -202,7 +224,7 @@ export type PeerRecord = {
 };
 
 export function initialPeerRecord(): PeerRecord {
-  return { connectionEpoch: 0 };
+  return { connectionEpoch: 0, liveStaleCycles: 0, mediaEnded: { webrtc: false, live: false } };
 }
 
 export type PeerRecordResetArm =
@@ -210,7 +232,19 @@ export type PeerRecordResetArm =
   | 'media-stale-residue'
   | 'media-leave-residue'
   | 'screen-out-close'
-  | 'screen-in-close';
+  | 'screen-in-close'
+  | 'live-close'
+  | 'live-fail';
+
+/** The live session fields every live arm clears (not `liveRx`). */
+function clearLiveSession(r: PeerRecord): PeerRecord {
+  return {
+    ...r,
+    liveSub: undefined, liveSubEndpointId: undefined,
+    liveLastAudioMs: undefined, liveLastVideoMs: undefined,
+    liveStaleCycles: 0, liveStats: undefined,
+  };
+}
 
 /**
  * The ONE authority for which PeerRecord fields survive which teardown.
@@ -245,11 +279,17 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         lastHeardMs: undefined,
         audioSilentSince: undefined, videoSilentSince: undefined,
         deadTrackEscalations: undefined,
+        liveRx: undefined, livePeerRx: undefined, mediaAttempt: undefined,
+        mediaEnded: { webrtc: false, live: false },
       };
     case 'screen-out-close':
       return { ...r, screenShareIceDisconnectedAt: undefined };
     case 'screen-in-close':
       return { ...r, screenShareStream: undefined };
+    case 'live-close':
+      return { ...clearLiveSession(r), liveRx: undefined };
+    case 'live-fail':
+      return { ...clearLiveSession(r), liveRx: 'failed' };
     default: {
       const exhaustive: never = arm;
       return exhaustive;
