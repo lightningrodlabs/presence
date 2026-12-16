@@ -113,6 +113,36 @@ describe('statsForPeer with a live link', () => {
       lossPercent: null,
     });
   });
+  it('a connected live link reads the live round trip and computes no jitter', () => {
+    expect(
+      statsForPeer({
+        slot: undefined,
+        webrtcStats: WEBRTC,
+        signalsStats: SIGNALS,
+        liveLink: live,
+        liveRttMs: 23,
+        preference: 'webrtc-first',
+      }),
+    ).toEqual({
+      carrier: 'live',
+      reason: 'live-connected',
+      rttMs: 23,
+      jitterMs: null,
+      lossPercent: null,
+    });
+  });
+  it('the live round trip is not read when another carrier is active', () => {
+    expect(
+      statsForPeer({
+        slot: { connected: true },
+        webrtcStats: WEBRTC,
+        signalsStats: SIGNALS,
+        liveLink: live,
+        liveRttMs: 23,
+        preference: 'webrtc-first',
+      }),
+    ).toMatchObject({ carrier: 'webrtc', ...WEBRTC });
+  });
   it('both connected: the preference picks the carrier and its numbers', () => {
     const snap = {
       slot: { connected: true },

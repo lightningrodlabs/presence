@@ -63,9 +63,13 @@ export function carrierStatsLogIntervalMs(peers: number): number {
  */
 export type PeerStatsRecord = {
   carrier: 'live' | 'webrtc' | 'signals' | 'none';
+  /** The active carrier's round trip. Live: iroh's estimate for the
+   *  selected path of the connection the broadcast is read over
+   *  (`LiveSubscriptionStats.rttMs`), `-` when the bridge reports none. */
   rttMs: number | null;
   /** The round trip is an unanswered ping's age (`displayRtt`). */
   rttAtLeast: boolean;
+  /** Live: none is computed, so it prints `jit=-`. */
   jitterMs: number | null;
   /** Signals: frames missing in the last second. WebRTC: packets lost
    *  since the previous poll. */

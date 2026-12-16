@@ -30,7 +30,7 @@ bridge.stop().await;
 
 A text message is JSON and carries control. A binary message carries one video frame or one audio block.
 
-`fixtures/control.json` pins the JSON, and `fixtures/wire.json` pins the binary format. The Rust tests (`src/control.rs`, `src/wire.rs`) and the page's tests (`ui/src/host/__tests__/live-media-client.test.ts`, `ui/src/host/__tests__/live-wire.test.ts`) read the same two files. The Rust tests hold every case of both files. The page's tests hold every case of `wire.json` and most requests of `control.json`. They do not hold the `setMaxHeight` and `subStats` requests or the field names of the two stats replies.
+`fixtures/control.json` pins the JSON, and `fixtures/wire.json` pins the binary format. The Rust tests (`src/control.rs`, `src/wire.rs`) and the page's tests (`ui/src/host/__tests__/live-media-client.test.ts`, `ui/src/host/__tests__/live-wire.test.ts`) read the same two files. The Rust tests hold every case of both files. The page's tests hold every case of `wire.json` and most requests of `control.json`. They do not hold the `setMaxHeight` and `subStats` requests or the field names of the two stats replies, except `rttMs` of `subStats`, which the page parses (absent or not a number reads as `null`).
 
 A request is `{"id": n, "op": "…", …}`. Its reply is `{"id": n, "ok": {…}}` or `{"id": n, "err": {"code": "…", "message": "…"}}`. A state event is `{"ev": "state", "sub": n, "state": "connecting|connected|failed|closed", "reason": "…"}`. A member with no value is left out.
 

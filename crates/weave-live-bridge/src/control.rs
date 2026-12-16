@@ -163,6 +163,7 @@ pub fn sub_stats(stats: &SubscriptionStats) -> Value {
         "audioBlocks": stats.audio_blocks,
         "audioBlocksDropped": stats.audio_blocks_dropped,
         "playoutDelayMs": stats.playout_delay_ms,
+        "rttMs": stats.rtt_ms,
     }))
 }
 
@@ -282,6 +283,7 @@ mod tests {
             audio_blocks: 100,
             audio_blocks_dropped: 2,
             playout_delay_ms: Some(80.5),
+            rtt_ms: Some(12.5),
         };
         assert_eq!(v(ok(10, sub_stats(&got))), fixture("replies", "subStats"));
 

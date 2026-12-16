@@ -20,7 +20,7 @@ import {
   visibleStrokes,
 } from '../room/annotation-policy';
 import { ManualClock } from '../clock.testing';
-import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
+import { CARRIER_STATS_LOG_INTERVAL_MS, formatPeerStats } from '../carrier-stats-log';
 import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore, FakeLiveMedia } from '../store-deps.testing';
 import type { FakeDeps, FakeLiveSub, FakeTransport } from '../store-deps.testing';
@@ -7172,6 +7172,27 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       sub.statsValue = { ...sub.statsValue, videoFrames: 400 };
       await s.store.liveLinks.checkHealth();
       expect(peerRecordOf(s).live.fps).toBe(30);
+    });
+
+    it('a live-carried peer: rtt is the live link round trip, jitter stays unknown, and the record prints it', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      const sub = subsOf(s)[0];
+      sub.statsValue = { ...sub.statsValue, path: 'direct', rttMs: 23.4 };
+      await s.store.liveLinks.checkHealth();
+      const rec = peerRecordOf(s);
+      expect(rec.carrier).toBe('live');
+      expect([rec.rttMs, rec.jitterMs]).toEqual([23.4, null]);
+      expect(formatPeerStats(rec)).toContain('carrier=live rtt=23.4 jit=-');
+    });
+
+    it('control: a live peer whose bridge reports no round trip prints rtt=-', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      const sub = subsOf(s)[0];
+      sub.statsValue = { ...sub.statsValue, path: 'direct', rttMs: null };
+      await s.store.liveLinks.checkHealth();
+      expect(formatPeerStats(peerRecordOf(s))).toContain('carrier=live rtt=- jit=-');
     });
 
     it('a count that went down is a new subscription: fps null', async () => {

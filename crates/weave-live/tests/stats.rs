@@ -55,3 +55,26 @@ async fn an_audio_only_subscription_reports_its_player() {
     a.close().await;
     b.close().await;
 }
+
+/// The round trip of the connection the subscription reads over: iroh's
+/// estimate for the selected path (`Session::network_paths`).
+#[tokio::test]
+async fn a_connected_subscription_reports_the_round_trip_time() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    a.set_publishing(true, false).await.unwrap();
+    a.set_audience(&[b.endpoint_id()]).unwrap();
+    let pump = common::pump(&a, 320, 180, 15);
+    let mut sub = b.subscribe(a.origin(), 180);
+    let end = tokio::time::Instant::now() + common::LIMIT;
+    while sub.stats().await.rtt_ms.is_none() {
+        assert!(tokio::time::Instant::now() < end, "no round trip time: {:?}", sub.stats().await);
+        common::collect(&mut sub, 50).await;
+    }
+    let rtt = sub.stats().await.rtt_ms.unwrap();
+    // A local pair: under a second, and a number.
+    assert!(rtt.is_finite() && rtt >= 0.0 && rtt < 1000.0, "{rtt}");
+    pump.abort();
+    a.close().await;
+    b.close().await;
+}

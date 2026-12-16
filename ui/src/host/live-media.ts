@@ -69,6 +69,12 @@ export interface LiveSubscriptionStats {
   audioBlocks: number;
   audioBlocksDropped: number;
   playoutDelayMs?: number;
+  /** iroh's round-trip estimate, in ms, for the selected path of the
+   *  connection the broadcast is read over (`SubscriptionStats::rtt_ms`,
+   *  crates/weave-live). `null` when the bridge reports none: before its
+   *  first read, while a media relay serves the broadcast, or from a bridge
+   *  that predates the field. No jitter is reported for a live link. */
+  rttMs?: number | null;
 }
 
 /** One origin's broadcast, as it is read. */

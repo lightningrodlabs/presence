@@ -3959,6 +3959,7 @@ export class StreamsStore {
       webrtcStats: this.webrtcStats.get(pubKeyB64),
       signalsStats: this._signalsStatsFor(pubKeyB64),
       liveLink: this.liveLinks.liveLinkFor(pubKeyB64),
+      liveRttMs: this._peerRecords.get(pubKeyB64)?.liveStats?.rttMs ?? null,
       preference: this.mediaPreference,
     });
   }

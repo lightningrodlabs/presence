@@ -177,7 +177,8 @@
      "videoFramesFailed": 0,
      "audioBlocks": 100,
      "audioBlocksDropped": 2,
-     "playoutDelayMs": 80.5
+     "playoutDelayMs": 80.5,
+     "rttMs": 12.5
     }
    }
   }

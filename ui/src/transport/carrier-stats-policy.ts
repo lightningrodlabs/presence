@@ -39,6 +39,9 @@ export type PeerStatsSnapshot = {
   signalsStats: CarrierStats | undefined;
   /** The peer's iroh-live link, if any. */
   liveLink: LiveLink | undefined;
+  /** The live link's round trip (`LiveSubscriptionStats.rttMs`), read only
+   *  when live is the carrier. */
+  liveRttMs?: number | null;
   preference: MediaPreference;
 };
 
@@ -57,14 +60,16 @@ export function statsForPeer(snap: PeerStatsSnapshot): PeerStats {
     liveLink: snap.liveLink,
     preference: snap.preference,
   });
-  // The live carrier has no stats map yet: its numbers read as null rather
-  // than borrowing another carrier's.
-  const stats =
+  // The live carrier has its round trip only: jitter and loss read as null
+  // rather than borrowing another carrier's (no jitter is computed for it).
+  const stats: CarrierStats | undefined =
     coverage.carrier === 'webrtc'
       ? snap.webrtcStats
       : coverage.carrier === 'signals'
         ? snap.signalsStats
-        : undefined;
+        : coverage.carrier === 'live'
+          ? { rttMs: snap.liveRttMs ?? null, jitterMs: null, lossPercent: null }
+          : undefined;
   return {
     carrier: coverage.carrier,
     reason: coverage.reason,

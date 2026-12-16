@@ -214,6 +214,18 @@ describe('liveMediaOver: subscriptions', () => {
     expect(states[2]).toEqual({ state: 'failed', reason: 'the broadcast ended' });
   });
 
+  it('a subStats reply with no rttMs, or one that is not a number, reads rttMs as null', async () => {
+    for (const rttMs of [undefined, 'fast', NaN]) {
+      const { session, socket } = await opened();
+      const sub = session.subscribe(ORIGIN, { maxHeight: 360 });
+      const stats = sub.stats();
+      const rest = { ...(reply('subStats').ok as Record<string, unknown>) };
+      delete rest.rttMs;
+      socket.ok('subStats', rttMs === undefined ? rest : { ...rest, rttMs });
+      expect(await stats).toEqual({ ...rest, rttMs: null });
+    }
+  });
+
   it('numbers a second subscription 2 and sends setMaxHeight and subStats for the right one', async () => {
     const { session, socket } = await opened();
     session.subscribe(ORIGIN, { maxHeight: 360 });

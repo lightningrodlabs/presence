@@ -136,7 +136,12 @@ class Sub implements LiveSubscription {
   }
 
   stats(): Promise<LiveSubscriptionStats> {
-    return this.link.call('subStats', { sub: this.id }) as Promise<LiveSubscriptionStats>;
+    return this.link.call('subStats', { sub: this.id }).then(raw => {
+      const st = raw as LiveSubscriptionStats;
+      // Absent or not a finite number: unknown.
+      const rtt = st.rttMs;
+      return { ...st, rttMs: typeof rtt === 'number' && Number.isFinite(rtt) ? rtt : null };
+    });
   }
 
   close(): void {

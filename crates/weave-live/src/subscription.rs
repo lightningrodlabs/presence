@@ -65,6 +65,11 @@ pub struct SubscriptionStats {
     pub audio_blocks_dropped: u64,
     /// How far behind the live edge the player runs.
     pub playout_delay_ms: Option<f64>,
+    /// iroh's round-trip estimate for the selected path of the connection
+    /// the broadcast is read over (`Session::network_paths`), read every
+    /// `RTT_READ_EVERY`. `None` before the first read, and while no direct
+    /// session serves the broadcast (a media relay does).
+    pub rtt_ms: Option<f64>,
 }
 
 /// What the player last reported: the rendition, the decoder, the delay in ms.
@@ -74,6 +79,11 @@ type PlayerReport = (Option<String>, Option<String>, Option<f64>);
 /// the player's report. A voice-only origin has no frames, so audio counts too.
 /// Reporting cadence, not liveness.
 const REPORT_EVERY_ARRIVALS: u64 = 15;
+
+/// How often the round-trip time of the serving connection is read. It
+/// does not wait for arrivals: an origin sending only a heartbeat delivers
+/// one audio block a second. Reporting cadence, not liveness.
+const RTT_READ_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Subscription {
     endpoint: iroh::Endpoint,
@@ -91,6 +101,7 @@ pub(crate) struct Shared {
     pub(crate) audio_blocks: AtomicU64,
     pub(crate) audio_blocks_dropped: AtomicU64,
     report: watch::Sender<PlayerReport>,
+    rtt_ms: watch::Sender<Option<f64>>,
     closing: tokio::sync::Notify,
 }
 
@@ -114,6 +125,7 @@ impl Subscription {
             audio_blocks: AtomicU64::new(0),
             audio_blocks_dropped: AtomicU64::new(0),
             report: watch::Sender::new((None, None, None)),
+            rtt_ms: watch::Sender::new(None),
             closing: tokio::sync::Notify::new(),
         });
         let task = tokio::spawn({
@@ -173,6 +185,7 @@ impl Subscription {
             audio_blocks: self.shared.audio_blocks.load(Ordering::Relaxed),
             audio_blocks_dropped: self.shared.audio_blocks_dropped.load(Ordering::Relaxed),
             playout_delay_ms,
+            rtt_ms: *self.shared.rtt_ms.borrow(),
         }
     }
 
@@ -224,8 +237,13 @@ async fn run(
     let mut audio = player.audio_frames();
     let mut seen = 0u64;
     let mut reblock = crate::reblock::Reblock::default();
+    let mut rtt_tick = tokio::time::interval(RTT_READ_EVERY);
+    rtt_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = rtt_tick.tick() => {
+                shared.rtt_ms.send_replace(selected_rtt_ms(&subscription));
+            }
             changed = max_height.changed() => {
                 if changed.is_err() { return Ok(()) }
                 player.set_rendition(pick(&catalog, &max_height));
@@ -278,6 +296,15 @@ async fn run(
             }
         }
     }
+}
+
+/// The round-trip estimate of the selected path of the session serving the
+/// broadcast, in ms. `None` when no direct session serves it.
+fn selected_rtt_ms(subscription: &iroh_live::node::Subscription) -> Option<f64> {
+    let session = subscription.session()?;
+    let paths = session.network_paths();
+    let path = paths.iter().find(|p| p.selected)?;
+    Some(path.rtt.as_secs_f64() * 1000.0)
 }
 
 /// Stores what the player reports now.

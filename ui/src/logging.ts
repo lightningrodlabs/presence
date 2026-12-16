@@ -294,7 +294,11 @@ export type SimpleEventType =
   // `track` after it; builds of 2026-12-03 to 2026-12-07, never
   // released, wrote `hold` and `episode`);
   // `noack` = the target sent no report yet. A peer on the live carrier
-  // (iroh-live, `carrier=live`) has no `miss=`/`loss=` and a part
+  // (iroh-live, `carrier=live`) has no `miss=`/`loss=`; its `rtt=` is
+  // iroh's estimate for the selected path of the connection the broadcast
+  // is read over (`-` when the bridge reports none; read once a second by
+  // the bridge, shown as of the last stats read), and `jit=-` always: no
+  // jitter is computed for a live link. It has a part
   // `live path=<direct|relay|unknown> rend=<rendition> dec=<decoder>
   // fps=<n> delay=<ms> vf=<frames>/<dropped>/<failed> ab=<blocks>/<dropped>
   // prx=<state>`: the subscription as the seam reports it. `dec` names the
