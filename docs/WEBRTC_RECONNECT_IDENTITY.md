@@ -315,6 +315,24 @@ carries a strictly‑lower epoch and is dropped; the live answer carries the
 current epoch and is adopted. The glare rule (§2) still breaks ties *within* an
 epoch via polite/impolite.
 
+**Across a store restart (2026-12-16).** Item 2 made the epoch survive an
+FSM teardown, but not a restart of the orchestrator itself (a reload, a
+rejoin, an app restart): the new store counted from 1 again, and a peer that
+still held the old store's attempt dropped every new offer as stale until its
+old link failed ("Dropped stale offer: epoch 1 < current 3", 12 to 20 s per
+peer in the 2026-12-16 call). Each allocation is now
+`nextConnectionEpoch(previous, clock.now())` (`ui/src/peer-record.ts`):
+one more than the previous, and never below the clock's milliseconds, so a
+restarted store outranks the attempts of the store it replaced. In the same
+change an FSM-level `leave` closes only the FSM it was meant for: one from
+another remote FSM, or with a lower epoch, is dropped as `Dropped stale leave`
+(`ConnectionManager._handleIncomingSignal`, pinned in the "a leave is scoped to
+the remote FSM it came from" block of `connection-manager.test.ts`). Without
+that, a late leave from the replaced store would close the new link. Not
+covered: a candidate that overtakes its higher-epoch offer is still dropped
+("Deferred candidate"), which now happens at each restart; ICE normally
+completes with the candidates that follow.
+
 **Why it is safe to land incrementally.** The field is optional; the manager and
 FSM fall back to today's connectionId/peerSessionId logic when `epoch` is
 `undefined`. Existing consumers and all 200 tests are unaffected until the
