@@ -37,10 +37,11 @@ export type IntentDiffInput = {
   signalsCadenceMode: 'full' | 'voice-only' | 'paused';
   /** `get(_signalsTargets).size` — how many peers receive over signals. */
   signalsTargetCount: number;
-  /** How many peers have a WebRTC media link that is `connected`
-   *  (`_openConnections`). With `signalsTargetCount` 0 it says every
-   *  present peer's audio and video ride WebRTC. */
-  webrtcConnectedCount: number;
+  /** How many peers have a media link that is up: a `connected` WebRTC
+   *  slot (`_openConnections`) or a peer whose carrier is live. With
+   *  `signalsTargetCount` 0 it says every present peer's audio and video
+   *  ride a media carrier. */
+  mediaConnectedCount: number;
   now: number;
 };
 
@@ -164,11 +165,11 @@ export function describeIntentDiffs(input: IntentDiffInput): IntentDiff[] {
     input.now - input.carrierDownSince >= INTENT_DIFF_GRACE_MS
   ) {
     // The signals carrier is down, but nobody's media rides it: every
-    // present peer has a connected WebRTC link. Audio and video play on,
+    // present peer has a connected media link (WebRTC or live). Audio and video play on,
     // and what stalls is what signals still carries (presence, module
     // state, transcripts). "Your connection dropped" is then the wrong
     // thing to say (field report 2026-12-02).
-    const mediaOnWebrtc = input.signalsTargetCount === 0 && input.webrtcConnectedCount > 0;
+    const mediaOnWebrtc = input.signalsTargetCount === 0 && input.mediaConnectedCount > 0;
     diffs.push(mediaOnWebrtc ? {
       scope: 'carrier',
       severity: 'pending',

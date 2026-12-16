@@ -14,7 +14,7 @@ vi.mock('../room/logs-graph', () => ({}));
 import { render } from 'lit';
 import '../room/room-view';
 
-function makeView(carrier: 'webrtc' | 'signals' = 'signals') {
+function makeView(carrier: 'webrtc' | 'signals' = 'signals', live = false) {
   const el = document.createElement('room-view') as any;
   el.requestUpdate = vi.fn();
   el.streamsStore = {
@@ -23,6 +23,9 @@ function makeView(carrier: 'webrtc' | 'signals' = 'signals') {
     statsFor: () => ({ carrier, rttMs: 194, jitterMs: 31, lossPercent: 0 }),
     signalsCadence: () => ({ mode: 'full' }),
     voiceEncoderRunning: true,
+    canUseLiveMedia: live,
+    mediaPreference: 'webrtc-first',
+    setMediaPreference: vi.fn(async () => {}),
   };
   el._receivedDiagnosticLogs = { value: {} };
   el._pendingDiagnosticRequests = { value: {} };
@@ -160,6 +163,72 @@ describe('the chevron opens the connection menu', () => {
     host.addEventListener('click', outside);
     (host.querySelector('.connection-button') as HTMLElement).click();
     expect(outside).toHaveBeenCalled();
+  });
+});
+
+describe('the media preference row in the connection menu', () => {
+  function openWith(live: boolean, preference: 'webrtc-first' | 'live-first' = 'webrtc-first') {
+    const el = makeView('signals', live);
+    el.streamsStore.mediaPreference = preference;
+    el._showConnectionMenu = true;
+    const { host, text } = renderButton(el);
+    const button = (label: string) =>
+      Array.from(host.querySelectorAll('.connection-menu button')).find(
+        b => b.textContent!.trim() === label,
+      ) as HTMLButtonElement | undefined;
+    return { el, host, text, button };
+  }
+
+  it('is absent without the seam, and the first row keeps its WebRTC label', () => {
+    const { text, button } = openWith(false);
+    expect(text).not.toContain('Media connections try');
+    expect(button('WebRTC first')).toBeUndefined();
+    expect(button('iroh-live first')).toBeUndefined();
+    expect(button('WebRTC')).toBeDefined();
+    expect(button('Media connections')).toBeUndefined();
+  });
+
+  it('is present with the seam, and the first row reads Media connections', () => {
+    const { text, button } = openWith(true);
+    expect(text).toContain('Media connections try');
+    expect(button('WebRTC first')).toBeDefined();
+    expect(button('iroh-live first')).toBeDefined();
+    expect(button('Media connections')).toBeDefined();
+    expect(button('WebRTC')).toBeUndefined();
+    expect(button('Signals')).toBeDefined();
+  });
+
+  it('a click on "iroh-live first" calls setMediaPreference(live-first)', () => {
+    const { el, button } = openWith(true);
+    button('iroh-live first')!.click();
+    expect(el.streamsStore.setMediaPreference).toHaveBeenCalledWith('live-first');
+  });
+
+  it('a click on the current preference does nothing', () => {
+    const { el, button } = openWith(true);
+    button('WebRTC first')!.click();
+    expect(el.streamsStore.setMediaPreference).not.toHaveBeenCalled();
+  });
+
+  it('the current preference is marked, as the first row marks the current carrier', () => {
+    const a = openWith(true, 'webrtc-first');
+    const b = openWith(true, 'live-first');
+    const weight = (o: typeof a, label: string) => o.button(label)!.style.fontWeight;
+    expect(weight(a, 'WebRTC first')).toBe('600');
+    expect(weight(a, 'iroh-live first')).toBe('400');
+    expect(weight(b, 'iroh-live first')).toBe('600');
+    expect(weight(b, 'WebRTC first')).toBe('400');
+  });
+
+  it('its clicks do not reach the room (the menu stays open)', () => {
+    const { host, el, button } = openWith(true);
+    document.body.appendChild(host);
+    const outside = vi.fn();
+    host.addEventListener('click', outside);
+    button('iroh-live first')!.click();
+    expect(outside).not.toHaveBeenCalled();
+    expect(el._showConnectionMenu).toBe(true);
+    host.remove();
   });
 });
 

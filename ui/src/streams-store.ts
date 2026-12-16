@@ -15,13 +15,13 @@ import {
   PING_INTERVAL,
   PRESENT_STALENESS_MS,
 } from './presence-policy';
-import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
+import { buildPeerLinkSnapshot, decideAudioLink, isAudibleLink } from './peer-link-policy';
 import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-record';
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
 import type { MediaPreference } from './live-endpoint';
-import { computeSignalsTargets, decideWebrtcEligibility, liveConnected, type LiveLink } from './transport/carrier-coverage';
+import { computeSignalsTargets, decideCarrier, decideWebrtcEligibility, liveConnected, type LiveLink } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -357,6 +357,30 @@ export class StreamsStore {
     return this.deps.acquireScreen !== undefined;
   }
 
+  /** True iff the host offered the iroh-live seam. The connection menu's
+   *  media preference row renders only then. */
+  get canUseLiveMedia(): boolean {
+    return this.deps.liveMedia !== undefined;
+  }
+
+  /** Does this peer's media ride the iroh-live carrier right now? The
+   *  inputs are the ones `statsFor` uses (`decideCarrier`). */
+  private _liveCarrierFor(peerB64: AgentPubKeyB64): boolean {
+    return (
+      decideCarrier({
+        webrtcSlot: get(this._openConnections)[peerB64],
+        liveLink: this.liveLinks.liveLinkFor(peerB64),
+        preference: this.mediaPreference,
+      }).carrier === 'live'
+    );
+  }
+
+  /** Our reading of the path of the live link to this peer: direct, relayed
+   *  or unknown. Undefined when the peer has no live stats. */
+  livePathFor(peerB64: AgentPubKeyB64): 'direct' | 'relay' | 'unknown' | undefined {
+    return this._peerRecord(peerB64)?.liveStats?.path;
+  }
+
   /**
    * Whether a system-audio request can start right now, and why not. The
    * menu row renders from this (disabled + title) and `systemAudioOn`
@@ -414,12 +438,24 @@ export class StreamsStore {
         carrierDownSince: this._signalCarrierDownSince,
         signalsCadenceMode: this._signalsCadence.mode,
         signalsTargetCount: get(this._signalsTargets).size,
-        webrtcConnectedCount: Object.values(get(this._openConnections)).filter(
-          slot => slot.connected,
-        ).length,
+        mediaConnectedCount: this._mediaConnectedCount(),
         now: this.clock.now(),
       }),
     );
+  }
+
+  /** Peers whose media link is up: a connected WebRTC slot, or a live
+   *  carrier. A peer with both counts once. */
+  private _mediaConnectedCount(): number {
+    const connections = get(this._openConnections);
+    const peers = new Set<string>();
+    for (const [peer, slot] of Object.entries(connections)) {
+      if (slot.connected) peers.add(peer);
+    }
+    for (const peer of Object.keys(get(this.liveLinks._liveLinks))) {
+      if (this._liveCarrierFor(peer)) peers.add(peer);
+    }
+    return peers.size;
   }
 
   /**
@@ -3293,6 +3329,8 @@ export class StreamsStore {
       audioSilentSince: rec?.audioSilentSince,
       videoSilentSince: rec?.videoSilentSince,
       qualityBucket: rec?.qualityBucket,
+      liveCarrier: this._liveCarrierFor(peerB64),
+      liveVideoFlowing: this._liveVideoFlowingFor(peerB64, now),
       now,
     });
   }
@@ -3309,7 +3347,15 @@ export class StreamsStore {
     const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
     const payload = peerConv ? parseConversationPayload(peerConv) : null;
     if (payload?.cameraOn !== true) return false;
+    if (this._liveCarrierFor(peerB64)) return false;
     return !get(this._openConnections)[peerB64]?.connected;
+  }
+
+  /** The last live video frame is within `MEDIA_LIVE_WINDOW_MS`. Paint
+   *  and pacing input, the same window the other carriers use. */
+  private _liveVideoFlowingFor(peerB64: AgentPubKeyB64, now: number): boolean {
+    const lastMs = this._peerRecord(peerB64)?.liveLastVideoMs;
+    return lastMs !== undefined && now - lastMs < MEDIA_LIVE_WINDOW_MS;
   }
 
   /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. The
@@ -3358,7 +3404,9 @@ export class StreamsStore {
       const payload = peerConv ? parseConversationPayload(peerConv) : null;
       const slot = get(this._openConnections)[peerB64];
       const videoFlowing =
-        webrtcVideoLive(slot, payload?.cameraOn) || this._filmstripLiveFor(peerB64, now);
+        webrtcVideoLive(slot, payload?.cameraOn) ||
+        this._filmstripLiveFor(peerB64, now) ||
+        (this._liveCarrierFor(peerB64) && this._liveVideoFlowingFor(peerB64, now));
       const rec = this._ensurePeerRecord(peerB64);
       const next = decideSilenceStamps({
         audioLink: this.audioLinkFor(peerB64),
@@ -3407,6 +3455,8 @@ export class StreamsStore {
       mediaLiveWindowMs: MEDIA_LIVE_WINDOW_MS,
       peerMicMuted: !!payload?.micMuted,
       statusType: get(this._connectionStatuses)[peerB64]?.type,
+      liveCarrier: this._liveCarrierFor(peerB64),
+      lastLiveAudioMs: this._peerRecord(peerB64)?.liveLastAudioMs,
     });
   }
 
@@ -3600,7 +3650,7 @@ export class StreamsStore {
       if (now - obs.lastUpdated > observerStaleness) continue;
       const snap = obs.peerLinks[peerB64];
       if (!snap) continue;
-      if (snap.audioLink === 'webrtc' || snap.audioLink === 'signals') {
+      if (isAudibleLink(snap.audioLink)) {
         out.push(observerKey);
       }
     }

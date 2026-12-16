@@ -80,6 +80,10 @@ export type AudioLinkInputs = {
   peerMicMuted: boolean;
   /** Local WebRTC negotiation status type, if any. */
   statusType: string | undefined;
+  /** `decideCarrier(...).carrier === 'live'` for this peer. */
+  liveCarrier: boolean;
+  /** Last iroh-live audio block from this peer (`PeerRecord.liveLastAudioMs`). */
+  lastLiveAudioMs: number | undefined;
 };
 
 export function decideAudioLink(s: AudioLinkInputs): AudioLinkState {
@@ -96,6 +100,14 @@ export function decideAudioLink(s: AudioLinkInputs): AudioLinkState {
     !!s.slot?.audio &&
     s.audioStaleCycles < STALE_CYCLES_REFRESH_THRESHOLD;
   if (webrtcAudioLive) return 'webrtc';
+
+  // The live carrier sends a block every second even for a muted peer, so
+  // a fresh block says the link works. Same window as the signals arm.
+  const liveAudioLive =
+    s.liveCarrier &&
+    s.lastLiveAudioMs !== undefined &&
+    s.now - s.lastLiveAudioMs < s.mediaLiveWindowMs;
+  if (liveAudioLive) return 'live';
 
   const signalsLive =
     s.lastVoiceMs !== undefined && s.now - s.lastVoiceMs < s.mediaLiveWindowMs;
@@ -155,11 +167,14 @@ export function buildPeerLinkSnapshot(s: PeerLinkInputs): PeerLinkSnapshot {
   let carrier: PeerLinkSnapshot['carrier'];
   if (s.audioLink === 'webrtc') carrier = 'webrtc';
   else if (s.audioLink === 'signals') carrier = 'signals';
+  else if (s.audioLink === 'live') carrier = 'live';
   else if (s.slot?.connected) carrier = 'webrtc';
   else carrier = 'none';
 
   let audio: PeerLinkSnapshot['audio'];
-  if (s.audioLink === 'webrtc' || s.audioLink === 'signals') audio = 'live';
+  if (s.audioLink === 'webrtc' || s.audioLink === 'signals' || s.audioLink === 'live') {
+    audio = 'live';
+  }
   else if (s.audioLink === 'muted') audio = 'muted';
   else if (s.slot?.connected && s.slot.audio) audio = 'stale';
   else audio = 'off';
@@ -190,6 +205,24 @@ export function buildPeerLinkSnapshot(s: PeerLinkInputs): PeerLinkSnapshot {
   }
   if (s.liveRx !== undefined) snap.liveRx = s.liveRx;
   return snap;
+}
+
+/**
+ * The carrier text in the details overlay's audio line, `' (webrtc)'` and
+ * so on, empty for none. The overlay is the one place a carrier is named.
+ * `livePath` is our own reading of the live link (`StreamsStore.livePathFor`);
+ * it is only known for our own links, so an observer's report names the
+ * carrier alone.
+ */
+export function describeAudioCarrier(
+  carrier: PeerLinkSnapshot['carrier'] | undefined,
+  livePath?: 'direct' | 'relay' | 'unknown',
+): string {
+  if (!carrier || carrier === 'none') return '';
+  if (carrier !== 'live') return ` (${carrier})`;
+  if (livePath === 'direct') return ' (iroh-live, direct)';
+  if (livePath === 'relay') return ' (iroh-live, relayed)';
+  return ' (iroh-live)';
 }
 
 /** What one end of a relayed pair contributes. */
@@ -295,11 +328,18 @@ export function describePairRelay(
     : 'WebRTC relayed via TURN';
 }
 
-/** An audio link an observer can actually hear over — either carrier. */
+/** An audio link an observer can actually hear over — any carrier. */
 const AUDIBLE_LINKS: ReadonlySet<AudioLinkState> = new Set([
   'webrtc',
   'signals',
+  'live',
 ]);
+
+/** Can an observer hear over this link? The one read of the set above,
+ *  also used for a received `PeerLinkSnapshot` (`StreamsStore.observersHearing`). */
+export function isAudibleLink(link: AudioLinkState): boolean {
+  return AUDIBLE_LINKS.has(link);
+}
 
 export type AudibleCountInputs = {
   /**
@@ -327,7 +367,7 @@ export type AudibleCount = {
 
 /**
  * Count peers an observer can actually hear — AudioLink ∈
- * {webrtc, signals}. One rule for the icon strips' "(n)" counter;
+ * {webrtc, signals, live}. One rule for the icon strips' "(n)" counter;
  * room-view used to inline this as a three-arm IIFE.
  *
  * The fallback arm is DECLARED legacy semantics, kept as-is: counting

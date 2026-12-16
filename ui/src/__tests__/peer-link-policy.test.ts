@@ -3,6 +3,8 @@ import {
   decideAudioLink,
   buildPeerLinkSnapshot,
   countAudiblePeers,
+  describeAudioCarrier,
+  isAudibleLink,
   decidePairRelay,
   describePairRelay,
   relayReportsFor,
@@ -25,6 +27,8 @@ function base(overrides: Partial<AudioLinkInputs> = {}): AudioLinkInputs {
     mediaLiveWindowMs: WINDOW,
     peerMicMuted: false,
     statusType: undefined,
+    liveCarrier: false,
+    lastLiveAudioMs: undefined,
     ...overrides,
   };
 }
@@ -115,6 +119,106 @@ describe('decideAudioLink — flow beats reachability, reachability gates the re
       expect(decideAudioLink(row.input)).toBe(row.want);
     });
   }
+});
+
+describe('decideAudioLink — the iroh-live arm', () => {
+  it('live carrier with audio inside the window → live', () => {
+    expect(decideAudioLink(base({ liveCarrier: true, lastLiveAudioMs: NOW - 1_000 }))).toBe('live');
+  });
+
+  it('live audio flows while the signals bucket is gone → live (flow beats reachability)', () => {
+    expect(
+      decideAudioLink(base({ reachableBucket: 'gone', liveCarrier: true, lastLiveAudioMs: NOW - 1_000 })),
+    ).toBe('live');
+  });
+
+  it('live carrier with audio older than the window → not live', () => {
+    expect(decideAudioLink(base({ liveCarrier: true, lastLiveAudioMs: NOW - WINDOW }))).toBe('down');
+  });
+
+  it('live carrier with no audio yet → not live', () => {
+    expect(decideAudioLink(base({ liveCarrier: true, lastLiveAudioMs: undefined }))).toBe('down');
+  });
+
+  it('negative control: fresh live audio while another carrier owns the link → not live', () => {
+    expect(decideAudioLink(base({ liveCarrier: false, lastLiveAudioMs: NOW - 100 }))).toBe('down');
+  });
+
+  it('webrtc audio flowing keeps the webrtc answer (the arm sits after it)', () => {
+    expect(
+      decideAudioLink(
+        base({ liveCarrier: true, lastLiveAudioMs: NOW - 100, slot: { connected: true, audio: true } }),
+      ),
+    ).toBe('webrtc');
+  });
+
+  it('a blocked peer is blocked', () => {
+    expect(decideAudioLink(base({ blocked: true, liveCarrier: true, lastLiveAudioMs: NOW - 100 }))).toBe('blocked');
+  });
+
+  it('snapshot: audioLink live → carrier live, audio live', () => {
+    const snap = buildPeerLinkSnapshot({
+      audioLink: 'live',
+      slot: undefined,
+      filmstripLive: false,
+      lastSeen: 'fresh',
+    });
+    expect(snap).toMatchObject({ audioLink: 'live', carrier: 'live', audio: 'live' });
+  });
+
+  it('snapshot: live wins over a connected slot (what you hear wins)', () => {
+    const snap = buildPeerLinkSnapshot({
+      audioLink: 'live',
+      slot: { connected: true, audio: false, video: false },
+      filmstripLive: false,
+      lastSeen: 'fresh',
+    });
+    expect(snap.carrier).toBe('live');
+  });
+
+  it('a peer whose snapshot says live counts as hearing us, like webrtc', () => {
+    expect(
+      countAudiblePeers({
+        observerLinks: [{ audioLink: 'live' }, { audioLink: 'webrtc' }, { audioLink: 'down' }],
+        observerStatusTypes: [],
+      }),
+    ).toEqual({ count: 2, basis: 'observer-links' });
+    expect(
+      countAudiblePeers({ selfLinks: ['live', 'absent'], observerStatusTypes: [] }).count,
+    ).toBe(1);
+  });
+
+  it('a pair whose carrier is live is not reported as a relayed WebRTC pair', () => {
+    const live = { carrier: 'live' as const, relayed: true, relayOwnEnd: true, forcedTurn: false };
+    expect(decidePairRelay({ observer: live, observed: undefined })).toEqual({ relayed: false });
+    expect(decidePairRelay({ observer: undefined, observed: live })).toEqual({ relayed: false });
+  });
+});
+
+describe('isAudibleLink', () => {
+  it.each([
+    ['webrtc', true], ['signals', true], ['live', true],
+    ['muted', false], ['down', false], ['absent', false],
+    ['negotiating', false], ['blocked', false], ['unknown', false],
+  ] as const)('%s', (link, want) => {
+    expect(isAudibleLink(link)).toBe(want);
+  });
+});
+
+describe('describeAudioCarrier — the overlay names the carrier', () => {
+  it.each([
+    [undefined, undefined, ''],
+    ['none', undefined, ''],
+    ['webrtc', undefined, ' (webrtc)'],
+    ['signals', undefined, ' (signals)'],
+    ['live', 'direct', ' (iroh-live, direct)'],
+    ['live', 'relay', ' (iroh-live, relayed)'],
+    ['live', 'unknown', ' (iroh-live)'],
+    ['live', undefined, ' (iroh-live)'],
+    ['webrtc', 'direct', ' (webrtc)'],
+  ] as const)('%s / %s', (carrier, path, want) => {
+    expect(describeAudioCarrier(carrier, path)).toBe(want);
+  });
 });
 
 describe('buildPeerLinkSnapshot — wire fields keep their carrier-tagged meanings', () => {

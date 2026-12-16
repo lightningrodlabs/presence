@@ -28,6 +28,8 @@ function base(p: Partial<PeerTileInputs>): PeerTileInputs {
     audioSilentSince: undefined,
     videoSilentSince: undefined,
     qualityBucket: undefined,
+    liveCarrier: false,
+    liveVideoFlowing: false,
     now: NOW,
     ...p,
   };
@@ -128,6 +130,27 @@ const ROWS: Row[] = [
     { background: 'video', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
   ['3g a tile that never had a frame keeps the avatar rule', { webrtcExpected: false, audioLink: 'signals', filmstripShownAgeMs: null, peerCameraOn: true, videoSilentSince: NOW - INTENT_DIFF_GRACE_MS },
     { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: VIDEO_PACED_COPY, attention: 'none', reason: 'video-paced', videoHeld: false }],
+  // ---- Group 4: the iroh-live carrier ----
+  ['4a live video flowing, camera on → live background', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: true, peerCameraOn: true },
+    { background: 'live', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['4a camera unknown counts as may-be-on', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: true, peerCameraOn: undefined },
+    { background: 'live', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['4b cameraOn false beats a live frame', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: true, peerCameraOn: false },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['4c live frames flowing but live is not the carrier', { audioLink: 'signals', liveCarrier: false, liveVideoFlowing: true, peerCameraOn: true },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['4d live carrier, no frames, filmstrip frame held → filmstrip arm', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: false, filmstripShownAgeMs: 500, peerCameraOn: true },
+    { background: 'filmstrip', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['4e live audio with the peer muted: meter shows muted, picture stays', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: true, peerMicMuted: true, peerCameraOn: true },
+    { background: 'live', audio: 'muted', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'muted', videoHeld: false }],
+  ['4f live audio, muted peer, camera off → avatar', { audioLink: 'live', liveCarrier: true, peerMicMuted: true, peerCameraOn: false },
+    { background: 'avatar', audio: 'muted', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'muted', videoHeld: false }],
+  ['4g camera on, live carrier, no frames >= grace → connecting video', { audioLink: 'live', liveCarrier: true, peerCameraOn: true, videoSilentSince: NOW - INTENT_DIFF_GRACE_MS },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: CONNECTING_VIDEO, attention: 'wait', reason: 'video-waiting-live', videoHeld: false }],
+  ['4g under the grace → no line', { audioLink: 'live', liveCarrier: true, peerCameraOn: true, videoSilentSince: NOW - INTENT_DIFF_GRACE_MS + 1 },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['4h live carrier beats the webrtc-waiting and paced copy', { audioLink: 'live', liveCarrier: true, webrtcExpected: true, slot: { connected: true, video: false }, peerCameraOn: true, videoSilentSince: NOW - 60_000 },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: CONNECTING_VIDEO, attention: 'wait', reason: 'video-waiting-live', videoHeld: false }],
 ];
 
 describe('describePeerTile — the grid', () => {

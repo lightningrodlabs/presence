@@ -76,11 +76,15 @@ export type PeerTileInputs = {
   videoSilentSince: number | undefined;
   /** `PeerRecord.qualityBucket`, concatenated segments like `type:quality:noise:latency`. */
   qualityBucket: string | undefined;
+  /** `decideCarrier(...).carrier === 'live'` for this peer. */
+  liveCarrier: boolean;
+  /** The last live video frame is within `MEDIA_LIVE_WINDOW_MS`. */
+  liveVideoFlowing: boolean;
   now: number;
 };
 
 export type PeerTileState = {
-  background: 'avatar' | 'video' | 'filmstrip';
+  background: 'avatar' | 'video' | 'live' | 'filmstrip';
   /** live = meter lit; silent = meter dark; muted = the muted glyph. */
   audio: 'live' | 'silent' | 'muted';
   quality: 'ok' | 'poor' | 'bad' | 'unknown';
@@ -125,10 +129,13 @@ export function webrtcVideoLive(
 }
 
 export function describePeerTile(s: PeerTileInputs): PeerTileState {
-  const audioFlowing = s.audioLink === 'webrtc' || s.audioLink === 'signals';
+  const audioFlowing =
+    s.audioLink === 'webrtc' || s.audioLink === 'signals' || s.audioLink === 'live';
   const background: PeerTileState['background'] = webrtcVideoLive(s.slot, s.peerCameraOn)
     ? 'video'
-    : // An explicit cameraOn:false beats a frame the carrier still
+    : s.liveCarrier && s.liveVideoFlowing && peerCameraMayBeOn(s.peerCameraOn)
+      ? 'live'
+      : // An explicit cameraOn:false beats a frame the carrier still
       // holds: the payload arrives as a ModuleState push when the camera
       // goes off, so the avatar returns at once (2026-11-19 field report).
       s.filmstripShownAgeMs !== null && peerCameraMayBeOn(s.peerCameraOn)
@@ -174,6 +181,7 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
       case 'muted':
       case 'webrtc':
       case 'signals':
+      case 'live':
         // unreachable by the guard above; fall through to the video arms
         break;
       default: {
@@ -206,6 +214,9 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
     const waitingFor =
       s.videoSilentSince === undefined ? 0 : s.now - s.videoSilentSince;
     if (waitingFor >= INTENT_DIFF_GRACE_MS) {
+      if (s.liveCarrier) {
+        return out(CONNECTING_VIDEO_COPY, 'wait', 'video-waiting-live');
+      }
       if (s.webrtcExpected && s.slot?.connected) {
         return out(CONNECTING_VIDEO_COPY, 'wait', 'video-waiting-webrtc');
       }

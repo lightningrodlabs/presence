@@ -20,7 +20,7 @@ import {
 import { profilesViewContext, type ProfilesView } from '../../host/host';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import { AudioLinkState, ConnectionStatus, LastSeenBucket } from '../../types';
-import { describePairRelay } from '../../peer-link-policy';
+import { describeAudioCarrier, describePairRelay } from '../../peer-link-policy';
 import type { PairRelay } from '../../peer-link-policy';
 import {
   audioLinkToColor,
@@ -102,7 +102,12 @@ export class AgentConnectionStatusIcon extends LitElement {
   videoStatus: 'live' | 'muted' | 'off' | undefined;
 
   @property({ type: String })
-  audioCarrier: 'webrtc' | 'signals' | 'none' | undefined;
+  audioCarrier: 'webrtc' | 'signals' | 'live' | 'none' | undefined;
+
+  /** Our own reading of the live link's path (`StreamsStore.livePathFor`),
+   *  set only for a link of ours; named in the tooltip beside the carrier. */
+  @property({ type: String })
+  livePath: 'direct' | 'relay' | 'unknown' | undefined;
 
   /**
    * The pair's relay state (`decidePairRelay`, `peer-link-policy.ts`); the
@@ -221,8 +226,7 @@ export class AgentConnectionStatusIcon extends LitElement {
         : lastSeenBucketToText(this._effectiveLastSeenBucket()),
     );
     if (this.audioStatus) {
-      const carrier =
-        this.audioCarrier && this.audioCarrier !== 'none' ? ` (${this.audioCarrier})` : '';
+      const carrier = describeAudioCarrier(this.audioCarrier, this.livePath);
       parts.push(`audio: ${this.audioStatus}${carrier}`);
     }
     if (this.videoStatus) parts.push(`video: ${this.videoStatus}`);

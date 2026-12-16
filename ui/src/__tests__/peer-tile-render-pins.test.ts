@@ -83,4 +83,26 @@ describe('_renderPeerTile template mapping', () => {
     expect(el).toContain("classMap({ strip: true, held: this.held })");
     expect(el).toMatch(/\.strip\.held \{\s*filter: brightness\(0\.45\);/);
   });
+
+  it('(7) the live background renders <peer-live-video> in the slot of <peer-filmstrip> and hides the avatar', () => {
+    const tag = body.slice(body.indexOf('<peer-live-video'), body.indexOf('</peer-live-video>'));
+    expect(tag.length).toBeGreaterThan(0);
+    expect(tag).toContain('.agentPubKeyB64=${pubkeyB64}');
+    expect(tag).toContain('.streamsStore=${this.streamsStore}');
+    // Rendered only for the policy's 'live' background, so no stale picture stays.
+    const before = body.slice(0, body.indexOf('<peer-live-video'));
+    expect(before.slice(before.lastIndexOf('${')).includes("tile.background === 'live'")).toBe(true);
+    // It sits beside the filmstrip element, before the video conditional.
+    expect(body.indexOf('<peer-live-video')).toBeGreaterThan(body.indexOf('<peer-filmstrip'));
+    expect(body.indexOf('<peer-live-video')).toBeLessThan(body.indexOf('${conn\n'));
+    // The avatar hides for it: avatarHidden reads tile.background !== 'avatar'.
+    expect(body).toContain("tile.background !== 'avatar'");
+    expect(src).toContain("import './elements/peer-live-video'");
+  });
+
+  it('(7) negative control: the pin fails on a template that never mentions the live background', () => {
+    const mutated = body.replace("tile.background === 'live'", "tile.background === 'x'");
+    const before = mutated.slice(0, mutated.indexOf('<peer-live-video'));
+    expect(before.slice(before.lastIndexOf('${')).includes("tile.background === 'live'")).toBe(false);
+  });
 });
