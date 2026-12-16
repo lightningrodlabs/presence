@@ -107,6 +107,8 @@ pub fn clean_file_name(name: &str) -> String {
 
 /// Undoes JavaScript's `encodeURIComponent`. `None` for a bad escape or
 /// bytes that are not UTF-8.
+// Only `save_file` reads it, and that command refuses on Android and iOS.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -185,23 +187,25 @@ pub async fn save_file(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
-    if !save_files_supported() {
-        return Err("saving a file is not supported on this platform".to_string());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, request);
+        Err("saving a file is not supported on this platform".to_string())
     }
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("the file must be sent as raw bytes".to_string());
-    };
-    if bytes.len() > MAX_SAVED_FILE_BYTES {
-        return Err("the file is too large".to_string());
-    }
-    let encoded = request
-        .headers()
-        .get("x-file-name")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| "no file name".to_string())?;
-    let name = clean_file_name(&percent_decode(encoded).ok_or_else(|| "bad file name".to_string())?);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+            return Err("the file must be sent as raw bytes".to_string());
+        };
+        if bytes.len() > MAX_SAVED_FILE_BYTES {
+            return Err("the file is too large".to_string());
+        }
+        let encoded = request
+            .headers()
+            .get("x-file-name")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| "no file name".to_string())?;
+        let name = clean_file_name(&percent_decode(encoded).ok_or_else(|| "bad file name".to_string())?);
         use tauri_plugin_dialog::DialogExt;
         // An async command runs off the main thread, where the blocking dialog is allowed.
         let Some(picked) = app
