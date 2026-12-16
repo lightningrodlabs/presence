@@ -112,11 +112,26 @@ describe('resetPeerRecord', () => {
       ...fullRecord(), ...LIVE_CLEARED, liveRx: 'failed',
     });
   });
-  it('the live arms hand back a fresh mediaEnded object and never share one', () => {
-    const a = resetPeerRecord(fullRecord(), 'media-leave-residue');
-    const b = resetPeerRecord(fullRecord(), 'media-leave-residue');
-    expect(a.mediaEnded).not.toBe(b.mediaEnded);
+  it('live-leave wipes everything live-close and media-leave-residue wipe', () => {
+    expect(resetPeerRecord(fullRecord(), 'live-leave')).toEqual({
+      ...fullRecord(), ...LIVE_CLEARED,
+      liveRx: undefined, livePeerRx: undefined, mediaAttempt: undefined,
+      mediaEnded: { webrtc: false, live: false },
+      videoStream: undefined, pendingInits: undefined,
+      qualityBucket: undefined, lastDisconnectTime: undefined,
+      lastReconcileTime: undefined, signalsRttEwma: undefined,
+      lastPongEchoT0: undefined, lastHeardMs: undefined,
+      audioSilentSince: undefined, videoSilentSince: undefined,
+      deadTrackEscalations: undefined,
+    });
   });
+  it.each(['media-leave-residue', 'live-leave'] as const)(
+    '%s hands back a fresh mediaEnded object, not the input\'s', arm => {
+      const input = fullRecord();
+      const out = resetPeerRecord(input, arm);
+      expect(out.mediaEnded).not.toBe(input.mediaEnded);
+      expect(resetPeerRecord(fullRecord(), arm).mediaEnded).not.toBe(out.mediaEnded);
+    });
   it('a new record starts with no live state', () => {
     const r = initialPeerRecord();
     expect(r.liveSub).toBeUndefined();

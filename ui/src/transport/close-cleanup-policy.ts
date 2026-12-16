@@ -407,10 +407,10 @@ export function closeCleanupPlan(ctx: CloseCleanupContext): CloseCleanupPlan {
                 ...NONE,
                 closeTransport: 'before-slot-clear',
                 clearSlot: true,
-                recordReset: 'media-leave-residue',
+                recordReset: 'live-leave',
               };
             case 'no-slot':
-              return { reason: 'live-leave-no-slot', ...NONE, recordReset: 'media-leave-residue' };
+              return { reason: 'live-leave-no-slot', ...NONE, recordReset: 'live-leave' };
             case 'superseded':
               return { reason: 'live-leave-unreachable', ...NONE };
           }

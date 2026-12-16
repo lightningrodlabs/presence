@@ -234,7 +234,8 @@ export type PeerRecordResetArm =
   | 'screen-out-close'
   | 'screen-in-close'
   | 'live-close'
-  | 'live-fail';
+  | 'live-fail'
+  | 'live-leave';
 
 /** The live session fields every live arm clears (not `liveRx`). */
 function clearLiveSession(r: PeerRecord): PeerRecord {
@@ -290,6 +291,13 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
       return { ...clearLiveSession(r), liveRx: undefined };
     case 'live-fail':
       return { ...clearLiveSession(r), liveRx: 'failed' };
+    case 'live-leave':
+      // Everything live-close and media-leave-residue clear, so a leave
+      // that runs both targets ends in the same record either way.
+      return resetPeerRecord(
+        { ...clearLiveSession(r), liveRx: undefined },
+        'media-leave-residue',
+      );
     default: {
       const exhaustive: never = arm;
       return exhaustive;

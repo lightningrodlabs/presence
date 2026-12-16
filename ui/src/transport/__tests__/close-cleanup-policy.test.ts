@@ -274,9 +274,9 @@ describe('closeCleanupPlan — the live rows', () => {
     ['stale-teardown', 'no-slot', { reason: 'live-frozen-unreachable' }],
     ['peer-leave', 'live', {
       reason: 'live-leave', closeTransport: 'before-slot-clear', clearSlot: true,
-      recordReset: 'media-leave-residue',
+      recordReset: 'live-leave',
     }],
-    ['peer-leave', 'no-slot', { reason: 'live-leave-no-slot', recordReset: 'media-leave-residue' }],
+    ['peer-leave', 'no-slot', { reason: 'live-leave-no-slot', recordReset: 'live-leave' }],
     ['peer-leave', 'superseded', { reason: 'live-leave-unreachable' }],
   ];
   it.each(rows)('live %s %s', (via, outcome, expected) => {
@@ -319,9 +319,7 @@ describe('closeCleanupPlan — cross-table invariants', () => {
     const MEDIA_ARMS = ['media-close-full', 'media-stale-residue', 'media-leave-residue'];
     for (const ctx of allCells) {
       const plan = closeCleanupPlan(ctx);
-      // The live target's leave rows name 'media-leave-residue' by design
-      // (the leave runs both targets, so it is idempotent); pinned below.
-      if (ctx.target !== 'media' && ctx.target !== 'live') {
+      if (ctx.target !== 'media') {
         expect(MEDIA_ARMS, JSON.stringify(ctx)).not.toContain(plan.recordReset);
         expect(plan.teardownOutgoingScreenShare, JSON.stringify(ctx)).toBe(false);
         expect(plan.fireEvent, JSON.stringify(ctx)).not.toBe('peer-disconnected');
@@ -340,6 +338,17 @@ describe('closeCleanupPlan — cross-table invariants', () => {
       }
       if (ctx.target !== 'screen-share-outgoing') {
         expect(plan.recordReset, JSON.stringify(ctx)).not.toBe('screen-out-close');
+      }
+    }
+  });
+});
+
+describe('closeCleanupPlan — live-only arms', () => {
+  it("'live-close', 'live-fail' and 'live-leave' appear only on live rows", () => {
+    for (const ctx of allCells) {
+      const arm = closeCleanupPlan(ctx).recordReset;
+      if (ctx.target !== 'live') {
+        expect(['live-close', 'live-fail', 'live-leave'], JSON.stringify(ctx)).not.toContain(arm);
       }
     }
   });
