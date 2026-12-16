@@ -288,6 +288,8 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lresolv",
+					"-framework",
+					Accelerate,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.lightningrodlabs.presence;
 				PRODUCT_NAME = "Presence";
@@ -379,6 +381,8 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lresolv",
+					"-framework",
+					Accelerate,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.lightningrodlabs.presence;
 				PRODUCT_NAME = "Presence";
