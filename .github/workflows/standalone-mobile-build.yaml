@@ -75,12 +75,13 @@ jobs:
 
           ## Read before installing
 
-          - Android only, for arm64 phones (Android 7 and later). Download the .apk on the phone, open it, and allow your browser to install apps when Android asks.
-          - It is a debug build. If an earlier test build is installed and Android refuses the update (the signatures differ), uninstall the earlier one first. That deletes its spaces.
+          - Android: for arm64 phones (Android 7 and later). Download the .apk on the phone, open it, and allow your browser to install apps when Android asks.
+          - iOS: the same build goes to TestFlight. Testers get it from the TestFlight app.
+          - The APK is a debug build. If an earlier test build is installed and Android refuses the update (the signatures differ), uninstall the earlier one first. That deletes its spaces. A debug build lets anyone with adb access to the unlocked phone copy the app's data, its agent keys included.
+          - A file received in the Hearth cannot be saved on a phone yet.
           - The app joins Moss's production network. Paste or scan a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
           - Each install is a new agent, not your Moss identity.
-          - The call stops when the app goes to the background.
-          - There is no iOS build yet."
+          - The call stops when the app goes to the background."
 
   android:
     needs: [create-release]
@@ -166,8 +167,11 @@ jobs:
 
   ios-simulator:
     # Only on a pull request: the job makes no installer, so a run by hand
-    # has nothing to publish from it.
-    if: github.event_name == 'pull_request'
+    # has nothing to publish from it. Only from a branch of this repository:
+    # the self-hosted Mac also runs ios-testflight, which holds the App
+    # Store Connect key, so a fork's code (npm postinstall, build.rs) does
+    # not run there.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 150
     permissions:
@@ -249,9 +253,11 @@ jobs:
           toolchain: 1.99.1
           targets: aarch64-apple-ios
 
+      # Its own directory, not the one the pull request jobs share, so
+      # nothing a pull request built ends up in the signed app.
       - name: Persistent build directory
         if: steps.have.outputs.yes == 'true'
-        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target" >> "$GITHUB_ENV"
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target-signed" >> "$GITHUB_ENV"
 
       # altool reads the key from ~/private_keys/AuthKey_<key id>.p8, and
       # tauri reads it from APPLE_API_KEY_PATH.

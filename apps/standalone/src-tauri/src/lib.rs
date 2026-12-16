@@ -97,6 +97,7 @@ pub fn run() {
             network::network_in_use,
             files::save_text_file,
             files::save_file,
+            files::can_save_files,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {

@@ -386,6 +386,27 @@ describe('standalone-home', () => {
       el.remove();
     });
 
+    it('a home screen removed during a scan leaves the page opaque (review of PR #40)', async () => {
+      let rejectScan: (e: unknown) => void = () => {};
+      const f = fakeBridge({
+        scanner: { scan: () => new Promise((_, reject) => (rejectScan = reject)) },
+      });
+      const wrapper = document.createElement('div');
+      document.body.appendChild(wrapper);
+      const el = await mount(f.bridge, storage());
+      wrapper.appendChild(el);
+      $(el, '#scan-btn')!.click();
+      await vi.waitFor(() => expect($(el, '#scan-cancel')).not.toBeNull());
+      expect(wrapper.style.background).toBe('transparent');
+      el.remove();
+      rejectScan('cancelled');
+      await new Promise(r => setTimeout(r, 0));
+      expect(wrapper.style.background).toBe('');
+      expect(document.body.style.background).toBe('');
+      expect(document.documentElement.style.background).toBe('');
+      wrapper.remove();
+    });
+
     it('a scan that fails shows the failure and makes the page opaque again', async () => {
       const f = fakeBridge({ scanner: { scan: () => Promise.reject('No camera found') } });
       const el = await mount(f.bridge, storage());

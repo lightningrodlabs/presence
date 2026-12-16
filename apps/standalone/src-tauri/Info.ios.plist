@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Presence finds the people in your space over the local network.</string>
+    <string>Presence connects to the people in your space who are on your local network.</string>
 </dict>
 </plist>

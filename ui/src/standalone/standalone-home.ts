@@ -167,20 +167,28 @@ export class StandaloneHome extends LitElement {
     }
   }
 
+  /** The elements a scan made see-through, so the end of the scan restores
+   *  exactly those, also after this element left the page (when its
+   *  ancestors can no longer be walked from it). */
+  private _seeThrough: HTMLElement[] = [];
+
   /**
    * Make this element and everything around it (each shadow host up to the
-   * document, then body and html) see-through, or opaque again. The
-   * scanner's camera view is behind the webview.
+   * document, then body and html) see-through, or restore what the last
+   * call made see-through. The scanner's camera view is behind the webview.
    */
   private _setSeeThrough(on: boolean): void {
-    const background = on ? 'transparent' : '';
+    for (const el of this._seeThrough) el.style.background = '';
+    this._seeThrough = [];
+    if (!on) return;
     let node: Node | null = this;
     while (node) {
-      if (node instanceof HTMLElement) node.style.background = background;
+      if (node instanceof HTMLElement) this._seeThrough.push(node);
       const root = node.getRootNode();
       node = node.parentNode ?? (root instanceof ShadowRoot ? root.host : null);
     }
-    document.documentElement.style.background = background;
+    this._seeThrough.push(document.documentElement);
+    for (const el of this._seeThrough) el.style.background = 'transparent';
   }
 
   private _scan(): Promise<void> {

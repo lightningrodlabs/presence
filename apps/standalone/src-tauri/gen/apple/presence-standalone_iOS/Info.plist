@@ -45,6 +45,6 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Presence sends your microphone to the people in your room.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Presence finds the people in your space over the local network.</string>
+	<string>Presence connects to the people in your space who are on your local network.</string>
 </dict>
 </plist>

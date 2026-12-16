@@ -1,6 +1,6 @@
 # Presence stand-alone app on Android and iOS
 
-Status on 2026-12-15: an Android debug build runs in an emulator. No iOS build exists.
+Status on 2026-12-15: an Android debug build ran in an emulator and on a phone. A signed iOS build is on TestFlight and was not started on a phone at this writing.
 
 ## Android
 
@@ -17,7 +17,7 @@ npm run tauri -w apps/standalone -- android build --debug --target aarch64 --apk
 
 The APK is at `apps/standalone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`. For an x86_64 emulator, use `--target x86_64`.
 
-The workflow `.github/workflows/standalone-mobile-build.yaml` runs the same build. A run by hand creates a prerelease `standalone-mobile-v<version>-test.<run number>` with the APK. No run of that workflow was observed at this writing.
+The workflow `.github/workflows/standalone-mobile-build.yaml` runs the same build. A run by hand creates a prerelease `standalone-mobile-v<version>-test.<run number>` with the APK. Runs of that workflow on 2026-12-15 built the APK and the iOS build.
 
 ### The runtime revision
 
@@ -29,6 +29,8 @@ The workflow `.github/workflows/standalone-mobile-build.yaml` runs the same buil
 ### Install
 
 The APK is for arm64 phones, Android 7 and later. Open the file on the phone, or run `adb install -r <apk>`. A debug APK is signed with the debug key of the machine that built it. If Android refuses an update, uninstall the earlier build first. That deletes its spaces.
+
+A debug build lets anyone with adb access to the unlocked phone copy the app's data, its agent keys included.
 
 ### Debug
 
@@ -53,7 +55,15 @@ These were observed in an Android 14 x86_64 emulator on the earlier fork tag (0.
 - A new space opens its lobby.
 - The microphone and camera prompts appear, and the own tile shows the camera.
 
-Not observed: a scan, a second peer, media between peers, the app in the background, and any real phone.
+On 2026-12-15 the room owner reported a three-way call between Moss, a desktop stand-alone build and an Android phone.
+
+Not observed: a scan, and the app in the background.
+
+## Files on a phone
+
+A file received in the Hearth cannot be saved on Android or iOS. `can_save_files` answers false there, so the page has no `saveFile` and the Hearth disables Accept with the reason. Tauri does not pass a raw IPC body on Android, the dialog plugin has no save dialog on mobile, and the app's download directory is private to the app.
+
+The log export (`save_text_file`) writes into that private directory on Android, so a user cannot open the file there.
 
 ## iOS
 
@@ -66,7 +76,7 @@ The Xcode project is committed in `src-tauri/gen/apple`. The `ios-simulator` job
 
 ### The lockfile pin
 
-`Cargo.lock` holds `human-panic` at 2.0.4. Later versions depend on `sysinfo` 0.38.4, which calls `proc_pidinfo`. `libc` 0.2.190 and later have that call on macOS only, so the iOS build failed. Holochain uses `human-panic` only in its own binary.
+`src-tauri/Cargo.toml` pins `human-panic` at `=2.0.4` as an iOS dependency, and so `Cargo.lock` holds 2.0.4 for every target. Later versions depend on `sysinfo` 0.38.4, which calls `proc_pidinfo`. `libc` 0.2.190 and later have that call on macOS only, so the iOS build failed. Holochain uses `human-panic` only in its own binary.
 
 ### What was observed
 
@@ -81,7 +91,7 @@ Do these steps one time, in a browser:
 1. Open developer.apple.com, then Account, then Membership details. Copy the team id.
 2. Open Certificates, Identifiers and Profiles, then Identifiers. Register an App ID with the bundle id `org.lightningrodlabs.presence`.
 3. Open appstoreconnect.apple.com, then Apps. Create an app with that bundle id.
-4. Open Users and Access, then Integrations, then App Store Connect API. Create a team key with the App Manager role.
+4. Open Users and Access, then Integrations, then App Store Connect API. Create a team key with the Admin role. See the note below the secrets.
 5. Download the `AuthKey_<key id>.p8` file. Apple lets you download it one time.
 6. Copy the key id and the issuer id from that page.
 
@@ -115,4 +125,4 @@ For one phone on a cable, no upload is needed. Run `npm run tauri -w apps/standa
 
 After the upload, open the app in App Store Connect, then TestFlight. Apple processes a build for some minutes. Answer the export compliance question for the build. Add yourself to an internal testing group, and install the TestFlight app on the phone.
 
-Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text, and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.
+Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text (iOS asks for local network access before the conductor connects to peers on the same network), and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.

@@ -6,6 +6,8 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { html, render } from 'lit';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 vi.mock('../room/logs-graph', () => ({}));
 
@@ -23,7 +25,7 @@ function makeView() {
     '_renderMicButton', '_renderCameraButton', '_renderLeaveButton', '_renderWalButton',
     '_renderScreenShareToolbarButton', '_renderTranscriptionToolbarButton', '_renderConnectionButton',
     '_renderAudioSourcesMenu', '_renderVideoSourcesMenu', '_renderTranscriptionMenu',
-    '_renderConnectionMenu', '_renderViewSettingsMenu',
+    '_renderConnectionMenu', '_renderViewSettingsMenu', '_renderSettingsButton',
   ]) el[m] = mark(m);
   el._renderModuleToolbarButton = (id: string) => mark(`module:${id}`)();
   return el;
@@ -51,6 +53,80 @@ describe('the phone toolbar', () => {
     const host = document.createElement('div');
     render(el.renderToggles(), host);
     expect(host.querySelector('.toggles-panel.phone')).not.toBeNull();
+    el._phone = false;
+    render(el.renderToggles(), host);
+    expect(host.querySelector('.toggles-panel.phone')).toBeNull();
+    expect(host.querySelector('.toggles-panel')).not.toBeNull();
+  });
+
+  it('More carries the Hearth unread count, since the Hearth button is in the sheet', () => {
+    const el = makeView();
+    el._hearthUnread = { count: 3, mentioned: false };
+    const host = document.createElement('div');
+    render(el._renderPhoneToolbar(), host);
+    expect(host.querySelector('.more-btn .hearth-unread')).toBeNull(); // no Hearth in this room
+    el.hearth = {};
+    render(el._renderPhoneToolbar(), host);
+    expect(host.querySelector('.more-btn .hearth-unread')?.textContent).toBe('3');
+    expect(host.querySelector('.more-btn')?.getAttribute('aria-label')).toContain('3');
+  });
+
+  it('the Hearth button in the sheet opens the panel and closes the sheet over it', () => {
+    const el = makeView();
+    el.hearth = {};
+    el._hearthUnread = { count: 0, mentioned: false };
+    el._showMoreSheet = true;
+    el._sheetSection = 'audio';
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    (host.querySelector('.hearth-button') as HTMLElement).click();
+    expect(el._showAttachmentsPanel).toBe(true);
+    expect(el._panelMode).toBe('hearth');
+    expect(el._showMoreSheet).toBe(false);
+    expect(el._sheetSection).toBeNull();
+  });
+
+  it('turning into a phone closes the desktop menus; turning back closes the sheet', () => {
+    const el = makeView();
+    el._phone = false;
+    el._showAudioSources = true;
+    el._showViewSettings = true;
+    el._phoneQuery = { matches: true };
+    el._onPhoneQueryChange();
+    expect(el._phone).toBe(true);
+    expect(el._showAudioSources).toBe(false);
+    expect(el._showViewSettings).toBe(false);
+    el._showMoreSheet = true;
+    el._sheetSection = 'video';
+    el._phoneQuery = { matches: false };
+    el._onPhoneQueryChange();
+    expect(el._phone).toBe(false);
+    expect(el._showMoreSheet).toBe(false);
+    expect(el._sheetSection).toBeNull();
+  });
+
+  it('the phone query has one listener, taken on connect and dropped on disconnect', () => {
+    // jsdom cannot run room-view's full connect, so the two halves are
+    // pinned in the source and the listener itself is driven directly.
+    const src = readFileSync(join(__dirname, '../room/room-view.ts'), 'utf8');
+    const body = (name: string) => src.slice(src.indexOf(`  ${name}(): void {`), src.indexOf('\n  }\n', src.indexOf(`  ${name}(): void {`)));
+    expect(body('connectedCallback')).toContain('this._listenPhoneQuery()');
+    expect(body('disconnectedCallback')).toContain("this._phoneQuery?.removeEventListener('change', this._onPhoneQueryChange)");
+    expect(body('disconnectedCallback')).toContain('this._phoneQuery = undefined');
+    const query = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    const matchMedia = vi.fn(() => query);
+    vi.stubGlobal('matchMedia', matchMedia);
+    try {
+      const el = makeView();
+      el._phone = false;
+      el._listenPhoneQuery();
+      el._listenPhoneQuery();
+      expect(matchMedia).toHaveBeenCalledTimes(1);
+      expect(query.addEventListener).toHaveBeenCalledWith('change', el._onPhoneQueryChange);
+      expect(el._phone).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('the sheet holds the other buttons and one row per menu', () => {

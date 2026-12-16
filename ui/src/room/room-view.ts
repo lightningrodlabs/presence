@@ -546,12 +546,24 @@ export class RoomView extends LitElement {
 
   private _onPhoneQueryChange = () => {
     this._phone = !!this._phoneQuery?.matches;
-    if (!this._phone) {
-      this._showMoreSheet = false;
-      this._sheetSection = null;
+    if (this._phone) {
+      // The desktop menus have no place in the phone row: their sections
+      // are in the sheet.
+      this._showAudioSources = false;
+      this._showVideoSources = false;
+      this._showConnectionMenu = false;
+      this._showTranscriptionMenu = false;
+      this._showViewSettings = false;
+    } else {
+      this._closeMoreSheet();
     }
-    this._updateGrid();
+    if (this.hasUpdated) this._updateGrid();
   };
+
+  _closeMoreSheet(): void {
+    this._showMoreSheet = false;
+    this._sheetSection = null;
+  }
 
   @state()
   _showAudioSources = false;
@@ -645,8 +657,8 @@ export class RoomView extends LitElement {
 
 
   /**
-   * The ONE toggle of the four toolbar chevron menus (microphone, camera,
-   * connection, transcription). Opening one closes the others: each
+   * The ONE toggle of the five toolbar menus (microphone, camera,
+   * connection, transcription, call settings). Opening one closes the others: each
    * chevron stops the click from reaching `closeClosables`, so before
    * this a second menu opened beside the first (field report 2026-12-15).
    */
@@ -676,10 +688,7 @@ export class RoomView extends LitElement {
    *  room, and only its close button and its toolbar buttons close it. In a
    *  window too narrow to dock, the panel lies over the room and closes here. */
   closeClosables = () => {
-    if (this._showMoreSheet) {
-      this._showMoreSheet = false;
-      this._sheetSection = null;
-    }
+    if (this._showMoreSheet) this._closeMoreSheet();
     if (this._showAttachmentsPanel && this._sidePanelPlacement().mode === 'overlay') {
       this._showAttachmentsPanel = false;
     }
@@ -744,6 +753,16 @@ export class RoomView extends LitElement {
     super.connectedCallback();
     this._quitting = false;
     this._syncHearthUnread();
+    // Here, not in firstUpdated, so a reconnected element listens again.
+    this._listenPhoneQuery();
+  }
+
+  /** Holds one listener on PHONE_QUERY; disconnectedCallback removes it. */
+  _listenPhoneQuery(): void {
+    if (this._phoneQuery || typeof window.matchMedia !== 'function') return;
+    this._phoneQuery = window.matchMedia(PHONE_QUERY);
+    this._phoneQuery.addEventListener('change', this._onPhoneQueryChange);
+    this._onPhoneQueryChange();
   }
 
   willUpdate(changed: Map<string, unknown>) {
@@ -1519,11 +1538,6 @@ export class RoomView extends LitElement {
     this.addEventListener('click', this.sideClickListener);
     document.addEventListener('keydown', this.keyDownListener);
     window.addEventListener('resize', this._onWindowResize);
-    if (typeof window.matchMedia === 'function') {
-      this._phoneQuery = window.matchMedia(PHONE_QUERY);
-      this._phoneQuery.addEventListener('change', this._onPhoneQueryChange);
-      this._phone = this._phoneQuery.matches;
-    }
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
     this._probeAsrAvailability();
@@ -2110,6 +2124,9 @@ export class RoomView extends LitElement {
       } else {
         this._panelMode = 'hearth';
         this._showAttachmentsPanel = true;
+        // On a phone this button is in the sheet, which would cover the
+        // panel it opens.
+        this._closeMoreSheet();
       }
     };
     return html`
@@ -3540,6 +3557,13 @@ export class RoomView extends LitElement {
    * the desktop row holds beyond these five is in the sheet.
    */
   _renderPhoneToolbar() {
+    // The Hearth button is in the sheet, so More carries its unread count.
+    const moreUnread = this.hearth ? this._hearthUnread.count : 0;
+    const toggleMore = (e: Event) => {
+      e.stopPropagation();
+      this._showMoreSheet = !this._showMoreSheet;
+      this._sheetSection = null;
+    };
     return html`
       <div class="toggles-panel phone">
         ${this._renderMicButton()}
@@ -3548,17 +3572,22 @@ export class RoomView extends LitElement {
         <div
           class="toggle-btn more-btn ${this._showMoreSheet ? '' : 'btn-off'}"
           tabindex="0"
+          role="button"
+          aria-expanded=${this._showMoreSheet ? 'true' : 'false'}
+          aria-label=${moreUnread > 0 ? `${msg('More')}, ${moreUnread} ${msg('unread')}` : msg('More')}
           title=${msg('More')}
-          @click=${(e: Event) => {
-            e.stopPropagation();
-            this._showMoreSheet = !this._showMoreSheet;
-            this._sheetSection = null;
+          @click=${toggleMore}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleMore(e);
           }}
         >
           <sl-icon
             class="toggle-btn-icon ${this._showMoreSheet ? '' : 'btn-icon-off'}"
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
+          ${moreUnread > 0
+            ? html`<div class="hearth-unread ${this._hearthUnread.mentioned ? 'mentioned' : ''}">${moreUnread}</div>`
+            : html``}
         </div>
         ${this._renderLeaveButton()}
       </div>
@@ -3575,16 +3604,22 @@ export class RoomView extends LitElement {
   _renderMoreSheet() {
     const section = (which: SheetSection, label: string, icon: string, body: () => unknown) => {
       const open = this._sheetSection === which;
+      const toggle = async () => {
+        this._sheetSection = open ? null : which;
+        if (!open && (which === 'audio' || which === 'video')) {
+          await this.streamsStore.updateMediaDevices();
+        }
+      };
       return html`
         <div
           class="sheet-row ${open ? 'open' : ''}"
           data-section=${which}
           tabindex="0"
-          @click=${async () => {
-            this._sheetSection = open ? null : which;
-            if (!open && (which === 'audio' || which === 'video')) {
-              await this.streamsStore.updateMediaDevices();
-            }
+          role="button"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') void toggle();
           }}
         >
           <sl-icon class="sheet-row-icon" .src=${wrapPathInSvg(icon)}></sl-icon>

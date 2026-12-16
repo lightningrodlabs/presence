@@ -159,6 +159,16 @@ pub async fn save_text_file(app: AppHandle, filename: String, text: String) -> R
     Ok(path.display().to_string())
 }
 
+/// Whether `save_file` can save here: false on Android and iOS (see there).
+#[tauri::command]
+pub fn can_save_files() -> bool {
+    save_files_supported()
+}
+
+fn save_files_supported() -> bool {
+    !cfg!(any(target_os = "android", target_os = "ios"))
+}
+
 /// Saves a file a member sent. The body is the file's bytes, raw (not JSON),
 /// and the header `x-file-name` the percent-encoded name. The name comes from
 /// another member, so it is cleaned here whatever the page did
@@ -166,15 +176,18 @@ pub async fn save_text_file(app: AppHandle, filename: String, text: String) -> R
 /// picks the place and the name, and the dialog asks before it replaces a
 /// file. Returns the path, or `None` when the user closed the dialog.
 ///
-/// On Android and iOS there is no dialog: the system picker gives a content
-/// URI, which is not a path this command can write to, and it creates an
-/// empty document before the write fails. The file goes into the download
-/// directory there, never over an existing file (`write_new`).
+/// On Android and iOS this command refuses: Android passes no raw IPC body
+/// (tauri's `InvokeBody::Raw` is desktop-only), there is no save dialog,
+/// and the download directory a mobile app can write is its own private
+/// one. The page asks `can_save_files` first and offers no save there.
 #[tauri::command]
 pub async fn save_file(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
+    if !save_files_supported() {
+        return Err("saving a file is not supported on this platform".to_string());
+    }
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("the file must be sent as raw bytes".to_string());
     };
@@ -187,11 +200,6 @@ pub async fn save_file(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| "no file name".to_string())?;
     let name = clean_file_name(&percent_decode(encoded).ok_or_else(|| "bad file name".to_string())?);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let path = write_new(&save_dir(&app)?, &name, bytes)?;
-        return Ok(Some(path.display().to_string()));
-    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use tauri_plugin_dialog::DialogExt;
@@ -217,6 +225,11 @@ pub async fn save_file(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_desktop_build_can_save_files() {
+        assert!(save_files_supported());
+    }
 
     #[test]
     fn a_plain_name_is_kept_and_anything_with_a_path_is_refused() {

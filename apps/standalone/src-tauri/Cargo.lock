@@ -6755,6 +6755,7 @@ name = "presence-standalone"
 version = "0.0.0"
 dependencies = [
  "holochain",
+ "human-panic",
  "log",
  "serde",
  "serde_json",

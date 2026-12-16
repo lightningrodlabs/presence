@@ -228,6 +228,10 @@ export async function connectStandaloneHost(args: {
   const peerProfiles = new PeerProfiles(storage, encodeHashToBase64(myPubKey));
   const own = standaloneOwnProfile(storage);
   const ownProfile = () => own.get();
+  // False on Android and iOS: Android passes no raw IPC body and neither
+  // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
+  // Hearth disables Accept and says why.
+  const canSaveFiles = (await bridge.invoke('can_save_files').catch(() => false)) === true;
 
   return {
     kind: 'standalone',
@@ -261,7 +265,7 @@ export async function connectStandaloneHost(args: {
     // The bytes go as the raw request body (a `Uint8Array`), so a 100 MB file
     // crosses the IPC once, as bytes, not as a JSON array or base64 text. The
     // name rides in a header, percent-encoded, because headers are ASCII.
-    saveFile: async (filename, bytes) => {
+    saveFile: !canSaveFiles ? undefined : async (filename, bytes) => {
       const where = (await bridge.invoke('save_file', bytes, {
         headers: { 'x-file-name': encodeURIComponent(filename) },
       })) as string | null;
