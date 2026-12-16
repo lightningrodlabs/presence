@@ -79,6 +79,12 @@ export class FilmstripSampler {
   lastStartFailure: {
     why: 'unsupported' | 'refused' | 'timeout' | 'cancelled';
     readyState: number | null;
+    /** The track's `readyState` and `muted`, and the page's
+     *  `visibilityState` and `hasFocus()`, when the start gave up. */
+    track?: string;
+    muted?: boolean;
+    page?: string;
+    focused?: boolean;
   } | null = null;
 
   /**
@@ -161,7 +167,14 @@ export class FilmstripSampler {
     });
     if (outcome !== 'playing') {
       // Before the release below: `srcObject = null` resets it.
-      this.lastStartFailure = { why: outcome, readyState: v.readyState ?? null };
+      this.lastStartFailure = {
+        why: outcome,
+        readyState: v.readyState ?? null,
+        track: track.readyState,
+        muted: track.muted,
+        page: document.visibilityState,
+        focused: typeof document.hasFocus === 'function' ? document.hasFocus() : undefined,
+      };
       if (outcome === 'timeout') {
         console.error(
           `filmstrip: video.play did not start within ${FILMSTRIP_PLAY_TIMEOUT_MS} ms (the camera delivered no frame)`

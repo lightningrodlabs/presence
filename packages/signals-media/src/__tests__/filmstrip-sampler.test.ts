@@ -375,11 +375,11 @@ describe('FilmstripSampler', () => {
     await vi.advanceTimersByTimeAsync(FILMSTRIP_PLAY_TIMEOUT_MS);
     expect(await hung).toBe(false);
     // Read before the element is released (srcObject = null resets it).
-    expect(s.lastStartFailure).toEqual({ why: 'timeout', readyState: 1 });
+    expect(s.lastStartFailure).toMatchObject({ why: 'timeout', readyState: 1 });
 
     mode = 'reject';
     expect(await s.start(fakeTrack(), 100, () => {})).toBe(false);
-    expect(s.lastStartFailure).toEqual({ why: 'refused', readyState: 1 });
+    expect(s.lastStartFailure).toMatchObject({ why: 'refused', readyState: 1 });
 
     const cancelled = s.start(fakeTrack(), 100, () => {});
     mode = 'hang';
@@ -394,6 +394,33 @@ describe('FilmstripSampler', () => {
     delete g.createImageBitmap;
     expect(await s.start(fakeTrack(), 100, () => {})).toBe(false);
     expect(s.lastStartFailure).toEqual({ why: 'unsupported', readyState: null });
+    err.mockRestore();
+  });
+
+  it('a timed-out start records the track state and the page visibility and focus', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const doc = g.document as Record<string, unknown> & { createElement: (t: string) => FakeVideo };
+    const realCreate = doc.createElement;
+    doc.createElement = (tag: string) => {
+      const v = realCreate(tag);
+      v.play = () => new Promise<void>(() => {});
+      return v;
+    };
+    doc.visibilityState = 'hidden';
+    doc.hasFocus = () => false;
+    const track = { kind: 'video', readyState: 'live', muted: true } as unknown as MediaStreamTrack;
+    const s = new FilmstripSampler();
+    const p = s.start(track, 100, () => {});
+    await vi.advanceTimersByTimeAsync(FILMSTRIP_PLAY_TIMEOUT_MS);
+    expect(await p).toBe(false);
+    expect(s.lastStartFailure).toEqual({
+      why: 'timeout',
+      readyState: 0,
+      track: 'live',
+      muted: true,
+      page: 'hidden',
+      focused: false,
+    });
     err.mockRestore();
   });
 

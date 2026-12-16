@@ -125,7 +125,14 @@ export interface SamplerLike {
   stop(timers: CaptureTimers): void;
   /** Why the last `start` resolved false, with the element's
    *  `readyState` then; null after a start that played. */
-  readonly lastStartFailure?: { why: string; readyState: number | null } | null;
+  readonly lastStartFailure?: {
+    why: string;
+    readyState: number | null;
+    track?: string;
+    muted?: boolean;
+    page?: string;
+    focused?: boolean;
+  } | null;
 }
 
 export type LiveCaptureDeps = {
@@ -484,7 +491,7 @@ export class LiveCapture implements LiveSender {
       } else {
         this.countVideoFailure(startedAt);
         const f = sampler.lastStartFailure;
-        const why = f ? ` why=${f.why} ready=${f.readyState ?? '-'}` : '';
+        const why = f ? failureText(f) : '';
         this.line('video', `sampler start=failed ms=${ms}${why}`, true);
       }
       if (!ok && this.video === v) this.stopVideo('start-failed');
@@ -557,6 +564,16 @@ function rebind(a: AudioState, track: MediaStreamTrack): void {
   } catch (e) {
     console.error('live: failed to rebind the capture graph', e);
   }
+}
+
+/** ` why=… ready=…` and, where the sampler reported them, the track state
+ *  and the page's visibility and focus. */
+function failureText(f: NonNullable<SamplerLike['lastStartFailure']>): string {
+  const flag = (b: boolean | undefined) => (b === undefined ? '-' : b ? '1' : '0');
+  let out = ` why=${f.why} ready=${f.readyState ?? '-'}`;
+  if (f.track !== undefined) out += ` track=${f.track} muted=${flag(f.muted)}`;
+  if (f.page !== undefined) out += ` page=${f.page} focus=${flag(f.focused)}`;
+  return out;
 }
 
 function releaseQuietly(handle: LiveTrackHandle | null): void {

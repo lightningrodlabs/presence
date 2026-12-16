@@ -819,6 +819,19 @@ describe('LiveCapture lines in the exported log', () => {
     ]);
   });
 
+  it('a failed start writes the track state and the page visibility and focus when reported', async () => {
+    const r = rig();
+    r.sampler.result = false;
+    r.sampler.lastStartFailure = {
+      why: 'timeout', readyState: 0, track: 'live', muted: true, page: 'visible', focused: false,
+    };
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler')).toEqual([
+      'LiveCapture sampler start=failed ms=0 why=timeout ready=0 track=live muted=1 page=visible focus=0',
+    ]);
+  });
+
   it('a start that succeeds after failed tries counts them and the time since the first', async () => {
     const r = rig();
     r.sampler.result = false;
