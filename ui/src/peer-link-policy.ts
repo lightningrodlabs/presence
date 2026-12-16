@@ -34,6 +34,7 @@ import type {
   PeerLinkSnapshot,
 } from './types';
 import { STALE_CYCLES_REFRESH_THRESHOLD } from './transport/track-health-policy';
+import type { LiveRxState } from './live-endpoint';
 
 /** The `_openConnections` fields these decisions read. Deliberately narrow. */
 export type LinkSlot = {
@@ -129,6 +130,9 @@ export type PeerLinkInputs = {
   filmstripLive: boolean;
   /** The signals-reachable bucket, passed through onto the wire. */
   lastSeen: LastSeenBucket;
+  /** Our receive state of this peer's iroh-live broadcast
+   *  (`liveRxReport`, live-link-policy.ts). Sent only when defined. */
+  liveRx?: LiveRxState;
 };
 
 /**
@@ -184,6 +188,7 @@ export function buildPeerLinkSnapshot(s: PeerLinkInputs): PeerLinkSnapshot {
     snap.relayOwnEnd = s.slot.relayLocal === true;
     snap.forcedTurn = s.slot.relayForced === true;
   }
+  if (s.liveRx !== undefined) snap.liveRx = s.liveRx;
   return snap;
 }
 

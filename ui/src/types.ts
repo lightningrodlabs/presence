@@ -137,7 +137,8 @@ export type PeerLinkSnapshot = {
   forcedTurn?: boolean;
   /**
    * The observer's receive state of this peer's iroh-live broadcast.
-   * Additive. Nothing writes it yet.
+   * Additive. Written by `buildPeerLinkSnapshot` (peer-link-policy.ts).
+   * Remote input: a reader goes through `parseLiveRx` (live-endpoint.ts).
    */
   liveRx?: LiveRxState;
 };

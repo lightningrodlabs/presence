@@ -210,6 +210,31 @@ describe('buildPeerLinkSnapshot — wire fields keep their carrier-tagged meanin
       }).video,
     ).toBe('muted');
   });
+
+  it.each(['connecting', 'connected', 'failed'] as const)(
+    'carries our live receive state %s',
+    liveRx => {
+      const snap = buildPeerLinkSnapshot({
+        audioLink: 'down',
+        slot: undefined,
+        filmstripLive: false,
+        lastSeen: 'fresh',
+        liveRx,
+      });
+      expect(snap.liveRx).toBe(liveRx);
+    },
+  );
+
+  it('has no liveRx field without a receive state', () => {
+    const snap = buildPeerLinkSnapshot({
+      audioLink: 'down',
+      slot: undefined,
+      filmstripLive: false,
+      lastSeen: 'fresh',
+      liveRx: undefined,
+    });
+    expect('liveRx' in snap).toBe(false);
+  });
 });
 
 describe('countAudiblePeers — one rule for the icon-strip audible counter', () => {

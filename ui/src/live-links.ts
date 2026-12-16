@@ -1,25 +1,63 @@
 /**
  * LiveLinks: the owner of the iroh-live carrier's session, the endpoint
- * announcement and the audience. One session lives for one room visit.
+ * announcement, the audience, the subscriptions and the choice of media
+ * carrier per peer. One session lives for one room visit.
  *
  * `start()` opens the session, announces our endpoint in the conversation
- * payload and starts publishing audio. `tick()` runs on the presence tick
- * and keeps the host's audience equal to the endpoint ids of the present
- * peers on our protocol. `stop()` closes the session. Subscriptions,
- * capture and playout come later (Tasks 11 to 14).
+ * payload and starts publishing audio. `tick()` runs on the presence tick:
+ * it keeps the host's audience equal to the endpoint ids of the present
+ * peers on our protocol, and for each present peer and each peer we hold
+ * a subscription to it picks the carrier to attempt (`attemptFor`) and
+ * opens or closes the subscription (`decideLiveSubscription`). `stop()`
+ * closes the session.
  *
- * `_liveLinks` is read by the store's `_signalsTargets` and
- * `_presentPeers`. Nothing writes it yet. Time comes from the injected
- * `now` only (`__tests__/no-ambient-clock.test.ts` pins this file).
+ * A link has two halves: our receive state (`PeerRecord.liveRx`) and the
+ * peer's report of its receive state of us, read from its pong
+ * (`onPong`). `_liveLinks` holds both, and the carrier decision
+ * (`decideCarrier`, transport/carrier-coverage.ts) counts a link as live
+ * only when both are connected. `_liveLinks` is read by the store's
+ * `_signalsTargets` and `_presentPeers`.
+ *
+ * This class is the one executor of the `'live'` rows of
+ * `closeCleanupPlan` (transport/close-cleanup-policy.ts). Pinned in the
+ * `the live carrier` blocks of `__tests__/streams-store-wiring.test.ts`.
+ * Time comes from the injected `now` only
+ * (`__tests__/no-ambient-clock.test.ts` pins this file).
  */
-import { writable, type Writable } from '@holochain-open-dev/stores';
-import type { LiveMediaApi, LiveSession } from './host/live-media';
-import { liveEndpointOf, type LiveEndpointV1 } from './live-endpoint';
-import { LIVE_VIDEO, computeLiveAudience } from './live-link-policy';
+import { get, writable, type Writable } from '@holochain-open-dev/stores';
+import type { LiveMediaApi, LiveSession, LiveState, LiveSubscription } from './host/live-media';
+import {
+  liveEndpointOf,
+  originOf,
+  parseLiveRx,
+  type LiveEndpointV1,
+  type LiveRxState,
+  type MediaPreference,
+} from './live-endpoint';
+import {
+  LIVE_VIDEO,
+  LIVE_VIEW_MAX_HEIGHT,
+  computeLiveAudience,
+  decideLiveSubscription,
+  foldLiveSubState,
+  liveRxReport,
+} from './live-link-policy';
 import type { PresenceLogger } from './logging';
-import type { PeerRecord } from './peer-record';
+import { resetPeerRecord, type PeerRecord, type PeerRecordResetArm } from './peer-record';
 import type { ConversationPayload } from './room/modules/conversation';
-import type { LiveLink } from './transport/carrier-coverage';
+import type { PeerLinkSnapshot } from './types';
+import {
+  decideCarrier,
+  decideLiveEligibility,
+  decideMediaAttempt,
+  type LiveLink,
+  type WebrtcSlot,
+} from './transport/carrier-coverage';
+import {
+  closeCleanupPlan,
+  type CloseCleanupOutcome,
+  type CloseCleanupVia,
+} from './transport/close-cleanup-policy';
 
 export type LiveLinksBindings = {
   liveMedia: { api: LiveMediaApi; roomKey: string } | undefined;
@@ -32,10 +70,24 @@ export type LiveLinksBindings = {
   setPeerRecord: (peer: string, r: PeerRecord) => void;
   /** Writes `liveEndpoint` into our conversation payload, or removes it. */
   announce: (endpoint: LiveEndpointV1 | undefined) => void;
+  /** Is our own conversation module active? */
+  conversationActive: () => boolean;
+  /** Is media off for this link: the global switch, our per-peer switch,
+   *  or the peer's own `webrtcDisabled`. */
+  mediaDisabledWith: (peer: string) => boolean;
+  /** `decideWebrtcEligibility` with `attempt: 'webrtc'`: may WebRTC carry
+   *  this link if it is the carrier we attempt? */
+  webrtcEligibleIgnoringAttempt: (peer: string) => boolean;
+  myPreference: () => MediaPreference;
+  /** Closes the WebRTC media connection (the store's `disconnectFromPeerVideo`). */
+  closeWebrtc: (peer: string, reason: string) => void;
+  /** The peer's `_openConnections` entry. */
+  webrtcSlot: (peer: string) => WebrtcSlot | undefined;
 };
 
 export class LiveLinks {
-  /** The links by peer. Read by `_signalsTargets` and `_presentPeers`. */
+  /** The links by peer, both halves. Read by `_signalsTargets` and
+   *  `_presentPeers`. A peer with neither half has no entry. */
   readonly _liveLinks: Writable<Record<string, LiveLink>> = writable({});
 
   private session: LiveSession | undefined;
@@ -43,9 +95,20 @@ export class LiveLinks {
   /** Bumped by `stop()`, so a `start()` still waiting on the host knows it
    *  was stopped. */
   private generation = 0;
-  /** The list last sent. Undefined after a rejected send, so the next tick
-   *  sends again. */
-  private lastAudience: string[] | undefined = [];
+  /** The generation of an open still waiting on the host. */
+  private opening: number | undefined;
+  /** The list last sent, or in flight. Undefined after a rejected send,
+   *  so the next tick sends again. */
+  private sentAudience: string[] | undefined = [];
+  /** The newest list a tick computed. */
+  private wantedAudience: string[] = [];
+  /** At most one `setAudience` in flight: two could complete out of order
+   *  and leave the host with an old list. */
+  private audienceInFlight = false;
+  /** Peers we hold a subscription handle for. */
+  private readonly subscribed = new Set<string>();
+  /** Peers whose carrier was live at the last check, for `CarrierSwitch`. */
+  private readonly liveCarried = new Set<string>();
 
   constructor(private readonly b: LiveLinksBindings) {}
 
@@ -67,13 +130,17 @@ export class LiveLinks {
   async start(): Promise<void> {
     const host = this.b.liveMedia;
     if (!host) return;
+    if (this.session || this.opening === this.generation) return;
     const gen = this.generation;
+    this.opening = gen;
     let session: LiveSession;
     try {
       session = await host.api.open({ roomKey: host.roomKey, video: LIVE_VIDEO });
     } catch (e) {
       this.log(`Live session open failed: ${errorText(e)}`);
       return;
+    } finally {
+      if (this.opening === gen) this.opening = undefined;
     }
     if (gen !== this.generation) {
       await session.close().catch(() => {});
@@ -85,8 +152,9 @@ export class LiveLinks {
       this.log(`Live session lost: ${reason}`);
       this.session = undefined;
       this.announced = undefined;
-      this.lastAudience = [];
+      this.resetAudience();
       this.b.announce(undefined);
+      this.onLost();
     });
     try {
       const origin = await session.origin();
@@ -102,21 +170,21 @@ export class LiveLinks {
     }
   }
 
-  /** The presence tick: keeps the host's audience current. */
+  /** The presence tick: the audience, then the carrier and the
+   *  subscription of each present or subscribed peer. */
   tick(): void {
+    if (!this.b.liveMedia) return;
     const session = this.session;
-    if (!session) return;
-    const audience = computeLiveAudience({
-      presentPeers: this.b.presentPeers(),
-      endpointOf: peer => this.b.peerPayload(peer)?.liveEndpoint ?? null,
-      sessionProtocol: session.protocol,
-    });
-    if (this.lastAudience && sameList(this.lastAudience, audience)) return;
-    this.lastAudience = audience;
-    session.setAudience(audience).catch(e => {
-      this.log(`Live audience failed: ${errorText(e)}`);
-      if (this.lastAudience === audience) this.lastAudience = undefined;
-    });
+    if (session) {
+      this.wantedAudience = computeLiveAudience({
+        presentPeers: this.b.presentPeers(),
+        endpointOf: peer => this.b.peerPayload(peer)?.liveEndpoint ?? null,
+        sessionProtocol: session.protocol,
+      });
+      this.sendAudience(session);
+    }
+    const peers = new Set([...this.b.presentPeers(), ...this.subscribed]);
+    for (const peer of peers) this.driveSubscription(peer);
   }
 
   async stop(): Promise<void> {
@@ -124,13 +192,300 @@ export class LiveLinks {
     const session = this.session;
     this.session = undefined;
     this.announced = undefined;
-    this.lastAudience = [];
+    this.resetAudience();
+    for (const peer of this.subscribed) {
+      const rec = this.b.peerRecord(peer);
+      rec?.liveSub?.close();
+      if (rec) this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
+    }
+    this.subscribed.clear();
+    this.liveCarried.clear();
+    this._liveLinks.set({});
     if (!session) return;
     try {
       await session.close();
     } catch (e) {
       this.log(`Live session close failed: ${errorText(e)}`);
     }
+  }
+
+  /**
+   * Which media carrier to attempt with this peer (`decideMediaAttempt`).
+   * Forgets the ended marks when the decision says so, and stores the
+   * answer in `PeerRecord.mediaAttempt`. When the attempt moves from
+   * WebRTC to iroh-live while a WebRTC slot exists, that slot is closed
+   * with reason `attempt-live`.
+   */
+  attemptFor(peer: string): 'webrtc' | 'live' | 'none' {
+    const rec = this.b.ensurePeerRecord(peer);
+    const payload = this.b.peerPayload(peer);
+    const liveEligible = decideLiveEligibility({
+      hostHasSeam: !!this.b.liveMedia,
+      sessionProtocol: this.session?.protocol,
+      conversationActive: this.b.conversationActive(),
+      mediaDisabled: this.b.mediaDisabledWith(peer),
+      peerEndpoint: payload?.liveEndpoint ?? null,
+    }).eligible;
+    const decision = decideMediaAttempt({
+      myPreference: this.b.myPreference(),
+      peerPreference: payload?.mediaPreference,
+      webrtcEligible: this.b.webrtcEligibleIgnoringAttempt(peer),
+      liveEligible,
+      ended: rec.mediaEnded,
+      peerLiveRx: rec.livePeerRx,
+    });
+    const previous = rec.mediaAttempt;
+    if (decision.clearEnded || previous !== decision.attempt) {
+      const next: PeerRecord = { ...rec, mediaAttempt: decision.attempt };
+      if (decision.clearEnded) {
+        next.mediaEnded = { webrtc: false, live: false };
+        // Our failed receive half is an ended mark too: without clearing
+        // it, `decideLiveSubscription` holds `failed-awaiting-attempt` and
+        // a restarted live attempt never subscribes again.
+        if (next.liveRx === 'failed' && next.liveSub === undefined) next.liveRx = undefined;
+      }
+      this.b.setPeerRecord(peer, next);
+      if (next.liveRx !== rec.liveRx) this.publish(peer, 'attempt-restart', true);
+    }
+    if (previous === 'webrtc' && decision.attempt === 'live' && this.b.webrtcSlot(peer)) {
+      this.b.closeWebrtc(peer, 'attempt-live');
+    }
+    return decision.attempt;
+  }
+
+  /** Folds the peer's report of its receive state of us, from its pong.
+   *  `ownLink` is remote input, so `liveRx` is read through `parseLiveRx`. */
+  onPong(peer: string, ownLink: PeerLinkSnapshot | undefined): void {
+    const peerRx = parseLiveRx((ownLink as { liveRx?: unknown } | undefined)?.liveRx);
+    const rec = this.b.peerRecord(peer);
+    if (rec?.livePeerRx === peerRx) return;
+    const r = rec ?? this.b.ensurePeerRecord(peer);
+    this.b.setPeerRecord(peer, { ...r, livePeerRx: peerRx });
+    this.publish(peer, `peer-rx=${peerRx ?? 'none'}`, true);
+  }
+
+  /** The peer-leave rows of `closeCleanupPlan`. */
+  onPeerLeave(peer: string): void {
+    const outcome: CloseCleanupOutcome = this.b.peerRecord(peer)?.liveSub ? 'live' : 'no-slot';
+    this.runRow(peer, 'peer-leave', outcome);
+  }
+
+  liveLinkFor(peer: string): LiveLink | undefined {
+    return get(this._liveLinks)[peer];
+  }
+
+  /** Our receive half as we report it in the pong link snapshot. */
+  liveRxReportFor(peer: string): LiveRxState | undefined {
+    return liveRxReport({ rx: this.b.peerRecord(peer)?.liveRx });
+  }
+
+  // -------------------------------------------------------------------------
+
+  private sendAudience(session: LiveSession): void {
+    if (this.audienceInFlight) return;
+    const list = this.wantedAudience;
+    if (this.sentAudience && sameList(this.sentAudience, list)) return;
+    this.sentAudience = list;
+    this.audienceInFlight = true;
+    session.setAudience(list).then(
+      () => {
+        if (this.session !== session) return;
+        this.audienceInFlight = false;
+        // A tick may have computed a newer list meanwhile.
+        this.sendAudience(session);
+      },
+      e => {
+        if (this.session !== session) return;
+        this.audienceInFlight = false;
+        this.log(`Live audience failed: ${errorText(e)}`);
+        if (this.sentAudience === list) this.sentAudience = undefined;
+      },
+    );
+  }
+
+  private resetAudience(): void {
+    this.sentAudience = [];
+    this.wantedAudience = [];
+    this.audienceInFlight = false;
+  }
+
+  private driveSubscription(peer: string): void {
+    const attempt = this.attemptFor(peer);
+    const rec = this.b.ensurePeerRecord(peer);
+    const endpoint = this.b.peerPayload(peer)?.liveEndpoint;
+    const action = decideLiveSubscription({
+      sessionOpen: this.session !== undefined,
+      attempt,
+      peerEndpointId: endpoint?.endpointId,
+      subEndpointId: rec.liveSubEndpointId,
+      rx: rec.liveRx,
+    });
+    switch (action.action) {
+      case 'subscribe':
+        if (endpoint) this.subscribe(peer, endpoint);
+        break;
+      case 'resubscribe':
+        this.closeSubscription(peer, action.reason);
+        if (endpoint) this.subscribe(peer, endpoint);
+        break;
+      case 'close':
+        this.closeSubscription(peer, action.reason);
+        break;
+      case 'hold':
+        break;
+      default: {
+        const exhaustive: never = action;
+        return exhaustive;
+      }
+    }
+  }
+
+  private subscribe(peer: string, endpoint: LiveEndpointV1): void {
+    const session = this.session;
+    if (!session) return;
+    const sub = session.subscribe(originOf(endpoint), { maxHeight: LIVE_VIEW_MAX_HEIGHT });
+    this.subscribed.add(peer);
+    const rec = this.b.ensurePeerRecord(peer);
+    this.b.setPeerRecord(peer, {
+      ...rec,
+      liveSub: sub,
+      liveSubEndpointId: endpoint.endpointId,
+      liveRx: 'connecting',
+    });
+    this.publish(peer, 'subscribe', true);
+    // Registered after the record holds the handle, so an event the host
+    // delivers at once finds it current.
+    sub.on('state', state => this.onSubState(peer, sub, state));
+  }
+
+  /** Our own close of the handle: `live-close`, not a table row. */
+  private closeSubscription(peer: string, reason: string): void {
+    const rec = this.b.peerRecord(peer);
+    if (!rec) return;
+    rec.liveSub?.close();
+    this.subscribed.delete(peer);
+    this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
+    this.publish(peer, reason, true);
+  }
+
+  private onSubState(peer: string, sub: LiveSubscription, state: LiveState): void {
+    if (this.b.peerRecord(peer)?.liveSub !== sub) {
+      this.runRow(peer, 'close-event', 'superseded');
+      return;
+    }
+    const ev = foldLiveSubState(state);
+    switch (ev.action) {
+      case 'set-rx': {
+        const rec = this.b.ensurePeerRecord(peer);
+        if (rec.liveRx === ev.rx) return;
+        this.b.setPeerRecord(peer, { ...rec, liveRx: ev.rx });
+        this.publish(peer, `rx=${ev.rx}`, true);
+        break;
+      }
+      case 'fail': {
+        this.log(`Live subscription failed [${peer.slice(0, 8)}]: ${ev.reason}`);
+        const rec = this.b.ensurePeerRecord(peer);
+        this.b.setPeerRecord(peer, { ...rec, mediaEnded: { ...rec.mediaEnded, live: true } });
+        this.runRow(peer, 'close-event', 'live');
+        break;
+      }
+      case 'ignore':
+        break;
+      default: {
+        const exhaustive: never = ev;
+        return exhaustive;
+      }
+    }
+  }
+
+  /** Executes one `'live'` row of `closeCleanupPlan`. `closeTransport`
+   *  closes the subscription, `clearSlot` deletes the `_liveLinks` entry. */
+  private runRow(peer: string, via: CloseCleanupVia, outcome: CloseCleanupOutcome): void {
+    const plan = closeCleanupPlan({ target: 'live', via, outcome });
+    if (plan.closeTransport === 'before-slot-clear') {
+      this.b.peerRecord(peer)?.liveSub?.close();
+    }
+    if (plan.clearSlot) {
+      this._liveLinks.update(links => {
+        if (!(peer in links)) return links;
+        const next = { ...links };
+        delete next[peer];
+        return next;
+      });
+    }
+    if (plan.recordReset !== 'none') this.resetRecord(peer, plan.recordReset);
+    if (!this.b.peerRecord(peer)?.liveSub) this.subscribed.delete(peer);
+    this.publish(peer, plan.reason, plan.emitCarrierSwitch);
+  }
+
+  private resetRecord(peer: string, arm: PeerRecordResetArm): void {
+    const rec = this.b.peerRecord(peer);
+    if (rec) this.b.setPeerRecord(peer, resetPeerRecord(rec, arm));
+  }
+
+  /** The host ended the session: every link with a handle failed. */
+  private onLost(): void {
+    for (const peer of this.subscribed) {
+      const rec = this.b.peerRecord(peer);
+      if (!rec) continue;
+      this.b.setPeerRecord(
+        peer,
+        resetPeerRecord({ ...rec, mediaEnded: { ...rec.mediaEnded, live: true } }, 'live-fail'),
+      );
+    }
+    this.subscribed.clear();
+    this._liveLinks.set({});
+    for (const peer of [...this.liveCarried]) this.checkCarrier(peer, 'session-lost', true);
+  }
+
+  /** Writes the peer's two halves to `_liveLinks`, then logs a carrier
+   *  switch if the link crossed into or out of live. */
+  private publish(peer: string, reason: string, emitSwitch: boolean): void {
+    const rec = this.b.peerRecord(peer);
+    const link: LiveLink | undefined =
+      rec && (rec.liveRx !== undefined || rec.livePeerRx !== undefined)
+        ? { rx: rec.liveRx, peerRx: rec.livePeerRx }
+        : undefined;
+    const current = get(this._liveLinks)[peer];
+    if (current?.rx !== link?.rx || current?.peerRx !== link?.peerRx || !current !== !link) {
+      this._liveLinks.update(links => {
+        const next = { ...links };
+        if (link) next[peer] = link;
+        else delete next[peer];
+        return next;
+      });
+    }
+    this.checkCarrier(peer, reason, emitSwitch);
+  }
+
+  private checkCarrier(peer: string, reason: string, emitSwitch: boolean): void {
+    const slot = this.b.webrtcSlot(peer);
+    const decision = decideCarrier({
+      webrtcSlot: slot,
+      liveLink: get(this._liveLinks)[peer],
+      preference: this.b.myPreference(),
+    });
+    const was = this.liveCarried.has(peer);
+    const is = decision.carrier === 'live';
+    if (was === is) return;
+    if (is) {
+      this.liveCarried.add(peer);
+      this.b.logger.logAgentEvent({
+        agent: peer,
+        timestamp: this.b.now(),
+        event: 'CarrierSwitch',
+        detail: `${slot?.connected ? 'webrtc' : 'signals'}->live`,
+      });
+      return;
+    }
+    this.liveCarried.delete(peer);
+    if (!emitSwitch) return;
+    this.b.logger.logAgentEvent({
+      agent: peer,
+      timestamp: this.b.now(),
+      event: 'CarrierSwitch',
+      detail: `live->${decision.carrier} reason="${reason}"`,
+    });
   }
 }
 

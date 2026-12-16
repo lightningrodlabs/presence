@@ -20,8 +20,8 @@ import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-re
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
-import { DEFAULT_MEDIA_PREFERENCE, type MediaPreference } from './live-endpoint';
-import { computeSignalsTargets, decideWebrtcEligibility, type LiveLink } from './transport/carrier-coverage';
+import type { MediaPreference } from './live-endpoint';
+import { computeSignalsTargets, decideWebrtcEligibility, liveConnected, type LiveLink } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -730,6 +730,8 @@ export class StreamsStore {
       webrtcDisabled: peerB64 => this.webrtcDisabled(peerB64),
       webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
       webrtcAvailableFor: peerB64 => this.webrtcAvailableFor(peerB64),
+      hostHasWebrtc: () => this.deps.hostWebrtc !== false,
+      mediaAttemptFor: peerB64 => this.liveLinks.attemptFor(peerB64),
       nextConnectionEpoch: peer => this._nextConnectionEpoch(peer),
       allMediaTransports: () => this._allMediaTransports(),
       sendRtcAction: (message, peers) => this._sendRtcAction(message, peers),
@@ -788,6 +790,13 @@ export class StreamsStore {
           );
         });
       },
+      conversationActive: () => !!get(this._myModuleStates)['conversation'],
+      mediaDisabledWith: peer =>
+        !get(this._localIntent).webrtc.enabled || this.webrtcDisabled(peer),
+      webrtcEligibleIgnoringAttempt: peer => this._webrtcEligibleIgnoringAttempt(peer),
+      myPreference: () => this.mediaPreference,
+      closeWebrtc: (peer, reason) => this.disconnectFromPeerVideo(peer, reason),
+      webrtcSlot: peer => get(this._openConnections)[peer],
     });
 
     this.presenceLoop = new PresenceLoop({
@@ -3263,9 +3272,16 @@ export class StreamsStore {
   /** Is a WebRTC link expected with this peer? The same predicate both
    *  handshake ends apply (`decideWebrtcEligibility`, role-symmetric). */
   private _webrtcExpectedFor(peerB64: AgentPubKeyB64): boolean {
+    // Task 12 reads the attempt here.
+    return this._webrtcEligibleIgnoringAttempt(peerB64);
+  }
+
+  /** `decideWebrtcEligibility` with `attempt: 'webrtc'`: may WebRTC carry
+   *  this link if it is the carrier we attempt? `decideMediaAttempt`'s
+   *  `webrtcEligible` input (`LiveLinks.attemptFor`). */
+  private _webrtcEligibleIgnoringAttempt(peerB64: AgentPubKeyB64): boolean {
     return decideWebrtcEligibility({
       role: 'initiator',
-      // Task 12 replaces the attempt constant.
       hostHasWebrtc: this.deps.hostWebrtc !== false,
       attempt: 'webrtc',
       conversationActive: !!get(this._myModuleStates)['conversation'],
@@ -3360,6 +3376,7 @@ export class StreamsStore {
         lastFilmstripMs !== undefined &&
         this.clock.now() - lastFilmstripMs < MEDIA_LIVE_WINDOW_MS,
       lastSeen: this.lastSeenBucket(peerB64),
+      liveRx: this.liveLinks.liveRxReportFor(peerB64),
     });
   }
 
@@ -3387,7 +3404,7 @@ export class StreamsStore {
   isPeerMediaLive(peerB64: AgentPubKeyB64): boolean {
     return isMediaLive({
       webrtcConnected: !!get(this._openConnections)[peerB64]?.connected,
-      liveConnected: false, // Task 10 reads the live links store.
+      liveConnected: liveConnected(this.liveLinks.liveLinkFor(peerB64)),
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
       lastFilmstripMs: filmstripController.peerLastRecvMs.get(peerB64),
       now: this.clock.now(),
@@ -3741,8 +3758,8 @@ export class StreamsStore {
   audioLevelFor(peerB64: AgentPubKeyB64): number {
     return decideMeterLevel({
       slot: get(this._openConnections)[peerB64],
-      liveLink: undefined, // Task 10 reads the live links store.
-      preference: DEFAULT_MEDIA_PREFERENCE,
+      liveLink: this.liveLinks.liveLinkFor(peerB64),
+      preference: this.mediaPreference,
       webrtcLevel: this.peerAudioLevels.getWebrtcAudioLevel(peerB64),
       signalsLevel: voiceController.peerAudioLevels.get(peerB64),
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
@@ -3777,8 +3794,8 @@ export class StreamsStore {
       slot: get(this._openConnections)[pubKeyB64],
       webrtcStats: this.webrtcStats.get(pubKeyB64),
       signalsStats: this._signalsStatsFor(pubKeyB64),
-      liveLink: undefined, // Task 10 reads the live links store.
-      preference: DEFAULT_MEDIA_PREFERENCE,
+      liveLink: this.liveLinks.liveLinkFor(pubKeyB64),
+      preference: this.mediaPreference,
     });
   }
 
@@ -4814,6 +4831,8 @@ export class StreamsStore {
         'peer left',
       );
     }
+    // The live peer-leave rows. `LiveLinks` is their one executor.
+    this.liveLinks.onPeerLeave(pubkeyB64);
 
     // Clean up module states for this peer (capture pre-image for transition dispatch)
     const peerModulesAtLeave = get(this._peerModuleStates)[pubkeyB64] || {};
@@ -4876,6 +4895,9 @@ export class StreamsStore {
       );
     }
 
+    // The peer's report of its live receive half, before the media drive
+    // reads it (`LiveLinks.attemptFor`).
+    this.liveLinks.onPong(pubkeyB64, metaData.data.peerLinks?.[this.myPubKeyB64]);
     await this.mediaLinks.drivePong(pubkeyB64, signal.from_agent, metaDataExt, now);
     this._drivePongScreenShare(pubkeyB64, now);
   }
@@ -4903,8 +4925,8 @@ export class StreamsStore {
       now: this.clock.now(),
       prevEwmaMs: this._peerRecords.get(pubkeyB64)?.signalsRttEwma,
       slot: get(this._openConnections)[pubkeyB64],
-      liveLink: undefined, // Task 10 reads the live links store.
-      preference: DEFAULT_MEDIA_PREFERENCE,
+      liveLink: this.liveLinks.liveLinkFor(pubkeyB64),
+      preference: this.mediaPreference,
     });
     switch (rttFold.action) {
       case 'no-sample':

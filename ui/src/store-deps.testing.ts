@@ -478,6 +478,11 @@ export class FakeLiveSub implements LiveSubscription {
   emitAudio(a: Float32Array): void {
     if (!this.closed) for (const cb of this.audioCbs) cb(a);
   }
+  /** A state event the host queued before our `close()`: it reaches the
+   *  callbacks even though the handle is closed. */
+  emitLateState(s: LiveState): void {
+    for (const cb of this.stateCbs) cb(s);
+  }
 }
 
 /** A scriptable live session. `lose` is the host ending it unasked. */
@@ -490,6 +495,10 @@ export class FakeLiveSession implements LiveSession {
   closed = false;
   /** The next `setAudience` rejects with this. */
   failNextAudience?: Error;
+  /** Every `setAudience` call, in call order, recorded before it settles. */
+  audienceCalls: string[][] = [];
+  /** When set, `setAudience` waits for it before it answers. */
+  audienceGate?: Promise<void>;
   private lostCbs: Array<(reason: string) => void> = [];
 
   constructor(
@@ -503,6 +512,8 @@ export class FakeLiveSession implements LiveSession {
   }
 
   async setAudience(endpointIds: string[]): Promise<void> {
+    this.audienceCalls.push([...endpointIds]);
+    if (this.audienceGate) await this.audienceGate;
     if (this.failNextAudience) {
       const e = this.failNextAudience;
       this.failNextAudience = undefined;
