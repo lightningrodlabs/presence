@@ -7748,6 +7748,51 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(s.audioOut.plays).toHaveLength(1);
     });
 
+    it('M2: a sync throw from subscribe for one peer skips neither the other peer nor the sender', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s, B_ID) });
+      await liveSeatPong(s, peerAKey, { endpoint: endpointOf(s, C_ID) });
+      const session = s.live.sessions[0];
+      const real = session.subscribe.bind(session);
+      session.subscribe = (origin, opts) => {
+        if (origin.endpointId === B_ID) throw new Error('subscribe blew up');
+        return real(origin, opts);
+      };
+      const before = s.sender.reconciles;
+      expect(() => presenceTick(s)).not.toThrow();
+      expect(subsOf(s).map(x => x.origin.endpointId)).toEqual([C_ID]);
+      expect(s.sender.reconciles).toBe(before + 1);
+      expect(s.logger.customMessages.some(m => m.includes('subscribe blew up'))).toBe(true);
+    });
+
+    it('M2: a sync throw from setAudience or the sender is logged and stops nothing', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      const session = s.live.sessions[0];
+      session.setAudience = () => { throw new Error('audience blew up'); };
+      s.sender.reconcile = () => { throw new Error('sender blew up'); };
+      expect(() => presenceTick(s)).not.toThrow();
+      expect(subsOf(s)).toHaveLength(1);
+      await flush();
+      expect(s.logger.customMessages.some(m => m.includes('audience blew up'))).toBe(true);
+      expect(s.logger.customMessages.some(m => m.includes('sender blew up'))).toBe(true);
+    });
+
+    it('M3: a throwing handle close skips neither the session close in stop() nor the record clear in a row', async () => {
+      const s = await connectedSeat();
+      subsOf(s)[0].close = () => { throw new Error('close blew up'); };
+      // A row: the peer leaves.
+      s.store.liveLinks.onPeerLeave(peerLower);
+      expect(s.store._peerRecords.get(peerLower)?.liveSub).toBeUndefined();
+      expect(get(s.store.liveLinks._liveLinks)[peerLower]).toBeUndefined();
+
+      const t = await connectedSeat();
+      subsOf(t)[0].close = () => { throw new Error('close blew up'); };
+      await t.store.liveLinks.stop();
+      expect(t.live.sessions[0].closed).toBe(true);
+      expect(t.store._peerRecords.get(peerLower)?.liveSub).toBeUndefined();
+    });
+
     it('I5: one LiveLink line per change of attempt, our half or the peer half', async () => {
       const s = await subscribedSeat();
       const lines = () => s.logger.customMessages.filter(m => m.startsWith('LiveLink '));

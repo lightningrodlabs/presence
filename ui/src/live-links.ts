@@ -239,16 +239,28 @@ export class LiveLinks {
   tick(): void {
     if (!this.b.liveMedia) return;
     const session = this.session;
+    // A sync throw in one step is logged and stops no other step and no
+    // other peer (M2).
     if (session) {
-      this.wantedAudience = computeLiveAudience({
-        presentPeers: this.b.presentPeers(),
-        endpointOf: peer => this.b.peerPayload(peer)?.liveEndpoint ?? null,
-        sessionProtocol: session.protocol,
-      });
-      this.sendAudience(session);
+      try {
+        this.wantedAudience = computeLiveAudience({
+          presentPeers: this.b.presentPeers(),
+          endpointOf: peer => this.b.peerPayload(peer)?.liveEndpoint ?? null,
+          sessionProtocol: session.protocol,
+        });
+        this.sendAudience(session);
+      } catch (e) {
+        this.log(`Live audience failed: ${errorText(e)}`);
+      }
     }
     const peers = new Set([...this.b.presentPeers(), ...this.subscribed]);
-    for (const peer of peers) this.driveSubscription(peer);
+    for (const peer of peers) {
+      try {
+        this.driveSubscription(peer);
+      } catch (e) {
+        this.log(`Live tick failed [${peer.slice(0, 8)}]: ${errorText(e)}`);
+      }
+    }
     this.reconcileSender();
   }
 
@@ -280,10 +292,15 @@ export class LiveLinks {
       });
     }
     this.senderActive = true;
-    this.b.sender.reconcile(
-      { audio: decision.audio, audioSource: decision.audioSource, video: decision.video },
-      session,
-    );
+    try {
+      this.b.sender.reconcile(
+        { audio: decision.audio, audioSource: decision.audioSource, video: decision.video },
+        session,
+      );
+    } catch (e) {
+      // Asked again at the next tick or gesture (M2).
+      this.log(`Live sender failed: ${errorText(e)}`);
+    }
   }
 
   private stopSender(): void {
@@ -302,7 +319,7 @@ export class LiveLinks {
     this.resetAudience();
     for (const peer of this.subscribed) {
       const rec = this.b.peerRecord(peer);
-      rec?.liveSub?.close();
+      this.closeHandle(peer, rec?.liveSub);
       if (rec) this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
       this.dropPlayout(peer);
     }
@@ -500,7 +517,14 @@ export class LiveLinks {
     if (this.sentAudience && sameList(this.sentAudience, list)) return;
     this.sentAudience = list;
     this.audienceInFlight = true;
-    session.setAudience(list).then(
+    let sent: Promise<{ skipped: string[] }>;
+    try {
+      sent = session.setAudience(list);
+    } catch (e) {
+      // A sync throw goes the way of a rejection: logged, sent again (M2).
+      sent = Promise.reject(e);
+    }
+    sent.then(
       ({ skipped }) => {
         if (this.session !== session) return;
         this.audienceInFlight = false;
@@ -637,7 +661,7 @@ export class LiveLinks {
   private closeSubscription(peer: string, reason: string): void {
     const rec = this.b.peerRecord(peer);
     if (!rec) return;
-    rec.liveSub?.close();
+    this.closeHandle(peer, rec.liveSub);
     this.subscribed.delete(peer);
     this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
     this.dropPlayout(peer);
@@ -712,12 +736,22 @@ export class LiveLinks {
     this.publish(peer, `rx=${rx}`, true);
   }
 
+  /** Closes a handle. A throw is logged, so the caller still clears the
+   *  record and, in `stop()`, still closes the session (M3). */
+  private closeHandle(peer: string, sub: LiveSubscription | undefined): void {
+    try {
+      sub?.close();
+    } catch (e) {
+      this.log(`Live subscription close failed [${peer.slice(0, 8)}]: ${errorText(e)}`);
+    }
+  }
+
   /** Executes one `'live'` row of `closeCleanupPlan`. `closeTransport`
    *  closes the subscription, `clearSlot` deletes the `_liveLinks` entry. */
   private runRow(peer: string, via: CloseCleanupVia, outcome: CloseCleanupOutcome): void {
     const plan = closeCleanupPlan({ target: 'live', via, outcome });
     if (plan.closeTransport === 'before-slot-clear') {
-      this.b.peerRecord(peer)?.liveSub?.close();
+      this.closeHandle(peer, this.b.peerRecord(peer)?.liveSub);
     }
     if (plan.clearSlot) {
       this._liveLinks.update(links => {
