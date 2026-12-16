@@ -365,7 +365,7 @@ export class StreamsStore {
 
   /** Does this peer's media ride the iroh-live carrier right now? The
    *  inputs are the ones `statsFor` uses (`decideCarrier`). */
-  private _liveCarrierFor(peerB64: AgentPubKeyB64): boolean {
+  liveCarrierFor(peerB64: AgentPubKeyB64): boolean {
     return (
       decideCarrier({
         webrtcSlot: get(this._openConnections)[peerB64],
@@ -453,7 +453,7 @@ export class StreamsStore {
       if (slot.connected) peers.add(peer);
     }
     for (const peer of Object.keys(get(this.liveLinks._liveLinks))) {
-      if (this._liveCarrierFor(peer)) peers.add(peer);
+      if (this.liveCarrierFor(peer)) peers.add(peer);
     }
     return peers.size;
   }
@@ -3329,7 +3329,7 @@ export class StreamsStore {
       audioSilentSince: rec?.audioSilentSince,
       videoSilentSince: rec?.videoSilentSince,
       qualityBucket: rec?.qualityBucket,
-      liveCarrier: this._liveCarrierFor(peerB64),
+      liveCarrier: this.liveCarrierFor(peerB64),
       liveVideoFlowing: this._liveVideoFlowingFor(peerB64, now),
       now,
     });
@@ -3347,7 +3347,7 @@ export class StreamsStore {
     const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
     const payload = peerConv ? parseConversationPayload(peerConv) : null;
     if (payload?.cameraOn !== true) return false;
-    if (this._liveCarrierFor(peerB64)) return false;
+    if (this.liveCarrierFor(peerB64)) return false;
     return !get(this._openConnections)[peerB64]?.connected;
   }
 
@@ -3403,10 +3403,11 @@ export class StreamsStore {
       const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
       const payload = peerConv ? parseConversationPayload(peerConv) : null;
       const slot = get(this._openConnections)[peerB64];
-      const videoFlowing =
-        webrtcVideoLive(slot, payload?.cameraOn) ||
-        this._filmstripLiveFor(peerB64, now) ||
-        (this._liveCarrierFor(peerB64) && this._liveVideoFlowingFor(peerB64, now));
+      // Same rule as the tile: under a live carrier a WebRTC picture does not count.
+      const liveCarrier = this.liveCarrierFor(peerB64);
+      const videoFlowing = liveCarrier
+        ? this._liveVideoFlowingFor(peerB64, now) || this._filmstripLiveFor(peerB64, now)
+        : webrtcVideoLive(slot, payload?.cameraOn) || this._filmstripLiveFor(peerB64, now);
       const rec = this._ensurePeerRecord(peerB64);
       const next = decideSilenceStamps({
         audioLink: this.audioLinkFor(peerB64),
@@ -3455,7 +3456,7 @@ export class StreamsStore {
       mediaLiveWindowMs: MEDIA_LIVE_WINDOW_MS,
       peerMicMuted: !!payload?.micMuted,
       statusType: get(this._connectionStatuses)[peerB64]?.type,
-      liveCarrier: this._liveCarrierFor(peerB64),
+      liveCarrier: this.liveCarrierFor(peerB64),
       lastLiveAudioMs: this._peerRecord(peerB64)?.liveLastAudioMs,
     });
   }
@@ -4536,15 +4537,15 @@ export class StreamsStore {
    * Scan every peer in the presence set for sustained audibility outages.
    * The condition is: our audioLinkFor(peer) has been in 'down' or
    * 'negotiating' for ≥30s AND at least one other peer's broadcast
-   * peerLinks reports *they* are audible to that same peer (webrtc or
-   * signals). That's the "a relay could fix this" signal — we skip
+   * peerLinks reports *they* are audible to that same peer (any carrier,
+   * `isAudibleLink`). That's the "a relay could fix this" signal — we skip
    * flagging outages where no relay opportunity exists (the peer is
    * actually unreachable from everyone, or we're the only observer).
    *
    * Called from pingAgents() every PING_INTERVAL (2s). The 30s threshold
    * means a Start event fires no sooner than ~3 poll cycles after the
    * link first goes bad. End fires on any transition back to an audible
-   * state ('webrtc', 'signals', 'muted', 'blocked', 'absent').
+   * state ('webrtc', 'signals', 'live', 'muted', 'blocked', 'absent').
    */
   private _checkAudibilityOutages(): void {
     const OUTAGE_THRESHOLD_MS = 30_000;
@@ -4573,10 +4574,7 @@ export class StreamsStore {
         for (const [otherB64, entry] of Object.entries(others)) {
           if (otherB64 === this.myPubKeyB64 || otherB64 === peerB64) continue;
           const theirView = entry.peerLinks?.[peerB64];
-          if (
-            theirView &&
-            (theirView.audioLink === 'webrtc' || theirView.audioLink === 'signals')
-          ) {
+          if (theirView && isAudibleLink(theirView.audioLink)) {
             relayVia = otherB64;
             break;
           }

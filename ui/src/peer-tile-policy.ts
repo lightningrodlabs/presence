@@ -131,7 +131,10 @@ export function webrtcVideoLive(
 export function describePeerTile(s: PeerTileInputs): PeerTileState {
   const audioFlowing =
     s.audioLink === 'webrtc' || s.audioLink === 'signals' || s.audioLink === 'live';
-  const background: PeerTileState['background'] = webrtcVideoLive(s.slot, s.peerCameraOn)
+  // The carrier decision is the one authority for what is shown: while the
+  // live carrier owns the link, a WebRTC picture does not apply.
+  const background: PeerTileState['background'] =
+    !s.liveCarrier && webrtcVideoLive(s.slot, s.peerCameraOn)
     ? 'video'
     : s.liveCarrier && s.liveVideoFlowing && peerCameraMayBeOn(s.peerCameraOn)
       ? 'live'
@@ -194,6 +197,7 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
   // Video line (audio flowing or muted): a track that arrived muted, or a
   // camera the peer says is on whose frames are not arriving.
   if (
+    !s.liveCarrier &&
     s.slot?.connected &&
     s.slot.video &&
     s.slot.videoMuted &&

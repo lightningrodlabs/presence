@@ -151,6 +151,17 @@ const ROWS: Row[] = [
     { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
   ['4h live carrier beats the webrtc-waiting and paced copy', { audioLink: 'live', liveCarrier: true, webrtcExpected: true, slot: { connected: true, video: false }, peerCameraOn: true, videoSilentSince: NOW - 60_000 },
     { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: CONNECTING_VIDEO, attention: 'wait', reason: 'video-waiting-live', videoHeld: false }],
+  // ---- Group 5: the carrier decision beats a WebRTC picture ----
+  ['5a WebRTC video present and connected, live carrier, live frames flowing → live', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: true, peerCameraOn: true, slot: { connected: true, video: true, videoMuted: false } },
+    { background: 'live', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['5b WebRTC video present, live carrier, no live frames → avatar, not video', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: false, peerCameraOn: true, slot: { connected: true, video: true, videoMuted: false } },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['5c WebRTC video present, live carrier, a filmstrip frame held → filmstrip, not video', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: false, filmstripShownAgeMs: 500, peerCameraOn: true, slot: { connected: true, video: true, videoMuted: false } },
+    { background: 'filmstrip', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['5d a muted WebRTC track under a live carrier raises no WebRTC line', { audioLink: 'live', liveCarrier: true, liveVideoFlowing: true, peerCameraOn: true, slot: { connected: true, video: true, videoMuted: true } },
+    { background: 'live', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['5e negative control: the same WebRTC video without the live carrier is video', { audioLink: 'webrtc', liveCarrier: false, liveVideoFlowing: true, peerCameraOn: true, slot: { connected: true, video: true, videoMuted: false } },
+    { background: 'video', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
 ];
 
 describe('describePeerTile — the grid', () => {

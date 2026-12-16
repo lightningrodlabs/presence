@@ -6743,6 +6743,98 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     expect(s.bus.sent.length).toBe(sent);
   });
 
+  // -- Task 15: what the store gathers for the tile and the overlay ------
+
+  describe('the live carrier: gathered inputs and the audibility check (Task 15)', () => {
+    const frame = () => ({ width: 4, height: 2, data: new Uint8Array(12) });
+
+    /** connectedSeat, a block and a frame delivered, stats with a path. */
+    async function flowingSeat(): Promise<LiveSeat> {
+      const s = await connectedSeatWith({ micMuted: false, cameraOn: true });
+      subsOf(s)[0].statsValue = { ...subsOf(s)[0].statsValue, path: 'direct' };
+      await s.store.liveLinks.checkHealth();
+      subsOf(s)[0].emitAudio(new Float32Array(960));
+      subsOf(s)[0].emitVideo(frame());
+      return s;
+    }
+
+    /** The `mediaConnectedCount` the intent-diff input gathers. */
+    const diffInputCount = (s: LiveSeat): number => (s.store as any)._mediaConnectedCount();
+
+    it('a live link: audio link, tile, filmstrip expectation, count, path and seam', async () => {
+      const s = await flowingSeat();
+      expect(s.store.audioLinkFor(peerLower)).toBe('live');
+      expect(s.store.peerTileFor(peerLower).background).toBe('live');
+      expect(s.store.liveCarrierFor(peerLower)).toBe(true);
+      expect(s.store.filmstripVideoExpected(peerLower)).toBe(false);
+      expect(diffInputCount(s)).toBe(1);
+      expect(s.store.livePathFor(peerLower)).toBe('direct');
+      expect(s.store.canUseLiveMedia).toBe(true);
+    });
+
+    it('a peer that also has a connected WebRTC slot counts once', async () => {
+      const s = await flowingSeat();
+      s.store._openConnections.update(c => {
+        c[peerLower] = { connectionId: 'c1', connected: true, video: false, audio: true } as never;
+        return c;
+      });
+      expect(diffInputCount(s)).toBe(1);
+    });
+
+    it('negative control: a connected WebRTC slot alone counts one, a live link alone counts one, two peers count two', async () => {
+      const s = await flowingSeat();
+      s.store._openConnections.update(c => {
+        c[peerA] = { connectionId: 'c2', connected: true, video: false, audio: true } as never;
+        return c;
+      });
+      expect(diffInputCount(s)).toBe(2);
+    });
+
+    it('without the seam: canUseLiveMedia is false and livePathFor is undefined', async () => {
+      const s = await liveSeat({ live: null });
+      expect(s.store.canUseLiveMedia).toBe(false);
+      expect(s.store.livePathFor(peerLower)).toBeUndefined();
+    });
+
+    it('a third peer whose snapshot says live counts as hearing the target (audibility outage)', async () => {
+      const relayVia = async (thirdLink: string) => {
+        const s = await liveSeat({ live: null });
+        const third = new Uint8Array(39).fill(7) as AgentPubKey;
+        const pong = async (key: AgentPubKey, peerLinks?: unknown) => {
+          const at = s.clock.now() + ++stamp;
+          const data: Record<string, unknown> = {
+            connectionStatuses: {},
+            moduleStatesAt: at,
+            moduleStates: {
+              conversation: {
+                moduleId: 'conversation',
+                active: true,
+                payload: JSON.stringify({ ...DEFAULT_CONVERSATION_PAYLOAD, micMuted: false }),
+                updatedAt: at,
+              },
+            },
+          };
+          if (peerLinks) data.peerLinks = peerLinks;
+          await s.bus.deliver(message(key, 'PongUi', JSON.stringify({ formatVersion: 1, data })));
+        };
+        for (let i = 0; i < 20; i++) {
+          s.clock.advance(PING_INTERVAL);
+          await pong(peerLowerKey);
+          await pong(third, {
+            [peerLower]: { audioLink: thirdLink, carrier: 'none', audio: 'off', video: 'off', lastSeen: 'fresh' },
+          });
+          await s.store.pingAgents();
+        }
+        return s.logger.agentEvents.filter(e => e.event === 'AudibilityOutageStart').map(e => e.detail);
+      };
+      const heard = await relayVia('live');
+      expect(heard).toHaveLength(1);
+      expect(heard[0]).toContain('relay-via=');
+      // Negative control: a third peer that does not hear the target.
+      expect(await relayVia('down')).toEqual([]);
+    });
+  });
+
   // -- Task 12: the frozen link and the stats poll ----------------------
 
   const MIC_ON = { micMuted: false };

@@ -110,6 +110,6 @@ describe('the own tile', () => {
 describe('WebRTC audio (source pin)', () => {
   it('the peer tile <video> is muted from the soft-mute set', () => {
     const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
-    expect(src).toMatch(/\.muted=\$\{!!this\._softMutedPeers\.value\?\.has\(pubkeyB64\)\}/);
+    expect(src).toMatch(/\.muted=\$\{!!this\._softMutedPeers\.value\?\.has\(pubkeyB64\) \|\|\s*this\.streamsStore\.liveCarrierFor\(pubkeyB64\)\}/);
   });
 });
