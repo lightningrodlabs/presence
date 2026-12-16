@@ -3722,9 +3722,15 @@ export class StreamsStore {
    *   - `'webrtc'`:  WebRTC enabled (FSM transport).
    *   - `'signals'`: WebRTC globally off; audio (Opus) and low-bandwidth
    *                  video (JPEG filmstrip) over Holochain signals.
+   * It reads the user's switch only. A host without WebRTC keeps WebRTC
+   * off through `webrtcGloballyDisabled`.
    */
   carrierMode(): 'webrtc' | 'signals' {
-    return this.webrtcGloballyDisabled ? 'signals' : 'webrtc';
+    // The user's switch, not `webrtcGloballyDisabled`: on a host without
+    // WebRTC that reads true whatever the user chose, and the carrier row
+    // showed Signals while iroh-live carried the call (final review I1,
+    // pinned in carrier-mode.test.ts and connection-menu.test.ts).
+    return get(this._localIntent).webrtc.enabled ? 'webrtc' : 'signals';
   }
 
   /**
@@ -3738,10 +3744,8 @@ export class StreamsStore {
     // `_localIntent` — the same record `_applyIntent` is about to
     // update. Reading it after would make `previous === mode` always,
     // short-circuiting the teardown below on every call.
-    // It is the user's switch, not `carrierMode()`: on a host without
-    // WebRTC that reads 'signals' whatever the user chose, and the
-    // payload sync below would never run (Task 11 review, item 1).
-    const previous = get(this._localIntent).webrtc.enabled ? 'webrtc' : 'signals';
+    // The user's switch (`carrierMode()`, final review I1).
+    const previous = this.carrierMode();
     this._applyIntent({ type: 'carrier-mode', mode });
     if (previous === mode) return;
 

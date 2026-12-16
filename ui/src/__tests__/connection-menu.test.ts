@@ -13,6 +13,9 @@ vi.mock('../room/logs-graph', () => ({}));
 
 import { render } from 'lit';
 import '../room/room-view';
+import { StreamsStore } from '../streams-store';
+import { makeFakeDeps, FakeLiveMedia } from '../store-deps.testing';
+import type { PresenceLogger } from '../logging';
 
 function makeView(carrier: 'webrtc' | 'signals' = 'signals', live = false) {
   const el = document.createElement('room-view') as any;
@@ -163,6 +166,31 @@ describe('the chevron opens the connection menu', () => {
     host.addEventListener('click', outside);
     (host.querySelector('.connection-button') as HTMLElement).click();
     expect(outside).toHaveBeenCalled();
+  });
+});
+
+describe('the carrier row on a host without WebRTC (final review I1)', () => {
+  it('marks the user\'s switch from the real store, so Media connections is current and Signals can be chosen', async () => {
+    const { deps } = makeFakeDeps({
+      myPubKey: new Uint8Array(39).fill(1),
+      hostWebrtc: false,
+      liveMedia: new FakeLiveMedia('aa'.repeat(32)),
+    });
+    const store = new StreamsStore(deps, { logCustomMessage: () => {}, logAgentEvent: () => {} } as unknown as PresenceLogger);
+    const el = makeView('signals', true);
+    el.streamsStore.carrierMode = () => store.carrierMode();
+    const setCarrierMode = vi.fn(async () => {});
+    el.streamsStore.setCarrierMode = setCarrierMode;
+    el._showConnectionMenu = true;
+    const { host } = renderButton(el);
+    const button = (label: string) =>
+      Array.from(host.querySelectorAll('.connection-menu button')).find(
+        b => b.textContent!.trim() === label,
+      ) as HTMLButtonElement;
+    expect(button('Media connections').style.fontWeight).toBe('600');
+    expect(button('Signals').style.fontWeight).toBe('400');
+    button('Signals').click();
+    expect(setCarrierMode).toHaveBeenCalledWith('signals');
   });
 });
 

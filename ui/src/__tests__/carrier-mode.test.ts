@@ -7,7 +7,8 @@ import type { PresenceLogger } from '../logging';
 /**
  * Phase 4 item 1 — carrier selection has exactly one axis.
  *
- * `carrierMode()` is a named two-value view over `webrtcGloballyDisabled`;
+ * `carrierMode()` is a named two-value view over the user's switch
+ * (`localIntent.webrtc.enabled`), which `webrtcGloballyDisabled` reads too;
  * Phase 3 deleted the third mode (SimplePeer) and the impl-preference
  * machinery. This pins the mapping so a third mode reappearing — or the
  * getter drifting from the flag — is a failing test, not a rediscovery.
@@ -48,6 +49,19 @@ describe('carrierMode — the one carrier axis', () => {
     }));
     expect(store.webrtcGloballyDisabled).toBe(false);
     expect(store.carrierMode()).toBe('webrtc');
+  });
+
+  it('final review I1: on a host without WebRTC it is the user\'s switch, not signals', () => {
+    const { deps } = makeFakeDeps({ myPubKey, hostWebrtc: false });
+    const store = new StreamsStore(deps, {} as PresenceLogger);
+    // WebRTC itself stays off on such a host.
+    expect(store.webrtcGloballyDisabled).toBe(true);
+    expect(store.carrierMode()).toBe('webrtc');
+    store._localIntent.update(intent => ({
+      ...intent,
+      webrtc: { ...intent.webrtc, enabled: false },
+    }));
+    expect(store.carrierMode()).toBe('signals');
   });
 
   it('per-peer control defaults to inherit with no conversation payload', () => {
