@@ -272,9 +272,15 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     // The room gives the panel its width; closed, it gives none.
     expect(el.style.getPropertyValue('--side-panel-width')).toBe(`${el._sidePanelWidthNow()}px`);
     expect(el._sidePanelWidthNow()).toBeGreaterThan(0);
+    // The dock stays mounted so the panel can slide; `open` moves it in.
+    expect($(el, '.side-panel-dock.open .side-panel-slide .attachment-panel')).not.toBeNull();
     el._showAttachmentsPanel = false;
     await el.updateComplete;
     expect(el.style.getPropertyValue('--side-panel-width')).toBe('0px');
+    expect($(el, '.side-panel-dock')).not.toBeNull();
+    expect($(el, '.side-panel-dock.open')).toBeNull();
+    expect($(el, '.attachment-panel')).toBeNull();
+    expect(el.style.getPropertyValue('--side-panel-dock-width')).not.toBe('0px');
   });
 
   it('a Hearth image opens large over the room and a click closes it', async () => {
@@ -290,6 +296,17 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     const view = $(el, '.hearth-image-view')!;
     expect(view.querySelector('img')!.getAttribute('src')).toBe('data:image/webp;base64,AA');
     view.click();
+    await el.updateComplete;
+    expect($(el, '.hearth-image-view')).toBeNull();
+  });
+
+  it('the large image has a frame and a close button', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    el._hearthImage = 'data:image/webp;base64,AA';
+    await el.updateComplete;
+    const close = $(el, '.hearth-image-frame .hearth-image-close') as HTMLElement;
+    expect($(el, '.hearth-image-frame img')).not.toBeNull();
+    close.click();
     await el.updateComplete;
     expect($(el, '.hearth-image-view')).toBeNull();
   });
