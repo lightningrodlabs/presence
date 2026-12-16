@@ -21,7 +21,7 @@ import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
 import { DEFAULT_MEDIA_PREFERENCE, type MediaPreference } from './live-endpoint';
-import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
+import { computeSignalsTargets, decideWebrtcEligibility, type LiveLink } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -87,6 +87,7 @@ import {
 } from './room/modules/conversation';
 import {
   CAP_SDP_FSM,
+  CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
   isSignalMsgType,
 } from './transport/wire-contract';
@@ -113,6 +114,7 @@ import { TrackHealthMonitor } from './track-health';
 import { ScreenShareLinks } from './screen-share-links';
 import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
+import { LiveLinks } from './live-links';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
@@ -444,7 +446,7 @@ export class StreamsStore {
    * construction), but there is no second place this flips.
    */
   get webrtcGloballyDisabled(): boolean {
-    return !get(this._localIntent).webrtc.enabled;
+    return this.deps.hostWebrtc === false || !get(this._localIntent).webrtc.enabled;
   }
 
   /** The carrier this user prefers, from `localIntent.media.preference`. */
@@ -611,6 +613,8 @@ export class StreamsStore {
    *  constructor time; every binding into the other owners stays
    *  late-bound, so their own construction order is unaffected. */
   mediaLinks!: MediaLinks;
+  /** The iroh-live carrier's session, announcement and audience (`live-links.ts`). */
+  readonly liveLinks: LiveLinks;
 
   /** The ONE owner of the presence roster state, the signal-carrier-down
    *  forensics authority, the per-ping-cycle roster sweep/merge
@@ -764,6 +768,28 @@ export class StreamsStore {
     // binding into it stays late-bound, so this ordering is followed for
     // consistency with `mediaLinks`, not because anything below strictly
     // requires it).
+    // Before the derived stores below: `_signalsTargets` and
+    // `_presentPeers` read its `_liveLinks` at construction.
+    this.liveLinks = new LiveLinks({
+      liveMedia: this.deps.liveMedia,
+      now: () => this.clock.now(),
+      logger: this.logger,
+      presentPeers: () => get(this._presentPeers),
+      peerPayload: peer =>
+        parseConversationPayload(get(this._peerModuleStates)[peer]?.['conversation'] ?? null),
+      peerRecord: k => this._peerRecord(k),
+      ensurePeerRecord: k => this._ensurePeerRecord(k),
+      setPeerRecord: (k, r) => { this._peerRecords.set(k, r); },
+      announce: endpoint => {
+        this._syncConversationPayload({ liveEndpoint: endpoint }).catch(e => {
+          this.logger.logCustomMessage(
+            `Live announce failed: ${e instanceof Error ? e.message : String(e)}`,
+            this.clock.now(),
+          );
+        });
+      },
+    });
+
     this.presenceLoop = new PresenceLoop({
       clock: this.clock,
       logger: this.logger,
@@ -789,6 +815,7 @@ export class StreamsStore {
       sweepPendingInits: now => this._sweepPendingInits(now),
       mainStream: () => this.mainStream,
       onPongProfileHash: (peer, hash) => this.profileExchange?.onPong(peer, hash),
+      liveTick: () => this.liveLinks.tick(),
     });
 
     this._activeAgents = derived(
@@ -813,20 +840,25 @@ export class StreamsStore {
     // stores, so the _presenceTick dependency is what re-evaluates the
     // media half once per ping cadence.
     this._presentPeers = derived(
-      [this._activeAgents, this._openConnections, this._presenceTick] as [
+      [
+        this._activeAgents,
+        this._openConnections,
+        this._presenceTick,
+        this.liveLinks._liveLinks,
+      ] as [
         Readable<Record<AgentPubKeyB64, AgentInfo>>,
         Writable<Record<AgentPubKeyB64, OpenConnectionInfo>>,
         Writable<number>,
+        Writable<Record<AgentPubKeyB64, LiveLink>>,
       ],
-      ([active, connections, _tick]) => {
+      ([active, connections, _tick, liveLinks]) => {
         // heldPresent is last tick's result, read before this tick
         // overwrites it below — see the field comment on
         // `_lastComputedPresent` for why that staleness is intentional.
         const result = computePresentPeers({
           activeAgents: Object.keys(active),
           openConnections: connections,
-          // Task 10 replaces this constant with the live links store.
-          liveLinks: {},
+          liveLinks,
           lastVoiceMs: voiceController.peerLastRecvMs,
           lastFilmstripMs: filmstripController.peerLastRecvMs,
           blocked: get(this.blockedAgents),
@@ -861,14 +893,17 @@ export class StreamsStore {
     // The alternative (ping-fresh only) makes the carrier that is
     // demonstrably working the one we refuse to use.
     this._signalsTargets = derived(
-      [this._presentPeers, this._openConnections],
-      ([present, connections]) =>
+      // The preference is read, not subscribed: depending on `_localIntent`
+      // re-ran the capture reconcilers on every intent gesture and
+      // doubled the reopen attempts (capture reconciler tests c2 and d).
+      // A preference change takes effect at the next presence tick.
+      [this._presentPeers, this._openConnections, this.liveLinks._liveLinks],
+      ([present, connections, liveLinks]) =>
         computeSignalsTargets({
           presentPeers: present,
           openConnections: connections,
-          // Tasks 10 and 12 replace these constants.
-          liveLinks: {},
-          preference: DEFAULT_MEDIA_PREFERENCE,
+          liveLinks,
+          preference: this.mediaPreference,
         }),
     );
     this.diagnosticsHub = new DiagnosticsHub({
@@ -1169,6 +1204,7 @@ export class StreamsStore {
     // playback) works regardless of whether the local mic / camera is
     // on. Send sides are gated by the reconcilers. Unbind happens in
     // disconnect().
+    void this.liveLinks.start();
     voiceController.bind(voiceHostFor(this));
     filmstripController.bind(filmstripHostFor(this));
     transcriptionController.bind(this);
@@ -1577,7 +1613,7 @@ export class StreamsStore {
     // enter the store only through the deps record built below.
     host: Pick<
       PresenceHost,
-      'acquireScreen' | 'captureAudioSources' | 'localModels' | 'ownProfile' | 'peerProfiles'
+      'acquireScreen' | 'captureAudioSources' | 'localModels' | 'ownProfile' | 'peerProfiles' | 'liveMedia'
     >,
     roomKey: string
   ): Promise<StreamsStore> {
@@ -1614,6 +1650,8 @@ export class StreamsStore {
       ownProfile: host.ownProfile ? () => host.ownProfile!() : undefined,
       peerProfiles: host.peerProfiles,
       transcripts: { store: getTranscriptStore(), roomKey },
+      liveMedia: host.liveMedia ? { api: host.liveMedia, roomKey } : undefined,
+      hostWebrtc: typeof RTCPeerConnection !== 'undefined',
       screenCrop: browserScreenCropDeps(),
     };
     const streamsStore = new StreamsStore(deps, logger);
@@ -1768,6 +1806,7 @@ export class StreamsStore {
     // `mediaTransport.destroy()` line lived here until Phase 6's
     // symmetry test asserted destroy-exactly-once per transport;
     // destroy() is idempotent, so the duplicate was harmless noise.)
+    void this.liveLinks.stop();
     this.mediaTransport.destroy();
     this.screenShareInTransport.destroy();
     this.screenShareOutTransport.destroy();
@@ -2215,11 +2254,19 @@ export class StreamsStore {
    * and `_syncConversationPayload` with no envelope yet.
    */
   private _initialConversationPayload(): ConversationPayload {
-    return {
+    const base: ConversationPayload = {
       ...DEFAULT_CONVERSATION_PAYLOAD,
       webrtcDisabled: this.webrtcGloballyDisabled,
       mediaPreference: this.mediaPreference,
     };
+    // A host without WebRTC cannot honour these, so it does not declare them.
+    if (this.deps.hostWebrtc === false) {
+      base.caps = base.caps.filter(c => c !== CAP_SDP_FSM && c !== CAP_SDP_FSM_SCREEN);
+    }
+    // The session may have opened before the envelope existed.
+    const liveEndpoint = this.liveLinks.endpoint;
+    if (liveEndpoint) base.liveEndpoint = liveEndpoint;
+    return base;
   }
 
   async _syncConversationPayload(
@@ -3218,8 +3265,8 @@ export class StreamsStore {
   private _webrtcExpectedFor(peerB64: AgentPubKeyB64): boolean {
     return decideWebrtcEligibility({
       role: 'initiator',
-      // Tasks 10 and 12 replace these constants.
-      hostHasWebrtc: true,
+      // Task 12 replaces the attempt constant.
+      hostHasWebrtc: this.deps.hostWebrtc !== false,
       attempt: 'webrtc',
       conversationActive: !!get(this._myModuleStates)['conversation'],
       peerWebrtcDisabled: this.webrtcDisabled(peerB64),

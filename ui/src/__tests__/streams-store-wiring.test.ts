@@ -21,7 +21,7 @@ import {
 import { ManualClock } from '../clock.testing';
 import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
 import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
-import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
+import { makeFakeDeps, FakeLogger, FakeKeyValueStore, FakeLiveMedia } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
   PING_INTERVAL,
@@ -33,7 +33,7 @@ import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_COLLAPSED_MS,
   SIGNALS_RTT_DEGRADED_MS,
 } from '@lightningrodlabs/signals-media';
-import { CAP_VOICE_BATCH } from '../transport/wire-contract';
+import { CAP_VOICE_BATCH, CAP_SDP_FSM, CAP_SDP_FSM_SCREEN } from '../transport/wire-contract';
 import { encodeRtcAction } from '../rtc-message-policy';
 import { DEAD_TRACK_REFRESH_BUDGET, deadTrackRefreshBudget } from '../transport/track-health-policy';
 import { SIGNALS_LEVEL_HOLD_MS } from '../transport/carrier-stats-policy';
@@ -45,7 +45,7 @@ import { VOICE_BATCH_FRAMES } from '@lightningrodlabs/signals-media';
 import { voiceController, voiceHostFor } from '../room/modules/voice';
 import { filmstripController, filmstripHostFor } from '../room/modules/video-filmstrip';
 import { MODULE_ID_BY_KIND, signalsSendTimings } from '../room/modules/signals-media-host';
-import { parseConversationPayload } from '../room/modules/conversation';
+import { parseConversationPayload, DEFAULT_CONVERSATION_PAYLOAD } from '../room/modules/conversation';
 import type { RoomSignal, StoreEventPayload } from '../types';
 import type { AudioSourceCapture, LocalModelsApi } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
@@ -6025,5 +6025,217 @@ describe('module broadcasts go to present peers (2026-12-11 call)', () => {
       const lines = started.logger.customMessages.filter(m => m.includes('Pong send failed'));
       expect(lines.length).toBe(2);
     });
+  });
+});
+
+describe('the live carrier (Task 10): session, announcement and audience', () => {
+  const ROOM_KEY = 'test-room-key';
+  const ME_ID = 'aa'.repeat(32);
+  const B_ID = 'bb'.repeat(32);
+  const peerC = encodeHashToBase64(new Uint8Array(39).fill(4) as unknown as AgentPubKey);
+  const peerD = encodeHashToBase64(new Uint8Array(39).fill(5) as unknown as AgentPubKey);
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+
+  function makeStartedLive(opts: { live?: FakeLiveMedia; hostWebrtc?: boolean } = {}) {
+    const live = opts.live ?? new FakeLiveMedia(ME_ID);
+    const clock = new ManualClock(1_000_000);
+    const fakes = makeFakeDeps({ clock, myPubKey, liveMedia: live, hostWebrtc: opts.hostWebrtc });
+    const logger = new FakeLogger();
+    const store = new StreamsStore(fakes.deps, logger.asPresenceLogger());
+    store.start();
+    // `live` is the describe's own `FakeLiveMedia`; the module-level
+    // `live` array holds stores for the afterEach teardown.
+    (globalLive as StreamsStore[]).push(store);
+    return { ...fakes, clock, store, logger, live };
+  }
+  const globalLive = live as unknown as StreamsStore[];
+  type LiveStarted = ReturnType<typeof makeStartedLive>;
+
+  const myConversation = (s: LiveStarted) =>
+    parseConversationPayload(get(s.store._myModuleStates)['conversation']);
+
+  function announces(s: LiveStarted, peer: string, endpoint: unknown) {
+    s.store._peerModuleStates.update(m => ({
+      ...m,
+      [peer]: {
+        conversation: {
+          moduleId: 'conversation',
+          active: true,
+          payload: JSON.stringify({ ...DEFAULT_CONVERSATION_PAYLOAD, liveEndpoint: endpoint }),
+          updatedAt: s.clock.now(),
+        },
+      },
+    }));
+  }
+
+  function tickWithPresent(s: LiveStarted, ...peers: string[]) {
+    s.store._knownAgents.set(knownFresh(s.clock, ...peers));
+    s.clock.advance(PING_INTERVAL);
+    // The presence tick's advance may age the stamp: refresh it.
+    s.store._knownAgents.set(knownFresh(s.clock, ...peers));
+  }
+
+  it('opens one session for the room and announces its endpoint', async () => {
+    const s = makeStartedLive();
+    await flush();
+    expect(s.live.opens).toEqual([{ roomKey: ROOM_KEY, video: { width: 640, height: 360, fps: 15 } }]);
+    expect(myConversation(s)?.liveEndpoint).toEqual({
+      protocol: s.live.protocol,
+      endpointId: ME_ID,
+      relayUrl: 'https://relay.example.test',
+      directAddrs: ['192.0.2.1:4433'],
+    });
+    expect(s.live.sessions[0].publishing).toEqual([{ audio: true, video: false }]);
+    expect(s.store.liveLinks.sessionProtocol).toBe(s.live.protocol);
+  });
+
+  it('a join that activates the conversation module keeps the announced endpoint', async () => {
+    const s = makeStartedLive();
+    await flush();
+    await s.store.activateModule('conversation');
+    expect(myConversation(s)?.liveEndpoint?.endpointId).toBe(ME_ID);
+  });
+
+  it('a session that opens before the conversation envelope exists is still announced', async () => {
+    let release!: () => void;
+    const live = new FakeLiveMedia(ME_ID);
+    live.openGate = new Promise<void>(r => { release = r; });
+    const s = makeStartedLive({ live });
+    await s.store.activateModule('conversation');
+    expect(myConversation(s)?.liveEndpoint).toBeUndefined();
+    release();
+    await flush();
+    expect(myConversation(s)?.liveEndpoint?.endpointId).toBe(ME_ID);
+  });
+
+  it('a host without the seam announces nothing and opens nothing', async () => {
+    const clock = new ManualClock(1_000_000);
+    const fakes = makeFakeDeps({ clock, myPubKey });
+    const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+    store.start();
+    globalLive.push(store);
+    await flush();
+    expect(store.liveLinks.sessionProtocol).toBeUndefined();
+    expect(get(store._myModuleStates)['conversation']).toBeUndefined();
+  });
+
+  it('a failed open announces nothing and the store still starts', async () => {
+    const live = new FakeLiveMedia(ME_ID);
+    live.failNextOpen = new Error('no bridge');
+    const s = makeStartedLive({ live });
+    await flush();
+    expect(live.sessions).toEqual([]);
+    expect(s.logger.customMessages).toContain('Live session open failed: no bridge');
+    expect(s.store.liveLinks.sessionProtocol).toBeUndefined();
+    expect(get(s.store._myModuleStates)['conversation']?.payload ?? '{}').not.toContain('liveEndpoint');
+    // The store runs: the tick does not throw without a session.
+    expect(() => s.clock.advance(PING_INTERVAL)).not.toThrow();
+  });
+
+  it('the audience is the endpoint ids of present peers on our protocol', async () => {
+    const s = makeStartedLive();
+    await flush();
+    announces(s, peerA, { protocol: s.live.protocol, endpointId: B_ID, directAddrs: [] });
+    announces(s, peerB, { protocol: s.live.protocol, endpointId: 'not-an-id', directAddrs: [] });
+    announces(s, peerC, { protocol: 'other/9', endpointId: 'cc'.repeat(32), directAddrs: [] });
+    announces(s, peerD, { protocol: s.live.protocol, endpointId: 'dd'.repeat(32), directAddrs: [] });
+    // peerD announces a valid endpoint but is not present.
+    tickWithPresent(s, peerA, peerB, peerC);
+    expect(s.live.sessions[0].audiences[s.live.sessions[0].audiences.length - 1]).toEqual([B_ID]);
+  });
+
+  it('does not send the audience again when it did not change', async () => {
+    const s = makeStartedLive();
+    await flush();
+    announces(s, peerA, { protocol: s.live.protocol, endpointId: B_ID, directAddrs: [] });
+    tickWithPresent(s, peerA);
+    tickWithPresent(s, peerA);
+    tickWithPresent(s, peerA);
+    expect(s.live.sessions[0].audiences).toEqual([[B_ID]]);
+  });
+
+  it('sends the audience again when the list changes', async () => {
+    const s = makeStartedLive();
+    await flush();
+    announces(s, peerA, { protocol: s.live.protocol, endpointId: B_ID, directAddrs: [] });
+    tickWithPresent(s, peerA);
+    announces(s, peerB, { protocol: s.live.protocol, endpointId: 'cc'.repeat(32), directAddrs: [] });
+    tickWithPresent(s, peerA, peerB);
+    expect(s.live.sessions[0].audiences).toEqual([[B_ID], [B_ID, 'cc'.repeat(32)]]);
+  });
+
+  it('a rejected audience is logged and the next tick sends the list again', async () => {
+    const s = makeStartedLive();
+    await flush();
+    announces(s, peerA, { protocol: s.live.protocol, endpointId: B_ID, directAddrs: [] });
+    s.live.sessions[0].failNextAudience = new Error('bridge busy');
+    tickWithPresent(s, peerA);
+    await flush();
+    expect(s.logger.customMessages.some(m => m.includes('Live audience failed') && m.includes('bridge busy'))).toBe(true);
+    expect(s.live.sessions[0].audiences).toEqual([]);
+    tickWithPresent(s, peerA);
+    await flush();
+    expect(s.live.sessions[0].audiences).toEqual([[B_ID]]);
+  });
+
+  it('a lost session withdraws the endpoint and stops the audience', async () => {
+    const s = makeStartedLive();
+    await flush();
+    expect(myConversation(s)?.liveEndpoint).toBeDefined();
+    s.live.sessions[0].lose('bridge gone');
+    await flush();
+    expect(myConversation(s)?.liveEndpoint).toBeUndefined();
+    expect(s.logger.customMessages).toContain('Live session lost: bridge gone');
+    expect(s.store.liveLinks.sessionProtocol).toBeUndefined();
+    announces(s, peerA, { protocol: s.live.protocol, endpointId: B_ID, directAddrs: [] });
+    tickWithPresent(s, peerA);
+    expect(s.live.sessions[0].audiences).toEqual([]);
+  });
+
+  it('a host without WebRTC declares no sdp-fsm capability', async () => {
+    const off = makeStartedLive({ hostWebrtc: false });
+    await off.store.activateModule('conversation');
+    expect(myConversation(off)?.caps).not.toContain(CAP_SDP_FSM);
+    expect(myConversation(off)?.caps).not.toContain(CAP_SDP_FSM_SCREEN);
+    expect(off.store.webrtcGloballyDisabled).toBe(true);
+    // Negative control: a host with WebRTC declares both.
+    const on = makeStartedLive({ hostWebrtc: true });
+    await on.store.activateModule('conversation');
+    expect(myConversation(on)?.caps).toContain(CAP_SDP_FSM);
+    expect(myConversation(on)?.caps).toContain(CAP_SDP_FSM_SCREEN);
+    expect(on.store.webrtcGloballyDisabled).toBe(false);
+  });
+
+  it('disconnect closes the session', async () => {
+    const s = makeStartedLive();
+    await flush();
+    await s.store.disconnect('test');
+    await flush();
+    expect(s.live.sessions[0].closed).toBe(true);
+    expect(s.store.liveLinks.sessionProtocol).toBeUndefined();
+  });
+
+  it('a stop during a pending open closes the session that then arrives and does not announce it', async () => {
+    let release!: () => void;
+    const live = new FakeLiveMedia(ME_ID);
+    live.openGate = new Promise<void>(r => { release = r; });
+    const s = makeStartedLive({ live });
+    await s.store.disconnect('test');
+    release();
+    await flush();
+    expect(live.sessions).toHaveLength(1);
+    expect(live.sessions[0].closed).toBe(true);
+    expect(live.sessions[0].publishing).toEqual([]);
+    expect(s.store.liveLinks.sessionProtocol).toBeUndefined();
+    expect(get(s.store._myModuleStates)['conversation']?.payload ?? '{}').not.toContain('liveEndpoint');
+  });
+
+  it('the derived stores read the live links: a connected live link stands signals down', async () => {
+    const s = makeStartedLive();
+    await flush();
+    s.store._knownAgents.set(knownFresh(s.clock, peerA));
+    expect(get(s.store._signalsTargets).has(peerA)).toBe(true);
+    s.store.liveLinks._liveLinks.set({ [peerA]: { rx: 'connected', peerRx: 'connected' } });
+    expect(get(s.store._signalsTargets).has(peerA)).toBe(false);
   });
 });

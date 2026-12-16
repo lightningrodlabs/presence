@@ -172,6 +172,8 @@ export type PresenceLoopBindings = {
    *  pong's `profileHash` after the roster merge (`profile-exchange.ts`).
    *  Never throws; its ask is fire-and-forget. */
   onPongProfileHash: (peerB64: AgentPubKeyB64, hash: number | undefined) => void;
+  /** `LiveLinks.tick`, late-bound: the live audience, once per presence tick. */
+  liveTick: () => void;
 };
 
 export class PresenceLoop {
@@ -650,5 +652,6 @@ export class PresenceLoop {
   onPresenceTick(): void {
     this._emitPresenceForensics();
     this._presenceTick.update(n => n + 1);
+    this.bindings.liveTick();
   }
 }

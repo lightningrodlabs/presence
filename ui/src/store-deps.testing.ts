@@ -43,6 +43,17 @@ import type {
   TransportPurpose,
 } from './store-deps';
 import type { PresenceLogger } from './logging';
+import type {
+  LiveMediaApi,
+  LiveOrigin,
+  LivePublishStats,
+  LiveSession,
+  LiveState,
+  LiveSubscription,
+  LiveSubscriptionStats,
+  LiveVideoConfig,
+  RawVideoFrame,
+} from './host/live-media';
 
 /** Map-backed KeyValueStore with the Web Storage API subset. */
 export class FakeKeyValueStore {
@@ -413,6 +424,175 @@ export class FakeLogger {
   }
 }
 
+/** A scriptable live subscription (`host/live-media.ts`). */
+export class FakeLiveSub implements LiveSubscription {
+  maxHeight: number;
+  closed = false;
+  statsValue: LiveSubscriptionStats = {
+    path: 'unknown',
+    videoFrames: 0,
+    videoFramesDropped: 0,
+    videoFramesFailed: 0,
+    audioBlocks: 0,
+    audioBlocksDropped: 0,
+  };
+  private stateCbs: Array<(s: LiveState) => void> = [];
+  private videoCbs: Array<(f: RawVideoFrame) => void> = [];
+  private audioCbs: Array<(a: Float32Array) => void> = [];
+
+  constructor(
+    public origin: LiveOrigin,
+    maxHeight: number
+  ) {
+    this.maxHeight = maxHeight;
+  }
+
+  on(event: 'state', cb: (state: LiveState) => void): void;
+  on(event: 'video', cb: (frame: RawVideoFrame) => void): void;
+  on(event: 'audio', cb: (samples: Float32Array) => void): void;
+  on(event: 'state' | 'video' | 'audio', cb: any): void {
+    if (event === 'state') this.stateCbs.push(cb);
+    else if (event === 'video') this.videoCbs.push(cb);
+    else this.audioCbs.push(cb);
+  }
+
+  setMaxHeight(height: number): void {
+    this.maxHeight = height;
+  }
+
+  async stats(): Promise<LiveSubscriptionStats> {
+    return this.statsValue;
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  /** Like the host: a closed subscription reports nothing. */
+  emitState(s: LiveState): void {
+    if (!this.closed) for (const cb of this.stateCbs) cb(s);
+  }
+  emitVideo(f: RawVideoFrame): void {
+    if (!this.closed) for (const cb of this.videoCbs) cb(f);
+  }
+  emitAudio(a: Float32Array): void {
+    if (!this.closed) for (const cb of this.audioCbs) cb(a);
+  }
+}
+
+/** A scriptable live session. `lose` is the host ending it unasked. */
+export class FakeLiveSession implements LiveSession {
+  audiences: string[][] = [];
+  publishing: { audio: boolean; video: boolean }[] = [];
+  audioPushed = 0;
+  videoPushed = 0;
+  subs: FakeLiveSub[] = [];
+  closed = false;
+  /** The next `setAudience` rejects with this. */
+  failNextAudience?: Error;
+  private lostCbs: Array<(reason: string) => void> = [];
+
+  constructor(
+    readonly endpointId: string,
+    readonly protocol: string,
+    public originValue: LiveOrigin
+  ) {}
+
+  async origin(): Promise<LiveOrigin> {
+    return this.originValue;
+  }
+
+  async setAudience(endpointIds: string[]): Promise<void> {
+    if (this.failNextAudience) {
+      const e = this.failNextAudience;
+      this.failNextAudience = undefined;
+      throw e;
+    }
+    this.audiences.push([...endpointIds]);
+  }
+
+  async setPublishing(kinds: { audio: boolean; video: boolean }): Promise<void> {
+    this.publishing.push({ ...kinds });
+  }
+
+  pushAudio(_samples: Float32Array): void {
+    this.audioPushed++;
+  }
+
+  pushVideo(_frame: RawVideoFrame): void {
+    this.videoPushed++;
+  }
+
+  subscribe(origin: LiveOrigin, opts: { maxHeight: number }): LiveSubscription {
+    const sub = new FakeLiveSub(origin, opts.maxHeight);
+    this.subs.push(sub);
+    return sub;
+  }
+
+  async stats(): Promise<LivePublishStats> {
+    return {
+      videoFramesPushed: this.videoPushed,
+      audioBlocksPushed: this.audioPushed,
+      pushErrors: 0,
+      badMessages: 0,
+      mediaDropped: 0,
+      pageBadMessages: 0,
+      pageUnknownSub: 0,
+      pageSkippedPushes: 0,
+    };
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+
+  onLost(cb: (reason: string) => void): void {
+    this.lostCbs.push(cb);
+  }
+
+  lose(reason: string): void {
+    for (const cb of this.lostCbs) cb(reason);
+  }
+}
+
+/** The live media seam. Each `open` yields a new session. */
+export class FakeLiveMedia implements LiveMediaApi {
+  sessions: FakeLiveSession[] = [];
+  opens: { roomKey: string; video: LiveVideoConfig }[] = [];
+  /** The next `open` rejects with this. */
+  failNextOpen?: Error;
+  /** When set, `open` waits for it before it answers. */
+  openGate?: Promise<void>;
+  readonly origin: LiveOrigin = {
+    endpointId: '',
+    relayUrl: 'https://relay.example.test',
+    directAddrs: ['192.0.2.1:4433'],
+  };
+
+  constructor(
+    private readonly endpointId: string,
+    readonly protocol = 'test-live/1'
+  ) {
+    this.origin.endpointId = endpointId;
+  }
+
+  async open(opts: { roomKey: string; video: LiveVideoConfig }): Promise<LiveSession> {
+    this.opens.push({ roomKey: opts.roomKey, video: { ...opts.video } });
+    if (this.openGate) await this.openGate;
+    if (this.failNextOpen) {
+      const e = this.failNextOpen;
+      this.failNextOpen = undefined;
+      throw e;
+    }
+    const session = new FakeLiveSession(this.endpointId, this.protocol, {
+      ...this.origin,
+      directAddrs: [...this.origin.directAddrs],
+    });
+    this.sessions.push(session);
+    return session;
+  }
+}
+
 export type FakeDeps = {
   deps: StreamsStoreDeps;
   clock: Clock;
@@ -429,7 +609,12 @@ export type FakeDeps = {
  * construction-only tests never see one.
  */
 export function makeFakeDeps(
-  opts: { clock?: Clock; myPubKey?: AgentPubKey } = {}
+  opts: {
+    clock?: Clock;
+    myPubKey?: AgentPubKey;
+    liveMedia?: FakeLiveMedia;
+    hostWebrtc?: boolean;
+  } = {}
 ): FakeDeps {
   const clock = opts.clock ?? new ManualClock(1_000_000);
   const myPubKey = opts.myPubKey ?? new Uint8Array(39).fill(1);
@@ -451,6 +636,10 @@ export function makeFakeDeps(
       enumerateDevices: async () => [],
       ondevicechange: null,
     },
+    ...(opts.liveMedia
+      ? { liveMedia: { api: opts.liveMedia, roomKey: 'test-room-key' } }
+      : {}),
+    ...(opts.hostWebrtc !== undefined ? { hostWebrtc: opts.hostWebrtc } : {}),
   };
   return { deps, clock, bus, local, session, transports };
 }

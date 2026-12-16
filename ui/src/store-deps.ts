@@ -50,6 +50,7 @@ import type { RoomSignal } from './types';
 import type { SignalMsgType } from './transport/wire-contract';
 import type { PeerTransport, FsmTransportOptions } from './transport';
 import type { NetworkSource } from './network-stats';
+import type { LiveMediaApi } from './host/live-media';
 
 /** The subset of the Web Storage API the store uses. */
 export type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -133,4 +134,9 @@ export type StreamsStoreDeps = {
   /** The conductor's own view of its connections, read for the log only
    *  (`network-stats.ts`). Absent in tests that do not exercise it. */
   network?: NetworkSource;
+  /** The host's iroh-live seam and the key of this room's session
+   *  (`PresenceHost.liveMedia`). Absent on a host without it. */
+  liveMedia?: { api: LiveMediaApi; roomKey: string };
+  /** Whether this host has `RTCPeerConnection`. Absent means true. */
+  hostWebrtc?: boolean;
 };

@@ -111,6 +111,9 @@ const PINNED_FILES: Array<{
   // no time at all — identity and readyState only.
   { relPath: '../mic-output-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../live-link-policy.ts', patterns: FULL_PATTERNS },
+  { relPath: '../live-links.ts', patterns: FULL_PATTERNS },
+  { relPath: '../live-endpoint.ts', patterns: FULL_PATTERNS },
+  { relPath: '../live-frames.ts', patterns: FULL_PATTERNS },
   // Store-decomposition round two, Task 1 (PeerAudioLevels): no timing at
   // all in this owner, but pinned per the round's pattern.
   { relPath: '../peer-audio-levels.ts', patterns: FULL_PATTERNS },
