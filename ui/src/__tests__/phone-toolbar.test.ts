@@ -12,7 +12,7 @@ import { join } from 'path';
 vi.mock('../room/logs-graph', () => ({}));
 
 import '../room/room-view';
-import { phoneGridShape } from '../room/layout';
+import { phoneGridShape, selfTilePlacement } from '../room/layout';
 
 function makeView() {
   const el = document.createElement('room-view') as any;
@@ -34,17 +34,27 @@ function makeView() {
 function marks(t: unknown): string[] {
   const host = document.createElement('div');
   render(t, host);
-  return Array.from(host.querySelectorAll('.mark, .more-btn, .sheet-row')).map(e =>
-    e.classList.contains('more-btn') ? 'more' : e.classList.contains('sheet-row')
+  return Array.from(host.querySelectorAll('.mark, .more-btn, .hearth-button, .sheet-row')).map(e =>
+    e.classList.contains('more-btn') ? 'more' : e.classList.contains('hearth-button') ? 'hearth'
+      : e.classList.contains('sheet-row')
       ? `row:${(e as HTMLElement).dataset.section}` : (e as HTMLElement).dataset.mark!,
   );
 }
 
 describe('the phone toolbar', () => {
-  it('is microphone, camera, hand, More, Leave, and nothing else', () => {
+  it('is microphone, camera, hand, More, Leave, and nothing else, in a room with no Hearth', () => {
     const el = makeView();
     expect(marks(el._renderPhoneToolbar())).toEqual([
       '_renderMicButton', '_renderCameraButton', 'module:raise-hand', 'more', '_renderLeaveButton',
+    ]);
+  });
+
+  it('holds the Hearth after the camera when the room has one (iOS test build, 2026-12-16)', () => {
+    const el = makeView();
+    el.hearth = {};
+    el._hearthUnread = { count: 0, mentioned: false };
+    expect(marks(el._renderPhoneToolbar())).toEqual([
+      '_renderMicButton', '_renderCameraButton', 'hearth', 'module:raise-hand', 'more', '_renderLeaveButton',
     ]);
   });
 
@@ -59,26 +69,25 @@ describe('the phone toolbar', () => {
     expect(host.querySelector('.toggles-panel')).not.toBeNull();
   });
 
-  it('More carries the Hearth unread count, since the Hearth button is in the sheet', () => {
+  it('the Hearth button in the row carries the unread count, and More none', () => {
     const el = makeView();
+    el.hearth = {};
     el._hearthUnread = { count: 3, mentioned: false };
     const host = document.createElement('div');
     render(el._renderPhoneToolbar(), host);
-    expect(host.querySelector('.more-btn .hearth-unread')).toBeNull(); // no Hearth in this room
-    el.hearth = {};
-    render(el._renderPhoneToolbar(), host);
-    expect(host.querySelector('.more-btn .hearth-unread')?.textContent).toBe('3');
-    expect(host.querySelector('.more-btn')?.getAttribute('aria-label')).toContain('3');
+    expect(host.querySelector('.hearth-button .hearth-unread')?.textContent).toBe('3');
+    expect(host.querySelector('.more-btn .hearth-unread')).toBeNull();
+    expect(host.querySelector('.more-btn')?.getAttribute('aria-label')).not.toContain('3');
   });
 
-  it('the Hearth button in the sheet opens the panel and closes the sheet over it', () => {
+  it('the Hearth button in the row opens the panel and closes an open sheet', () => {
     const el = makeView();
     el.hearth = {};
     el._hearthUnread = { count: 0, mentioned: false };
     el._showMoreSheet = true;
     el._sheetSection = 'audio';
     const host = document.createElement('div');
-    render(el._renderMoreSheet(), host);
+    render(el._renderPhoneToolbar(), host);
     (host.querySelector('.hearth-button') as HTMLElement).click();
     expect(el._showAttachmentsPanel).toBe(true);
     expect(el._panelMode).toBe('hearth');
@@ -129,8 +138,10 @@ describe('the phone toolbar', () => {
     }
   });
 
-  it('the sheet holds the other buttons and one row per menu', () => {
+  it('the sheet holds the other buttons and one row per menu, and no Hearth', () => {
     const el = makeView();
+    el.hearth = {};
+    el._hearthUnread = { count: 0, mentioned: false };
     el._showMoreSheet = true;
     expect(marks(el._renderMoreSheet())).toEqual([
       '_renderWalButton', '_renderScreenShareToolbarButton', 'module:timer',
@@ -177,5 +188,47 @@ describe('phoneGridShape', () => {
     [9, { cols: 1, rows: 2 }],
   ])('%i tiles', (n, shape) => {
     expect(phoneGridShape(n)).toEqual(shape);
+  });
+});
+
+describe('selfTilePlacement (iOS test build, 2026-12-16: on a phone the own tile took as much room as a peer)', () => {
+  const base = { selfViewHidden: false, phone: true, selfThumbnail: true, otherTileCount: 2 };
+  it.each([
+    ['a phone with the setting on and others on screen: thumbnail', base, 'thumbnail'],
+    ['the setting off: grid', { ...base, selfThumbnail: false }, 'grid'],
+    ['not a phone: grid, whatever the setting', { ...base, phone: false }, 'grid'],
+    ['alone in the room: grid, so the own tile fills it', { ...base, otherTileCount: 0 }, 'grid'],
+    ['Show self off: hidden, before anything else', { ...base, selfViewHidden: true }, 'hidden'],
+    ['Show self off and not a phone: hidden', { ...base, selfViewHidden: true, phone: false }, 'hidden'],
+  ] as const)('%s', (_name, input, want) => {
+    expect(selfTilePlacement(input)).toBe(want);
+  });
+});
+
+describe('the "Self as small thumbnail" setting', () => {
+  function settingsRow(phone: boolean, on: boolean) {
+    const el = document.createElement('room-view') as any;
+    el.requestUpdate = vi.fn();
+    el._phone = phone;
+    el._selfThumbnail = on;
+    el._host = { kind: 'standalone' };
+    const host = document.createElement('div');
+    render(el._renderViewSettingsMenu(), host);
+    return { el, row: host.querySelector('.self-thumbnail-option') as HTMLElement | null };
+  }
+
+  it('is in the call settings on a phone only', () => {
+    expect(settingsRow(true, true).row).not.toBeNull();
+    expect(settingsRow(false, true).row).toBeNull();
+  });
+
+  it('is on by default and a click turns it off and stores that', () => {
+    localStorage.removeItem('presence:selfThumbnail');
+    const fresh = document.createElement('room-view') as any;
+    expect(fresh._selfThumbnail).toBe(true);
+    const { el, row } = settingsRow(true, true);
+    row!.click();
+    expect(el._selfThumbnail).toBe(false);
+    expect(localStorage.getItem('presence:selfThumbnail')).toBe('false');
   });
 });

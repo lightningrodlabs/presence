@@ -1668,8 +1668,9 @@ export class PresenceApp extends LitElement {
            bounded and scrolls internally instead of growing the host and
            making the document scroll. width:100% (never 100vw) so the host
            tracks the body's content box -- 100vw would include the vertical
-           scrollbar gutter and push a document-level horizontal scrollbar. */
-        height: 100vh;
+           scrollbar gutter and push a document-level horizontal scrollbar.
+           Less the top safe-area inset, which <presence-root> pads. */
+        height: calc(100vh - env(safe-area-inset-top, 0px));
         width: 100%;
         display: flex;
         flex-direction: column;

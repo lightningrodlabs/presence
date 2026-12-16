@@ -82,8 +82,16 @@ if (!existsSync(HAPP) || sha256(readFileSync(HAPP)) !== release.hashes.happSha25
 }
 
 // 4. Build, if the source changed since the last build.
+// The contents of uncommitted changes, not just their names: `git status`
+// lists a file once it is modified, so a second edit to it would not count.
+const untracked = out('git', ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
 const stamp = sha256(
-  [out('git', ['rev-parse', 'HEAD']), out('git', ['status', '--porcelain']), sha256(readFileSync(HAPP))].join('\n'),
+  [
+    out('git', ['rev-parse', 'HEAD']),
+    sha256(execFileSync('git', ['diff', 'HEAD', '--binary'], { maxBuffer: 1 << 30 })),
+    ...untracked.map((f) => `${f} ${existsSync(f) ? sha256(readFileSync(f)) : ''}`),
+    sha256(readFileSync(HAPP)),
+  ].join('\n'),
 );
 const built = existsSync(APP) && existsSync(STAMP) && readFileSync(STAMP, 'utf8') === stamp;
 if (rebuild || !built) {

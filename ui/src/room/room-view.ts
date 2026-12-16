@@ -121,6 +121,7 @@ import './modules'; // side-effect: registers all modules
 import {
   bestColumns,
   gridTileCount,
+  selfTilePlacement,
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
   phoneGridShape,
@@ -491,6 +492,11 @@ export class RoomView extends LitElement {
 
   @state()
   _selfViewHidden = readLocalStorage<boolean>('presence:selfViewHidden', false);
+
+  /** On a phone: the own tile as a small overlay in the corner instead of
+   *  a grid tile (`selfTilePlacement`). On by default. */
+  @state()
+  _selfThumbnail = readLocalStorage<boolean>('presence:selfThumbnail', true);
 
   @state()
   _maximizedVideo: string | undefined; // id of the maximized video if any
@@ -1797,6 +1803,13 @@ export class RoomView extends LitElement {
    * we never null-and-reassign (which would interrupt active playback).
    */
   private _ensurePeerVideoStreams() {
+    // The own tile's <video> is recreated when it moves between the grid
+    // and the phone thumbnail (_renderSelfTile).
+    bindVideoStream(
+      this.shadowRoot?.getElementById('my-own-stream') as HTMLVideoElement | null,
+      this.streamsStore.mainStream,
+      'ensure'
+    );
     for (const [pubkeyB64, conn] of Object.entries(this._openConnections.value)) {
       if (!conn?.connected) continue;
       bindVideoStream(
@@ -1870,7 +1883,21 @@ export class RoomView extends LitElement {
     return gridTileCount({
       visiblePeerCount: this._visiblePeers().length,
       phantomCount: this.streamsStore.phantomAgents().length,
+      selfInGrid: this._selfPlacement() === 'grid',
+    });
+  }
+
+  /** Where the own tile goes: the selfTilePlacement authority (layout.ts)
+   *  over this element's live inputs. */
+  _selfPlacement() {
+    const peers = this._visiblePeers().length;
+    const phantoms = this.streamsStore.phantomAgents().length;
+    const shares = this._getVisibleShares().length;
+    return selfTilePlacement({
       selfViewHidden: this._selfViewHidden,
+      phone: this._phone,
+      selfThumbnail: this._selfThumbnail,
+      otherTileCount: peers + phantoms + shares,
     });
   }
 
@@ -2163,8 +2190,7 @@ export class RoomView extends LitElement {
       } else {
         this._panelMode = 'hearth';
         this._showAttachmentsPanel = true;
-        // On a phone this button is in the sheet, which would cover the
-        // panel it opens.
+        // On a phone an open sheet would cover the panel this opens.
         this._closeMoreSheet();
       }
     };
@@ -3281,6 +3307,30 @@ export class RoomView extends LitElement {
                         <div>${msg('Show self')}</div>
                       </div>
                     </div>
+                    ${this._phone
+                      ? html`
+                    <div
+                      class="audio-source column self-thumbnail-option"
+                      tabindex="0"
+                      @click=${() => {
+                        this._selfThumbnail = !this._selfThumbnail;
+                        writeLocalStorage('presence:selfThumbnail', this._selfThumbnail);
+                      }}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') {
+                          this._selfThumbnail = !this._selfThumbnail;
+                          writeLocalStorage('presence:selfThumbnail', this._selfThumbnail);
+                        }
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._selfThumbnail ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Self as small thumbnail')}</div>
+                      </div>
+                    </div>`
+                      : html``}
 
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('Auto-join')}
@@ -3596,12 +3646,12 @@ export class RoomView extends LitElement {
   }
 
   /**
-   * The phone toolbar: one row, no chevrons (CSS hides them here). What
-   * the desktop row holds beyond these five is in the sheet.
+   * The phone toolbar: one row, no chevrons (CSS hides them here):
+   * microphone, camera, the Hearth (when the room has one), raise hand,
+   * More, Leave. What the desktop row holds beyond these is in the sheet.
+   * The Hearth button carries its own unread count, so More has none.
    */
   _renderPhoneToolbar() {
-    // The Hearth button is in the sheet, so More carries its unread count.
-    const moreUnread = this.hearth ? this._hearthUnread.count : 0;
     const toggleMore = (e: Event) => {
       e.stopPropagation();
       this._showMoreSheet = !this._showMoreSheet;
@@ -3611,13 +3661,14 @@ export class RoomView extends LitElement {
       <div class="toggles-panel phone">
         ${this._renderMicButton()}
         ${this._renderCameraButton()}
+        ${this._renderHearthToolbarButton()}
         ${this._renderModuleToolbarButton('raise-hand')}
         <div
           class="toggle-btn more-btn ${this._showMoreSheet ? '' : 'btn-off'}"
           tabindex="0"
           role="button"
           aria-expanded=${this._showMoreSheet ? 'true' : 'false'}
-          aria-label=${moreUnread > 0 ? `${msg('More')}, ${moreUnread} ${msg('unread')}` : msg('More')}
+          aria-label=${msg('More')}
           title=${msg('More')}
           @click=${toggleMore}
           @keypress=${(e: KeyboardEvent) => {
@@ -3628,9 +3679,6 @@ export class RoomView extends LitElement {
             class="toggle-btn-icon ${this._showMoreSheet ? '' : 'btn-icon-off'}"
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
-          ${moreUnread > 0
-            ? html`<div class="hearth-unread ${this._hearthUnread.mentioned ? 'mentioned' : ''}">${moreUnread}</div>`
-            : html``}
         </div>
         ${this._renderLeaveButton()}
       </div>
@@ -3684,7 +3732,6 @@ export class RoomView extends LitElement {
           ${this._renderWalButton()}
           ${this._renderScreenShareToolbarButton()}
           ${this._renderModuleToolbarButton('timer')}
-          ${this._renderHearthToolbarButton()}
           ${this._renderTranscriptionToolbarButton()}
           ${this._renderConnectionButton()}
         </div>
@@ -4963,6 +5010,148 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /**
+   * The own tile. In the grid it renders inside .videos-container; as a
+   * phone thumbnail (selfTilePlacement) it renders after it, because the
+   * grid is a layout container (`contain: layout`) that would hold a fixed
+   * child and scroll it with the tiles.
+   */
+  _renderSelfTile() {
+    const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
+    const myModuleContext: ModuleRenderContext = {
+      isMe: true,
+      connected: true,
+      circleView: this._circleView,
+      streamsStore: this.streamsStore,
+      myPubKeyB64,
+    };
+    const myActiveReplace = this._getActiveReplaceModule(myPubKeyB64, myModuleContext);
+    const selfPlacement = this._selfPlacement();
+    return html`
+  <div
+    style="${selfPlacement === 'hidden' ? 'display: none;' : ''}"
+    class="video-container ${selfPlacement === 'thumbnail' ? 'self-thumbnail' : this.idToLayout('my-own-stream')}${this._circleView ? '' : ' square-view'}"
+    @dblclick=${() => this.toggleMaximized('my-own-stream')}
+  >
+    ${myActiveReplace
+      ? html`
+        <div class="module-replace-content">${myActiveReplace.html}</div>
+        <video
+          muted
+          style="display: none;"
+          id="my-own-stream"
+          class="video-el"
+        ></video>
+      `
+      : html`
+        <video
+          muted
+          style="${this._cameraOn
+            ? ''
+            : 'display: none;'}; transform: scaleX(-1);"
+          id="my-own-stream"
+          class="video-el"
+        ></video>
+        <avatar-with-nickname
+          .hideNickname=${true}
+          .agentPubKey=${this.roomStore.client.client.myPubKey}
+          style="width: 35%;${this._cameraOn ? ' display: none;' : ''}"
+        ></avatar-with-nickname>
+      `}
+
+    <!-- Connection states indicators -->
+    ${this._showConnectionDetails
+      ? html`<div
+          style="display: flex; flex-direction: row; align-items: center; gap: 6px; position: absolute; top: 10px; left: 10px; z-index: 10; background: none;"
+        >
+          <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px;">
+            <div style="display: flex; flex-direction: row; align-items: center; gap: 6px;">
+              ${this.renderAgentConnectionStatuses('my-video')}
+              ${this._renderTranscribingIcon(this._myModuleStates.value)}
+            </div>
+            <own-stats-panel .streamsStore=${this.streamsStore}></own-stats-panel>
+          </div>
+        </div>`
+      : html``}
+
+    <!-- Module overlays (self) -->
+    ${this.renderModuleOverlays(myPubKeyB64, myModuleContext)}
+
+    <!-- Icons and Avatar/nickname for circle view (centered, stacked) -->
+    ${this._circleView
+      ? html`
+          <div
+            class="tile-meta circle"
+            style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
+          >
+            <div class="row" style="margin-bottom: 4px;">
+              <sl-icon
+                title="${this._maximizedVideo === 'my-own-stream'
+                  ? 'minimize'
+                  : 'maximize'}"
+                .src=${this._maximizedVideo === 'my-own-stream'
+                  ? wrapPathInSvg(mdiFullscreenExit)
+                  : wrapPathInSvg(mdiFullscreen)}
+                tabindex="0"
+                style="color: #ffe100; height: 30px; width: 30px; cursor: pointer;"
+                @click=${() => {
+                  this.toggleMaximized('my-own-stream');
+                }}
+                @keypress=${(e: KeyboardEvent) => {
+                  if (e.key === 'Enter') {
+                    this.toggleMaximized('my-own-stream');
+                  }
+                }}
+              ></sl-icon>
+              ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
+            </div>
+            <div class="row" style="align-items: center;">
+              <avatar-with-nickname
+                .size=${36}
+                .hideAvatar=${!this._cameraOn}
+                .agentPubKey=${this.roomStore.client.client.myPubKey}
+                style="height: 36px; display: flex; align-items: center;"
+              ></avatar-with-nickname>
+              ${this.renderModuleSwitcher(myPubKeyB64, true)}
+            </div>
+          </div>
+        `
+      : html`
+          <div
+            class="tile-meta square"
+            style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
+          >
+            ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
+            <avatar-with-nickname
+              .size=${36}
+              .agentPubKey=${this.roomStore.client.client.myPubKey}
+              style="height: 36px;"
+            ></avatar-with-nickname>
+            ${this.renderModuleSwitcher(myPubKeyB64, true)}
+            <sl-icon
+              title="${this._maximizedVideo === 'my-own-stream'
+                ? 'minimize'
+                : 'maximize'}"
+              .src=${this._maximizedVideo === 'my-own-stream'
+                ? wrapPathInSvg(mdiFullscreenExit)
+                : wrapPathInSvg(mdiFullscreen)}
+              tabindex="0"
+              style="color: #ffe100; height: 24px; width: 24px; cursor: pointer; margin-left: 4px;"
+              @click=${() => {
+                this.toggleMaximized('my-own-stream');
+              }}
+              @keypress=${(e: KeyboardEvent) => {
+                if (e.key === 'Enter') {
+                  this.toggleMaximized('my-own-stream');
+                }
+              }}
+            ></sl-icon>
+          </div>
+        `}
+  </div>
+    `;
+  }
+
   render() {
     const activeShares = this._getActiveShares();
     const hasShared = activeShares.length > 0;
@@ -5131,141 +5320,8 @@ export class RoomView extends LitElement {
         ${splitMode ? html`<div class="resize-handle" @mousedown=${this._onResizeStart} @touchstart=${this._onResizeStart}></div>` : html``}
         ` : html``}
         <div class="${splitMode ? 'people-panel' : 'layout-transparent'}">
-        <!-- My own video stream -->
-        ${(() => {
-          const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
-          const myModuleContext: ModuleRenderContext = {
-            isMe: true,
-            connected: true,
-            circleView: this._circleView,
-            streamsStore: this.streamsStore,
-            myPubKeyB64,
-          };
-          const myActiveReplace = this._getActiveReplaceModule(myPubKeyB64, myModuleContext);
-          return html`
-        <div
-          style="${this._selfViewHidden ? 'display: none;' : ''}"
-          class="video-container ${this.idToLayout('my-own-stream')}${this._circleView ? '' : ' square-view'}"
-          @dblclick=${() => this.toggleMaximized('my-own-stream')}
-        >
-          ${myActiveReplace
-            ? html`
-              <div class="module-replace-content">${myActiveReplace.html}</div>
-              <video
-                muted
-                style="display: none;"
-                id="my-own-stream"
-                class="video-el"
-              ></video>
-            `
-            : html`
-              <video
-                muted
-                style="${this._cameraOn
-                  ? ''
-                  : 'display: none;'}; transform: scaleX(-1);"
-                id="my-own-stream"
-                class="video-el"
-              ></video>
-              <avatar-with-nickname
-                .hideNickname=${true}
-                .agentPubKey=${this.roomStore.client.client.myPubKey}
-                style="width: 35%;${this._cameraOn ? ' display: none;' : ''}"
-              ></avatar-with-nickname>
-            `}
-
-          <!-- Connection states indicators -->
-          ${this._showConnectionDetails
-            ? html`<div
-                style="display: flex; flex-direction: row; align-items: center; gap: 6px; position: absolute; top: 10px; left: 10px; z-index: 10; background: none;"
-              >
-                <div style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px;">
-                  <div style="display: flex; flex-direction: row; align-items: center; gap: 6px;">
-                    ${this.renderAgentConnectionStatuses('my-video')}
-                    ${this._renderTranscribingIcon(this._myModuleStates.value)}
-                  </div>
-                  <own-stats-panel .streamsStore=${this.streamsStore}></own-stats-panel>
-                </div>
-              </div>`
-            : html``}
-
-          <!-- Module overlays (self) -->
-          ${this.renderModuleOverlays(myPubKeyB64, myModuleContext)}
-
-          <!-- Icons and Avatar/nickname for circle view (centered, stacked) -->
-          ${this._circleView
-            ? html`
-                <div
-                  class="tile-meta circle"
-                  style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
-                >
-                  <div class="row" style="margin-bottom: 4px;">
-                    <sl-icon
-                      title="${this._maximizedVideo === 'my-own-stream'
-                        ? 'minimize'
-                        : 'maximize'}"
-                      .src=${this._maximizedVideo === 'my-own-stream'
-                        ? wrapPathInSvg(mdiFullscreenExit)
-                        : wrapPathInSvg(mdiFullscreen)}
-                      tabindex="0"
-                      style="color: #ffe100; height: 30px; width: 30px; cursor: pointer;"
-                      @click=${() => {
-                        this.toggleMaximized('my-own-stream');
-                      }}
-                      @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this.toggleMaximized('my-own-stream');
-                        }
-                      }}
-                    ></sl-icon>
-                    ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
-                  </div>
-                  <div class="row" style="align-items: center;">
-                    <avatar-with-nickname
-                      .size=${36}
-                      .hideAvatar=${!this._cameraOn}
-                      .agentPubKey=${this.roomStore.client.client.myPubKey}
-                      style="height: 36px; display: flex; align-items: center;"
-                    ></avatar-with-nickname>
-                    ${this.renderModuleSwitcher(myPubKeyB64, true)}
-                  </div>
-                </div>
-              `
-            : html`
-                <div
-                  class="tile-meta square"
-                  style="display: flex; flex-direction: row; align-items: center; position: absolute; bottom: 10px; right: 10px; background: none;"
-                >
-                  ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
-                  <avatar-with-nickname
-                    .size=${36}
-                    .agentPubKey=${this.roomStore.client.client.myPubKey}
-                    style="height: 36px;"
-                  ></avatar-with-nickname>
-                  ${this.renderModuleSwitcher(myPubKeyB64, true)}
-                  <sl-icon
-                    title="${this._maximizedVideo === 'my-own-stream'
-                      ? 'minimize'
-                      : 'maximize'}"
-                    .src=${this._maximizedVideo === 'my-own-stream'
-                      ? wrapPathInSvg(mdiFullscreenExit)
-                      : wrapPathInSvg(mdiFullscreen)}
-                    tabindex="0"
-                    style="color: #ffe100; height: 24px; width: 24px; cursor: pointer; margin-left: 4px;"
-                    @click=${() => {
-                      this.toggleMaximized('my-own-stream');
-                    }}
-                    @keypress=${(e: KeyboardEvent) => {
-                      if (e.key === 'Enter') {
-                        this.toggleMaximized('my-own-stream');
-                      }
-                    }}
-                  ></sl-icon>
-                </div>
-              `}
-        </div>
-          `;
-        })()}
+        <!-- My own video stream (here unless it is the phone thumbnail) -->
+        ${this._selfPlacement() === 'thumbnail' ? html`` : this._renderSelfTile()}
 
         <!-- Peer and phantom tiles: ONE repeat keyed by pubkey in orderTiles
              order (room/tile-order-policy.ts — anchor-link join time), so a
@@ -5290,6 +5346,7 @@ export class RoomView extends LitElement {
           : undefined}
         </div>
       </div>
+      ${this._selfPlacement() === 'thumbnail' ? this._renderSelfTile() : html``}
       ${this.renderToggles()}
       <!-- Always mounted, so the panel slides: the dock clips the slide,
            which moves in from the right when the panel opens. -->
@@ -5355,7 +5412,10 @@ export class RoomView extends LitElement {
          closed, it is empty and takes no clicks. */
       .side-panel-dock {
         position: absolute;
-        top: 0;
+        /* Absolute against the viewport (no positioned ancestor), so
+           <presence-root>'s safe-area padding does not move it: start
+           below the status bar and camera cut-out (viewport-fit=cover). */
+        top: env(safe-area-inset-top, 0px);
         bottom: 0;
         right: 0;
         width: var(--side-panel-dock-width, 400px);
@@ -5375,12 +5435,17 @@ export class RoomView extends LitElement {
       .side-panel-dock.open .side-panel-slide {
         transform: none;
       }
+      /* The dock reaches the screen's bottom and right edges, so its
+         content clears the home indicator and a landscape cut-out, as
+         the toolbar and the More sheet do (viewport-fit=cover). */
       .attachment-panel {
         position: relative;
         width: 100%;
         height: 100%;
         box-sizing: border-box;
         padding-left: 6px;
+        padding-right: env(safe-area-inset-right, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
       }
 
       .side-panel-resize {
@@ -5775,6 +5840,14 @@ export class RoomView extends LitElement {
       .attachments-btn.panel {
         z-index: 2;
       }
+      /* The room-level buttons are absolute against the viewport (no
+         positioned ancestor), so they clear the status bar and a landscape
+         cut-out themselves, like .self-thumbnail (viewport-fit=cover). */
+      .attachments-btn.room,
+      .attachments-btn.room-split {
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+      }
       @media not (max-aspect-ratio: 1/1) {
         .attachments-btn.panel { display: none; }
       }
@@ -5955,6 +6028,27 @@ export class RoomView extends LitElement {
         height: 100%;
         width: 100%;
         margin: 0;
+      }
+
+      /* The own tile as a phone overlay (selfTilePlacement 'thumbnail'):
+         top left of the room (the panel button is top right), inside the
+         safe area, over the grid. Rendered outside .videos-container
+         (_renderSelfTile). The tile chrome hides itself at this width (the
+         110px container query on .tile-meta). */
+      .video-container.self-thumbnail {
+        position: fixed;
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        z-index: 8;
+        width: 96px;
+        height: auto;
+        margin: 0;
+        box-shadow: 0 0 6px 2px #050b21;
+      }
+      .video-container.self-thumbnail.square-view {
+        width: 81px;
+        aspect-ratio: 3 / 4;
+        border-radius: 12px;
       }
 
       .video-container.screen-share.maximized {
@@ -6876,7 +6970,8 @@ export class RoomView extends LitElement {
         justify-content: center;
         position: fixed;
         font-size: 19px;
-        bottom: 10px;
+        /* Above a phone's home indicator; env() is 0 elsewhere. */
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
         /* Beside the docked side panel, not under it. */
         right: calc(10px + var(--side-panel-width, 0px));
         transition: right var(--side-panel-slide-time) ease;
@@ -6920,22 +7015,28 @@ export class RoomView extends LitElement {
        */
 
       /*
-       * A phone (_phone, PHONE_QUERY): one row of five large buttons and
-       * a sheet. Shrinking the full row, as above, left about 26px buttons
-       * on a 400px screen, and a tap on a button opened its chevron menu
-       * (Android test build, 2026-12-15). Wrapping it took two rows of
-       * the screen. Pinned by "on a phone" in harness/layout.spec.ts and
-       * by __tests__/phone-toolbar.test.ts.
+       * A phone (_phone, PHONE_QUERY): one row of five or six large
+       * buttons and a sheet. Shrinking the full row, as above, left about
+       * 26px buttons on a 400px screen, and a tap on a button opened its
+       * chevron menu (Android test build, 2026-12-15). Wrapping it took
+       * two rows of the screen. The buttons are 54px and shrink to 44px
+       * (the smallest touch target iOS asks for) on a narrow screen; six
+       * fit at 360px. Pinned by "on a phone" in harness/layout.spec.ts
+       * and by __tests__/phone-toolbar.test.ts.
        */
       .toggles-panel.phone {
-        left: 10px;
-        justify-content: space-evenly;
-        padding: 6px 8px;
+        left: calc(10px + env(safe-area-inset-left, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        max-width: none;
+        justify-content: space-between;
+        padding: 6px;
       }
       .toggles-panel.phone .toggle-btn,
       .toggles-panel.phone .btn-stop {
         width: 54px;
-        flex: 0 0 auto;
+        min-width: 44px;
+        flex: 0 1 auto;
+        margin: 0 2px;
       }
       .toggles-panel.phone .toggle-sub-btn,
       .more-sheet .toggle-sub-btn {
@@ -6950,7 +7051,7 @@ export class RoomView extends LitElement {
         box-sizing: border-box;
         max-height: 70vh;
         overflow-y: auto;
-        padding: 14px 14px 18px;
+        padding: 14px 14px calc(18px + env(safe-area-inset-bottom, 0px));
         border-radius: 20px 20px 0 0;
         background: #0e142c;
         color: #e4e8ff;

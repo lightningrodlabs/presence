@@ -448,22 +448,28 @@ test('the toolbar stays on one row at every width, for any number of buttons', a
 /**
  * Android test build, 2026-12-15: on a phone the shrunk buttons were about
  * 26px and a tap on a button opened its chevron menu. The phone row
- * (.toggles-panel.phone) is five 54px buttons on one row, with no chevron.
+ * (.toggles-panel.phone) is five buttons, or six with the Hearth, on one
+ * row with no chevron: 54px where the screen has room, never under 44px
+ * (iOS test build, 2026-12-16: the five had room to spare).
  */
-test('on a phone the toolbar is one row of five large buttons with no chevron', async ({ page }) => {
-  for (const width of [360, 400, 430]) {
-    await page.setViewportSize({ width, height: 800 });
-    await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
-    await page.waitForFunction(() => (window as any).harness);
-    const t = await page.evaluate(() => (window as any).harness.toolbar(5, true));
-    const at = `width=${width}`;
-    expect(t.rows, at).toBe(1);
-    expect(t.w, at).toBeCloseTo(54, 0);
-    expect(t.h, at).toBeCloseTo(54, 0);
-    expect(t.left, at).toBeGreaterThanOrEqual(0);
-    expect(t.right, at).toBeLessThanOrEqual(width);
-    expect(t.panelH, at).toBeLessThanOrEqual(70);
-    expect(t.subShown, at).toBe(0);
+test('on a phone the toolbar is one row of five or six large buttons with no chevron', async ({ page }) => {
+  for (const width of [360, 375, 393, 430]) {
+    for (const n of [5, 6]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/harness/layout-harness.html?mode=grid&shape=circle&n=2');
+      await page.waitForFunction(() => (window as any).harness);
+      const t = await page.evaluate((n) => (window as any).harness.toolbar(n, true), n);
+      const at = `width=${width} n=${n}`;
+      expect(t.rows, at).toBe(1);
+      expect(t.w, at).toBeGreaterThanOrEqual(44);
+      expect(t.w, at).toBeLessThanOrEqual(54.5);
+      expect(Math.abs(t.w - t.h), at).toBeLessThan(0.5);
+      if (n === 5 || width >= 393) expect(t.w, at).toBeCloseTo(54, 0);
+      expect(t.left, at).toBeGreaterThanOrEqual(0);
+      expect(t.right, at).toBeLessThanOrEqual(width);
+      expect(t.panelH, at).toBeLessThanOrEqual(70);
+      expect(t.subShown, at).toBe(0);
+    }
   }
 });
 

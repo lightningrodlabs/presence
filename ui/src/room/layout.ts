@@ -51,22 +51,44 @@ export function bestColumns(
 
 /**
  * The one tile-count rule for the people grid: present peers + phantom
- * placeholders + the own tile, own only when self-view actually occupies
- * a grid slot (hidden self-view is display:none and takes none). Before
- * this function, three room-view sites hand-copied the sum with
- * keep-in-sync comments (_updateGrid, idToLayout, the CSS-var `n`) —
- * PR #4 F7 was exactly one of them drifting on `_selfViewHidden`.
+ * placeholders + the own tile, own only when it occupies a grid slot
+ * (`selfTilePlacement` says `grid`; hidden self-view is display:none and
+ * the phone thumbnail floats over the grid). Before this function, three
+ * room-view sites hand-copied the sum with keep-in-sync comments
+ * (_updateGrid, idToLayout, the CSS-var `n`) — PR #4 F7 was exactly one
+ * of them drifting on `_selfViewHidden`.
  */
 export function gridTileCount(input: {
   visiblePeerCount: number;
   phantomCount: number;
-  selfViewHidden: boolean;
+  selfInGrid: boolean;
 }): number {
   return (
     input.visiblePeerCount +
     input.phantomCount +
-    (input.selfViewHidden ? 0 : 1)
+    (input.selfInGrid ? 1 : 0)
   );
+}
+
+/** Where the own tile goes. */
+export type SelfTilePlacement = 'hidden' | 'grid' | 'thumbnail';
+
+/**
+ * Where the own tile goes: the ONE authority. `hidden` when "Show self" is
+ * off. On a phone with "Self as thumbnail" on, a small overlay in the
+ * corner, but only while something else is on screen (a peer, a phantom
+ * or a share): alone in the room the own tile fills it as before.
+ * Everywhere else, a tile in the grid.
+ */
+export function selfTilePlacement(input: {
+  selfViewHidden: boolean;
+  phone: boolean;
+  selfThumbnail: boolean;
+  otherTileCount: number;
+}): SelfTilePlacement {
+  if (input.selfViewHidden) return 'hidden';
+  if (input.phone && input.selfThumbnail && input.otherTileCount > 0) return 'thumbnail';
+  return 'grid';
 }
 
 /** Column/row shape for n tiles in a W:H box of the given tile aspect. */
