@@ -1,6 +1,7 @@
 /**
  * Position math for the room's draggable panels (the connection panel and
- * the live transcript pane, 2026-11-20). Pure: viewport coordinates in,
+ * the live transcript pane, 2026-11-20; the self-view thumbnail,
+ * 2026-12-16). Pure: viewport coordinates in,
  * viewport coordinates out. Layout only, no time.
  */
 
@@ -25,4 +26,13 @@ export function clampPanelPosition(
   const clamp = (v: number, span: number, room: number) =>
     Math.max(PANEL_EDGE_MARGIN, Math.min(v, room - span - PANEL_EDGE_MARGIN));
   return { x: clamp(pos.x, size.w, viewport.w), y: clamp(pos.y, size.h, viewport.h) };
+}
+
+/** A press on a draggable tile that moves less than this (in px) is a click,
+ *  not a drag. A layout bound, not time. */
+export const DRAG_START_DISTANCE = 4;
+
+/** Whether a press that moved from `from` to `to` has become a drag. */
+export function isDragStarted(from: PanelPos, to: PanelPos): boolean {
+  return Math.hypot(to.x - from.x, to.y - from.y) >= DRAG_START_DISTANCE;
 }

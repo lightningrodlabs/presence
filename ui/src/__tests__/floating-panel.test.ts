@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampPanelPosition, dragPosition, PANEL_EDGE_MARGIN } from '../room/floating-panel';
+import { clampPanelPosition, DRAG_START_DISTANCE, dragPosition, isDragStarted, PANEL_EDGE_MARGIN } from '../room/floating-panel';
 
 describe('dragPosition', () => {
   it('moves the panel by how far the pointer moved', () => {
@@ -28,5 +28,12 @@ describe('clampPanelPosition', () => {
       x: PANEL_EDGE_MARGIN,
       y: PANEL_EDGE_MARGIN,
     });
+  });
+});
+
+describe('isDragStarted (the self-view thumbnail: a short press stays a click)', () => {
+  it('is false under DRAG_START_DISTANCE and true at it', () => {
+    expect(isDragStarted({ x: 0, y: 0 }, { x: DRAG_START_DISTANCE - 1, y: 0 })).toBe(false);
+    expect(isDragStarted({ x: 0, y: 0 }, { x: 0, y: DRAG_START_DISTANCE })).toBe(true);
   });
 });

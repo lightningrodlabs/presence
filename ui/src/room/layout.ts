@@ -70,24 +70,42 @@ export function gridTileCount(input: {
   );
 }
 
+/** The user's "Self view" choice: a grid tile, a small overlay, or none. */
+export type SelfViewMode = 'grid' | 'thumbnail' | 'hidden';
+
 /** Where the own tile goes. */
 export type SelfTilePlacement = 'hidden' | 'grid' | 'thumbnail';
 
 /**
- * Where the own tile goes: the ONE authority. `hidden` when "Show self" is
- * off. On a phone with "Self as thumbnail" on, a small overlay in the
- * corner, but only while something else is on screen (a peer, a phantom
- * or a share): alone in the room the own tile fills it as before.
- * Everywhere else, a tile in the grid.
+ * The "Self view" choice in effect: the ONE read of it. A stored choice
+ * wins. Without one, the released "Show self" switch
+ * (`presence:selfViewHidden`) set to hidden still hides; otherwise a phone
+ * gets the thumbnail and a wider window the grid tile.
+ */
+export function decideSelfViewMode(input: {
+  stored: unknown;
+  legacyHidden: boolean;
+  phone: boolean;
+}): SelfViewMode {
+  if (input.stored === 'grid' || input.stored === 'thumbnail' || input.stored === 'hidden') {
+    return input.stored;
+  }
+  if (input.legacyHidden) return 'hidden';
+  return input.phone ? 'thumbnail' : 'grid';
+}
+
+/**
+ * Where the own tile goes: the ONE authority. `hidden` when the choice is
+ * hidden. A thumbnail only while something else is on screen (a peer, a
+ * phantom or a share): alone in the room the own tile fills it as before.
+ * Otherwise a tile in the grid.
  */
 export function selfTilePlacement(input: {
-  selfViewHidden: boolean;
-  phone: boolean;
-  selfThumbnail: boolean;
+  selfView: SelfViewMode;
   otherTileCount: number;
 }): SelfTilePlacement {
-  if (input.selfViewHidden) return 'hidden';
-  if (input.phone && input.selfThumbnail && input.otherTileCount > 0) return 'thumbnail';
+  if (input.selfView === 'hidden') return 'hidden';
+  if (input.selfView === 'thumbnail' && input.otherTileCount > 0) return 'thumbnail';
   return 'grid';
 }
 
