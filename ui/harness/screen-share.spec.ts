@@ -190,12 +190,10 @@ test.describe('screen share across real WebRTC links', () => {
     // consent-loss detection, ~5-6s on loopback): ConnectionManager's
     // epoch ordering destroys the live FSM in place via fsm.destroy(),
     // which emits nothing; the store's `signaling` arm must ADOPT the
-    // slot — never install beside it or be blocked by it. The epoch0
-    // seam stands in for production's session-scoped counter allocating
-    // a later generation. (A plain reload instead resets epochs — the
-    // equal-epoch case — which the FSM absorbs internally: fresh RtcPeer,
-    // SAME connectionId, no slot events; that path needs no slot
-    // machinery and is deliberately not asserted here.) ---
+    // slot — never install beside it or be blocked by it. The reloaded
+    // page allocates a later generation (since 2026-12-16 the epoch is at
+    // least the clock's milliseconds, `nextConnectionEpoch`), so the
+    // epoch0 seam no longer changes the outcome. ---
     const bBeforeReload = await harnessState(pageB);
     const oldInConnId = bBeforeReload.in.slot!.connectionId;
     expect(bBeforeReload.supersededCount).toBe(0);

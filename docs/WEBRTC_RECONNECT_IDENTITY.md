@@ -324,14 +324,27 @@ peer in the 2026-12-16 call). Each allocation is now
 `nextConnectionEpoch(previous, clock.now())` (`ui/src/peer-record.ts`):
 one more than the previous, and never below the clock's milliseconds, so a
 restarted store outranks the attempts of the store it replaced. In the same
-change an FSM-level `leave` closes only the FSM it was meant for: one from
-another remote FSM, or with a lower epoch, is dropped as `Dropped stale leave`
+change an FSM-level `leave` closes only the FSM it was meant for: one with a
+lower epoch, or from another remote FSM at the same or no epoch, is dropped as
+`Dropped stale leave`; one at a higher epoch closes
 (`ConnectionManager._handleIncomingSignal`, pinned in the "a leave is scoped to
-the remote FSM it came from" block of `connection-manager.test.ts`). Without
-that, a late leave from the replaced store would close the new link. Not
-covered: a candidate that overtakes its higher-epoch offer is still dropped
-("Deferred candidate"), which now happens at each restart; ICE normally
-completes with the candidates that follow.
+the remote FSM it came from" block of `connection-manager.test.ts`). It covers a
+late leave from a replaced remote FSM: a re-share, a Reconnect, or a peer
+closing its old FSM toward the restarted store. Not covered:
+
+- A store that restarts through `disconnect()` sends no FSM `leave`
+  (`ConnectionManager.destroy` sends none). It sends the store-level `LeaveUi`,
+  and `StreamsStore.handleLeaveUi` checks neither session nor age. If that
+  `LeaveUi` arrives after the restarted store's new link came up, the peer
+  closes the new link, and both sides rebuild on the next pong. Trunk had the
+  same cost against the old link; the faster new link makes the window real.
+  The fix would stamp the store's start time on `LeaveUi` and on pongs, and drop
+  a `LeaveUi` older than the newest session seen from that peer.
+- A candidate that overtakes its higher-epoch offer is still dropped ("Deferred
+  candidate"), which now happens at each restart; ICE normally completes with
+  the candidates that follow.
+- A restart onto a clock that reads earlier than the old store's last epoch (a
+  backward step, or an old store whose clock ran ahead) gets the old behavior.
 
 **Why it is safe to land incrementally.** The field is optional; the manager and
 FSM fall back to today's connectionId/peerSessionId logic when `epoch` is

@@ -33,13 +33,13 @@
  *     plain Chromium (the declared out-of-scope media-acquisition area).
  *     Everything downstream — per-peer initiation, setLocalStream, slot
  *     install — is the store's pong-driven path;
- *   - the `epoch0` seam: production's per-peer epoch counter is
- *     session-scoped, so a re-initiating SHARER allocates a later
- *     generation than the attempt the viewer still holds. A fresh page
- *     starts at 0; `?epoch0=N` pre-seeds the store's private counter to
- *     stand in for the same-session re-initiation the supersede route
- *     needs. (A plain reload is the equal-epoch case — absorbed inside
- *     the FSM, no slot events; the spec documents that separately.)
+ *   - the `epoch0` seam: a re-initiating SHARER allocates a later
+ *     generation than the attempt the viewer still holds. Since
+ *     2026-12-16 every allocation is at least the clock's milliseconds
+ *     (`nextConnectionEpoch`, `peer-record.ts`), so a reload is a later
+ *     generation too and `?epoch0=N` no longer changes the outcome; it
+ *     stays as the seam's original stand-in for a same-session
+ *     re-initiation.
  *
  * Timeline `write` labels are DERIVED from the real slot state observed
  * after the store applied each event (prev/next comparison) — a readable
