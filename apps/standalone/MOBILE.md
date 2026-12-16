@@ -70,6 +70,12 @@ The log export (`save_text_file`) writes into that private directory on Android,
 
 The Xcode project is committed in `src-tauri/gen/apple`. The `ios-simulator` job of the mobile workflow generated it on 2026-12-15. To generate it again, run `tauri ios init` on a Mac.
 
+### Run in the simulator
+
+On a Mac with Xcode, `npm run start:ios-sim` builds the app for the iOS Simulator and runs it there, with the app's output in the terminal (`scripts/ios-sim.mjs`). It adds the Rust target, installs the npm packages and fetches the released happ when they are missing. It builds again only when the source changed since its last build. `npm run start:ios-sim -- --rebuild` forces a build. `IOS_SIM_DEVICE="iPhone 17 Pro"` picks a simulator by name.
+
+It is a release build, so the app joins Moss's production network. The simulator has no camera, and the microphone is the Mac's. The simulator's data folder path is longer than an iPhone's, so a launch there also covers the path-length crash of TestFlight build 12.
+
 ### Edits to the generated project
 
 - `project.yml` and both target configurations of `project.pbxproj` set `OTHER_LDFLAGS` to `-lresolv`. `netdev` calls `res_9_ninit`, which is in `libresolv`, and Tauri's configuration can add frameworks only.
