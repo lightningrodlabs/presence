@@ -23,7 +23,7 @@ import { ManualClock } from '../clock.testing';
 import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
 import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
 import { makeFakeDeps, FakeLogger, FakeKeyValueStore, FakeLiveMedia } from '../store-deps.testing';
-import type { FakeDeps, FakeTransport } from '../store-deps.testing';
+import type { FakeDeps, FakeLiveSub, FakeTransport } from '../store-deps.testing';
 import {
   PING_INTERVAL,
   PRESENT_STALENESS_MS,
@@ -6293,15 +6293,17 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       liveRx?: unknown;
       /** Extra conversation payload fields, such as `micMuted: false`. */
       extra?: Record<string, unknown>;
+      /** The pong's `moduleStatesAt`; `null` sends none. Default: a new, higher stamp. */
+      at?: number | null;
     } = {},
   ): Promise<void> {
-    const at = s.clock.now() + ++stamp;
+    const at = o.at === undefined || o.at === null ? s.clock.now() + ++stamp : o.at;
     const payload: Record<string, unknown> = { ...DEFAULT_CONVERSATION_PAYLOAD, ...o.extra };
     if (o.endpoint !== undefined) payload.liveEndpoint = o.endpoint;
     if (o.preference !== undefined) payload.mediaPreference = o.preference;
     const data: Record<string, unknown> = {
       connectionStatuses: {},
-      moduleStatesAt: at,
+      ...(o.at === null ? {} : { moduleStatesAt: at }),
       moduleStates: {
         conversation: {
           moduleId: 'conversation',
@@ -6336,6 +6338,14 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       .filter(e => e.event === 'CarrierSwitch')
       .map(e => e.detail);
 
+  /** Our receive half up: an audio block, then the handle connected
+   *  (`decideLiveRx`). The block arrives before the half is connected, so
+   *  it plays nothing. */
+  const ourHalfUp = (sub: FakeLiveSub) => {
+    sub.emitAudio(new Float32Array(960));
+    sub.emitState({ state: 'connected' });
+  };
+
   /** live-first, peerLower subscribed (our half connecting). */
   async function subscribedSeat(): Promise<LiveSeat> {
     const s = await liveSeat({ preference: 'live-first' });
@@ -6347,7 +6357,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
   /** subscribedSeat, both halves connected. */
   async function connectedSeat(): Promise<LiveSeat> {
     const s = await subscribedSeat();
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
     return s;
   }
@@ -6375,7 +6385,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
 
   it('the link is live only when both halves are connected', async () => {
     const s = await subscribedSeat();
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     // Our half only: still on signals.
     expect(targets(s).has(peerLower)).toBe(true);
     expect(s.store.statsFor(peerLower).carrier).not.toBe('live');
@@ -6398,7 +6408,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
 
   it('a malformed liveRx in a pong is read as no report', async () => {
     const s = await subscribedSeat();
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: { evil: true } });
     expect(get(s.store.liveLinks._liveLinks)[peerLower]).toEqual({
       rx: 'connected',
@@ -6413,7 +6423,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     expect(s.store.peerLinkFor(peerLower).liveRx).toBeUndefined();
     presenceTick(s);
     expect(s.store.peerLinkFor(peerLower).liveRx).toBe('connecting');
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     expect(s.store.peerLinkFor(peerLower).liveRx).toBe('connected');
   });
 
@@ -6667,7 +6677,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     const s = await subscribedSeat();
     await flush();
     const before = pongsTo(s, peerLower).length;
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     await flush();
     expect(pongsTo(s, peerLower)).toHaveLength(before + 1);
     expect(lastPongLiveRx(s, peerLower)).toBe('connected');
@@ -6698,7 +6708,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     const s = await subscribedSeat();
     await flush();
     const hold = s.bus.holdSendsOfType('PongUi');
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     hold.fail(new Error('conductor busy'));
     await flush();
     expect(s.logger.customMessages.some(m => m.includes('Pong send failed') && m.includes('conductor busy'))).toBe(true);
@@ -6846,7 +6856,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
   async function connectedSeatWith(extra: Record<string, unknown>): Promise<LiveSeat> {
     const s = await subscribedSeat();
     await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), extra });
-    subsOf(s)[0].emitState({ state: 'connected' });
+    ourHalfUp(subsOf(s)[0]);
     await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected', extra });
     return s;
   }
@@ -6962,7 +6972,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     presenceTick(s);
     expect(subsOf(s)).toHaveLength(2);
     for (const [i, key] of [peerLowerKey, peerAKey].entries()) {
-      subsOf(s)[i].emitState({ state: 'connected' });
+      ourHalfUp(subsOf(s)[i]);
       await liveSeatPong(s, key, { endpoint: endpointOf(s, i ? C_ID : B_ID), liveRx: 'connected' });
     }
     // The first peer's teardown throws when it closes its handle.
@@ -7420,15 +7430,15 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     });
 
     describe('only the active carrier plays and paints', () => {
-      it('(a) our half connected, the peer half not reported: stamps, plays and paints nothing', async () => {
+      it('(a) our half connected, the peer half not reported: plays and paints (final review I2), and stamps', async () => {
         const s = await subscribedSeat();
-        subsOf(s)[0].emitState({ state: 'connected' });
+        ourHalfUp(subsOf(s)[0]);
         const got: unknown[] = [];
         s.store.liveLinks.onVideo(peerLower, f => got.push(f));
         subsOf(s)[0].emitAudio(block(0.5));
         subsOf(s)[0].emitVideo(frame());
-        expect(s.audioOut.plays).toEqual([]);
-        expect(got).toEqual([]);
+        expect(s.audioOut.plays).toHaveLength(1);
+        expect(got).toHaveLength(1);
         const rec = s.store._peerRecords.get(peerLower);
         expect(rec?.liveLastAudioMs).toBe(s.clock.now());
         expect(rec?.liveLastVideoMs).toBe(s.clock.now());
@@ -7458,16 +7468,20 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
         expect(got).toEqual([]);
       });
 
-      it('(d) the peer half fails while the handle is kept: later blocks are not delivered and the playout was dropped once', async () => {
+      it('(d) the peer half fails while the handle is kept: our half still plays until the next tick closes the handle, which drops the playout once', async () => {
         const s = await connectedSeat();
         subsOf(s)[0].emitAudio(block(0.5));
         expect(s.audioOut.plays).toHaveLength(1);
         await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'failed' });
         expect(s.store._peerRecords.get(peerLower)?.liveSub).toBe(subsOf(s)[0]);
-        expect(s.audioOut.drops).toEqual([peerLower]);
+        expect(s.audioOut.drops).toEqual([]);
         subsOf(s)[0].emitAudio(block(0.5));
-        expect(s.audioOut.plays).toHaveLength(1);
+        expect(s.audioOut.plays).toHaveLength(2);
+        presenceTick(s);
+        expect(subsOf(s)[0].closed).toBe(true);
         expect(s.audioOut.drops).toEqual([peerLower]);
+        subsOf(s)[0].emitLateAudio(block(0.5));
+        expect(s.audioOut.plays).toHaveLength(2);
       });
     });
 
@@ -7484,7 +7498,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     it('a peer muted before its live audio starts is muted before its first block', async () => {
       const s = await subscribedSeat();
       s.store.toggleSoftMute(peerLower);
-      subsOf(s)[0].emitState({ state: 'connected' });
+      ourHalfUp(subsOf(s)[0]);
       await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
       subsOf(s)[0].emitAudio(block(0.1));
       expect(s.audioOut.events).toEqual([`mute ${peerLower} true`, `play ${peerLower}`]);
@@ -7536,6 +7550,111 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       s.store.liveLinks.onPeerLeave(peerLower);
       sub.emitVideo(frame());
       expect(got).toEqual([]);
+    });
+  });
+
+  describe('playout keys on our receive half (final review I2 and I4)', () => {
+    const block = (v: number): Float32Array => new Float32Array(960).fill(v);
+
+    it('I4: the handle connected alone leaves our half connecting until the first audio block', async () => {
+      const s = await subscribedSeat();
+      subsOf(s)[0].emitState({ state: 'connected' });
+      expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connecting');
+      expect(s.store.peerLinkFor(peerLower).liveRx).toBe('connecting');
+      subsOf(s)[0].emitAudio(block(0.2));
+      expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connected');
+      expect(s.store.peerLinkFor(peerLower).liveRx).toBe('connected');
+    });
+
+    it('I4: audio before the handle state counts once the handle connects', async () => {
+      const s = await subscribedSeat();
+      subsOf(s)[0].emitAudio(block(0.2));
+      expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connecting');
+      subsOf(s)[0].emitState({ state: 'connected' });
+      expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connected');
+    });
+
+    it('I4: a link with live as the only candidate and no audio stays on signals', async () => {
+      const s = await liveSeat({ hostWebrtc: false });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      subsOf(s)[0].emitState({ state: 'connected' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
+      for (let i = 0; i < 8; i++) {
+        expect(targets(s).has(peerLower)).toBe(true);
+        expect(s.store.liveCarrierFor(peerLower)).toBe(false);
+        presenceTick(s);
+        await s.store.liveLinks.checkHealth();
+      }
+      expect(carrierSwitches(s)).toEqual([]);
+      expect(s.audioOut.plays).toEqual([]);
+    });
+
+    it('I2: our half up, the peer half not yet reported: live plays, its signals voice is muted, it stays a signals target', async () => {
+      const s = await subscribedSeat();
+      subsOf(s)[0].emitState({ state: 'connected' });
+      expect(voiceController.isPeerMuted(peerLower)).toBe(false);
+      subsOf(s)[0].emitAudio(block(0.3));
+      expect(s.audioOut.plays).toHaveLength(1);
+      expect(voiceController.isPeerMuted(peerLower)).toBe(true);
+      expect(s.store.livePlayoutFor(peerLower)).toBe(true);
+      expect(targets(s).has(peerLower)).toBe(true);
+      expect(s.store.statsFor(peerLower).carrier).not.toBe('live');
+    });
+
+    it('I2: the peer half reported first, ours not up: nothing plays live, signals voice is heard', async () => {
+      const s = await subscribedSeat();
+      subsOf(s)[0].emitState({ state: 'connected' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
+      expect(s.store.livePlayoutFor(peerLower)).toBe(false);
+      expect(voiceController.isPeerMuted(peerLower)).toBe(false);
+      expect(targets(s).has(peerLower)).toBe(true);
+      // Our first block: we play, mute its signals voice, and leave signals.
+      subsOf(s)[0].emitAudio(block(0.3));
+      expect(s.audioOut.plays).toHaveLength(1);
+      expect(voiceController.isPeerMuted(peerLower)).toBe(true);
+      expect(targets(s).has(peerLower)).toBe(false);
+    });
+
+    it('I2: the signals voice mute follows the link down, and soft mute keeps its own say', async () => {
+      const s = await subscribedSeat();
+      subsOf(s)[0].emitState({ state: 'connected' });
+      subsOf(s)[0].emitAudio(block(0.3));
+      expect(voiceController.isPeerMuted(peerLower)).toBe(true);
+      // A soft mute and unmute while live plays leave the peer muted.
+      s.store.toggleSoftMute(peerLower);
+      s.store.toggleSoftMute(peerLower);
+      expect(voiceController.isPeerMuted(peerLower)).toBe(true);
+      subsOf(s)[0].emitState({ state: 'failed', reason: 'gone' });
+      expect(voiceController.isPeerMuted(peerLower)).toBe(false);
+      s.store.toggleSoftMute(peerLower);
+      expect(voiceController.isPeerMuted(peerLower)).toBe(true);
+    });
+
+    it('I2: a connected WebRTC slot plays instead of live', async () => {
+      const s = await subscribedSeat();
+      subsOf(s)[0].emitState({ state: 'connected' });
+      subsOf(s)[0].emitAudio(block(0.3));
+      s.transports.media!.emitPhase(peerLower, 'c-1', 'signaling');
+      s.transports.media!.emitPhase(peerLower, 'c-1', 'connected', 'signaling');
+      expect(s.store.livePlayoutFor(peerLower)).toBe(false);
+      expect(voiceController.isPeerMuted(peerLower)).toBe(false);
+      subsOf(s)[0].emitAudio(block(0.3));
+      expect(s.audioOut.plays).toHaveLength(1);
+    });
+
+    it('I2: a pong older than the last applied one does not change the peer half', async () => {
+      const s = await subscribedSeat();
+      const t = s.clock.now() + 10_000;
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected', at: t });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connecting', at: t - 1 });
+      expect(s.store._peerRecords.get(peerLower)?.livePeerRx).toBe('connected');
+      // Control: a pong at the same or a later stamp is applied.
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connecting', at: t + 1 });
+      expect(s.store._peerRecords.get(peerLower)?.livePeerRx).toBe('connecting');
+      // A pong with no stamp is applied as before.
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected', at: null });
+      expect(s.store._peerRecords.get(peerLower)?.livePeerRx).toBe('connected');
     });
   });
 });

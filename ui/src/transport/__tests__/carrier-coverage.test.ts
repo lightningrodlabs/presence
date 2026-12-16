@@ -3,7 +3,9 @@ import {
   computeSignalsTargets,
   decideCarrier,
   decideLiveEligibility,
+  decideLivePlayout,
   decideMediaAttempt,
+  decideSignalsVoiceMute,
   decideWebrtcEligibility,
   liveConnected,
 } from '../carrier-coverage';
@@ -90,6 +92,35 @@ describe('decideCarrier — one carrier owns each present peer', () => {
 
   it.each(table)('%s', (_label, input, expected) => {
     expect(decideCarrier(input)).toEqual(expected);
+  });
+});
+
+describe('decideLivePlayout: playout keys on our receive half only', () => {
+  const up: WebrtcSlot = { connected: true };
+  const down: WebrtcSlot = { connected: false };
+  const table: Array<[LiveRxState | undefined, WebrtcSlot | undefined, unknown]> = [
+    [undefined, undefined, { play: false, reason: 'rx-not-connected' }],
+    ['connecting', undefined, { play: false, reason: 'rx-not-connected' }],
+    ['failed', undefined, { play: false, reason: 'rx-not-connected' }],
+    ['connected', undefined, { play: true, reason: 'live-rx-connected' }],
+    ['connected', down, { play: true, reason: 'live-rx-connected' }],
+    ['connected', up, { play: false, reason: 'webrtc-connected' }],
+    ['connecting', up, { play: false, reason: 'rx-not-connected' }],
+  ];
+  it.each(table)('rx %s, slot %j', (rx, webrtcSlot, expected) => {
+    expect(decideLivePlayout({ rx, webrtcSlot })).toEqual(expected);
+  });
+});
+
+describe('decideSignalsVoiceMute: soft mute or live playout', () => {
+  const table: Array<[boolean, boolean, unknown]> = [
+    [false, false, { muted: false, reason: 'heard' }],
+    [true, false, { muted: true, reason: 'soft-muted' }],
+    [false, true, { muted: true, reason: 'live-playing' }],
+    [true, true, { muted: true, reason: 'soft-muted' }],
+  ];
+  it.each(table)('soft muted %s, playing live %s', (softMuted, playingLive, expected) => {
+    expect(decideSignalsVoiceMute({ softMuted, playingLive })).toEqual(expected);
   });
 });
 

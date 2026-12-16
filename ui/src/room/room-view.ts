@@ -3806,7 +3806,7 @@ export class RoomView extends LitElement {
               id="${videoElId}"
               class="video-el"
               .muted=${!!this._softMutedPeers.value?.has(pubkeyB64) ||
-                this.streamsStore.liveCarrierFor(pubkeyB64)}
+                this.streamsStore.livePlayoutFor(pubkeyB64)}
             ></video>
           `
         : html``}

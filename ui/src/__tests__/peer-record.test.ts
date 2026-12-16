@@ -36,6 +36,7 @@ function fullRecord(): PeerRecord {
     connectionEpoch: 14,
     liveSub: { id: 'sub' } as unknown as LiveSubscription,
     liveSubEndpointId: 'endpoint-1',
+    liveHandleConnected: true,
     liveRx: 'connected',
     livePeerRx: 'connected',
     liveLastAudioMs: 31, liveLastVideoMs: 32,
@@ -100,6 +101,7 @@ describe('resetPeerRecord', () => {
   });
   const LIVE_CLEARED = {
     liveSub: undefined, liveSubEndpointId: undefined,
+    liveHandleConnected: undefined,
     liveLastAudioMs: undefined, liveLastVideoMs: undefined,
     liveConnectedSinceMs: undefined,
     liveStaleCycles: 0, liveStats: undefined,

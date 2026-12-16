@@ -13,10 +13,13 @@
  *
  * A link has two halves: our receive state (`PeerRecord.liveRx`) and the
  * peer's report of its receive state of us, read from its pong
- * (`onPong`). `_liveLinks` holds both, and the carrier decision
- * (`decideCarrier`, transport/carrier-coverage.ts) counts a link as live
+ * (`onPong`). Our half is `connected` only once the handle is connected
+ * and an audio block arrived on it (`decideLiveRx`). `_liveLinks` holds
+ * both halves. The send side and the carrier of the stats and the tile
+ * (`decideCarrier`, transport/carrier-coverage.ts) count a link as live
  * only when both are connected. `_liveLinks` is read by the store's
- * `_signalsTargets` and `_presentPeers`.
+ * `_signalsTargets` and `_presentPeers`. Playout keys on our half only
+ * (`decideLivePlayout`, read here through `playsLive`).
  *
  * This class is the one executor of the `'live'` rows of
  * `closeCleanupPlan` (transport/close-cleanup-policy.ts). Pinned in the
@@ -46,6 +49,7 @@ import {
   LIVE_VIEW_MAX_HEIGHT,
   computeLiveAudience,
   decideLiveFrozen,
+  decideLiveRx,
   decideLiveSubscription,
   foldLiveSubState,
   liveRxReport,
@@ -60,6 +64,7 @@ import type { PeerLinkSnapshot } from './types';
 import {
   decideCarrier,
   decideLiveEligibility,
+  decideLivePlayout,
   decideMediaAttempt,
   type LiveLink,
   type WebrtcSlot,
@@ -132,6 +137,12 @@ export class LiveLinks {
   private readonly subscribed = new Set<string>();
   /** Peers whose carrier was live at the last check, for `CarrierSwitch`. */
   private readonly liveCarried = new Set<string>();
+  /** Peers whose live media we played at the last check: leaving the set
+   *  drops the playout. */
+  private readonly playing = new Set<string>();
+  /** The `moduleStatesAt` of the pong whose report of the peer half was
+   *  last applied, by peer. An older pong is not applied. */
+  private readonly peerRxAt = new Map<string, number>();
   /** Our receive half as last reported to each peer, so a change is sent
    *  in a pong at once instead of at the peer's next ping. */
   private readonly reportedRx = new Map<string, LiveRxState>();
@@ -287,10 +298,12 @@ export class LiveLinks {
       const rec = this.b.peerRecord(peer);
       rec?.liveSub?.close();
       if (rec) this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
-      this.b.audioOut.drop(peer);
+      this.dropPlayout(peer);
     }
     this.subscribed.clear();
     this.liveCarried.clear();
+    this.playing.clear();
+    this.peerRxAt.clear();
     this.reportedRx.clear();
     this._liveLinks.set({});
     if (!session) return;
@@ -444,8 +457,16 @@ export class LiveLinks {
   }
 
   /** Folds the peer's report of its receive state of us, from its pong.
-   *  `ownLink` is remote input, so `liveRx` is read through `parseLiveRx`. */
-  onPong(peer: string, ownLink: PeerLinkSnapshot | undefined): void {
+   *  `ownLink` is remote input, so `liveRx` is read through `parseLiveRx`.
+   *  `at` is the pong's `moduleStatesAt`: a pong older than the last one
+   *  applied is not applied, so a reordered pong cannot bring back an old
+   *  half. A pong with no stamp is applied. */
+  onPong(peer: string, ownLink: PeerLinkSnapshot | undefined, at?: number): void {
+    if (at !== undefined) {
+      const last = this.peerRxAt.get(peer);
+      if (last !== undefined && at < last) return;
+      this.peerRxAt.set(peer, at);
+    }
     const peerRx = parseLiveRx((ownLink as { liveRx?: unknown } | undefined)?.liveRx);
     const rec = this.b.peerRecord(peer);
     if (rec?.livePeerRx === peerRx) return;
@@ -456,6 +477,7 @@ export class LiveLinks {
 
   /** The peer-leave rows of `closeCleanupPlan`. */
   onPeerLeave(peer: string): void {
+    this.peerRxAt.delete(peer);
     const outcome: CloseCleanupOutcome = this.b.peerRecord(peer)?.liveSub ? 'live' : 'no-slot';
     this.runRow(peer, 'peer-leave', outcome);
   }
@@ -548,9 +570,12 @@ export class LiveLinks {
     sub.on('state', state => this.onSubState(peer, sub, state));
     sub.on('audio', samples => {
       if (!this.stamp(peer, sub, 'liveLastAudioMs')) return;
-      // The stamp is the link's heartbeat. Playing waits for the carrier:
-      // another carrier is carrying this peer's audio otherwise.
-      if (!this.liveIsActive(peer)) return;
+      // The stamp is the link's heartbeat. The first block makes our half
+      // connected (`decideLiveRx`).
+      if (this.b.peerRecord(peer)?.liveRx !== 'connected') this.applyRx(peer);
+      // Playing waits for the playout rule: another carrier plays this
+      // peer's audio otherwise.
+      if (!this.playsLive(peer)) return;
       try {
         this.b.audioOut.play(peer, samples);
       } catch (e) {
@@ -559,7 +584,7 @@ export class LiveLinks {
     });
     sub.on('video', frame => {
       if (!this.stamp(peer, sub, 'liveLastVideoMs')) return;
-      if (!this.liveIsActive(peer)) return;
+      if (!this.playsLive(peer)) return;
       const listeners = this.videoListeners.get(peer);
       if (!listeners) return;
       // One listener's failure stops no other and not the stamp above.
@@ -573,16 +598,14 @@ export class LiveLinks {
     });
   }
 
-  /** Is iroh-live the peer's active carrier (`decideCarrier`, the inputs
-   *  `statsFor` uses)? */
-  private liveIsActive(peer: string): boolean {
-    return (
-      decideCarrier({
-        webrtcSlot: this.b.webrtcSlot(peer),
-        liveLink: get(this._liveLinks)[peer],
-        preference: this.b.myPreference(),
-      }).carrier === 'live'
-    );
+  /** Do we play this peer's live media (`decideLivePlayout`)? The ONE
+   *  read of the playout rule: live audio, live frames, the store's
+   *  `livePlayoutFor` and the signals voice mute all come here. */
+  playsLive(peer: string): boolean {
+    return decideLivePlayout({
+      rx: this.b.peerRecord(peer)?.liveRx,
+      webrtcSlot: this.b.webrtcSlot(peer),
+    }).play;
   }
 
   /**
@@ -610,7 +633,7 @@ export class LiveLinks {
     rec.liveSub?.close();
     this.subscribed.delete(peer);
     this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
-    this.b.audioOut.drop(peer);
+    this.dropPlayout(peer);
     this.publish(peer, reason, true);
   }
 
@@ -639,15 +662,11 @@ export class LiveLinks {
     switch (ev.action) {
       case 'set-rx': {
         const rec = this.b.ensurePeerRecord(peer);
-        if (rec.liveRx === ev.rx) return;
-        this.b.setPeerRecord(peer, {
-          ...rec,
-          liveRx: ev.rx,
-          // Written with the state: `decideLiveFrozen` reads a link with no
-          // stamp as not stale.
-          ...(ev.rx === 'connected' ? { liveConnectedSinceMs: this.b.now() } : {}),
-        });
-        this.publish(peer, `rx=${ev.rx}`, true);
+        const handleConnected = ev.rx === 'connected';
+        if (rec.liveHandleConnected !== handleConnected) {
+          this.b.setPeerRecord(peer, { ...rec, liveHandleConnected: handleConnected });
+        }
+        this.applyRx(peer);
         break;
       }
       case 'fail': {
@@ -664,6 +683,26 @@ export class LiveLinks {
         return exhaustive;
       }
     }
+  }
+
+  /** Writes our receive half from the handle state and the first audio
+   *  block (`decideLiveRx`), and publishes a change. */
+  private applyRx(peer: string): void {
+    const rec = this.b.peerRecord(peer);
+    if (!rec?.liveSub) return;
+    const rx = decideLiveRx({
+      handleConnected: rec.liveHandleConnected === true,
+      audioArrived: rec.liveLastAudioMs !== undefined,
+    }).rx;
+    if (rec.liveRx === rx) return;
+    this.b.setPeerRecord(peer, {
+      ...rec,
+      liveRx: rx,
+      // Written with the state: `decideLiveFrozen` reads a link with no
+      // stamp as not stale.
+      ...(rx === 'connected' ? { liveConnectedSinceMs: this.b.now() } : {}),
+    });
+    this.publish(peer, `rx=${rx}`, true);
   }
 
   /** Executes one `'live'` row of `closeCleanupPlan`. `closeTransport`
@@ -684,7 +723,7 @@ export class LiveLinks {
     if (plan.recordReset !== 'none') this.resetRecord(peer, plan.recordReset);
     if (!this.b.peerRecord(peer)?.liveSub) {
       this.subscribed.delete(peer);
-      this.b.audioOut.drop(peer);
+      this.dropPlayout(peer);
     }
     this.publish(peer, plan.reason, plan.emitCarrierSwitch);
   }
@@ -704,9 +743,10 @@ export class LiveLinks {
         peer,
         resetPeerRecord({ ...rec, mediaEnded: { ...rec.mediaEnded, live: true } }, 'live-fail'),
       );
-      this.b.audioOut.drop(peer);
+      this.dropPlayout(peer);
     }
     this.subscribed.clear();
+    this.playing.clear();
     this._liveLinks.set({});
     for (const peer of failed) this.reportRx(peer);
     for (const peer of [...this.liveCarried]) this.checkCarrier(peer, 'session-lost', true);
@@ -730,7 +770,21 @@ export class LiveLinks {
       });
     }
     this.checkCarrier(peer, reason, emitSwitch);
+    this.checkPlayout(peer);
     this.reportRx(peer);
+  }
+
+  /** Leaving the playout rule drops the scheduled head, so none lingers
+   *  under another carrier. */
+  private checkPlayout(peer: string): void {
+    if (this.playsLive(peer)) this.playing.add(peer);
+    else if (this.playing.has(peer)) this.dropPlayout(peer);
+  }
+
+  /** The one drop of a peer's playout: once per leave of the playout. */
+  private dropPlayout(peer: string): void {
+    this.playing.delete(peer);
+    this.b.audioOut.drop(peer);
   }
 
   /** Sends the peer a pong when our report of its broadcast changed: to a
@@ -768,8 +822,6 @@ export class LiveLinks {
       return;
     }
     this.liveCarried.delete(peer);
-    // Leaving live: no scheduled head may linger under another carrier.
-    this.b.audioOut.drop(peer);
     if (!emitSwitch) return;
     this.b.logger.logAgentEvent({
       agent: peer,

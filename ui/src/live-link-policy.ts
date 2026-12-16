@@ -90,6 +90,23 @@ export function foldLiveSubState(state: LiveState): LiveSubEvent {
   }
 }
 
+export type LiveRxDecision =
+  | { rx: 'connecting'; reason: 'awaiting-handle' | 'awaiting-audio' }
+  | { rx: 'connected'; reason: 'audio-arrived' };
+
+/**
+ * Our receive half from the handle's own state and its first audio block.
+ * A handle reports `connected` on the catalog alone, before any media.
+ * Counting it as connected then sent the peer off signals into silence
+ * (final review I4). So the half is `connected` only once an audio block
+ * arrived on the current handle. Until then it is `connecting`.
+ */
+export function decideLiveRx(s: { handleConnected: boolean; audioArrived: boolean }): LiveRxDecision {
+  if (!s.handleConnected) return { rx: 'connecting', reason: 'awaiting-handle' };
+  if (!s.audioArrived) return { rx: 'connecting', reason: 'awaiting-audio' };
+  return { rx: 'connected', reason: 'audio-arrived' };
+}
+
 export type LiveFrozen =
   | { action: 'ok'; staleCycles: 0; reason: 'flowing' | 'nothing-expected' | 'not-connected' }
   | { action: 'count'; staleCycles: number; reason: 'audio-stale' | 'video-stale' }

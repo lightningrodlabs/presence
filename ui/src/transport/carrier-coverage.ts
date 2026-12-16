@@ -115,6 +115,49 @@ export function decideCarrier(s: {
   return { carrier: 'signals', reason: 'not-yet-connected' };
 }
 
+export type LivePlayoutDecision =
+  /** We play this peer's live audio and paint its live video. */
+  | { play: true; reason: 'live-rx-connected' }
+  | { play: false; reason: 'rx-not-connected' | 'webrtc-connected' };
+
+/**
+ * Do we play this peer's live media? The ONE playout answer: live audio,
+ * live frames, the WebRTC `<video>.muted` of the tile and the mute of the
+ * peer's signals voice all read it. It keys on OUR receive half only, so
+ * the first seat to receive plays at once instead of waiting for the
+ * peer's report. With a connected WebRTC slot, WebRTC plays. The send
+ * side keeps the both-halves rule of `decideCarrier`. Pinned in
+ * `transport/__tests__/carrier-coverage.test.ts`.
+ */
+export function decideLivePlayout(s: {
+  rx: LiveRxState | undefined;
+  webrtcSlot: WebrtcSlot | undefined;
+}): LivePlayoutDecision {
+  if (s.rx !== 'connected') return { play: false, reason: 'rx-not-connected' };
+  if (s.webrtcSlot?.connected) return { play: false, reason: 'webrtc-connected' };
+  return { play: true, reason: 'live-rx-connected' };
+}
+
+export type SignalsVoiceMute =
+  | { muted: true; reason: 'soft-muted' | 'live-playing' }
+  | { muted: false; reason: 'heard' };
+
+/**
+ * Is this peer's signals voice muted on this device? Soft mute, or its
+ * live audio is playing (`decideLivePlayout`), so the peer is never heard
+ * on both carriers. The store writes the answer to
+ * `VoiceCarrier.setPeerMuted` and is its only writer
+ * (`StreamsStore._syncSignalsVoiceMute`).
+ */
+export function decideSignalsVoiceMute(s: {
+  softMuted: boolean;
+  playingLive: boolean;
+}): SignalsVoiceMute {
+  if (s.softMuted) return { muted: true, reason: 'soft-muted' };
+  if (s.playingLive) return { muted: true, reason: 'live-playing' };
+  return { muted: false, reason: 'heard' };
+}
+
 // ---------------------------------------------------------------------------
 // iroh-live eligibility
 // ---------------------------------------------------------------------------

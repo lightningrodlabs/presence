@@ -107,9 +107,23 @@ describe('the own tile', () => {
   });
 });
 
+describe('the voice carrier mute set (source pin)', () => {
+  it('has one writer, which reads the soft-mute set, so the two cannot disagree', () => {
+    const src = readFileSync(join(__dirname, '..', 'streams-store.ts'), 'utf8');
+    const writes = src.match(/\.setPeerMuted\(/g) ?? [];
+    expect(writes).toHaveLength(1);
+    const body = src.slice(src.indexOf('private _syncSignalsVoiceMute('));
+    const end = body.indexOf('\n  }\n');
+    expect(body.slice(0, end)).toMatch(/softMuted: get\(this\._softMutedPeers\)\.has\(peer\)/);
+    expect(body.slice(0, end)).toContain('voiceController.setPeerMuted(peer, muted)');
+    const toggle = src.slice(src.indexOf('toggleSoftMute(peer: AgentPubKeyB64): void {'));
+    expect(toggle.slice(0, toggle.indexOf('\n  }\n'))).toContain('this._syncSignalsVoiceMute([peer])');
+  });
+});
+
 describe('WebRTC audio (source pin)', () => {
   it('the peer tile <video> is muted from the soft-mute set', () => {
     const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
-    expect(src).toMatch(/\.muted=\$\{!!this\._softMutedPeers\.value\?\.has\(pubkeyB64\) \|\|\s*this\.streamsStore\.liveCarrierFor\(pubkeyB64\)\}/);
+    expect(src).toMatch(/\.muted=\$\{!!this\._softMutedPeers\.value\?\.has\(pubkeyB64\) \|\|\s*this\.streamsStore\.livePlayoutFor\(pubkeyB64\)\}/);
   });
 });

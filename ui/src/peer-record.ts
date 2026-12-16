@@ -109,8 +109,12 @@ export type PeerRecord = {
   liveSub?: LiveSubscription;
   /** The endpoint the handle reads. */
   liveSubEndpointId?: string;
-  /** Our receive half, and what we report to the peer. */
+  /** Our receive half, and what we report to the peer. `connected` only
+   *  once the handle is connected AND an audio block arrived on it
+   *  (`decideLiveRx`, live-link-policy.ts). */
   liveRx?: LiveRxState;
+  /** The handle's own last state was `connected`. Live session. */
+  liveHandleConnected?: boolean;
   /** The peer's last report about us. A close survivor, wiped on leave. */
   livePeerRx?: LiveRxState;
   /** Store clock, last audio block. */
@@ -247,6 +251,7 @@ function clearLiveSession(r: PeerRecord): PeerRecord {
   return {
     ...r,
     liveSub: undefined, liveSubEndpointId: undefined,
+    liveHandleConnected: undefined,
     liveLastAudioMs: undefined, liveLastVideoMs: undefined,
     liveConnectedSinceMs: undefined,
     liveStaleCycles: 0, liveStats: undefined,

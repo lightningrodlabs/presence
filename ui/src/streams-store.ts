@@ -21,7 +21,7 @@ import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
 import type { MediaPreference } from './live-endpoint';
-import { computeSignalsTargets, decideCarrier, decideWebrtcEligibility, liveConnected, type LiveLink } from './transport/carrier-coverage';
+import { computeSignalsTargets, decideCarrier, decideSignalsVoiceMute, decideWebrtcEligibility, liveConnected, type LiveLink } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -373,6 +373,43 @@ export class StreamsStore {
         preference: this.mediaPreference,
       }).carrier === 'live'
     );
+  }
+
+  /** Do we play this peer's live media? Our receive half only, and no
+   *  connected WebRTC slot (`decideLivePlayout` through
+   *  `LiveLinks.playsLive`). Read by the tile's `<video>.muted` and the
+   *  signals voice mute. */
+  livePlayoutFor(peerB64: AgentPubKeyB64): boolean {
+    return this.liveLinks.playsLive(peerB64);
+  }
+
+  /** Peers whose signals voice we last set muted. */
+  private readonly _signalsVoiceMuted = new Set<AgentPubKeyB64>();
+
+  /**
+   * The ONLY writer of `VoiceCarrier.setPeerMuted`: soft mute, or live
+   * playout (`decideSignalsVoiceMute`). Runs on a soft mute toggle and on
+   * every `_signalsTargets` change, which follows every `_liveLinks` and
+   * `_openConnections` change. Pinned in `soft-mute.test.ts` and the
+   * `playout keys on our receive half` block of the wiring suite.
+   */
+  private _syncSignalsVoiceMute(peers?: Iterable<AgentPubKeyB64>): void {
+    const all =
+      peers ??
+      new Set([
+        ...Object.keys(get(this.liveLinks._liveLinks)),
+        ...get(this._softMutedPeers),
+        ...this._signalsVoiceMuted,
+      ]);
+    for (const peer of all) {
+      const muted = decideSignalsVoiceMute({
+        softMuted: get(this._softMutedPeers).has(peer),
+        playingLive: this.livePlayoutFor(peer),
+      }).muted;
+      if (muted) this._signalsVoiceMuted.add(peer);
+      else this._signalsVoiceMuted.delete(peer);
+      voiceController.setPeerMuted(peer, muted);
+    }
   }
 
   /** Our reading of the path of the live link to this peer: direct, relayed
@@ -1312,6 +1349,9 @@ export class StreamsStore {
       // reopens a device whose ended/failed edge was missed. Pinned by the
       // capture-reconciler wiring tests (mutation-check ii).
       this.captureReconciler.tick().catch(() => {});
+      // Live playout moves with `_liveLinks` and `_openConnections`, both
+      // inputs of this store: the signals voice mute follows here.
+      this._syncSignalsVoiceMute();
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
@@ -3088,9 +3128,9 @@ export class StreamsStore {
    * nothing is sent, the peer is not told, and it lasts for this room
    * visit. NOT capture intent, so it is outside LocalIntent (intent.ts),
    * which records what this user sends. The two playback sites read it:
-   * signals voice through VoiceCarrier.setPeerMuted (toggleSoftMute
-   * below), WebRTC audio through the peer tile's <video>.muted
-   * (room-view.ts, _renderPeerTile).
+   * signals voice through VoiceCarrier.setPeerMuted (written only by
+   * _syncSignalsVoiceMute), WebRTC audio through the peer tile's
+   * <video>.muted (room-view.ts, _renderPeerTile).
    */
   _softMutedPeers: Writable<ReadonlySet<AgentPubKeyB64>> = writable(new Set());
 
@@ -3103,11 +3143,11 @@ export class StreamsStore {
     const muted = !next.has(peer);
     if (muted) next.add(peer);
     else next.delete(peer);
-    voiceController.setPeerMuted(peer, muted);
     this.liveAudioOut.setMuted(peer, muted);
     // Deliberately NOT logged: custom logs reach peers in a
     // DiagnosticResponse, and the peer is not to be told (soft-mute.test.ts).
     this._softMutedPeers.set(next);
+    this._syncSignalsVoiceMute([peer]);
   }
 
   /**
@@ -5069,7 +5109,11 @@ export class StreamsStore {
 
     // The peer's report of its live receive half, before the media drive
     // reads it (`LiveLinks.attemptFor`).
-    this.liveLinks.onPong(pubkeyB64, metaData.data.peerLinks?.[this.myPubKeyB64]);
+    this.liveLinks.onPong(
+      pubkeyB64,
+      metaData.data.peerLinks?.[this.myPubKeyB64],
+      typeof metaData.data.moduleStatesAt === 'number' ? metaData.data.moduleStatesAt : undefined,
+    );
     await this.mediaLinks.drivePong(pubkeyB64, signal.from_agent, metaDataExt, now);
     this._drivePongScreenShare(pubkeyB64, now);
   }

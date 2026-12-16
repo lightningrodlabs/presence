@@ -4,6 +4,7 @@ import {
   decideLiveSubscription,
   foldLiveSubState,
   decideLiveFrozen,
+  decideLiveRx,
   liveRxReport,
   LIVE_VIDEO,
   LIVE_VIEW_MAX_HEIGHT,
@@ -116,6 +117,18 @@ describe('decideLiveFrozen', () => {
     expect(r).toEqual({ action: 'count', staleCycles: STALE_CYCLES_REFRESH_THRESHOLD - 1, reason: 'audio-stale' });
     const t = decideLiveFrozen({ ...base, lastAudioMs: 0, staleCycles: STALE_CYCLES_REFRESH_THRESHOLD - 1 });
     expect(t).toEqual({ action: 'teardown', reason: 'audio-frozen' });
+  });
+});
+
+describe('decideLiveRx: our half is connected only once audio arrived on the handle', () => {
+  const table: Array<[boolean, boolean, unknown]> = [
+    [false, false, { rx: 'connecting', reason: 'awaiting-handle' }],
+    [false, true, { rx: 'connecting', reason: 'awaiting-handle' }],
+    [true, false, { rx: 'connecting', reason: 'awaiting-audio' }],
+    [true, true, { rx: 'connected', reason: 'audio-arrived' }],
+  ];
+  it.each(table)('handle connected %s, audio arrived %s', (handleConnected, audioArrived, expected) => {
+    expect(decideLiveRx({ handleConnected, audioArrived })).toEqual(expected);
   });
 });
 
