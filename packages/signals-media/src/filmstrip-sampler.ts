@@ -72,6 +72,16 @@ export class FilmstripSampler {
   private pendingCancel: (() => void) | null = null;
 
   /**
+   * Why the last `start` resolved false, and the element's `readyState`
+   * when it gave up (null where no element was made). Null after a start
+   * that played. For the caller's log only: nothing here reads it.
+   */
+  lastStartFailure: {
+    why: 'unsupported' | 'refused' | 'timeout' | 'cancelled';
+    readyState: number | null;
+  } | null = null;
+
+  /**
    * Open the track in an unseen `<video>` and start sampling it every
    * `periodMs`. Resolves false (never rejects) when the environment cannot
    * sample, the element refuses to play, it has not started playing after
@@ -88,6 +98,7 @@ export class FilmstripSampler {
   ): Promise<boolean> {
     if (typeof document === 'undefined' || !globalThis.createImageBitmap) {
       console.error('filmstrip: needs a document and createImageBitmap');
+      this.lastStartFailure = { why: 'unsupported', readyState: null };
       return false;
     }
     this.stop(timers);
@@ -149,6 +160,8 @@ export class FilmstripSampler {
       );
     });
     if (outcome !== 'playing') {
+      // Before the release below: `srcObject = null` resets it.
+      this.lastStartFailure = { why: outcome, readyState: v.readyState ?? null };
       if (outcome === 'timeout') {
         console.error(
           `filmstrip: video.play did not start within ${FILMSTRIP_PLAY_TIMEOUT_MS} ms (the camera delivered no frame)`
@@ -161,6 +174,7 @@ export class FilmstripSampler {
       v.remove();
       return false;
     }
+    this.lastStartFailure = null;
     this.video = v;
     this.periodMs = periodMs;
     this.onSample = onSample;

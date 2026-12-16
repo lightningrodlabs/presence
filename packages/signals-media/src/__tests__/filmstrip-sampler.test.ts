@@ -22,6 +22,7 @@ interface FakeVideo {
   /** `inPage` at the last `play()` call; null before any. */
   inPageAtPlay: boolean | null;
   style: Record<string, string>;
+  readyState: number;
   play(): Promise<void>;
   pause(): void;
   remove(): void;
@@ -43,6 +44,7 @@ function makeFakeVideo(): FakeVideo {
     inPage: false,
     inPageAtPlay: null,
     style: {},
+    readyState: 0,
     async play() {
       this.played += 1;
       this.inPageAtPlay = this.inPage;
@@ -348,6 +350,50 @@ describe('FilmstripSampler', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(bitmapCalls.length).toBe(0);
     expect(onSample).not.toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('lastStartFailure names why a start failed and the element readyState at that moment', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const doc = g.document as { createElement: (t: string) => FakeVideo };
+    const realCreate = doc.createElement;
+    let mode: 'hang' | 'reject' | 'play' = 'hang';
+    doc.createElement = (tag: string) => {
+      const v = realCreate(tag);
+      v.readyState = 1;
+      v.play = function () {
+        if (mode === 'play') return Promise.resolve();
+        if (mode === 'reject') return Promise.reject(new Error('no autoplay'));
+        return new Promise<void>(() => {});
+      };
+      return v;
+    };
+    const s = new FilmstripSampler();
+    expect(s.lastStartFailure).toBeNull();
+
+    const hung = s.start(fakeTrack(), 100, () => {});
+    await vi.advanceTimersByTimeAsync(FILMSTRIP_PLAY_TIMEOUT_MS);
+    expect(await hung).toBe(false);
+    // Read before the element is released (srcObject = null resets it).
+    expect(s.lastStartFailure).toEqual({ why: 'timeout', readyState: 1 });
+
+    mode = 'reject';
+    expect(await s.start(fakeTrack(), 100, () => {})).toBe(false);
+    expect(s.lastStartFailure).toEqual({ why: 'refused', readyState: 1 });
+
+    const cancelled = s.start(fakeTrack(), 100, () => {});
+    mode = 'hang';
+    s.stop();
+    expect(await cancelled).toBe(false);
+
+    mode = 'play';
+    expect(await s.start(fakeTrack(), 100, () => {})).toBe(true);
+    expect(s.lastStartFailure).toBeNull();
+    s.stop();
+
+    delete g.createImageBitmap;
+    expect(await s.start(fakeTrack(), 100, () => {})).toBe(false);
+    expect(s.lastStartFailure).toEqual({ why: 'unsupported', readyState: null });
     err.mockRestore();
   });
 

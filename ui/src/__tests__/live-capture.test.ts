@@ -135,6 +135,7 @@ class FakeSampler implements SamplerLike {
   replaced: unknown[] = [];
   stops = 0;
   result = true;
+  lastStartFailure: SamplerLike['lastStartFailure'] = null;
   async start(
     track: MediaStreamTrack,
     periodMs: number,
@@ -802,8 +803,54 @@ describe('LiveCapture lines in the exported log', () => {
     await settle();
     expect(lines(r, 'LiveCapture sampler')).toEqual([
       'LiveCapture sampler start=failed ms=0',
-      'LiveCapture sampler start=ok ms=0',
+      'LiveCapture sampler start=ok ms=0 failed=3 since=0',
       'LiveCapture sampler start=failed ms=0',
+    ]);
+  });
+
+  it('a failed start names why and the element readyState when the sampler reports them', async () => {
+    const r = rig();
+    r.sampler.result = false;
+    r.sampler.lastStartFailure = { why: 'timeout', readyState: 0 };
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler')).toEqual([
+      'LiveCapture sampler start=failed ms=0 why=timeout ready=0',
+    ]);
+  });
+
+  it('a start that succeeds after failed tries counts them and the time since the first', async () => {
+    const r = rig();
+    r.sampler.result = false;
+    for (let i = 0; i < 3; i++) {
+      r.capture.reconcile(VIDEO, r.session);
+      await settle();
+      r.clock.advance(2000);
+    }
+    r.sampler.result = true;
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler start=ok')).toEqual([
+      'LiveCapture sampler start=ok ms=0 failed=3 since=6000',
+    ]);
+    // The count starts again after a success.
+    r.capture.reconcile(OFF, r.session);
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler start=ok').slice(-1)[0]).toBe('LiveCapture sampler start=ok ms=0');
+  });
+
+  it('video turned off after failed tries writes the count on the stop', async () => {
+    const r = rig();
+    r.sampler.result = false;
+    for (let i = 0; i < 2; i++) {
+      r.capture.reconcile(VIDEO, r.session);
+      await settle();
+      r.clock.advance(1000);
+    }
+    r.capture.reconcile(OFF, r.session);
+    expect(lines(r, 'LiveCapture video stop reason=want-off')).toEqual([
+      'LiveCapture video stop reason=want-off failed=2 since=2000',
     ]);
   });
 

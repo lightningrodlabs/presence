@@ -123,6 +123,9 @@ export interface SamplerLike {
   ): Promise<boolean>;
   replaceTrack(track: MediaStreamTrack): void;
   stop(timers: CaptureTimers): void;
+  /** Why the last `start` resolved false, with the element's
+   *  `readyState` then; null after a start that played. */
+  readonly lastStartFailure?: { why: string; readyState: number | null } | null;
 }
 
 export type LiveCaptureDeps = {
@@ -193,6 +196,20 @@ export class LiveCapture implements LiveSender {
    *  their `ms=` field. A retry on every tick that goes the same way writes
    *  nothing more. */
   private readonly failuresWritten = { mic: new Set<string>(), video: new Set<string>() };
+  /** Failed video starts since video last started or was turned off, and
+   *  when the first of them began. Written on the next `start=ok` and on a
+   *  stop the user or the room asked for, so a retry loop shows its length. */
+  private videoFailures: { count: number; firstAt: number } | null = null;
+
+  private videoFailuresText(): string {
+    const f = this.videoFailures;
+    return f ? ` failed=${f.count} since=${Math.round(this.now() - f.firstAt)}` : '';
+  }
+
+  private countVideoFailure(startedAt: number): void {
+    if (this.videoFailures) this.videoFailures.count++;
+    else this.videoFailures = { count: 1, firstAt: startedAt };
+  }
 
   constructor(private readonly deps: LiveCaptureDeps) {}
 
@@ -453,6 +470,7 @@ export class LiveCapture implements LiveSender {
         );
       } catch (e) {
         const ms = Math.round(this.now() - startedAt);
+        this.countVideoFailure(startedAt);
         this.line('video', `sampler start=failed ms=${ms} err=${errorText(e)}`, true);
         if (this.video === v) this.stopVideo('start-failed');
         else releaseQuietly(v.handle);
@@ -460,7 +478,15 @@ export class LiveCapture implements LiveSender {
         return;
       }
       const ms = Math.round(this.now() - startedAt);
-      this.line('video', `sampler start=${ok ? 'ok' : 'failed'} ms=${ms}`, !ok);
+      if (ok) {
+        this.line('video', `sampler start=ok ms=${ms}${this.videoFailuresText()}`, false);
+        this.videoFailures = null;
+      } else {
+        this.countVideoFailure(startedAt);
+        const f = sampler.lastStartFailure;
+        const why = f ? ` why=${f.why} ready=${f.readyState ?? '-'}` : '';
+        this.line('video', `sampler start=failed ms=${ms}${why}`, true);
+      }
       if (!ok && this.video === v) this.stopVideo('start-failed');
     } catch (e) {
       // Nothing stays held and the kind is idle, so the next reconcile
@@ -496,12 +522,25 @@ export class LiveCapture implements LiveSender {
 
   private stopVideo(reason: 'want-off' | 'start-failed' | 'teardown'): void {
     const v = this.video;
-    if (!v) return;
+    if (!v) {
+      // A failed start already stopped the kind; a turn-off after it still
+      // ends the retry loop, and its line carries the loop's length.
+      if (reason !== 'start-failed' && this.videoFailures) {
+        this.line('video', `video stop reason=${reason}${this.videoFailuresText()}`, false);
+        this.videoFailures = null;
+      }
+      return;
+    }
     this.video = null;
     this.canvas = null;
     // A stop the user or the room asked for starts the failure memory
     // afresh; a failed start keeps it, so a retry each tick stays quiet.
-    this.line('video', `video stop reason=${reason}`, reason === 'start-failed');
+    if (reason === 'start-failed') {
+      this.line('video', `video stop reason=${reason}`, true);
+    } else {
+      this.line('video', `video stop reason=${reason}${this.videoFailuresText()}`, false);
+      this.videoFailures = null;
+    }
     try {
       v.sampler?.stop(this.deps.timers);
     } catch (e) {

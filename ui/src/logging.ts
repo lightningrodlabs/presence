@@ -173,7 +173,9 @@ export type SimpleEventType =
   //   `LiveCapture camera acquire=null`, `… acquire=error err=<text>`,
   //   `LiveCapture camera canvas=failed err=<text>`,
   //   `LiveCapture camera start=failed err=<text>` (any other throw),
-  //   `LiveCapture sampler start=<ok|failed> ms=<n> [err=<text>]` (how long
+  //   `LiveCapture sampler start=ok ms=<n> [failed=<n> since=<ms>]` (the
+  //   failed tries before it and the time since the first of them),
+  //   `LiveCapture sampler start=failed ms=<n> [why=<timeout|refused|cancelled|unsupported> ready=<readyState|->] [err=<text>]` (how long
   //     `FilmstripSampler.start` took),
   //   `LiveCapture video stop reason=<want-off|start-failed|teardown>`,
   //   `LiveCapture mic acquire=null`, `… acquire=error err=<text>`,

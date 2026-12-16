@@ -26,6 +26,10 @@ All notable changes to `@lightningrodlabs/signals-media`.
   playing one peer's voice on this device. Receive, counters,
   acknowledgements and `peerAudioLevels` are unchanged. Cleared by `unbind()`.
   No wire change.
+- `FilmstripSampler.lastStartFailure`: why the last `start` resolved false
+  (`unsupported`, `refused`, `timeout` or `cancelled`) and the element's
+  `readyState` at that moment. It is null after a start that played. It is
+  for the caller's log, and the sampler does not read it.
 
 ## 0.3.0 — prepared 2026-12-03, not published
 
