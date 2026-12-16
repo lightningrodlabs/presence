@@ -7793,6 +7793,19 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(t.store._peerRecords.get(peerLower)?.liveSub).toBeUndefined();
     });
 
+    it('render pin: room-view repaints on a live link change through _presentPeers, which derives from _liveLinks', async () => {
+      const src = (await import('node:fs')).readFileSync('src/room/room-view.ts', 'utf8');
+      expect(src).toMatch(/_presentPeers = new StoreSubscriber\(\s*this,\s*\(\) => this\.streamsStore\._presentPeers,/);
+      const s = await subscribedSeat();
+      let fired = 0;
+      const unsub = s.store._presentPeers.subscribe(() => { fired++; });
+      const before = fired;
+      ourHalfUp(subsOf(s)[0]);
+      expect(get(s.store.liveLinks._liveLinks)[peerLower]?.rx).toBe('connected');
+      expect(fired).toBeGreaterThan(before);
+      unsub();
+    });
+
     it('M5: a pong with no data still reaches the pong drive', async () => {
       const s = await liveSeat({ preference: 'live-first' });
       const drive = vi.spyOn(s.store.mediaLinks, 'drivePong');
