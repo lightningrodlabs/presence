@@ -301,7 +301,7 @@ Each stage is one or more branches with its own plan, review and doc sync.
   - Send and receive paths: `LiveCapture` (`ui/src/live-capture.ts`), `LivePlayout` (`ui/src/live-playout.ts`) and the frame conversion (`ui/src/live-frames.ts`).
   - Wire: `liveEndpoint` and `mediaPreference` in `ConversationPayload`, and `liveRx` in `PeerLinkSnapshot`.
   - View: the tile, the details overlay, the preference in the connection menu and the live part of the stats record.
-  - Review items of Stage 1 and Stage 2 that Stage 3 owned are marked done in this section, each with its test. Items 9 and 10 of Stage 2 (measurements) wait for Stage 6a. Both Stage 1 review items are done.
+  - Review items of Stage 1 and Stage 2 that Stage 3 owned are marked done in this section, each with its test. Items 9 and 10 of Stage 2 (measurements) wait for Stage 6a. Stage 1 review item 10 was done in Stage 3 (Task 1). The test of the n0 lookup in Stage 1 item 9 is still open.
   - Reviewed per task by sessions that did not write it. The whole-branch review is not part of this record.
   - End-to-end: `ui/live-bridge/live-bridge.e2e.test.ts` has two cases of an audio-only origin. With audio published and nothing pushed, the reader reached `connected` (observed 2026-12-15). With one silent block pushed each second, the reader also reached `connected`. So an origin that pushes nothing does connect a reader on this revision. The heartbeat serves the frozen-link rule and not the connection.
 - Stage 4, Moss binding, `LiveMediaApi` in `@theweave/api`, Moss release.
