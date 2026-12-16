@@ -7415,6 +7415,41 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(last(s.live.sessions[0].publishing)).toEqual({ audio: true, video: false });
     });
 
+    it('final review I6: a camera gesture reconciles the sender in the same turn', async () => {
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const s = await liveSeat({ preference: 'live-first' });
+      (s.store as any)._cameraWantedAndLive = () => get(s.store._localIntent).camera.wanted;
+      // This fake host has no camera: keep the reconciler from writing
+      // camera-open-failed, so the intent stays as the gestures set it.
+      (s.store as any).captureReconciler.tick = async () => {};
+      (s.store as any)._cameraOpenFailed = () => {};
+      (s.store as any)._applyIntent({ type: 'video-on' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      expect(last(s.sender.calls)?.video).toBe(true);
+      s.store.videoOff();
+      expect(last(s.sender.calls)?.video).toBe(false);
+      await s.store.videoOn();
+      expect(last(s.sender.calls)?.video).toBe(true);
+      quiet.mockRestore();
+    });
+
+    it('final review I6: a microphone gesture reconciles the sender in the same turn', async () => {
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const s = await liveSeat({ preference: 'live-first' });
+      (s.store as any).captureReconciler.tick = async () => {};
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      const before = s.sender.reconciles;
+      await s.store.audioOn(true);
+      expect(last(s.sender.calls)?.audioSource).toBe('mic');
+      expect(s.sender.reconciles).toBeGreaterThan(before);
+      const afterOn = s.sender.reconciles;
+      await s.store.audioOff();
+      expect(s.sender.reconciles).toBeGreaterThan(afterOn);
+      quiet.mockRestore();
+    });
+
     it('a lost session stops the sender', async () => {
       const s = await liveSeat({ preference: 'live-first' });
       await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });

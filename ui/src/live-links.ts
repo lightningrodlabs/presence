@@ -249,9 +249,12 @@ export class LiveLinks {
     this.reconcileSender();
   }
 
-  /** The end of the tick: decide what we publish and tell the host and the
-   *  send path. Capture runs only while a present peer attempts live. */
-  private reconcileSender(): void {
+  /** The end of the tick, and the camera and microphone gestures
+   *  (`videoOn`, `videoOff`, `audioOn`, `audioOff` in streams-store.ts):
+   *  decide what we publish and tell the host and the send path. Capture
+   *  runs only while a present peer attempts live. */
+  reconcileSender(): void {
+    if (!this.b.liveMedia) return;
     const session = this.session;
     if (!session) {
       this.stopSender();

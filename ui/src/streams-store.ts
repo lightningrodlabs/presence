@@ -2138,6 +2138,9 @@ export class StreamsStore {
 
     // Start the filmstrip encoder if peers need signals-carried video.
     this._reconcileSignalsVideo();
+    // The live sender too, in this turn rather than at the next tick
+    // (final review I6).
+    this.liveLinks.reconcileSender();
 
     this.logger.logAgentEvent({
       agent: this.myPubKeyB64,
@@ -2272,6 +2275,9 @@ export class StreamsStore {
     // The reconciler is fire-and-forget because this gesture is
     // synchronous for its callers.
     this._syncCameraOnPayload(true);
+    // The live sender releases its camera consumer in this turn, not at
+    // the next tick (final review I6).
+    this.liveLinks.reconcileSender();
     if (!this.captureReconciler.cameraHandleHeld) return;
 
     // Swap the keepalive onto every peer's video sender while the camera
@@ -2364,6 +2370,8 @@ export class StreamsStore {
 
     // Start the voice encoder if peers need signals-carried audio.
     this._reconcileSignalsAudio();
+    // The live sender follows in this turn (final review I6).
+    this.liveLinks.reconcileSender();
 
     this.eventCallback({ type: 'my-audio-on' });
 
@@ -2432,6 +2440,8 @@ export class StreamsStore {
     // We intentionally do NOT release the WebRTC mic handle: the track
     // stays alive for fast re-enable without WebRTC renegotiation.
     this.micSource.setMuted(true);
+    // The live sender follows in this turn (final review I6).
+    this.liveLinks.reconcileSender();
 
     // Propagate mute state to the conversation module so peers' icon
     // strips update.
