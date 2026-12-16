@@ -522,6 +522,36 @@ describe('ConnectionManager', () => {
         expect(fsm.state).toBe('closed');
       });
 
+      // Review I2: with nothing latched (our own attempt, no answer yet),
+      // the epoch is the only evidence. This is the restarted initiator's case.
+      it('with no latched remote, a leave at a lower epoch does not close our attempt', () => {
+        const { a, channel } = createPair();
+        a.manager.ensureConnection('agent-bbb', { epoch: 9 });
+        const fsm = a.manager.getFSM('agent-bbb')!;
+        expect(fsm.remoteConnectionId).toBeNull();
+        const logBefore = a.transitionLog.length;
+        channel.createAdapter('agent-bbb').sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-old', epoch: 5 });
+        expect(fsm.state).not.toBe('closed');
+        expect(
+          a.transitionLog.slice(logBefore).some(e => e.trigger.includes('Dropped stale leave: epoch 5 < current 9'))
+        ).toBe(true);
+      });
+
+      it('control: with no latched remote, a leave at our epoch closes our attempt', () => {
+        const { a, channel } = createPair();
+        a.manager.ensureConnection('agent-bbb', { epoch: 9 });
+        const fsm = a.manager.getFSM('agent-bbb')!;
+        channel.createAdapter('agent-bbb').sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-any', epoch: 9 });
+        expect(fsm.state).toBe('closed');
+      });
+
+      // Review M1: a higher epoch proves the remote moved past our attempt.
+      it('a leave at a higher epoch closes the FSM even from a remote FSM it never latched', () => {
+        const { bAdapter, fsm } = successorOf(true);
+        bAdapter.sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-newer', epoch: 12 });
+        expect(fsm.state).toBe('closed');
+      });
+
       it('closeConnection stamps the closing FSM\'s epoch on its leave', () => {
         const channel = new FakeSignalingChannel();
         const { manager } = createManager({ agentId: 'agent-aaa', signalingChannel: channel });

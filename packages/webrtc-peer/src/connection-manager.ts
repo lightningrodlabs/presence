@@ -325,10 +325,13 @@ export class ConnectionManager {
         // arrive many seconds late (13 to 16 s in a 2026-12-16 call), and by
         // then a restarted peer's higher-epoch offer may have replaced the
         // FSM. The leave is stale if it carries a lower epoch, or if it comes
-        // from a remote FSM other than the one this FSM latched. With no
-        // latched remote and no epochs, it still closes (nothing to compare).
+        // from a remote FSM other than the one this FSM latched, unless its
+        // epoch is higher (the remote moved past our attempt, so ours is
+        // dead). With no latched remote and no epochs, it still closes
+        // (nothing to compare); an older sender's leave carries no epoch.
         const staleEpoch = message.epoch != null && fsm.epoch != null && message.epoch < fsm.epoch;
-        const otherRemote = fsm.remoteConnectionId != null && message.connectionId !== fsm.remoteConnectionId;
+        const newerEpoch = message.epoch != null && fsm.epoch != null && message.epoch > fsm.epoch;
+        const otherRemote = !newerEpoch && fsm.remoteConnectionId != null && message.connectionId !== fsm.remoteConnectionId;
         if (staleEpoch || otherRemote) {
           this._onTransition?.({
             timestamp: Date.now(),
