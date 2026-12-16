@@ -7106,6 +7106,67 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(peerRecordOf(s).live.fps).toBeNull();
     });
 
+    it('stats absent on one record then present on the next: fps null on the second', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      expect(s.store._peerRecords.get(peerLower)?.liveStats).toBeUndefined();
+      expect(peerRecordOf(s).live.fps).toBeNull();
+      s.clock.advance(10_000);
+      subsOf(s)[0].statsValue = { ...subsOf(s)[0].statsValue, videoFrames: 300 };
+      await s.store.liveLinks.checkHealth();
+      expect(peerRecordOf(s).live.fps).toBeNull();
+    });
+
+    it('a peer absent from one record pass and back with a higher count: fps null', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      const sub = subsOf(s)[0];
+      sub.statsValue = { ...sub.statsValue, videoFrames: 100 };
+      await s.store.liveLinks.checkHealth();
+      peerRecordOf(s);
+      seatRecordOf(s); // the pass ends; the peer was in it
+      s.clock.advance(10_000);
+      seatRecordOf(s); // a pass without the peer
+      s.clock.advance(10_000);
+      sub.statsValue = { ...sub.statsValue, videoFrames: 900 };
+      await s.store.liveLinks.checkHealth();
+      expect(peerRecordOf(s).live.fps).toBeNull();
+    });
+
+    it('control: a peer in two consecutive passes keeps its mark', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      const sub = subsOf(s)[0];
+      sub.statsValue = { ...sub.statsValue, videoFrames: 100 };
+      await s.store.liveLinks.checkHealth();
+      peerRecordOf(s);
+      seatRecordOf(s);
+      s.clock.advance(10_000);
+      sub.statsValue = { ...sub.statsValue, videoFrames: 400 };
+      await s.store.liveLinks.checkHealth();
+      expect(peerRecordOf(s).live.fps).toBe(30);
+    });
+
+    it('the real log tick: the second logged record carries fps for the true interval, the first none', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      const sub = subsOf(s)[0];
+      let frames = 0;
+      const records = () => s.logger.eventsNamed('CarrierStats').filter(e => e.agent === peerLower);
+      // 3 fps of video over time, audio each step keeps the peer present.
+      for (let i = 0; i < 80 && records().length < 2; i++) {
+        frames += 3 * (PING_INTERVAL / 1000);
+        sub.statsValue = { ...sub.statsValue, videoFrames: frames };
+        sub.emitAudio(audioBlock());
+        await s.store.liveLinks.checkHealth();
+        s.clock.advance(PING_INTERVAL);
+      }
+      const r = records();
+      expect(r).toHaveLength(2);
+      expect(r[0].detail).toContain('carrier=live');
+      expect(r[0].detail).toContain(' fps=- ');
+      expect(r[1].detail).toMatch(/ fps=3 /);
+    });
+
     it('a peer whose carrier is not live has no live part (control: the same peer before the link connects)', async () => {
       const s = await subscribedSeat();
       await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });

@@ -3988,8 +3988,15 @@ export class StreamsStore {
     const st = rec?.liveStats;
     const now = this.clock.now();
     const frames = st?.videoFrames ?? 0;
-    const fps = st ? liveFpsOver(this._liveFrameMarks.get(peer), frames, now) : null;
-    this._liveFrameMarks.set(peer, { frames, at: now });
+    // No stats yet: no mark, so the next record's fps is null, not a
+    // cumulative count over one interval.
+    let fps: number | null = null;
+    if (st) {
+      fps = liveFpsOver(this._liveFrameMarks.get(peer), frames, now);
+      this._liveFrameMarks.set(peer, { frames, at: now });
+    } else {
+      this._liveFrameMarks.delete(peer);
+    }
     return {
       path: st?.path ?? 'unknown',
       rendition: st?.rendition ?? null,
@@ -4020,8 +4027,15 @@ export class StreamsStore {
     };
   }
 
-  /** The live session's publish side, from its last poll. */
+  /** The live session's publish side, from its last poll. Also ends the
+   *  record pass (the seat record is built after every peer's): marks not
+   *  taken in this pass belong to peers that left it, so their next fps
+   *  is null instead of spanning the absence. */
   private _liveSeatPart(): SeatStatsRecord['live'] {
+    const now = this.clock.now();
+    for (const [peer, mark] of this._liveFrameMarks) {
+      if (mark.at !== now) this._liveFrameMarks.delete(peer);
+    }
     const p = this.liveLinks.publishStats;
     if (!p) return null;
     return {

@@ -121,7 +121,21 @@ const liveRecord: PeerStatsRecord = {
   },
 };
 
+// Widest realistic values: 9-digit counters, long names, every field present.
+const liveWorstCase: PeerStatsRecord = {
+  ...liveRecord,
+  live: {
+    path: 'unknown', rendition: '1080p-high-bitrate', decoder: 'openh264-software', fps: 59.9, delayMs: 99999,
+    videoFrames: 999_999_999, videoDropped: 999_999_999, videoFailed: 999_999_999,
+    audioBlocks: 999_999_999, audioDropped: 999_999_999, peerRx: 'connecting',
+  },
+};
+
 describe('the live part of a peer record', () => {
+  it('the worst-case live record is longer than the one the budget test used before', () => {
+    expect(formatPeerStats(liveWorstCase).length).toBeGreaterThan(formatPeerStats(liveRecord).length + 40);
+  });
+
   it('prints the live part and neither miss= nor loss=', () => {
     expect(formatPeerStats(liveRecord)).toBe(
       'carrier=live rtt=- jit=-' +
@@ -307,7 +321,7 @@ describe('CarrierStatsLog', () => {
       const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers);
       expect(perInterval * intervals, `${peers} peers`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
       // The same room with every peer on live.
-      const liveLen = formatPeerStats(liveRecord).length;
+      const liveLen = formatPeerStats(liveWorstCase).length;
       const liveTotal = (peers * (liveLen + 120) + 500) * intervals;
       expect(liveTotal, `${peers} peers on live`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
     }
