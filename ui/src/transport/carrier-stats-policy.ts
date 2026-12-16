@@ -358,6 +358,10 @@ export type MeterLevelInputs = {
   signalsLevel: number | undefined;
   /** `voiceController.peerLastRecvMs.get(peer)`, on the store clock. */
   lastVoiceMs: number | undefined;
+  /** `LiveAudioOut.level(peer)`: the last live block's peak. */
+  liveLevel: number | undefined;
+  /** `PeerRecord.liveLastAudioMs`, on the store clock. */
+  lastLiveAudioMs: number | undefined;
   now: number;
 };
 
@@ -365,7 +369,8 @@ export type MeterLevel = {
   level: number;
   reason:
     | 'webrtc'
-    | 'live-no-level'
+    | 'live-fresh'
+    | 'live-stale'
     | 'signals-fresh'
     | 'signals-stale'
     | 'no-signals-sample';
@@ -388,8 +393,18 @@ export function decideMeterLevel(s: MeterLevelInputs): MeterLevel {
   if (carrier === 'webrtc') {
     return { level: s.webrtcLevel, reason: 'webrtc' };
   }
-  // No live level source exists yet: a live peer's meter reads 0.
-  if (carrier === 'live') return { level: 0, reason: 'live-no-level' };
+  if (carrier === 'live') {
+    // The same paint hold as signals: a block older than it no longer
+    // describes anything. No fall-through to the signals peak.
+    if (
+      s.liveLevel !== undefined &&
+      s.lastLiveAudioMs !== undefined &&
+      s.now - s.lastLiveAudioMs < SIGNALS_LEVEL_HOLD_MS
+    ) {
+      return { level: s.liveLevel, reason: 'live-fresh' };
+    }
+    return { level: 0, reason: 'live-stale' };
+  }
   if (s.signalsLevel === undefined || s.lastVoiceMs === undefined) {
     return { level: 0, reason: 'no-signals-sample' };
   }

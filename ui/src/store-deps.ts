@@ -52,6 +52,7 @@ import type { PeerTransport, FsmTransportOptions } from './transport';
 import type { NetworkSource } from './network-stats';
 import type { LiveMediaApi } from './host/live-media';
 import type { LiveSender } from './live-capture';
+import type { LiveAudioOut } from './live-playout';
 
 /** The subset of the Web Storage API the store uses. */
 export type KeyValueStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -141,6 +142,9 @@ export type StreamsStoreDeps = {
   /** The send path of the live carrier (`live-capture.ts`). Absent means
    *  nothing is captured for it. */
   liveSender?: LiveSender;
+  /** Plays the audio the live carrier receives (`live-playout.ts`). Absent
+   *  means nothing is played. */
+  liveAudioOut?: LiveAudioOut;
   /** Whether this host has `RTCPeerConnection`. Absent means true. */
   hostWebrtc?: boolean;
 };

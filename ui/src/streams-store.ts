@@ -116,6 +116,7 @@ import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
 import { LiveLinks } from './live-links';
 import { LiveCapture, noLiveSender } from './live-capture';
+import { LivePlayout, noLiveAudioOut, type LiveAudioOut } from './live-playout';
 import { browserLiveCanvas } from './live-capture-canvas';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
@@ -617,6 +618,8 @@ export class StreamsStore {
   mediaLinks!: MediaLinks;
   /** The iroh-live carrier's session, announcement and audience (`live-links.ts`). */
   readonly liveLinks: LiveLinks;
+  /** Plays received live audio; the soft mute and the meter read it. */
+  private liveAudioOut: LiveAudioOut = noLiveAudioOut;
 
   /** The ONE owner of the presence roster state, the signal-carrier-down
    *  forensics authority, the per-ping-cycle roster sweep/merge
@@ -774,6 +777,7 @@ export class StreamsStore {
     // requires it).
     // Before the derived stores below: `_signalsTargets` and
     // `_presentPeers` read its `_liveLinks` at construction.
+    this.liveAudioOut = this.deps.liveAudioOut ?? noLiveAudioOut;
     this.liveLinks = new LiveLinks({
       liveMedia: this.deps.liveMedia,
       now: () => this.clock.now(),
@@ -807,6 +811,7 @@ export class StreamsStore {
         });
       },
       sender: this.deps.liveSender ?? noLiveSender,
+      audioOut: this.liveAudioOut,
       micOutputWanted: () => {
         const mic = get(this._localIntent).mic;
         return mic.wanted || mic.includeSystemAudio;
@@ -1695,6 +1700,7 @@ export class StreamsStore {
         makeCanvas: browserLiveCanvas,
         timers: globalThis,
       });
+      deps.liveAudioOut = new LivePlayout(() => sourceStore!.micSource.ensureAudioContext());
     }
     const streamsStore = new StreamsStore(deps, logger);
     sourceStore = streamsStore;
@@ -3061,6 +3067,7 @@ export class StreamsStore {
     if (muted) next.add(peer);
     else next.delete(peer);
     voiceController.setPeerMuted(peer, muted);
+    this.liveAudioOut.setMuted(peer, muted);
     // Deliberately NOT logged: custom logs reach peers in a
     // DiagnosticResponse, and the peer is not to be told (soft-mute.test.ts).
     this._softMutedPeers.set(next);
@@ -3808,6 +3815,8 @@ export class StreamsStore {
       webrtcLevel: this.peerAudioLevels.getWebrtcAudioLevel(peerB64),
       signalsLevel: voiceController.peerAudioLevels.get(peerB64),
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
+      liveLevel: this.liveAudioOut.level(peerB64),
+      lastLiveAudioMs: this._peerRecord(peerB64)?.liveLastAudioMs,
       now: this.clock.now(),
     }).level;
   }

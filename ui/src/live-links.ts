@@ -25,7 +25,13 @@
  * (`__tests__/no-ambient-clock.test.ts` pins this file).
  */
 import { get, writable, type Writable } from '@holochain-open-dev/stores';
-import type { LiveMediaApi, LiveSession, LiveState, LiveSubscription } from './host/live-media';
+import type {
+  LiveMediaApi,
+  LiveSession,
+  LiveState,
+  LiveSubscription,
+  RawVideoFrame,
+} from './host/live-media';
 import {
   liveEndpointOf,
   originOf,
@@ -44,6 +50,7 @@ import {
   liveRxReport,
 } from './live-link-policy';
 import { decideLivePublishing, type LiveSender } from './live-capture';
+import type { LiveAudioOut } from './live-playout';
 import type { PresenceLogger } from './logging';
 import { resetPeerRecord, type PeerRecord, type PeerRecordResetArm } from './peer-record';
 import type { ConversationPayload } from './room/modules/conversation';
@@ -91,6 +98,8 @@ export type LiveLinksBindings = {
   sendPong: (peer: string) => void;
   /** The send path (`live-capture.ts`). */
   sender: LiveSender;
+  /** Plays received audio (`live-playout.ts`). */
+  audioOut: LiveAudioOut;
   /** `mic.wanted || mic.includeSystemAudio`: is there a microphone output
    *  to send? It chooses the audio source only, never whether audio goes. */
   micOutputWanted: () => boolean;
@@ -132,6 +141,9 @@ export class LiveLinks {
   private publishedVideo = false;
   /** The sender holds capture state that `stop()` of it must clear. */
   private senderActive = false;
+  /** The page's video listeners, one set per peer. They outlive a handle:
+   *  a replaced subscription feeds the same listeners. */
+  private readonly videoListeners = new Map<string, Set<(frame: RawVideoFrame) => void>>();
 
   constructor(private readonly b: LiveLinksBindings) {}
 
@@ -261,6 +273,7 @@ export class LiveLinks {
       const rec = this.b.peerRecord(peer);
       rec?.liveSub?.close();
       if (rec) this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
+      this.b.audioOut.drop(peer);
     }
     this.subscribed.clear();
     this.liveCarried.clear();
@@ -504,8 +517,45 @@ export class LiveLinks {
     // Registered after the record holds the handle, so an event the host
     // delivers at once finds it current.
     sub.on('state', state => this.onSubState(peer, sub, state));
-    sub.on('audio', () => this.stamp(peer, sub, 'liveLastAudioMs'));
-    sub.on('video', () => this.stamp(peer, sub, 'liveLastVideoMs'));
+    sub.on('audio', samples => {
+      if (!this.stamp(peer, sub, 'liveLastAudioMs')) return;
+      try {
+        this.b.audioOut.play(peer, samples);
+      } catch (e) {
+        this.log(`Live audio playout failed [${peer.slice(0, 8)}]: ${errorText(e)}`);
+      }
+    });
+    sub.on('video', frame => {
+      if (!this.stamp(peer, sub, 'liveLastVideoMs')) return;
+      const listeners = this.videoListeners.get(peer);
+      if (!listeners) return;
+      // One listener's failure stops no other and not the stamp above.
+      for (const cb of [...listeners]) {
+        try {
+          cb(frame);
+        } catch (e) {
+          this.log(`Live video listener failed [${peer.slice(0, 8)}]: ${errorText(e)}`);
+        }
+      }
+    });
+  }
+
+  /**
+   * The page's listener for this peer's video frames. The frame is valid
+   * only during the call. Returns the release.
+   */
+  onVideo(peer: string, cb: (frame: RawVideoFrame) => void): () => void {
+    let set = this.videoListeners.get(peer);
+    if (!set) {
+      set = new Set();
+      this.videoListeners.set(peer, set);
+    }
+    set.add(cb);
+    return () => {
+      const current = this.videoListeners.get(peer);
+      current?.delete(cb);
+      if (current?.size === 0) this.videoListeners.delete(peer);
+    };
   }
 
   /** Our own close of the handle: `live-close`, not a table row. */
@@ -515,19 +565,22 @@ export class LiveLinks {
     rec.liveSub?.close();
     this.subscribed.delete(peer);
     this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
+    this.b.audioOut.drop(peer);
     this.publish(peer, reason, true);
   }
 
   /** Per block and per frame: one record write, no store publish. A handle
-   *  that is no longer the record's current one stamps nothing. */
+   *  that is no longer the record's current one stamps nothing and the
+   *  caller plays and paints nothing: the answer says whether it was. */
   private stamp(
     peer: string,
     sub: LiveSubscription,
     field: 'liveLastAudioMs' | 'liveLastVideoMs',
-  ): void {
+  ): boolean {
     const rec = this.b.peerRecord(peer);
-    if (rec?.liveSub !== sub) return;
+    if (rec?.liveSub !== sub) return false;
     this.b.setPeerRecord(peer, { ...rec, [field]: this.b.now() });
+    return true;
   }
 
   private onSubState(peer: string, sub: LiveSubscription, state: LiveState): void {
@@ -584,7 +637,10 @@ export class LiveLinks {
       });
     }
     if (plan.recordReset !== 'none') this.resetRecord(peer, plan.recordReset);
-    if (!this.b.peerRecord(peer)?.liveSub) this.subscribed.delete(peer);
+    if (!this.b.peerRecord(peer)?.liveSub) {
+      this.subscribed.delete(peer);
+      this.b.audioOut.drop(peer);
+    }
     this.publish(peer, plan.reason, plan.emitCarrierSwitch);
   }
 
@@ -603,6 +659,7 @@ export class LiveLinks {
         peer,
         resetPeerRecord({ ...rec, mediaEnded: { ...rec.mediaEnded, live: true } }, 'live-fail'),
       );
+      this.b.audioOut.drop(peer);
     }
     this.subscribed.clear();
     this._liveLinks.set({});

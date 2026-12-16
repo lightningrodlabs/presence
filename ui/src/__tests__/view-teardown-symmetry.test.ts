@@ -631,3 +631,40 @@ describe('module-annotations-share-overlay teardown (share annotations)', () => 
     }
   });
 });
+
+describe('peer-live-video teardown (live carrier receive path)', () => {
+  it('disconnect releases the frame listener and a re-add subscribes again', async () => {
+    await import('../room/elements/peer-live-video');
+    let active = 0;
+    const streamsStore = {
+      liveLinks: {
+        onVideo: (_peer: string, _cb: unknown) => {
+          active += 1;
+          return () => {
+            active -= 1;
+          };
+        },
+      },
+    };
+    const host = document.createElement('div');
+    const el = document.createElement('peer-live-video') as any;
+    el.agentPubKeyB64 = 'uhCAkpeer';
+    el.streamsStore = streamsStore;
+    host.appendChild(el);
+    document.body.appendChild(host);
+    await el.updateComplete;
+    expect(active).toBe(1);
+
+    host.remove();
+    expect(active).toBe(0);
+
+    // A repeat() DOM move: the same element is connected again.
+    const host2 = document.createElement('div');
+    host2.appendChild(el);
+    document.body.appendChild(host2);
+    await el.updateComplete;
+    expect(active).toBe(1);
+    host2.remove();
+    expect(active).toBe(0);
+  });
+});

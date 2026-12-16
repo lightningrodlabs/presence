@@ -7081,4 +7081,115 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(fakes.sender.reconciles).toBe(0);
     });
   });
+
+  describe('the live carrier (Task 14): the receive path', () => {
+    const block = (v: number): Float32Array => new Float32Array(960).fill(v);
+    const frame = () => ({ width: 4, height: 2, data: new Uint8Array(12) });
+
+    it('an audio block of the current subscription plays for that peer, and stamps', async () => {
+      const s = await connectedSeat();
+      subsOf(s)[0].emitAudio(block(0.25));
+      expect(s.audioOut.plays).toHaveLength(1);
+      expect(s.audioOut.plays[0].peer).toBe(peerLower);
+      expect(s.audioOut.plays[0].samples[0]).toBeCloseTo(0.25, 6);
+      expect(s.store._peerRecords.get(peerLower)?.liveLastAudioMs).toBe(s.clock.now());
+    });
+
+    it('a block from a handle that is not the current one plays nothing and stamps nothing', async () => {
+      const s = await connectedSeat();
+      const sub = subsOf(s)[0];
+      s.store.liveLinks.onPeerLeave(peerLower);
+      const stampBefore = s.store._peerRecords.get(peerLower)?.liveLastAudioMs;
+      sub.emitLateAudio(block(0.25));
+      expect(s.audioOut.plays).toHaveLength(0);
+      expect(s.store._peerRecords.get(peerLower)?.liveLastAudioMs).toBe(stampBefore);
+    });
+
+    it('every place that clears the handle drops the playout for the peer', async () => {
+      const left = await connectedSeat();
+      left.store.liveLinks.onPeerLeave(peerLower);
+      expect(left.audioOut.drops).toContain(peerLower);
+
+      const failed = await connectedSeat();
+      subsOf(failed)[0].emitState({ state: 'failed', reason: 'gone' });
+      expect(failed.audioOut.drops).toContain(peerLower);
+
+      const lost = await connectedSeat();
+      lost.live.sessions[0].lose('host ended');
+      expect(lost.audioOut.drops).toContain(peerLower);
+
+      const stopped = await connectedSeat();
+      await stopped.store.liveLinks.stop();
+      expect(stopped.audioOut.drops).toContain(peerLower);
+
+      const still = await connectedSeat();
+      expect(still.audioOut.drops).toEqual([]);
+    });
+
+    it('toggleSoftMute reaches the playout, both ways', async () => {
+      const s = await connectedSeat();
+      s.store.toggleSoftMute(peerLower);
+      s.store.toggleSoftMute(peerLower);
+      expect(s.audioOut.muteCalls).toEqual([
+        { peer: peerLower, muted: true },
+        { peer: peerLower, muted: false },
+      ]);
+    });
+
+    it('a peer muted before its live audio starts is muted before its first block', async () => {
+      const s = await subscribedSeat();
+      s.store.toggleSoftMute(peerLower);
+      subsOf(s)[0].emitState({ state: 'connected' });
+      subsOf(s)[0].emitAudio(block(0.1));
+      expect(s.audioOut.events).toEqual([`mute ${peerLower} true`, `play ${peerLower}`]);
+    });
+
+    it('audioLevelFor reads the playout level while the carrier is live, and 0 once the block is old', async () => {
+      const s = await connectedSeat();
+      expect(s.store.liveLinks.liveLinkFor(peerLower)).toEqual({ rx: 'connected', peerRx: 'connected' });
+      s.audioOut.levels.set(peerLower, 0.7);
+      subsOf(s)[0].emitAudio(block(0.7));
+      expect(s.store.audioLevelFor(peerLower)).toBe(0.7);
+      s.clock.advance(SIGNALS_LEVEL_HOLD_MS);
+      expect(s.store.audioLevelFor(peerLower)).toBe(0);
+    });
+
+    it('onVideo delivers frames of the current handle to every listener, once per frame', async () => {
+      const s = await connectedSeat();
+      const a: unknown[] = [];
+      const b: unknown[] = [];
+      const offA = s.store.liveLinks.onVideo(peerLower, f => a.push(f));
+      s.store.liveLinks.onVideo(peerLower, f => b.push(f));
+      subsOf(s)[0].emitVideo(frame());
+      expect(a).toHaveLength(1);
+      expect(b).toHaveLength(1);
+      offA();
+      subsOf(s)[0].emitVideo(frame());
+      expect(a).toHaveLength(1);
+      expect(b).toHaveLength(2);
+      expect(s.store._peerRecords.get(peerLower)?.liveLastVideoMs).toBe(s.clock.now());
+    });
+
+    it('a listener that throws stops no other listener and not the stamp', async () => {
+      const s = await connectedSeat();
+      const got: unknown[] = [];
+      s.store.liveLinks.onVideo(peerLower, () => {
+        throw new Error('listener bug');
+      });
+      s.store.liveLinks.onVideo(peerLower, f => got.push(f));
+      subsOf(s)[0].emitVideo(frame());
+      expect(got).toHaveLength(1);
+      expect(s.store._peerRecords.get(peerLower)?.liveLastVideoMs).toBe(s.clock.now());
+    });
+
+    it('a frame from a handle that is not the current one reaches no listener', async () => {
+      const s = await connectedSeat();
+      const got: unknown[] = [];
+      s.store.liveLinks.onVideo(peerLower, f => got.push(f));
+      const sub = subsOf(s)[0];
+      s.store.liveLinks.onPeerLeave(peerLower);
+      sub.emitVideo(frame());
+      expect(got).toEqual([]);
+    });
+  });
 });

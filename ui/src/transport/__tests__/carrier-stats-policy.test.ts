@@ -320,7 +320,7 @@ describe('decideMeterLevel — the tile meter reads the active carrier only, and
   const FRESH = NOW - 20;
   const STALE = NOW - SIGNALS_LEVEL_HOLD_MS;
 
-  const table: Array<[string, Omit<Parameters<typeof decideMeterLevel>[0], 'liveLink' | 'preference'>, ReturnType<typeof decideMeterLevel>]> = [
+  const table: Array<[string, Omit<Parameters<typeof decideMeterLevel>[0], 'liveLink' | 'preference' | 'liveLevel' | 'lastLiveAudioMs'>, ReturnType<typeof decideMeterLevel>]> = [
     // The field report (2026-10-01): a muted peer on WebRTC is digital
     // silence (analyser 0); the meter must NOT fall through to the last
     // signals peak left over from before WebRTC took over.
@@ -355,7 +355,13 @@ describe('decideMeterLevel — the tile meter reads the active carrier only, and
 
   it.each(table)('%s', (_name, input, expected) => {
     expect(
-      decideMeterLevel({ liveLink: undefined, preference: 'webrtc-first', ...input }),
+      decideMeterLevel({
+        liveLink: undefined,
+        preference: 'webrtc-first',
+        liveLevel: undefined,
+        lastLiveAudioMs: undefined,
+        ...input,
+      }),
     ).toEqual(expected);
   });
 });
@@ -412,18 +418,36 @@ describe('live carrier in the RTT fold and the meter', () => {
       }),
     ).toEqual({ action: 'fold', reason: 'live-active', ewmaMs: 100, emitQualityCheck: false });
   });
-  it('decideMeterLevel: a live carrier reads no signals peak', () => {
-    expect(
-      decideMeterLevel({
-        slot: undefined,
-        liveLink: live,
-        preference: 'webrtc-first',
-        webrtcLevel: 0.4,
-        signalsLevel: 0.8,
-        lastVoiceMs: 990,
-        now: 1000,
-      }),
-    ).toEqual({ level: 0, reason: 'live-no-level' });
+  describe('decideMeterLevel: a live carrier reads the live level only', () => {
+    const base = {
+      slot: undefined,
+      liveLink: live,
+      preference: 'webrtc-first' as const,
+      webrtcLevel: 0.4,
+      signalsLevel: 0.8,
+      lastVoiceMs: 990,
+      now: 1000,
+    };
+    it('a block inside the hold gives the live level', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: 0.3, lastLiveAudioMs: 1000 - SIGNALS_LEVEL_HOLD_MS + 1 }),
+      ).toEqual({ level: 0.3, reason: 'live-fresh' });
+    });
+    it('a block at the hold boundary reads 0', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: 0.3, lastLiveAudioMs: 1000 - SIGNALS_LEVEL_HOLD_MS }),
+      ).toEqual({ level: 0, reason: 'live-stale' });
+    });
+    it('no block ever reads 0 (stale), never the signals peak', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: undefined, lastLiveAudioMs: undefined }),
+      ).toEqual({ level: 0, reason: 'live-stale' });
+    });
+    it('a level with no arrival stamp is not trusted', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: 0.3, lastLiveAudioMs: undefined }),
+      ).toEqual({ level: 0, reason: 'live-stale' });
+    });
   });
   it('decideFlowGlyph: a live carrier is idle with its own reason', () => {
     expect(

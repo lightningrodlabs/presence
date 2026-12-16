@@ -55,6 +55,7 @@ import type {
   RawVideoFrame,
 } from './host/live-media';
 import type { LiveSender, LiveWant } from './live-capture';
+import type { LiveAudioOut } from './live-playout';
 
 /** Map-backed KeyValueStore with the Web Storage API subset. */
 export class FakeKeyValueStore {
@@ -646,9 +647,38 @@ export class FakeLiveSender implements LiveSender {
   }
 }
 
+/** Records what the live carrier asks of the audio playout
+ *  (`live-playout.ts`). `levels` is what `level` answers. */
+export class FakeLiveAudioOut implements LiveAudioOut {
+  plays: Array<{ peer: string; samples: Float32Array }> = [];
+  muteCalls: Array<{ peer: string; muted: boolean }> = [];
+  drops: string[] = [];
+  /** Every call in order: `play <peer>`, `mute <peer> <bool>`, `drop <peer>`. */
+  events: string[] = [];
+  levels = new Map<string, number>();
+
+  play(peer: string, samples: Float32Array): void {
+    // The block is valid only during the call, as with the host.
+    this.plays.push({ peer, samples: new Float32Array(samples) });
+    this.events.push(`play ${peer}`);
+  }
+  setMuted(peer: string, muted: boolean): void {
+    this.muteCalls.push({ peer, muted });
+    this.events.push(`mute ${peer} ${muted}`);
+  }
+  level(peer: string): number | undefined {
+    return this.levels.get(peer);
+  }
+  drop(peer: string): void {
+    this.drops.push(peer);
+    this.events.push(`drop ${peer}`);
+  }
+}
+
 export type FakeDeps = {
   deps: StreamsStoreDeps;
   sender: FakeLiveSender;
+  audioOut: FakeLiveAudioOut;
   clock: Clock;
   bus: FakeSignalBus;
   local: FakeKeyValueStore;
@@ -678,6 +708,7 @@ export function makeFakeDeps(
   const storage: StorageDep = { local, session };
   const transports: Partial<Record<TransportPurpose, FakeTransport>> = {};
   const sender = new FakeLiveSender();
+  const audioOut = new FakeLiveAudioOut();
   const deps: StreamsStoreDeps = {
     clock,
     storage,
@@ -696,6 +727,7 @@ export function makeFakeDeps(
       : {}),
     ...(opts.hostWebrtc !== undefined ? { hostWebrtc: opts.hostWebrtc } : {}),
     liveSender: sender,
+    liveAudioOut: audioOut,
   };
-  return { deps, sender, clock, bus, local, session, transports };
+  return { deps, sender, audioOut, clock, bus, local, session, transports };
 }
