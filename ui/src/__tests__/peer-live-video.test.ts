@@ -9,6 +9,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import '../room/elements/peer-live-video';
 import { i420Bytes } from '../live-frames';
 
+let clears = 0;
+let noContext = false;
 const puts: Array<{ w: number; h: number; first: number[] }> = [];
 const imageDatas: unknown[] = [];
 
@@ -16,7 +18,7 @@ beforeAll(() => {
   Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
     configurable: true,
     writable: true,
-    value: () => ({
+    value: () => noContext ? null : ({
       createImageData: (w: number, h: number) => {
         const d = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
         imageDatas.push(d);
@@ -24,13 +26,15 @@ beforeAll(() => {
       },
       putImageData: (d: { width: number; height: number; data: Uint8ClampedArray }) =>
         puts.push({ w: d.width, h: d.height, first: Array.from(d.data.slice(0, 4)) }),
-      clearRect: () => {},
+      clearRect: () => { clears++; },
     }),
   });
 });
 
 afterEach(() => {
   puts.length = 0;
+  clears = 0;
+  noContext = false;
   imageDatas.length = 0;
   document.body.innerHTML = '';
 });
@@ -137,6 +141,70 @@ describe('peer-live-video', () => {
     const f = fakeStore();
     await mount(f);
     expect(() => f.push('peerA', { width: 4, height: 2, data: new Uint8Array(3) })).not.toThrow();
+    expect(puts).toHaveLength(0);
+  });
+
+  it('a peer change clears the canvas before any frame of the new peer', async () => {
+    const f = fakeStore();
+    const el = await mount(f);
+    f.push('peerA', frame(4, 2));
+    const before = clears;
+    el.agentPubKeyB64 = 'peerB';
+    await el.updateComplete;
+    expect(clears).toBeGreaterThan(before);
+    expect(puts).toHaveLength(1);
+  });
+
+  it('a store change and removal clear the canvas', async () => {
+    const f = fakeStore();
+    const g = fakeStore();
+    const el = await mount(f);
+    f.push('peerA', frame(4, 2));
+    let before = clears;
+    el.streamsStore = g.store;
+    await el.updateComplete;
+    expect(clears).toBeGreaterThan(before);
+    before = clears;
+    el.remove();
+    expect(clears).toBeGreaterThan(before);
+  });
+
+  it('a late frame of the old peer paints nothing', async () => {
+    const f = fakeStore();
+    const el = await mount(f);
+    let late: ((fr: any) => void) | undefined;
+    f.onVideo.mockImplementationOnce((_p: string, cb: any) => {
+      late = cb;
+      return () => {};
+    });
+    el.agentPubKeyB64 = 'peerB';
+    await el.updateComplete;
+    el.agentPubKeyB64 = 'peerC';
+    await el.updateComplete;
+    // `late` is peerB's callback, released when peerC took over.
+    late?.(frame(4, 2));
+    expect(puts).toHaveLength(0);
+  });
+
+  it('a frame with zero width or height paints nothing and leaves the canvas size', async () => {
+    const f = fakeStore();
+    const el = await mount(f);
+    f.push('peerA', frame(4, 2));
+    f.push('peerA', { width: 0, height: 2, data: new Uint8Array(0) });
+    f.push('peerA', { width: 4, height: 0, data: new Uint8Array(0) });
+    const canvas = el.renderRoot.querySelector('canvas') as HTMLCanvasElement;
+    expect([canvas.width, canvas.height]).toEqual([4, 2]);
+    expect(puts).toHaveLength(1);
+  });
+
+  it('a canvas with no 2D context paints nothing and leaves the canvas size', async () => {
+    const f = fakeStore();
+    const el = await mount(f);
+    const canvas = el.renderRoot.querySelector('canvas') as HTMLCanvasElement;
+    const [w, h] = [canvas.width, canvas.height];
+    noContext = true;
+    expect(() => f.push('peerA', frame(4, 2))).not.toThrow();
+    expect([canvas.width, canvas.height]).toEqual([w, h]);
     expect(puts).toHaveLength(0);
   });
 });

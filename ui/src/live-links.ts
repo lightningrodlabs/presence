@@ -519,6 +519,9 @@ export class LiveLinks {
     sub.on('state', state => this.onSubState(peer, sub, state));
     sub.on('audio', samples => {
       if (!this.stamp(peer, sub, 'liveLastAudioMs')) return;
+      // The stamp is the link's heartbeat. Playing waits for the carrier:
+      // another carrier is carrying this peer's audio otherwise.
+      if (!this.liveIsActive(peer)) return;
       try {
         this.b.audioOut.play(peer, samples);
       } catch (e) {
@@ -527,6 +530,7 @@ export class LiveLinks {
     });
     sub.on('video', frame => {
       if (!this.stamp(peer, sub, 'liveLastVideoMs')) return;
+      if (!this.liveIsActive(peer)) return;
       const listeners = this.videoListeners.get(peer);
       if (!listeners) return;
       // One listener's failure stops no other and not the stamp above.
@@ -538,6 +542,18 @@ export class LiveLinks {
         }
       }
     });
+  }
+
+  /** Is iroh-live the peer's active carrier (`decideCarrier`, the inputs
+   *  `statsFor` uses)? */
+  private liveIsActive(peer: string): boolean {
+    return (
+      decideCarrier({
+        webrtcSlot: this.b.webrtcSlot(peer),
+        liveLink: get(this._liveLinks)[peer],
+        preference: this.b.myPreference(),
+      }).carrier === 'live'
+    );
   }
 
   /**
@@ -723,6 +739,8 @@ export class LiveLinks {
       return;
     }
     this.liveCarried.delete(peer);
+    // Leaving live: no scheduled head may linger under another carrier.
+    this.b.audioOut.drop(peer);
     if (!emitSwitch) return;
     this.b.logger.logAgentEvent({
       agent: peer,

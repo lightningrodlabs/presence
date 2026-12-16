@@ -93,6 +93,14 @@ describe('LivePlayout', () => {
     expect(ctx.sources[1].connectedTo[0]).toBe(ctx.destination);
   });
 
+  it('a muted peer keeps its meter level, with nothing connected to the destination', () => {
+    const { ctx, playout } = make();
+    playout.setMuted('a', true);
+    playout.play('a', block(0.9));
+    expect(playout.level('a')).toBeCloseTo(0.9, 6);
+    expect(ctx.sources[0].connectedTo).toEqual([]);
+  });
+
   it('negative control: an unmuted peer is connected', () => {
     const { ctx, playout } = make();
     playout.play('b', block());

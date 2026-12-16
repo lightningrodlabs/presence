@@ -78,9 +78,11 @@ export class PeerLiveVideo extends LitElement {
   private _subscribe(): void {
     if (this._unsubscribe || !this.agentPubKeyB64 || !this.streamsStore) return;
     this._subscribedTo = { peer: this.agentPubKeyB64, store: this.streamsStore };
-    this._unsubscribe = this.streamsStore.liveLinks.onVideo(this.agentPubKeyB64, frame =>
-      this._paint(frame),
-    );
+    const held = this._subscribedTo;
+    // A frame delivered after the release paints nothing.
+    this._unsubscribe = this.streamsStore.liveLinks.onVideo(this.agentPubKeyB64, frame => {
+      if (this._subscribedTo === held) this._paint(frame);
+    });
   }
 
   private _teardown(): void {
@@ -88,19 +90,24 @@ export class PeerLiveVideo extends LitElement {
     this._unsubscribe = null;
     this._subscribedTo = null;
     this._image = null;
+    // The next picture may be another peer's.
+    const canvas = this.renderRoot?.querySelector?.('canvas') as HTMLCanvasElement | null;
+    canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
   }
 
   private _paint(frame: RawVideoFrame): void {
     const canvas = this.renderRoot?.querySelector?.('canvas') as HTMLCanvasElement | null;
     if (!canvas) return;
     const { width, height } = frame;
+    const even = (n: number) => Number.isInteger(n) && n > 0 && n % 2 === 0;
+    if (!even(width) || !even(height)) return;
     if (frame.data.length !== i420Bytes(width, height)) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
     }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
     if (!this._image || this._image.width !== width || this._image.height !== height) {
       this._image = ctx.createImageData(width, height);
     }

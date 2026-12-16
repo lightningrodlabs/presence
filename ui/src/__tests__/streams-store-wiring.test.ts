@@ -7126,6 +7126,58 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(still.audioOut.drops).toEqual([]);
     });
 
+    describe('only the active carrier plays and paints', () => {
+      it('(a) our half connected, the peer half not reported: stamps, plays and paints nothing', async () => {
+        const s = await subscribedSeat();
+        subsOf(s)[0].emitState({ state: 'connected' });
+        const got: unknown[] = [];
+        s.store.liveLinks.onVideo(peerLower, f => got.push(f));
+        subsOf(s)[0].emitAudio(block(0.5));
+        subsOf(s)[0].emitVideo(frame());
+        expect(s.audioOut.plays).toEqual([]);
+        expect(got).toEqual([]);
+        const rec = s.store._peerRecords.get(peerLower);
+        expect(rec?.liveLastAudioMs).toBe(s.clock.now());
+        expect(rec?.liveLastVideoMs).toBe(s.clock.now());
+      });
+
+      it('(b) both halves connected: both are delivered', async () => {
+        const s = await connectedSeat();
+        const got: unknown[] = [];
+        s.store.liveLinks.onVideo(peerLower, f => got.push(f));
+        subsOf(s)[0].emitAudio(block(0.5));
+        subsOf(s)[0].emitVideo(frame());
+        expect(s.audioOut.plays).toHaveLength(1);
+        expect(got).toHaveLength(1);
+      });
+
+      it('(c) both halves connected plus a connected WebRTC slot, webrtc-first: not delivered', async () => {
+        const s = await connectedSeat();
+        await s.store.setMediaPreference('webrtc-first');
+        s.transports.media!.emitPhase(peerLower, 'c-1', 'signaling');
+        s.transports.media!.emitPhase(peerLower, 'c-1', 'connected', 'signaling');
+        expect(get(s.store._openConnections)[peerLower]?.connected).toBe(true);
+        const got: unknown[] = [];
+        s.store.liveLinks.onVideo(peerLower, f => got.push(f));
+        subsOf(s)[0].emitAudio(block(0.5));
+        subsOf(s)[0].emitVideo(frame());
+        expect(s.audioOut.plays).toEqual([]);
+        expect(got).toEqual([]);
+      });
+
+      it('(d) the peer half fails while the handle is kept: later blocks are not delivered and the playout was dropped once', async () => {
+        const s = await connectedSeat();
+        subsOf(s)[0].emitAudio(block(0.5));
+        expect(s.audioOut.plays).toHaveLength(1);
+        await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'failed' });
+        expect(s.store._peerRecords.get(peerLower)?.liveSub).toBe(subsOf(s)[0]);
+        expect(s.audioOut.drops).toEqual([peerLower]);
+        subsOf(s)[0].emitAudio(block(0.5));
+        expect(s.audioOut.plays).toHaveLength(1);
+        expect(s.audioOut.drops).toEqual([peerLower]);
+      });
+    });
+
     it('toggleSoftMute reaches the playout, both ways', async () => {
       const s = await connectedSeat();
       s.store.toggleSoftMute(peerLower);
@@ -7140,6 +7192,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       const s = await subscribedSeat();
       s.store.toggleSoftMute(peerLower);
       subsOf(s)[0].emitState({ state: 'connected' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
       subsOf(s)[0].emitAudio(block(0.1));
       expect(s.audioOut.events).toEqual([`mute ${peerLower} true`, `play ${peerLower}`]);
     });
