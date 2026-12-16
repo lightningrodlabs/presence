@@ -10,6 +10,7 @@ fn main() {
             "remove_space",
             "network_in_use",
             "save_text_file",
+            "live_endpoint",
         ]),
     ))
     .expect("failed to run tauri-build");

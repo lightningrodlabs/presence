@@ -135,11 +135,18 @@ describe('isMediaLive', () => {
   const table: Array<{
     name: string;
     webrtcConnected: boolean;
+    liveConnected?: boolean;
     lastVoiceMs?: number;
     lastFilmstripMs?: number;
     expected: boolean;
   }> = [
     { name: 'webrtc connected alone is live', webrtcConnected: true, expected: true },
+    {
+      name: 'live connected alone is live',
+      webrtcConnected: false,
+      liveConnected: true,
+      expected: true,
+    },
     { name: 'nothing at all is not live', webrtcConnected: false, expected: false },
     {
       name: 'voice inside the window is live',
@@ -173,6 +180,7 @@ describe('isMediaLive', () => {
       expect(
         isMediaLive({
           webrtcConnected: row.webrtcConnected,
+          liveConnected: row.liveConnected ?? false,
           lastVoiceMs: row.lastVoiceMs,
           lastFilmstripMs: row.lastFilmstripMs,
           ...base,
@@ -182,12 +190,46 @@ describe('isMediaLive', () => {
   }
 });
 
+describe('computePresentPeers with live links', () => {
+  it('a peer with a connected live link is present by media alone', () => {
+    expect(
+      computePresentPeers({
+        activeAgents: [],
+        openConnections: {},
+        liveLinks: { a: { rx: 'connected', peerRx: 'connected' } },
+        lastVoiceMs: new Map(),
+        lastFilmstripMs: new Map(),
+        blocked: [],
+        myPubKey: 'me',
+        now: NOW,
+        mediaLiveWindowMs: MEDIA_LIVE_WINDOW_MS,
+      }),
+    ).toEqual(['a']);
+  });
+  it('a half-up live link is not present', () => {
+    expect(
+      computePresentPeers({
+        activeAgents: [],
+        openConnections: {},
+        liveLinks: { a: { rx: 'connected', peerRx: undefined } },
+        lastVoiceMs: new Map(),
+        lastFilmstripMs: new Map(),
+        blocked: [],
+        myPubKey: 'me',
+        now: NOW,
+        mediaLiveWindowMs: MEDIA_LIVE_WINDOW_MS,
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe('computePresentPeers', () => {
   const base = {
     blocked: [] as string[],
     myPubKey: 'me',
     now: NOW,
     mediaLiveWindowMs: MEDIA_LIVE_WINDOW_MS,
+    liveLinks: {},
   };
   const noVoice = new Map<string, number>();
   const noFilmstrip = new Map<string, number>();
@@ -198,6 +240,7 @@ describe('computePresentPeers', () => {
         ...base,
         activeAgents: ['b', 'a'],
         openConnections: {},
+        liveLinks: {},
         lastVoiceMs: noVoice,
         lastFilmstripMs: noFilmstrip,
       })
@@ -210,6 +253,7 @@ describe('computePresentPeers', () => {
         ...base,
         activeAgents: [],
         openConnections: { a: { connected: true } },
+        liveLinks: {},
         lastVoiceMs: noVoice,
         lastFilmstripMs: noFilmstrip,
       })
@@ -222,6 +266,7 @@ describe('computePresentPeers', () => {
         ...base,
         activeAgents: [],
         openConnections: {},
+        liveLinks: {},
         lastVoiceMs: new Map([['a', NOW - 100]]),
         lastFilmstripMs: noFilmstrip,
       })
@@ -234,6 +279,7 @@ describe('computePresentPeers', () => {
         ...base,
         activeAgents: [],
         openConnections: { a: { connected: false } },
+        liveLinks: {},
         lastVoiceMs: noVoice,
         lastFilmstripMs: noFilmstrip,
       })
@@ -246,6 +292,7 @@ describe('computePresentPeers', () => {
         ...base,
         activeAgents: ['z'],
         openConnections: { c: { connected: true }, b: { connected: true } },
+        liveLinks: {},
         lastVoiceMs: noVoice,
         lastFilmstripMs: noFilmstrip,
       })
@@ -259,6 +306,7 @@ describe('computePresentPeers', () => {
         blocked: ['a'],
         activeAgents: [],
         openConnections: { a: { connected: true }, me: { connected: true } },
+        liveLinks: {},
         lastVoiceMs: noVoice,
         lastFilmstripMs: noFilmstrip,
       })
@@ -271,6 +319,7 @@ describe('computePresentPeers', () => {
         ...base,
         activeAgents: ['a'],
         openConnections: { a: { connected: true } },
+        liveLinks: {},
         lastVoiceMs: noVoice,
         lastFilmstripMs: noFilmstrip,
       })
@@ -283,6 +332,7 @@ describe('carrier-hold', () => {
   const noFilmstrip = new Map<string, number>();
   const base = {
     openConnections: {},
+    liveLinks: {},
     lastVoiceMs: noVoice,
     lastFilmstripMs: noFilmstrip,
     blocked: [] as string[],

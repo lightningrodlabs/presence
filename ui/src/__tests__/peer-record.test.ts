@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { LiveSubscription, LiveSubscriptionStats } from '../host/live-media';
 import { initialPeerRecord, resetPeerRecord, type PeerRecord } from '../peer-record';
 
 describe('initialPeerRecord', () => {
@@ -33,6 +34,18 @@ function fullRecord(): PeerRecord {
     profileAskedAt: 25,
     profileStoredAt: 26,
     connectionEpoch: 14,
+    liveSub: { id: 'sub' } as unknown as LiveSubscription,
+    liveSubEndpointId: 'endpoint-1',
+    liveHandleConnected: true,
+    liveSubscribedAtMs: 29,
+    liveRx: 'connected',
+    livePeerRx: 'connected',
+    liveLastAudioMs: 31, liveLastVideoMs: 32,
+    liveConnectedSinceMs: 30,
+    liveStaleCycles: 2,
+    liveStats: { id: 'stats' } as unknown as LiveSubscriptionStats,
+    mediaAttempt: 'live',
+    mediaEnded: { webrtc: true, live: true },
   };
 }
 
@@ -69,6 +82,8 @@ describe('resetPeerRecord', () => {
       lastHeardMs: undefined,
       audioSilentSince: undefined, videoSilentSince: undefined,
       deadTrackEscalations: undefined,
+      liveRx: undefined, livePeerRx: undefined, mediaAttempt: undefined,
+      mediaEnded: { webrtc: false, live: false },
       // profileSentAt, profileAskedAt and profileStoredAt survive the leave
       // (session survivors, like connectionEpoch; final review I1).
       // iceDisconnectedAt survives this row alone — the nested close row
@@ -84,6 +99,50 @@ describe('resetPeerRecord', () => {
     expect(resetPeerRecord(fullRecord(), 'screen-in-close')).toEqual({
       ...fullRecord(), screenShareStream: undefined,
     });
+  });
+  const LIVE_CLEARED = {
+    liveSub: undefined, liveSubEndpointId: undefined,
+    liveHandleConnected: undefined, liveSubscribedAtMs: undefined,
+    liveLastAudioMs: undefined, liveLastVideoMs: undefined,
+    liveConnectedSinceMs: undefined,
+    liveStaleCycles: 0, liveStats: undefined,
+  };
+  it('live-close wipes the live session and our receive state, keeps the peer report and the attempt', () => {
+    expect(resetPeerRecord(fullRecord(), 'live-close')).toEqual({
+      ...fullRecord(), ...LIVE_CLEARED, liveRx: undefined,
+    });
+  });
+  it('live-fail wipes the live session and marks our receive state failed', () => {
+    expect(resetPeerRecord(fullRecord(), 'live-fail')).toEqual({
+      ...fullRecord(), ...LIVE_CLEARED, liveRx: 'failed',
+    });
+  });
+  it('live-leave wipes everything live-close and media-leave-residue wipe', () => {
+    expect(resetPeerRecord(fullRecord(), 'live-leave')).toEqual({
+      ...fullRecord(), ...LIVE_CLEARED,
+      liveRx: undefined, livePeerRx: undefined, mediaAttempt: undefined,
+      mediaEnded: { webrtc: false, live: false },
+      videoStream: undefined, pendingInits: undefined,
+      qualityBucket: undefined, lastDisconnectTime: undefined,
+      lastReconcileTime: undefined, signalsRttEwma: undefined,
+      lastPongEchoT0: undefined, lastHeardMs: undefined,
+      audioSilentSince: undefined, videoSilentSince: undefined,
+      deadTrackEscalations: undefined,
+    });
+  });
+  it.each(['media-leave-residue', 'live-leave'] as const)(
+    '%s hands back a fresh mediaEnded object, not the input\'s', arm => {
+      const input = fullRecord();
+      const out = resetPeerRecord(input, arm);
+      expect(out.mediaEnded).not.toBe(input.mediaEnded);
+      expect(resetPeerRecord(fullRecord(), arm).mediaEnded).not.toBe(out.mediaEnded);
+    });
+  it('a new record starts with no live state', () => {
+    const r = initialPeerRecord();
+    expect(r.liveSub).toBeUndefined();
+    expect(r.liveStaleCycles).toBe(0);
+    expect(r.mediaEnded).toEqual({ webrtc: false, live: false });
+    expect(initialPeerRecord().mediaEnded).not.toBe(r.mediaEnded);
   });
   it('does not mutate its input', () => {
     const input = fullRecord();

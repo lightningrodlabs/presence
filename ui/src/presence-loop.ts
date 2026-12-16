@@ -172,6 +172,11 @@ export type PresenceLoopBindings = {
    *  pong's `profileHash` after the roster merge (`profile-exchange.ts`).
    *  Never throws; its ask is fire-and-forget. */
   onPongProfileHash: (peerB64: AgentPubKeyB64, hash: number | undefined) => void;
+  /** `LiveLinks.tick`, late-bound: the live audience, once per presence tick. */
+  liveTick: () => void;
+  /** `LiveLinks.checkHealth`, late-bound: the frozen-link rule and the stats
+   *  poll of live links. The ping cycle does not wait for it. */
+  liveCheckHealth: () => Promise<void>;
 };
 
 export class PresenceLoop {
@@ -578,6 +583,14 @@ export class PresenceLoop {
     // Health check for dead tracks (bytesReceived stall detection)
     await this.bindings.checkTrackHealth();
 
+    // Live links: not awaited, so a stats read that never settles holds
+    // nothing. The frozen rule inside runs from stamps.
+    this.bindings.liveCheckHealth().catch(e => {
+      this.bindings.logger.logCustomMessage(
+        `Live health check failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    });
+
     // Scan for sustained audibility outages with a relay opportunity
     this.bindings.checkAudibilityOutages();
 
@@ -650,5 +663,6 @@ export class PresenceLoop {
   onPresenceTick(): void {
     this._emitPresenceForensics();
     this._presenceTick.update(n => n + 1);
+    this.bindings.liveTick();
   }
 }

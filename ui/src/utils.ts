@@ -83,6 +83,8 @@ export function audioLinkToColor(
       return '#48e708';
     case 'signals':
       return '#48a8e7'; // distinct shade so carrier is legible at a glance
+    case 'live':
+      return '#a878e7';
     case 'negotiating':
       return 'blue';
     case 'muted':
@@ -104,6 +106,8 @@ export function audioLinkToText(state: AudioLinkState): string {
       return 'audible (webrtc)';
     case 'signals':
       return 'audible (signals)';
+    case 'live':
+      return 'audible (iroh-live)';
     case 'negotiating':
       return 'negotiating...';
     case 'muted':

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { VoiceCarrier } from '../voice-carrier.js';
+import { voiceCaptureWorkletUrl } from '../voice-capture.js';
 import { makeFakeHost } from './fake-host.js';
 import { ManualClock } from './manual-clock.js';
 import type { OpusPacket, VoiceHost } from '../types.js';
@@ -429,6 +430,23 @@ describe('VoiceCarrier.startCapture failure arm', () => {
     // The failure did not latch a handle: the next attempt acquires again.
     await expect(voice.startCapture()).resolves.toBe(false);
     expect(acquires).toBe(2);
+  });
+
+  it('the default worklet url is the exported voiceCaptureWorkletUrl()', async () => {
+    const { host } = hostWithMicSpy();
+    voice.bind(host);
+    let seen: string | undefined;
+    (voice as any).capture = {
+      start: async (_c: unknown, _t: unknown, _f: unknown, url: string) => {
+        seen = url;
+        return true;
+      },
+      stop() {},
+      replaceTrack() {},
+    };
+    expect(await voice.startCapture()).toBe(true);
+    expect(seen).toBe(voiceCaptureWorkletUrl());
+    expect(seen).toMatch(/voice-capture-worklet\.js$/);
   });
 
   it('succeeds and holds the handle when capture.start resolves true', async () => {

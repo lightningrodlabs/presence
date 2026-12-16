@@ -1,0 +1,8 @@
+target/
+build.log
+node_modules/
+gen/
+*.log
+.iroh-live-relaxed/
+with-holochain/permissions/
+target-hw/

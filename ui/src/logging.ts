@@ -158,6 +158,21 @@ export type SimpleEventType =
   | 'PeerLeave'
   // Carrier (WebRTC ↔ signals) transition for a given peer's audio.
   | 'CarrierSwitch'
+  // Not an event: the custom line (`logCustomMessage`) written by `LiveLinks`
+  // (live-links.ts): `LiveLink peer=<8 chars> att=<webrtc|live|none|->
+  // rx=<connecting|connected|failed|-> prx=<same>` once per change of our
+  // attempt, our receive half or the peer's report of its half, per peer
+  // (`formatLiveLinkLine`, live-link-policy.ts). It says why a link is not
+  // live. Our half reads `connected` only once audio arrived on the
+  // handle. Written only on a host with the iroh-live seam.
+  //
+  // A live (iroh-live) link torn down by the frozen rule. `detail` is the
+  // reason from `decideLiveFrozen`: `audio-frozen` (a connected half got
+  // no audio block within the window; audio is the link's heartbeat) or
+  // `connect-timeout` (a half stayed connecting past the same window,
+  // measured from the subscribe). Emitted by `LiveLinks.checkHealth`
+  // (live-links.ts) once per teardown.
+  | 'LiveFrozen'
   // Bucketed change in (carrier, rtt-bucket, loss-bucket). Emitted only
   // when the bucket actually changes, so the log volume scales with
   // real quality changes rather than poll rate.
@@ -260,7 +275,19 @@ export type SimpleEventType =
   // congested report) and its phase (`ph`: `search` before the first cut,
   // `track` after it; builds of 2026-12-03 to 2026-12-07, never
   // released, wrote `hold` and `episode`);
-  // `noack` = the target sent no report yet. `vrx` has no `loss=`
+  // `noack` = the target sent no report yet. A peer on the live carrier
+  // (iroh-live, `carrier=live`) has no `miss=`/`loss=` and a part
+  // `live path=<direct|relay|unknown> rend=<rendition> dec=<decoder>
+  // fps=<n> delay=<ms> vf=<frames>/<dropped>/<failed> ab=<blocks>/<dropped>
+  // prx=<state>`: the subscription as the seam reports it. `dec` names the
+  // decoder as the wrapper does (`openh264`), `fps` is received video
+  // frames per second between this record and the previous one (`-` on the
+  // first record of a subscription), `delay` the player's playout delay,
+  // `vf`/`ab` cumulative video frames and audio blocks (received/dropped/
+  // failed; `vf=-`/`ab=-` before the first stats read of the
+  // subscription), `prx` the peer's report of its receive half of us.
+  // `path` and `delay` are the last sample the stats read gave, not a
+  // figure over the window. No bitrate. `-` = unknown. `vrx` has no `loss=`
   // (deleted 2026-12-03): the sender skips clips for a slow target by
   // design, so a seq gap is not a loss; `late=` stays.
   | 'CarrierStats'
@@ -284,7 +311,12 @@ export type SimpleEventType =
   // WebRTC upload. `lag=p50/p90/p99/max` is how late this page's own
   // timers fired (`loop-lag.ts`); `vsend gap=` and `await=` are the
   // spread of the gaps between our voice sends and of the local
-  // conductor's time to accept each.
+  // conductor's time to accept each. With a live session, `live enc=
+  // src= vp= ap= err= skip=`: the encoder name and the source frame rate
+  // (both the last sample of the session stats read),
+  // video frames and audio blocks pushed (cumulative for the session),
+  // pushes the session refused, and video pushes the page skipped because
+  // its send queue was full.
   | 'SignalsTraffic';
 
 /**
@@ -352,6 +384,7 @@ export const SIMPLE_EVENT_TAXONOMY = {
   SdpBackstop: 'emitted',
   PeerLeave: 'emitted',
   CarrierSwitch: 'emitted',
+  LiveFrozen: 'emitted',
   QualityBucketChange: 'emitted',
   MyWebrtcDisable: 'emitted',
   MyWebrtcEnable: 'emitted',

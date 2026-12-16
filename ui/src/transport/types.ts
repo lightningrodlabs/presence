@@ -5,8 +5,9 @@
  * SimplePeerTransport:
  *   - FsmTransport: wraps the hand-rolled state machine (packages/webrtc-peer).
  *
- * The shape survives the deletion so a future carrier (QUIC/WebTransport)
- * can slot in without re-teaching streams-store.
+ * iroh-live is a carrier and is not a `PeerTransport`, because this interface
+ * is shaped for SDP signals and `MediaStream`s. Its owner is `LiveLinks`
+ * (`ui/src/live-links.ts`).
  *
  * Scope of a transport:
  *   - per-peer connection lifecycle (idle → signaling → connected → ...)

@@ -34,7 +34,7 @@ import {
   closeGuardOutcome,
 } from './transport/close-cleanup-policy';
 import type {
-  CloseCleanupContext,
+  NonLiveCloseCleanupContext,
   CloseCleanupPlan,
 } from './transport/close-cleanup-policy';
 import { decideScreenSignalRoute } from './transport/screen-signal-policy';
@@ -60,7 +60,7 @@ export type ScreenShareLinksBindings = {
    *  on the store — it is the shared teardown bridge for media AND both
    *  screen-share directions, not screen-share-only. */
   applyCloseCleanup: (
-    ctx: CloseCleanupContext,
+    ctx: NonLiveCloseCleanupContext,
     plan: CloseCleanupPlan,
     pubKeyB64: AgentPubKeyB64,
     connectionId: string,
@@ -285,7 +285,7 @@ export class ScreenShareLinks {
       connectionId,
       get(this._screenShareStore(initiator))[pubKeyB64],
     );
-    const ctx: CloseCleanupContext = {
+    const ctx: NonLiveCloseCleanupContext = {
       target: initiator ? 'screen-share-outgoing' : 'screen-share-incoming',
       via: 'close-event',
       outcome: closeGuardOutcome(write),

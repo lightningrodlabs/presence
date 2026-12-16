@@ -5,6 +5,7 @@
  * implements the same interface.
  */
 import { createContext } from '@lit/context';
+import type { LiveMediaApi } from './live-media';
 import type {
   AppClient,
   ClonedCell,
@@ -93,6 +94,8 @@ export interface PresenceHost {
   ownProfile?: () => PeerProfileV1 | undefined;
   /** The profiles peers told us. Absent with `ownProfile`. */
   peerProfiles?: PeerProfiles;
+  /** The iroh-live carrier (`live-media.ts`). Absent on a host without it. */
+  liveMedia?: LiveMediaApi;
 }
 
 /** Asset services. Absent on a host with no asset system. */

@@ -1,0 +1,25 @@
+# Throwaway spike: a Tauri shell that runs a whole iroh-live call (one stream out, N in).
+[package]
+name = "ilspike-call-tauri"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+nvidia = ["iroh-live/nvidia"]
+
+[build-dependencies]
+tauri-build = { version = "2.2.0", default-features = false, features = [] }
+
+[dependencies]
+tauri = { version = "2.11", features = [] }
+tungstenite = "0.24"
+iroh = { version = "1.7", default-features = false }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", rev = "87e698e4270fb387bc92ee43e0bab2c2857b1104", features = ["media"] }
+tokio = { version = "1", features = ["full"] }
+n0-future = "0.3"
+
+[profile.release]
+debug = false

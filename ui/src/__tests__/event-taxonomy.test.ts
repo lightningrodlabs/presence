@@ -157,6 +157,7 @@ describe('SimpleEvent taxonomy', () => {
         "IceNeverConnected": "emitted",
         "InitAccept": "emitted",
         "InitRequest": "emitted",
+        "LiveFrozen": "emitted",
         "MyAudioOff": "emitted",
         "MyAudioOn": "emitted",
         "MyVideoOff": "emitted",

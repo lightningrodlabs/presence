@@ -1,0 +1,220 @@
+{
+ "requests": [
+  {
+   "name": "hello",
+   "json": {
+    "id": 1,
+    "op": "hello",
+    "token": "t0"
+   }
+  },
+  {
+   "name": "open",
+   "json": {
+    "id": 2,
+    "op": "open",
+    "roomKey": "room",
+    "video": {
+     "width": 640,
+     "height": 360,
+     "fps": 15
+    }
+   }
+  },
+  {
+   "name": "origin",
+   "json": {
+    "id": 3,
+    "op": "origin"
+   }
+  },
+  {
+   "name": "setAudience",
+   "json": {
+    "id": 4,
+    "op": "setAudience",
+    "endpointIds": [
+     "aa",
+     "bb"
+    ]
+   }
+  },
+  {
+   "name": "setPublishing",
+   "json": {
+    "id": 5,
+    "op": "setPublishing",
+    "audio": true,
+    "video": false
+   }
+  },
+  {
+   "name": "subscribe",
+   "json": {
+    "id": 6,
+    "op": "subscribe",
+    "sub": 1,
+    "origin": {
+     "endpointId": "aa",
+     "relayUrl": "https://relay.example./",
+     "directAddrs": [
+      "192.168.1.2:4433"
+     ]
+    },
+    "maxHeight": 360
+   }
+  },
+  {
+   "name": "setMaxHeight",
+   "json": {
+    "id": 7,
+    "op": "setMaxHeight",
+    "sub": 1,
+    "maxHeight": 180
+   }
+  },
+  {
+   "name": "unsubscribe",
+   "json": {
+    "id": 8,
+    "op": "unsubscribe",
+    "sub": 1
+   }
+  },
+  {
+   "name": "stats",
+   "json": {
+    "id": 9,
+    "op": "stats"
+   }
+  },
+  {
+   "name": "subStats",
+   "json": {
+    "id": 10,
+    "op": "subStats",
+    "sub": 1
+   }
+  },
+  {
+   "name": "close",
+   "json": {
+    "id": 11,
+    "op": "close"
+   }
+  }
+ ],
+ "replies": [
+  {
+   "name": "opened",
+   "json": {
+    "id": 2,
+    "ok": {
+     "endpointId": "aa",
+     "protocol": "p1",
+     "origin": {
+      "endpointId": "aa",
+      "relayUrl": "https://relay.example./",
+      "directAddrs": [
+       "192.168.1.2:4433"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "origin without a relay",
+   "json": {
+    "id": 3,
+    "ok": {
+     "endpointId": "aa",
+     "directAddrs": []
+    }
+   }
+  },
+  {
+   "name": "empty",
+   "json": {
+    "id": 4,
+    "ok": {}
+   }
+  },
+  {
+   "name": "error",
+   "json": {
+    "id": 4,
+    "err": {
+     "code": "bad-id",
+     "message": "not an endpoint id: garbage"
+    }
+   }
+  },
+  {
+   "name": "stats",
+   "json": {
+    "id": 9,
+    "ok": {
+     "videoFramesPushed": 30,
+     "audioBlocksPushed": 100,
+     "encoder": "openh264",
+     "sourceFps": 15.0,
+     "pushErrors": 1,
+     "badMessages": 2,
+     "mediaDropped": 3
+    }
+   }
+  },
+  {
+   "name": "subStats",
+   "json": {
+    "id": 10,
+    "ok": {
+     "path": "direct",
+     "rendition": "180p",
+     "decoder": "openh264",
+     "videoFrames": 30,
+     "videoFramesDropped": 1,
+     "videoFramesFailed": 0,
+     "audioBlocks": 100,
+     "audioBlocksDropped": 2,
+     "playoutDelayMs": 80.5
+    }
+   }
+  }
+ ],
+ "events": [
+  {
+   "name": "connecting",
+   "json": {
+    "ev": "state",
+    "sub": 3,
+    "state": "connecting"
+   }
+  },
+  {
+   "name": "connected",
+   "json": {
+    "ev": "state",
+    "sub": 3,
+    "state": "connected"
+   }
+  },
+  {
+   "name": "failed",
+   "json": {
+    "ev": "state",
+    "sub": 3,
+    "state": "failed",
+    "reason": "the broadcast ended"
+   }
+  },
+  {
+   "name": "closed",
+   "json": {
+    "ev": "state",
+    "sub": 3,
+    "state": "closed"
+   }
+  }
+ ]
+}

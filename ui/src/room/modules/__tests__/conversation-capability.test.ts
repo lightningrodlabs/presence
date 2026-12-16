@@ -208,3 +208,31 @@ describe('cameraOn on the conversation payload (peer-tile spec decision 7)', () 
     expect(parseConversationPayload(envelope({ cameraOn: 1 }))!.cameraOn).toBe(true);
   });
 });
+
+describe('liveEndpoint and mediaPreference on the conversation payload', () => {
+  const id = 'cd34'.repeat(16);
+  it('a payload without them parses with both absent', () => {
+    const p = parseConversationPayload(envelope({ micMuted: true }))!;
+    expect(p.liveEndpoint).toBeUndefined();
+    expect(p.mediaPreference).toBeUndefined();
+  });
+  it('good values are parsed', () => {
+    const p = parseConversationPayload(
+      envelope({
+        liveEndpoint: { protocol: 'p', endpointId: id, directAddrs: [] },
+        mediaPreference: 'live-first',
+      }),
+    )!;
+    expect(p.liveEndpoint).toEqual({ protocol: 'p', endpointId: id, directAddrs: [] });
+    expect(p.mediaPreference).toBe('live-first');
+  });
+  it('a bad liveEndpoint is absent and the rest of the payload is kept', () => {
+    const p = parseConversationPayload(
+      envelope({ micMuted: false, webrtcDisabled: true, liveEndpoint: { endpointId: 'zz' }, mediaPreference: 'x' }),
+    )!;
+    expect(p.liveEndpoint).toBeUndefined();
+    expect(p.mediaPreference).toBeUndefined();
+    expect(p.micMuted).toBe(false);
+    expect(p.webrtcDisabled).toBe(true);
+  });
+});

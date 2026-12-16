@@ -4,6 +4,7 @@
 //! `spaces.rs` install a space and bind the window to it.
 
 mod files;
+mod live;
 mod network;
 mod spaces;
 
@@ -42,6 +43,8 @@ pub fn run() {
     };
     UserNetworkConfig::apply_saved(&paths.user_network_config, &mut network);
     let network_in_use = network::NetworkInUse::of(&network);
+    #[cfg(feature = "live")]
+    let live_relay_url = network_in_use.relay_url.clone();
     let webview_data_dir = tauri::is_dev().then(|| dev_webview_data_dir(&paths.holochain_dir));
 
     tauri::Builder::default()
@@ -54,6 +57,7 @@ pub fn run() {
         .manage(UserNetworkConfigPath(paths.user_network_config.clone()))
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)
+        .manage(live::LiveState::default())
         .plugin(tauri_plugin_holochain::init(
             vec_to_locked(vec![]),
             HolochainPluginConfig::new(paths.holochain_dir.clone(), network),
@@ -65,8 +69,22 @@ pub fn run() {
             spaces::remove_space,
             network::network_in_use,
             files::save_text_file,
+            live::live_endpoint,
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            // The live media bridge. A failure to start it leaves the app
+            // without the carrier: `live_endpoint` then answers null.
+            #[cfg(feature = "live")]
+            {
+                use tauri::Manager;
+                match tauri::async_runtime::block_on(live::start_bridge(&live_relay_url)) {
+                    Ok((bridge, endpoint)) => {
+                        *app.state::<live::LiveState>().0.lock().expect("the live state lock") = Some(endpoint);
+                        app.manage(bridge);
+                    }
+                    Err(e) => log::error!("the live media bridge did not start: {e}"),
+                }
+            }
             app.listen(EVENT_SETUP_FAILED, |event| {
                 log::error!("holochain setup failed: {}", event.payload());
             });
@@ -90,8 +108,24 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Presence");
+        .build(tauri::generate_context!())
+        .expect("error while building Presence")
+        .run(|app, event| {
+            // The bridge's sessions close before the process ends, so a peer
+            // that reads from this seat sees the end at once.
+            #[cfg(feature = "live")]
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(bridge) = app.try_state::<live::LiveBridge>().and_then(|state| state.take()) {
+                    let stopped = tauri::async_runtime::block_on(live::within(live::BRIDGE_EXIT_BUDGET, bridge.stop()));
+                    if stopped.is_none() {
+                        log::warn!("the live media bridge did not close its sessions within {:?}", live::BRIDGE_EXIT_BUDGET);
+                    }
+                }
+            }
+            #[cfg(not(feature = "live"))]
+            let _ = (app, event);
+        });
 }
 
 #[cfg(test)]

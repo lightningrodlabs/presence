@@ -15,12 +15,13 @@ import {
   PING_INTERVAL,
   PRESENT_STALENESS_MS,
 } from './presence-policy';
-import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
+import { buildPeerLinkSnapshot, decideAudioLink, isAudibleLink } from './peer-link-policy';
 import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-record';
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
-import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
+import type { MediaPreference } from './live-endpoint';
+import { computeSignalsTargets, decideCarrier, decideSignalsVoiceMute, decideWebrtcEligibility, liveConnected, type LiveLink } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -43,13 +44,13 @@ import {
   type OwnWebrtcSend,
   type WebrtcSendStats,
 } from './transport/webrtc-send-stats';
-import { decideSignalsMediaCadence } from '@lightningrodlabs/signals-media';
+import { decideSignalsMediaCadence, voiceCaptureWorkletUrl } from '@lightningrodlabs/signals-media';
 import type { SignalsMediaCadence } from '@lightningrodlabs/signals-media';
-import type { PeerStats } from './transport/carrier-stats-policy';
+import { liveFpsOver, type PeerStats } from './transport/carrier-stats-policy';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
 import { closeCleanupPlan } from './transport/close-cleanup-policy';
 import type {
-  CloseCleanupContext,
+  NonLiveCloseCleanupContext,
   CloseCleanupPlan,
 } from './transport/close-cleanup-policy';
 import { decideModuleStateMerge } from './module-state-policy';
@@ -86,6 +87,7 @@ import {
 } from './room/modules/conversation';
 import {
   CAP_SDP_FSM,
+  CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
   isSignalMsgType,
 } from './transport/wire-contract';
@@ -113,6 +115,10 @@ import { TrackHealthMonitor } from './track-health';
 import { ScreenShareLinks } from './screen-share-links';
 import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
+import { LiveLinks } from './live-links';
+import { LiveCapture, noLiveSender } from './live-capture';
+import { LivePlayout, noLiveAudioOut, type LiveAudioOut } from './live-playout';
+import { browserLiveCanvas } from './live-capture-canvas';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
@@ -352,6 +358,67 @@ export class StreamsStore {
     return this.deps.acquireScreen !== undefined;
   }
 
+  /** True iff the host offered the iroh-live seam. The connection menu's
+   *  media preference row renders only then. */
+  get canUseLiveMedia(): boolean {
+    return this.deps.liveMedia !== undefined;
+  }
+
+  /** Does this peer's media ride the iroh-live carrier right now? The
+   *  inputs are the ones `statsFor` uses (`decideCarrier`). */
+  liveCarrierFor(peerB64: AgentPubKeyB64): boolean {
+    return (
+      decideCarrier({
+        webrtcSlot: get(this._openConnections)[peerB64],
+        liveLink: this.liveLinks.liveLinkFor(peerB64),
+        preference: this.mediaPreference,
+      }).carrier === 'live'
+    );
+  }
+
+  /** Do we play this peer's live media? Our receive half only, and no
+   *  connected WebRTC slot (`decideLivePlayout` through
+   *  `LiveLinks.playsLive`). Read by the tile's `<video>.muted` and the
+   *  signals voice mute. */
+  livePlayoutFor(peerB64: AgentPubKeyB64): boolean {
+    return this.liveLinks.playsLive(peerB64);
+  }
+
+  /** Peers whose signals voice we last set muted. */
+  private readonly _signalsVoiceMuted = new Set<AgentPubKeyB64>();
+
+  /**
+   * The ONLY writer of `VoiceCarrier.setPeerMuted`: soft mute, or live
+   * playout (`decideSignalsVoiceMute`). Runs on a soft mute toggle and on
+   * every `_signalsTargets` change, which follows every `_liveLinks` and
+   * `_openConnections` change. Pinned in `soft-mute.test.ts` and the
+   * `playout keys on our receive half` block of the wiring suite.
+   */
+  private _syncSignalsVoiceMute(peers?: Iterable<AgentPubKeyB64>): void {
+    const all =
+      peers ??
+      new Set([
+        ...Object.keys(get(this.liveLinks._liveLinks)),
+        ...get(this._softMutedPeers),
+        ...this._signalsVoiceMuted,
+      ]);
+    for (const peer of all) {
+      const muted = decideSignalsVoiceMute({
+        softMuted: get(this._softMutedPeers).has(peer),
+        playingLive: this.livePlayoutFor(peer),
+      }).muted;
+      if (muted) this._signalsVoiceMuted.add(peer);
+      else this._signalsVoiceMuted.delete(peer);
+      voiceController.setPeerMuted(peer, muted);
+    }
+  }
+
+  /** Our reading of the path of the live link to this peer: direct, relayed
+   *  or unknown. Undefined when the peer has no live stats. */
+  livePathFor(peerB64: AgentPubKeyB64): 'direct' | 'relay' | 'unknown' | undefined {
+    return this._peerRecord(peerB64)?.liveStats?.path;
+  }
+
   /**
    * Whether a system-audio request can start right now, and why not. The
    * menu row renders from this (disabled + title) and `systemAudioOn`
@@ -409,12 +476,24 @@ export class StreamsStore {
         carrierDownSince: this._signalCarrierDownSince,
         signalsCadenceMode: this._signalsCadence.mode,
         signalsTargetCount: get(this._signalsTargets).size,
-        webrtcConnectedCount: Object.values(get(this._openConnections)).filter(
-          slot => slot.connected,
-        ).length,
+        mediaConnectedCount: this._mediaConnectedCount(),
         now: this.clock.now(),
       }),
     );
+  }
+
+  /** Peers whose media link is up: a connected WebRTC slot, or a live
+   *  carrier. A peer with both counts once. */
+  private _mediaConnectedCount(): number {
+    const connections = get(this._openConnections);
+    const peers = new Set<string>();
+    for (const [peer, slot] of Object.entries(connections)) {
+      if (slot.connected) peers.add(peer);
+    }
+    for (const peer of Object.keys(get(this.liveLinks._liveLinks))) {
+      if (this.liveCarrierFor(peer)) peers.add(peer);
+    }
+    return peers.size;
   }
 
   /**
@@ -444,7 +523,23 @@ export class StreamsStore {
    * construction), but there is no second place this flips.
    */
   get webrtcGloballyDisabled(): boolean {
-    return !get(this._localIntent).webrtc.enabled;
+    return this.deps.hostWebrtc === false || !get(this._localIntent).webrtc.enabled;
+  }
+
+  /** The carrier this user prefers, from `localIntent.media.preference`. */
+  get mediaPreference(): MediaPreference {
+    return get(this._localIntent).media.preference;
+  }
+
+  /**
+   * Gesture entry point: record the carrier preference, persist it and
+   * announce it in the conversation payload. Only the announcement and
+   * the stored key change here, links are not torn down.
+   */
+  async setMediaPreference(preference: MediaPreference): Promise<void> {
+    this._applyIntent({ type: 'media-preference', preference });
+    this.deps.storage.local.setItem('mediaPreference', preference);
+    await this._syncConversationPayload({ mediaPreference: preference });
   }
 
   /**
@@ -595,6 +690,10 @@ export class StreamsStore {
    *  constructor time; every binding into the other owners stays
    *  late-bound, so their own construction order is unaffected. */
   mediaLinks!: MediaLinks;
+  /** The iroh-live carrier's session, announcement and audience (`live-links.ts`). */
+  readonly liveLinks: LiveLinks;
+  /** Plays received live audio; the soft mute and the meter read it. */
+  private liveAudioOut: LiveAudioOut = noLiveAudioOut;
 
   /** The ONE owner of the presence roster state, the signal-carrier-down
    *  forensics authority, the per-ping-cycle roster sweep/merge
@@ -710,6 +809,8 @@ export class StreamsStore {
       webrtcDisabled: peerB64 => this.webrtcDisabled(peerB64),
       webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
       webrtcAvailableFor: peerB64 => this.webrtcAvailableFor(peerB64),
+      hostHasWebrtc: () => this.deps.hostWebrtc !== false,
+      mediaAttemptFor: peerB64 => this.liveLinks.attemptFor(peerB64),
       nextConnectionEpoch: peer => this._nextConnectionEpoch(peer),
       allMediaTransports: () => this._allMediaTransports(),
       sendRtcAction: (message, peers) => this._sendRtcAction(message, peers),
@@ -748,6 +849,50 @@ export class StreamsStore {
     // binding into it stays late-bound, so this ordering is followed for
     // consistency with `mediaLinks`, not because anything below strictly
     // requires it).
+    // Before the derived stores below: `_signalsTargets` and
+    // `_presentPeers` read its `_liveLinks` at construction.
+    this.liveAudioOut = this.deps.liveAudioOut ?? noLiveAudioOut;
+    this.liveLinks = new LiveLinks({
+      liveMedia: this.deps.liveMedia,
+      now: () => this.clock.now(),
+      logger: this.logger,
+      presentPeers: () => get(this._presentPeers),
+      peerPayload: peer =>
+        parseConversationPayload(get(this._peerModuleStates)[peer]?.['conversation'] ?? null),
+      peerRecord: k => this._peerRecord(k),
+      ensurePeerRecord: k => this._ensurePeerRecord(k),
+      setPeerRecord: (k, r) => { this._peerRecords.set(k, r); },
+      announce: endpoint => {
+        this._syncConversationPayload({ liveEndpoint: endpoint }).catch(e => {
+          this.logger.logCustomMessage(
+            `Live announce failed: ${e instanceof Error ? e.message : String(e)}`,
+            this.clock.now(),
+          );
+        });
+      },
+      conversationActive: () => !!get(this._myModuleStates)['conversation'],
+      mediaDisabledWith: peer =>
+        !get(this._localIntent).webrtc.enabled || this.webrtcDisabled(peer),
+      webrtcEligibleIgnoringAttempt: peer => this._webrtcEligibleIgnoringAttempt(peer),
+      myPreference: () => this.mediaPreference,
+      closeWebrtc: (peer, reason) => this.disconnectFromPeerVideo(peer, reason),
+      webrtcSlot: peer => get(this._openConnections)[peer],
+      sendPong: peer => {
+        this._sendImmediatePong(peer).catch(e => {
+          this.logger.logCustomMessage(
+            `Pong send failed (${peer.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
+      },
+      sender: this.deps.liveSender ?? noLiveSender,
+      audioOut: this.liveAudioOut,
+      micOutputWanted: () => {
+        const mic = get(this._localIntent).mic;
+        return mic.wanted || mic.includeSystemAudio;
+      },
+      cameraWantedAndLive: () => this._cameraWantedAndLive(),
+    });
+
     this.presenceLoop = new PresenceLoop({
       clock: this.clock,
       logger: this.logger,
@@ -773,6 +918,8 @@ export class StreamsStore {
       sweepPendingInits: now => this._sweepPendingInits(now),
       mainStream: () => this.mainStream,
       onPongProfileHash: (peer, hash) => this.profileExchange?.onPong(peer, hash),
+      liveTick: () => this.liveLinks.tick(),
+      liveCheckHealth: () => this.liveLinks.checkHealth(),
     });
 
     this._activeAgents = derived(
@@ -797,18 +944,25 @@ export class StreamsStore {
     // stores, so the _presenceTick dependency is what re-evaluates the
     // media half once per ping cadence.
     this._presentPeers = derived(
-      [this._activeAgents, this._openConnections, this._presenceTick] as [
+      [
+        this._activeAgents,
+        this._openConnections,
+        this._presenceTick,
+        this.liveLinks._liveLinks,
+      ] as [
         Readable<Record<AgentPubKeyB64, AgentInfo>>,
         Writable<Record<AgentPubKeyB64, OpenConnectionInfo>>,
         Writable<number>,
+        Writable<Record<AgentPubKeyB64, LiveLink>>,
       ],
-      ([active, connections, _tick]) => {
+      ([active, connections, _tick, liveLinks]) => {
         // heldPresent is last tick's result, read before this tick
         // overwrites it below — see the field comment on
         // `_lastComputedPresent` for why that staleness is intentional.
         const result = computePresentPeers({
           activeAgents: Object.keys(active),
           openConnections: connections,
+          liveLinks,
           lastVoiceMs: voiceController.peerLastRecvMs,
           lastFilmstripMs: filmstripController.peerLastRecvMs,
           blocked: get(this.blockedAgents),
@@ -843,11 +997,17 @@ export class StreamsStore {
     // The alternative (ping-fresh only) makes the carrier that is
     // demonstrably working the one we refuse to use.
     this._signalsTargets = derived(
-      [this._presentPeers, this._openConnections],
-      ([present, connections]) =>
+      // The preference is read, not subscribed: depending on `_localIntent`
+      // re-ran the capture reconcilers on every intent gesture and
+      // doubled the reopen attempts (capture reconciler tests c2 and d).
+      // A preference change takes effect at the next presence tick.
+      [this._presentPeers, this._openConnections, this.liveLinks._liveLinks],
+      ([present, connections, liveLinks]) =>
         computeSignalsTargets({
           presentPeers: present,
           openConnections: connections,
+          liveLinks,
+          preference: this.mediaPreference,
         }),
     );
     this.diagnosticsHub = new DiagnosticsHub({
@@ -866,6 +1026,7 @@ export class StreamsStore {
       peers: () => get(this._presentPeers),
       peerRecord: peer => this._carrierStatsPeerRecord(peer),
       seatRecord: () => this._carrierStatsSeatRecord(),
+      passEnded: () => this._endLiveRecordPass(),
       logger: this.logger,
     });
     this._networkStats = this.deps.network
@@ -1149,6 +1310,7 @@ export class StreamsStore {
     // playback) works regardless of whether the local mic / camera is
     // on. Send sides are gated by the reconcilers. Unbind happens in
     // disconnect().
+    void this.liveLinks.start();
     voiceController.bind(voiceHostFor(this));
     filmstripController.bind(filmstripHostFor(this));
     transcriptionController.bind(this);
@@ -1189,6 +1351,9 @@ export class StreamsStore {
       // reopens a device whose ended/failed edge was missed. Pinned by the
       // capture-reconciler wiring tests (mutation-check ii).
       this.captureReconciler.tick().catch(() => {});
+      // Live playout moves with `_liveLinks` and `_openConnections`, both
+      // inputs of this store: the signals voice mute follows here.
+      this._syncSignalsVoiceMute();
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
@@ -1557,7 +1722,7 @@ export class StreamsStore {
     // enter the store only through the deps record built below.
     host: Pick<
       PresenceHost,
-      'acquireScreen' | 'captureAudioSources' | 'localModels' | 'ownProfile' | 'peerProfiles'
+      'acquireScreen' | 'captureAudioSources' | 'localModels' | 'ownProfile' | 'peerProfiles' | 'liveMedia'
     >,
     roomKey: string
   ): Promise<StreamsStore> {
@@ -1594,9 +1759,30 @@ export class StreamsStore {
       ownProfile: host.ownProfile ? () => host.ownProfile!() : undefined,
       peerProfiles: host.peerProfiles,
       transcripts: { store: getTranscriptStore(), roomKey },
+      liveMedia: host.liveMedia ? { api: host.liveMedia, roomKey } : undefined,
+      hostWebrtc: typeof RTCPeerConnection !== 'undefined',
       screenCrop: browserScreenCropDeps(),
     };
+    // The send path reaches the capture sources through the store it is
+    // given to, which does not exist yet: late-bound.
+    let sourceStore: StreamsStore | undefined;
+    if (host.liveMedia) {
+      deps.liveSender = new LiveCapture({
+        acquireMic: onTrackChanged =>
+          sourceStore!.micSource.acquire({ id: 'live', outputOnly: true, onTrackChanged }),
+        acquireCamera: onTrackChanged =>
+          sourceStore!.cameraSource.acquire({ id: 'live', onTrackChanged }),
+        audioContext: () => sourceStore!.micSource.ensureAudioContext(),
+        resumeAudioContext: () => sourceStore!.micSource.resumeAudioContextIfSuspended(),
+        workletModuleUrl: voiceCaptureWorkletUrl(),
+        log: message => logger.logCustomMessage(message, systemClock.now()),
+        makeCanvas: browserLiveCanvas,
+        timers: globalThis,
+      });
+      deps.liveAudioOut = new LivePlayout(() => sourceStore!.micSource.ensureAudioContext());
+    }
     const streamsStore = new StreamsStore(deps, logger);
+    sourceStore = streamsStore;
     streamsStore.start();
 
     // One subscription serves both jobs: gate the first ping on the initial
@@ -1748,6 +1934,7 @@ export class StreamsStore {
     // `mediaTransport.destroy()` line lived here until Phase 6's
     // symmetry test asserted destroy-exactly-once per transport;
     // destroy() is idempotent, so the duplicate was harmless noise.)
+    void this.liveLinks.stop();
     this.mediaTransport.destroy();
     this.screenShareInTransport.destroy();
     this.screenShareOutTransport.destroy();
@@ -1953,6 +2140,9 @@ export class StreamsStore {
 
     // Start the filmstrip encoder if peers need signals-carried video.
     this._reconcileSignalsVideo();
+    // The live sender too, in this turn rather than at the next tick
+    // (final review I6).
+    this.liveLinks.reconcileSender();
 
     this.logger.logAgentEvent({
       agent: this.myPubKeyB64,
@@ -1969,6 +2159,14 @@ export class StreamsStore {
     this._syncCameraOnPayload(true);
   }
 
+  /** Camera wanted AND the capture live: what `cameraOn` says and what
+   *  the live carrier publishes video on. */
+  private _cameraWantedAndLive(): boolean {
+    return (
+      get(this._localIntent).camera.wanted && this.cameraSource.lifecycle.state === 'live'
+    );
+  }
+
   /**
    * The ONE writer of `cameraOn` on my conversation payload: camera wanted
    * AND the capture live (final-review I3 — `videoOn` used to write intent,
@@ -1976,9 +2174,7 @@ export class StreamsStore {
    * Called on the presence tick and at both gesture sites.
    */
   private _syncCameraOnPayload(activate = false): void {
-    const want =
-      get(this._localIntent).camera.wanted &&
-      this.cameraSource.lifecycle.state === 'live';
+    const want = this._cameraWantedAndLive();
     const mine = get(this._myModuleStates)['conversation'];
     // The tick never activates the conversation module; a gesture may (as
     // the pre-reconciler gesture writes did via `_syncConversationPayload`).
@@ -2081,6 +2277,9 @@ export class StreamsStore {
     // The reconciler is fire-and-forget because this gesture is
     // synchronous for its callers.
     this._syncCameraOnPayload(true);
+    // The live sender releases its camera consumer in this turn, not at
+    // the next tick (final review I6).
+    this.liveLinks.reconcileSender();
     if (!this.captureReconciler.cameraHandleHeld) return;
 
     // Swap the keepalive onto every peer's video sender while the camera
@@ -2173,6 +2372,8 @@ export class StreamsStore {
 
     // Start the voice encoder if peers need signals-carried audio.
     this._reconcileSignalsAudio();
+    // The live sender follows in this turn (final review I6).
+    this.liveLinks.reconcileSender();
 
     this.eventCallback({ type: 'my-audio-on' });
 
@@ -2195,10 +2396,22 @@ export class StreamsStore {
    * and `_syncConversationPayload` with no envelope yet.
    */
   private _initialConversationPayload(): ConversationPayload {
-    return {
+    const base: ConversationPayload = {
       ...DEFAULT_CONVERSATION_PAYLOAD,
-      webrtcDisabled: this.webrtcGloballyDisabled,
+      // The user's switch only. A host without WebRTC says so by the caps
+      // filter below: a broadcast `webrtcDisabled` turns iroh-live off at
+      // the peer too (`mediaDisabledWith`, the live-links binding).
+      webrtcDisabled: !get(this._localIntent).webrtc.enabled,
+      mediaPreference: this.mediaPreference,
     };
+    // A host without WebRTC cannot honour these, so it does not declare them.
+    if (this.deps.hostWebrtc === false) {
+      base.caps = base.caps.filter(c => c !== CAP_SDP_FSM && c !== CAP_SDP_FSM_SCREEN);
+    }
+    // The session may have opened before the envelope existed.
+    const liveEndpoint = this.liveLinks.endpoint;
+    if (liveEndpoint) base.liveEndpoint = liveEndpoint;
+    return base;
   }
 
   async _syncConversationPayload(
@@ -2229,6 +2442,8 @@ export class StreamsStore {
     // We intentionally do NOT release the WebRTC mic handle: the track
     // stays alive for fast re-enable without WebRTC renegotiation.
     this.micSource.setMuted(true);
+    // The live sender follows in this turn (final review I6).
+    this.liveLinks.reconcileSender();
 
     // Propagate mute state to the conversation module so peers' icon
     // strips update.
@@ -2807,7 +3022,7 @@ export class StreamsStore {
    * `_logSdpDataEvent` bare delegate below.)
    */
   private _applyCloseCleanup(
-    ctx: CloseCleanupContext,
+    ctx: NonLiveCloseCleanupContext,
     plan: CloseCleanupPlan,
     pubKeyB64: AgentPubKeyB64,
     connectionId: string,
@@ -2931,9 +3146,9 @@ export class StreamsStore {
    * nothing is sent, the peer is not told, and it lasts for this room
    * visit. NOT capture intent, so it is outside LocalIntent (intent.ts),
    * which records what this user sends. The two playback sites read it:
-   * signals voice through VoiceCarrier.setPeerMuted (toggleSoftMute
-   * below), WebRTC audio through the peer tile's <video>.muted
-   * (room-view.ts, _renderPeerTile).
+   * signals voice through VoiceCarrier.setPeerMuted (written only by
+   * _syncSignalsVoiceMute), WebRTC audio through the peer tile's
+   * <video>.muted (room-view.ts, _renderPeerTile).
    */
   _softMutedPeers: Writable<ReadonlySet<AgentPubKeyB64>> = writable(new Set());
 
@@ -2946,10 +3161,11 @@ export class StreamsStore {
     const muted = !next.has(peer);
     if (muted) next.add(peer);
     else next.delete(peer);
-    voiceController.setPeerMuted(peer, muted);
+    this.liveAudioOut.setMuted(peer, muted);
     // Deliberately NOT logged: custom logs reach peers in a
     // DiagnosticResponse, and the peer is not to be told (soft-mute.test.ts).
     this._softMutedPeers.set(next);
+    this._syncSignalsVoiceMute([peer]);
   }
 
   /**
@@ -3172,6 +3388,8 @@ export class StreamsStore {
       audioSilentSince: rec?.audioSilentSince,
       videoSilentSince: rec?.videoSilentSince,
       qualityBucket: rec?.qualityBucket,
+      liveCarrier: this.liveCarrierFor(peerB64),
+      liveVideoFlowing: this._liveVideoFlowingFor(peerB64, now),
       now,
     });
   }
@@ -3188,7 +3406,15 @@ export class StreamsStore {
     const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
     const payload = peerConv ? parseConversationPayload(peerConv) : null;
     if (payload?.cameraOn !== true) return false;
+    if (this.liveCarrierFor(peerB64)) return false;
     return !get(this._openConnections)[peerB64]?.connected;
+  }
+
+  /** The last live video frame is within `MEDIA_LIVE_WINDOW_MS`. Paint
+   *  and pacing input, the same window the other carriers use. */
+  private _liveVideoFlowingFor(peerB64: AgentPubKeyB64, now: number): boolean {
+    const lastMs = this._peerRecord(peerB64)?.liveLastVideoMs;
+    return lastMs !== undefined && now - lastMs < MEDIA_LIVE_WINDOW_MS;
   }
 
   /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. The
@@ -3201,8 +3427,20 @@ export class StreamsStore {
   /** Is a WebRTC link expected with this peer? The same predicate both
    *  handshake ends apply (`decideWebrtcEligibility`, role-symmetric). */
   private _webrtcExpectedFor(peerB64: AgentPubKeyB64): boolean {
+    // The tile's answer ignores the attempt. The handshake ends read the
+    // attempt through `decideWebrtcEligibility`'s `attempt` input
+    // (media-links.ts).
+    return this._webrtcEligibleIgnoringAttempt(peerB64);
+  }
+
+  /** `decideWebrtcEligibility` with `attempt: 'webrtc'`: may WebRTC carry
+   *  this link if it is the carrier we attempt? `decideMediaAttempt`'s
+   *  `webrtcEligible` input (`LiveLinks.attemptFor`). */
+  private _webrtcEligibleIgnoringAttempt(peerB64: AgentPubKeyB64): boolean {
     return decideWebrtcEligibility({
       role: 'initiator',
+      hostHasWebrtc: this.deps.hostWebrtc !== false,
+      attempt: 'webrtc',
       conversationActive: !!get(this._myModuleStates)['conversation'],
       peerWebrtcDisabled: this.webrtcDisabled(peerB64),
       webrtcGloballyDisabled: this.webrtcGloballyDisabled,
@@ -3226,8 +3464,11 @@ export class StreamsStore {
       const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
       const payload = peerConv ? parseConversationPayload(peerConv) : null;
       const slot = get(this._openConnections)[peerB64];
-      const videoFlowing =
-        webrtcVideoLive(slot, payload?.cameraOn) || this._filmstripLiveFor(peerB64, now);
+      // Same rule as the tile: under a live carrier a WebRTC picture does not count.
+      const liveCarrier = this.liveCarrierFor(peerB64);
+      const videoFlowing = liveCarrier
+        ? this._liveVideoFlowingFor(peerB64, now) || this._filmstripLiveFor(peerB64, now)
+        : webrtcVideoLive(slot, payload?.cameraOn) || this._filmstripLiveFor(peerB64, now);
       const rec = this._ensurePeerRecord(peerB64);
       const next = decideSilenceStamps({
         audioLink: this.audioLinkFor(peerB64),
@@ -3276,6 +3517,8 @@ export class StreamsStore {
       mediaLiveWindowMs: MEDIA_LIVE_WINDOW_MS,
       peerMicMuted: !!payload?.micMuted,
       statusType: get(this._connectionStatuses)[peerB64]?.type,
+      liveCarrier: this.liveCarrierFor(peerB64),
+      lastLiveAudioMs: this._peerRecord(peerB64)?.liveLastAudioMs,
     });
   }
 
@@ -3284,7 +3527,7 @@ export class StreamsStore {
    * can render "how I see each other agent."
    */
   peerLinkFor(peerB64: AgentPubKeyB64): PeerLinkSnapshot {
-    // Field semantics (carrier vs the carrierFor authority, the 'stale'
+    // Field semantics (carrier vs the decideCarrier authority, the 'stale'
     // audio arm) are documented on `buildPeerLinkSnapshot`
     // (`peer-link-policy.ts`); this method only gathers the snapshot.
     const lastFilmstripMs = filmstripController.peerLastRecvMs.get(peerB64);
@@ -3295,6 +3538,7 @@ export class StreamsStore {
         lastFilmstripMs !== undefined &&
         this.clock.now() - lastFilmstripMs < MEDIA_LIVE_WINDOW_MS,
       lastSeen: this.lastSeenBucket(peerB64),
+      liveRx: this.liveLinks.liveRxReportFor(peerB64),
     });
   }
 
@@ -3322,6 +3566,7 @@ export class StreamsStore {
   isPeerMediaLive(peerB64: AgentPubKeyB64): boolean {
     return isMediaLive({
       webrtcConnected: !!get(this._openConnections)[peerB64]?.connected,
+      liveConnected: liveConnected(this.liveLinks.liveLinkFor(peerB64)),
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
       lastFilmstripMs: filmstripController.peerLastRecvMs.get(peerB64),
       now: this.clock.now(),
@@ -3467,7 +3712,7 @@ export class StreamsStore {
       if (now - obs.lastUpdated > observerStaleness) continue;
       const snap = obs.peerLinks[peerB64];
       if (!snap) continue;
-      if (snap.audioLink === 'webrtc' || snap.audioLink === 'signals') {
+      if (isAudibleLink(snap.audioLink)) {
         out.push(observerKey);
       }
     }
@@ -3497,9 +3742,15 @@ export class StreamsStore {
    *   - `'webrtc'`:  WebRTC enabled (FSM transport).
    *   - `'signals'`: WebRTC globally off; audio (Opus) and low-bandwidth
    *                  video (JPEG filmstrip) over Holochain signals.
+   * It reads the user's switch only. A host without WebRTC keeps WebRTC
+   * off through `webrtcGloballyDisabled`.
    */
   carrierMode(): 'webrtc' | 'signals' {
-    return this.webrtcGloballyDisabled ? 'signals' : 'webrtc';
+    // The user's switch, not `webrtcGloballyDisabled`: on a host without
+    // WebRTC that reads true whatever the user chose, and the carrier row
+    // showed Signals while iroh-live carried the call (final review I1,
+    // pinned in carrier-mode.test.ts and connection-menu.test.ts).
+    return get(this._localIntent).webrtc.enabled ? 'webrtc' : 'signals';
   }
 
   /**
@@ -3509,11 +3760,11 @@ export class StreamsStore {
    * the change in one broadcast.
    */
   async setCarrierMode(mode: 'webrtc' | 'signals'): Promise<void> {
-    // `previous` MUST be read before `_applyIntent`: `carrierMode()`
-    // reads the `webrtcGloballyDisabled` getter, which is now sourced
-    // from `_localIntent` — the same record `_applyIntent` is about to
+    // `previous` MUST be read before `_applyIntent`: it reads
+    // `_localIntent` — the same record `_applyIntent` is about to
     // update. Reading it after would make `previous === mode` always,
     // short-circuiting the teardown below on every call.
+    // The user's switch (`carrierMode()`, final review I1).
     const previous = this.carrierMode();
     this._applyIntent({ type: 'carrier-mode', mode });
     if (previous === mode) return;
@@ -3675,9 +3926,13 @@ export class StreamsStore {
   audioLevelFor(peerB64: AgentPubKeyB64): number {
     return decideMeterLevel({
       slot: get(this._openConnections)[peerB64],
+      liveLink: this.liveLinks.liveLinkFor(peerB64),
+      preference: this.mediaPreference,
       webrtcLevel: this.peerAudioLevels.getWebrtcAudioLevel(peerB64),
       signalsLevel: voiceController.peerAudioLevels.get(peerB64),
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
+      liveLevel: this.liveAudioOut.level(peerB64),
+      lastLiveAudioMs: this._peerRecord(peerB64)?.liveLastAudioMs,
       now: this.clock.now(),
     }).level;
   }
@@ -3699,7 +3954,7 @@ export class StreamsStore {
 
   /**
    * The one per-peer stats answer: which carrier owns the link right now
-   * (the `carrierFor` authority — ICE + DTLS up, never "an attempt
+   * (the `decideCarrier` authority — ICE + DTLS up, never "an attempt
    * exists") and that carrier's rtt/jitter/loss. Decision in
    * `transport/carrier-stats-policy.ts`; the stats panel renders this
    * instead of branching over the raw maps by hand (Phase 4 item 2).
@@ -3709,6 +3964,8 @@ export class StreamsStore {
       slot: get(this._openConnections)[pubKeyB64],
       webrtcStats: this.webrtcStats.get(pubKeyB64),
       signalsStats: this._signalsStatsFor(pubKeyB64),
+      liveLink: this.liveLinks.liveLinkFor(pubKeyB64),
+      preference: this.mediaPreference,
     });
   }
 
@@ -3737,6 +3994,8 @@ export class StreamsStore {
    */
   private _carrierStatsPeerRecord(peer: AgentPubKeyB64): PeerStatsRecord {
     const stats = this.statsFor(peer);
+    const live = stats.carrier === 'live' ? this._liveStatsPart(peer) : null;
+
     const signals = stats.carrier === 'signals';
     const sigRtt = signals ? this.signalsRttFor(peer) : null;
     const rxCounters = signals ? voiceController.getReceiveCounters(peer) : null;
@@ -3768,6 +4027,7 @@ export class StreamsStore {
             }
           : null,
       videoTx: signals ? filmstripController.getAckState(peer) : null,
+      live,
       rtc: rtc
         ? {
             kbps: rtc.kbps,
@@ -3782,6 +4042,47 @@ export class StreamsStore {
     };
   }
 
+  /** The received video frame count and time at the last stats record of
+   *  each live peer, for `fps` (`liveFpsOver`). Dropped when the peer's
+   *  carrier is not live at a record. */
+  private readonly _liveFrameMarks = new Map<AgentPubKeyB64, { frames: number; at: number; pass: number }>();
+  /** The record pass being gathered. Marks carry the pass that wrote them,
+   *  so a peer that missed a pass is told apart without comparing times
+   *  (the production clock moves inside a pass). */
+  private _liveRecordPass = 0;
+
+  /** The live part of one peer's stats record. Gathering only. */
+  private _liveStatsPart(peer: AgentPubKeyB64): NonNullable<PeerStatsRecord['live']> {
+    const rec = this._peerRecords.get(peer);
+    const st = rec?.liveStats;
+    const now = this.clock.now();
+    const frames = st?.videoFrames ?? 0;
+    // No stats yet: no mark, so the next record's fps is null, not a
+    // cumulative count over one interval.
+    let fps: number | null = null;
+    if (st) {
+      fps = liveFpsOver(this._liveFrameMarks.get(peer), frames, now);
+      this._liveFrameMarks.set(peer, { frames, at: now, pass: this._liveRecordPass });
+    } else {
+      this._liveFrameMarks.delete(peer);
+    }
+    return {
+      path: st?.path ?? 'unknown',
+      rendition: st?.rendition ?? null,
+      decoder: st?.decoder ?? null,
+      fps,
+      delayMs: st?.playoutDelayMs ?? null,
+      // No stats read yet: the counts are unknown, printed `-` (final
+      // review I5), not zeros.
+      videoFrames: st ? frames : null,
+      videoDropped: st ? st.videoFramesDropped : null,
+      videoFailed: st ? st.videoFramesFailed : null,
+      audioBlocks: st ? st.audioBlocks : null,
+      audioDropped: st ? st.audioBlocksDropped : null,
+      peerRx: rec?.livePeerRx ?? null,
+    };
+  }
+
   /** This seat's record for the stats log. */
   private _carrierStatsSeatRecord(): SeatStatsRecord {
     return {
@@ -3792,7 +4093,34 @@ export class StreamsStore {
       loopLag: this._loopLag?.take() ?? null,
       voiceSend: voiceController.takeSendSpread(),
       rtc: this.ownWebrtcSend(),
+      live: this._liveSeatPart(),
       net: this._networkStats?.seat() ?? null,
+    };
+  }
+
+  /**
+   * The record pass is over (`CarrierStatsLog` calls this once, after the
+   * seat record): marks not written in this pass belong to peers that were
+   * not in it, so their next `fps` is null instead of spanning the absence.
+   */
+  private _endLiveRecordPass(): void {
+    for (const [peer, mark] of this._liveFrameMarks) {
+      if (mark.pass !== this._liveRecordPass) this._liveFrameMarks.delete(peer);
+    }
+    this._liveRecordPass++;
+  }
+
+  /** The live session's publish side, from its last poll. */
+  private _liveSeatPart(): SeatStatsRecord['live'] {
+    const p = this.liveLinks.publishStats;
+    if (!p) return null;
+    return {
+      enc: p.encoder ?? null,
+      srcFps: p.sourceFps ?? null,
+      videoPushed: p.videoFramesPushed,
+      audioPushed: p.audioBlocksPushed,
+      pushErrors: p.pushErrors,
+      skipped: p.pageSkippedPushes,
     };
   }
 
@@ -4345,15 +4673,15 @@ export class StreamsStore {
    * Scan every peer in the presence set for sustained audibility outages.
    * The condition is: our audioLinkFor(peer) has been in 'down' or
    * 'negotiating' for ≥30s AND at least one other peer's broadcast
-   * peerLinks reports *they* are audible to that same peer (webrtc or
-   * signals). That's the "a relay could fix this" signal — we skip
+   * peerLinks reports *they* are audible to that same peer (any carrier,
+   * `isAudibleLink`). That's the "a relay could fix this" signal — we skip
    * flagging outages where no relay opportunity exists (the peer is
    * actually unreachable from everyone, or we're the only observer).
    *
    * Called from pingAgents() every PING_INTERVAL (2s). The 30s threshold
    * means a Start event fires no sooner than ~3 poll cycles after the
    * link first goes bad. End fires on any transition back to an audible
-   * state ('webrtc', 'signals', 'muted', 'blocked', 'absent').
+   * state ('webrtc', 'signals', 'live', 'muted', 'blocked', 'absent').
    */
   private _checkAudibilityOutages(): void {
     const OUTAGE_THRESHOLD_MS = 30_000;
@@ -4382,10 +4710,7 @@ export class StreamsStore {
         for (const [otherB64, entry] of Object.entries(others)) {
           if (otherB64 === this.myPubKeyB64 || otherB64 === peerB64) continue;
           const theirView = entry.peerLinks?.[peerB64];
-          if (
-            theirView &&
-            (theirView.audioLink === 'webrtc' || theirView.audioLink === 'signals')
-          ) {
+          if (theirView && isAudibleLink(theirView.audioLink)) {
             relayVia = otherB64;
             break;
           }
@@ -4731,7 +5056,7 @@ export class StreamsStore {
           : target === 'screen-share-incoming'
             ? get(this._screenShareConnectionsIncoming)[pubkeyB64]
             : get(this._screenShareConnectionsOutgoing)[pubkeyB64];
-      const ctx: CloseCleanupContext = {
+      const ctx: NonLiveCloseCleanupContext = {
         target,
         via: 'peer-leave',
         outcome: slot ? 'live' : 'no-slot',
@@ -4744,6 +5069,8 @@ export class StreamsStore {
         'peer left',
       );
     }
+    // The live peer-leave rows. `LiveLinks` is their one executor.
+    this.liveLinks.onPeerLeave(pubkeyB64);
 
     // Clean up module states for this peer (capture pre-image for transition dispatch)
     const peerModulesAtLeave = get(this._peerModuleStates)[pubkeyB64] || {};
@@ -4806,6 +5133,17 @@ export class StreamsStore {
       );
     }
 
+    // The peer's report of its live receive half, before the media drive
+    // reads it (`LiveLinks.attemptFor`). A pong with no `data` carries no
+    // report and still reaches the drive below (M5).
+    const pongData = metaData.data as PongMetaDataV1 | undefined;
+    if (pongData) {
+      this.liveLinks.onPong(
+        pubkeyB64,
+        pongData.peerLinks?.[this.myPubKeyB64],
+        typeof pongData.moduleStatesAt === 'number' ? pongData.moduleStatesAt : undefined,
+      );
+    }
     await this.mediaLinks.drivePong(pubkeyB64, signal.from_agent, metaDataExt, now);
     this._drivePongScreenShare(pubkeyB64, now);
   }
@@ -4833,6 +5171,8 @@ export class StreamsStore {
       now: this.clock.now(),
       prevEwmaMs: this._peerRecords.get(pubkeyB64)?.signalsRttEwma,
       slot: get(this._openConnections)[pubkeyB64],
+      liveLink: this.liveLinks.liveLinkFor(pubkeyB64),
+      preference: this.mediaPreference,
     });
     switch (rttFold.action) {
       case 'no-sample':

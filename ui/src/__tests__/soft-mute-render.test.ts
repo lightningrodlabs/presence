@@ -17,10 +17,11 @@ const myPubKey = new Uint8Array(39).fill(1);
 const PEER = 'uhCAkpeer';
 const OTHER = 'uhCAkother';
 
-function tileVideo(muted: Set<string>, peer: string): HTMLVideoElement | null {
+function tileVideo(muted: Set<string>, peer: string, livePlayout = false): HTMLVideoElement | null {
   const el = document.createElement('room-view') as any;
   el.streamsStore = {
     peerTileFor: () => ({ background: 'video', videoHeld: false, statusLine: null, meter: { show: false } }),
+    livePlayoutFor: () => livePlayout,
     clock: { now: () => 0 },
     phantomAgents: () => [],
     disconnect: vi.fn(),
@@ -46,5 +47,15 @@ describe('the peer tile <video> and soft mute', () => {
   it('negative control: plays for a peer that is not muted, and another peer\'s mute does not reach it', () => {
     expect(tileVideo(new Set(), PEER)!.muted).toBe(false);
     expect(tileVideo(new Set([OTHER]), PEER)!.muted).toBe(false);
+  });
+});
+
+describe('the peer tile <video> and live playout (decideLivePlayout)', () => {
+  it('is muted while we play the peer live, so the peer is heard once (soft mute off)', () => {
+    expect(tileVideo(new Set(), PEER, true)!.muted).toBe(true);
+  });
+
+  it('negative control: plays when we do not play the peer live', () => {
+    expect(tileVideo(new Set(), PEER, false)!.muted).toBe(false);
   });
 });

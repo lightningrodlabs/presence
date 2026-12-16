@@ -41,7 +41,7 @@
  */
 
 import type { ConversationPayload } from '../room/modules/conversation';
-import type { PongMetaDataV1 } from '../types';
+import type { PeerLinkSnapshot, PongMetaDataV1 } from '../types';
 
 // ---------------------------------------------------------------------------
 // Signal types
@@ -206,6 +206,8 @@ export const CONVERSATION_PAYLOAD_WRITES = [
   'webrtcImpl',
   'peerImpl',
   'caps',
+  'liveEndpoint',
+  'mediaPreference',
 ] as const;
 
 /** Fields this build reads from a peer's conversation payload — the writes
@@ -271,6 +273,38 @@ void _allPongFieldsDeclared;
 void _allDeclaredPongFieldsExist;
 
 // ---------------------------------------------------------------------------
+// Pong link fields
+// ---------------------------------------------------------------------------
+
+/** The fields of `PeerLinkSnapshot`, one entry of a pong's `peerLinks`.
+ *  The relay fields and `liveRx` are additive (M10). */
+export const PEER_LINK_FIELDS = [
+  'audioLink',
+  'carrier',
+  'audio',
+  'video',
+  'lastSeen',
+  'relayed',
+  'relayOwnEnd',
+  'forcedTurn',
+  'liveRx',
+] as const;
+
+// Completeness, both directions, as for the pong meta above.
+type UndeclaredPeerLinkField = Exclude<
+  keyof PeerLinkSnapshot,
+  (typeof PEER_LINK_FIELDS)[number]
+>;
+const _allPeerLinkFieldsDeclared: [UndeclaredPeerLinkField] extends [never]
+  ? true
+  : never = true;
+const _allDeclaredPeerLinkFieldsExist: (typeof PEER_LINK_FIELDS)[number] extends keyof PeerLinkSnapshot
+  ? true
+  : never = true;
+void _allPeerLinkFieldsDeclared;
+void _allDeclaredPeerLinkFieldsExist;
+
+// ---------------------------------------------------------------------------
 // Snapshot
 // ---------------------------------------------------------------------------
 
@@ -287,5 +321,6 @@ export function wireContractSnapshot() {
       reads: [...CONVERSATION_PAYLOAD_READS] as string[],
     },
     pongMeta: [...PONG_META_FIELDS] as string[],
+    peerLink: [...PEER_LINK_FIELDS] as string[],
   };
 }

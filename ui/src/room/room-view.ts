@@ -69,6 +69,7 @@ import './elements/audio-level-meter';
 import './elements/peer-stats-panel';
 import './elements/own-stats-panel';
 import './elements/peer-filmstrip';
+import './elements/peer-live-video';
 import './elements/toggle-switch';
 import { filmstripController } from './modules/video-filmstrip';
 import {
@@ -1963,6 +1964,12 @@ export class RoomView extends LitElement {
         <div class="cp-body">
           <div class="cp-section">Carrier</div>
           ${this._renderCarrierSelector()}
+          ${this.streamsStore.canUseLiveMedia
+            ? html`
+                <div class="cp-section">Media connections try</div>
+                ${this._renderMediaPreferenceSelector()}
+              `
+            : html``}
 
           <div class="cp-section">Video</div>
           ${this._renderFilmstripRateControls()}
@@ -2156,30 +2163,62 @@ export class RoomView extends LitElement {
   }
 
   private _renderCarrierSelector() {
-    const mode = this.streamsStore.carrierMode();
-    const options: Array<{
-      value: 'webrtc' | 'signals';
-      label: string;
-      color: string;
-      title: string;
-    }> = [
-      {
-        value: 'webrtc',
-        label: 'WebRTC',
-        color: '#7adc7a',
-        title: 'WebRTC media connections (default)',
-      },
-      {
-        value: 'signals',
-        label: 'Signals',
-        color: '#e7a008',
-        title: 'No WebRTC — audio (Opus) and low-bandwidth video (JPEG filmstrip) flow via Holochain remote signals',
-      },
-    ];
+    const live = this.streamsStore.canUseLiveMedia;
+    return this._renderChoiceRow<'webrtc' | 'signals'>(
+      this.streamsStore.carrierMode(),
+      [
+        {
+          value: 'webrtc',
+          label: live ? 'Media connections' : 'WebRTC',
+          color: '#7adc7a',
+          title: live
+            ? 'WebRTC and iroh-live media connections (default)'
+            : 'WebRTC media connections (default)',
+        },
+        {
+          value: 'signals',
+          label: 'Signals',
+          color: '#e7a008',
+          title: 'No WebRTC — audio (Opus) and low-bandwidth video (JPEG filmstrip) flow via Holochain remote signals',
+        },
+      ],
+      value => this.streamsStore.setCarrierMode(value),
+    );
+  }
+
+  /** Which media carrier to try first. Rendered only when the host has
+   *  the iroh-live seam (`canUseLiveMedia`). */
+  private _renderMediaPreferenceSelector() {
+    return this._renderChoiceRow<'webrtc-first' | 'live-first'>(
+      this.streamsStore.mediaPreference,
+      [
+        {
+          value: 'webrtc-first',
+          label: 'WebRTC first',
+          color: '#7adc7a',
+          title: 'Try a WebRTC link first (default)',
+        },
+        {
+          value: 'live-first',
+          label: 'iroh-live first',
+          color: '#a878e7',
+          title: 'Try an iroh-live link first',
+        },
+      ],
+      value => this.streamsStore.setMediaPreference(value),
+    );
+  }
+
+  /** One row of exclusive choices, the current one marked. */
+  private _renderChoiceRow<T extends string>(
+    current: T,
+    options: Array<{ value: T; label: string; color: string; title: string }>,
+    pick: (value: T) => Promise<void>,
+  ) {
     return html`
       <div class="cp-row">
         ${options.map(opt => {
-          const active = mode === opt.value;
+          const active = current === opt.value;
           return html`
             <button
               class="secondary-font"
@@ -2196,7 +2235,7 @@ export class RoomView extends LitElement {
               @click=${async (e: Event) => {
                 e.stopPropagation();
                 if (active) return;
-                await this.streamsStore.setCarrierMode(opt.value);
+                await pick(opt.value);
                 this.requestUpdate();
               }}
             >${opt.label}</button>
@@ -3740,6 +3779,12 @@ export class RoomView extends LitElement {
         .onActiveChange=${(active: boolean) => this._onFilmstripActive(pubkeyB64, active)}
         .held=${tile.videoHeld}
       ></peer-filmstrip>
+      ${tile.background === 'live'
+        ? html`<peer-live-video
+            .agentPubKeyB64=${pubkeyB64}
+            .streamsStore=${this.streamsStore}
+          ></peer-live-video>`
+        : html``}
 
       <!--
         Layering over the always-mounted avatar+filmstrip: the
@@ -3760,7 +3805,8 @@ export class RoomView extends LitElement {
               style="${tile.background === 'video' ? '' : 'display: none;'}"
               id="${videoElId}"
               class="video-el"
-              .muted=${!!this._softMutedPeers.value?.has(pubkeyB64)}
+              .muted=${!!this._softMutedPeers.value?.has(pubkeyB64) ||
+                this.streamsStore.livePlayoutFor(pubkeyB64)}
             ></video>
           `
         : html``}
@@ -4190,6 +4236,7 @@ export class RoomView extends LitElement {
             let audioCarrier:
               | 'webrtc'
               | 'signals'
+              | 'live'
               | 'none'
               | undefined;
             let audioLink: import('../types').AudioLinkState | undefined;
@@ -4269,6 +4316,9 @@ export class RoomView extends LitElement {
               .audioStatus=${audioStatus}
               .videoStatus=${videoStatus}
               .audioCarrier=${audioCarrier}
+              .livePath=${type === 'my-video' && audioCarrier === 'live'
+                ? this.streamsStore.livePathFor(innerPubkey)
+                : undefined}
               .relay=${relay}
               .relayObserver=${observerPubKey === myPubKeyB64
                 ? undefined

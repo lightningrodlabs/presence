@@ -35,4 +35,10 @@ describe('stand-alone release CSP', () => {
   it('connect-src allows data:, which sl-icon fetches', () => {
     expect(cspDirectives().get('connect-src')).toContain('data:');
   });
+
+  // The live media bridge (`crates/weave-live-bridge`) listens on a port the
+  // system picks, on this machine only.
+  it('connect-src allows a WebSocket to this machine, which the live media client opens', () => {
+    expect(cspDirectives().get('connect-src')).toContain('ws://127.0.0.1:*');
+  });
 });

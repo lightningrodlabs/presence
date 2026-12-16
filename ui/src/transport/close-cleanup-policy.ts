@@ -86,7 +86,8 @@ import type { SlotWrite } from './media-event-policy';
 export type CloseCleanupTarget =
   | 'media'
   | 'screen-share-outgoing'
-  | 'screen-share-incoming';
+  | 'screen-share-incoming'
+  | 'live';
 
 /** Which path is tearing it down. (No `error-event`: errors are
  *  forensic-only since the F2 amendment — see the header.) */
@@ -107,6 +108,12 @@ export type CloseCleanupContext = {
   target: CloseCleanupTarget;
   via: CloseCleanupVia;
   outcome: CloseCleanupOutcome;
+};
+
+/** The contexts the media and screen-share executors own. `LiveLinks`
+ *  executes the `'live'` rows, so a live row cannot reach `MediaLinks`. */
+export type NonLiveCloseCleanupContext = CloseCleanupContext & {
+  target: Exclude<CloseCleanupTarget, 'live'>;
 };
 
 /**
@@ -352,6 +359,60 @@ export function closeCleanupPlan(ctx: CloseCleanupContext): CloseCleanupPlan {
               return { reason: 'screen-in-leave-no-slot', ...NONE, recordReset: 'screen-in-close' };
             case 'superseded':
               return { reason: 'screen-in-leave-unreachable', ...NONE };
+          }
+          break;
+        default: {
+          const exhaustive: never = ctx.via;
+          return exhaustive;
+        }
+      }
+      break;
+
+    case 'live':
+      // `closeTransport` here means "close the subscription" and
+      // `clearSlot` "delete the peer's entry of the live link store".
+      // `LiveLinks` is the one executor of these rows.
+      switch (ctx.via) {
+        case 'close-event':
+          switch (ctx.outcome) {
+            case 'live':
+              return { reason: 'live-fail', ...NONE, clearSlot: true, recordReset: 'live-fail', emitCarrierSwitch: true };
+            case 'superseded':
+              return { reason: 'live-close-superseded', ...NONE };
+            case 'no-slot':
+              return { reason: 'live-close-duplicate', ...NONE };
+          }
+          break;
+        case 'stale-teardown':
+          switch (ctx.outcome) {
+            case 'live':
+              return {
+                reason: 'live-frozen',
+                ...NONE,
+                closeTransport: 'before-slot-clear',
+                clearSlot: true,
+                recordReset: 'live-fail',
+                emitCarrierSwitch: true,
+              };
+            case 'superseded':
+            case 'no-slot':
+              return { reason: 'live-frozen-unreachable', ...NONE };
+          }
+          break;
+        case 'peer-leave':
+          switch (ctx.outcome) {
+            case 'live':
+              return {
+                reason: 'live-leave',
+                ...NONE,
+                closeTransport: 'before-slot-clear',
+                clearSlot: true,
+                recordReset: 'live-leave',
+              };
+            case 'no-slot':
+              return { reason: 'live-leave-no-slot', ...NONE, recordReset: 'live-leave' };
+            case 'superseded':
+              return { reason: 'live-leave-unreachable', ...NONE };
           }
           break;
         default: {

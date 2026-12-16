@@ -74,7 +74,9 @@
       "disableWebrtcWith",
       "webrtcImpl",
       "peerImpl",
-      "caps"
+      "caps",
+      "liveEndpoint",
+      "mediaPreference"
     ],
     "reads": [
       "micMuted",
@@ -84,6 +86,8 @@
       "webrtcImpl",
       "peerImpl",
       "caps",
+      "liveEndpoint",
+      "mediaPreference",
       "muted",
       "signalsOnlyWith",
       "fsmWith"
@@ -102,5 +106,16 @@
     "moduleStates",
     "moduleStatesAt",
     "profileHash"
+  ],
+  "peerLink": [
+    "audioLink",
+    "carrier",
+    "audio",
+    "video",
+    "lastSeen",
+    "relayed",
+    "relayOwnEnd",
+    "forcedTurn",
+    "liveRx"
   ]
 }

@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ilspike frame transport</title>
+<body style="margin:0;background:#fff">
+<pre id="log"></pre>
+<div id="stage"></div>
+<script src="page.js"></script>
+<script>
+  // Tauri transport. The Electron shell has its own index.html.
+  const { invoke, Channel } = window.__TAURI__.core;
+  // A test name that starts with "ws" uses a localhost WebSocket for the frames.
+  async function wsTransport(base) {
+    const port = await invoke('ws_port');
+    const open = () => new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => resolve(ws);
+      ws.onerror = () => reject(new Error('the WebSocket did not open'));
+    });
+    const out = await open();
+    const waiting = [];
+    out.onmessage = (e) => waiting.shift()(Number(e.data));
+    return {
+      ...base,
+      testName: async () => (await base.testName()).slice(2),
+      report: (line) => base.report('ws ' + line),
+      sendFrame: (u8) => new Promise((resolve) => { waiting.push(resolve); out.send(u8); }),
+      startIn: async (o, onFrame) => {
+        const ws = await open();
+        ws.onmessage = (e) => onFrame(e.data);
+        ws.send(`in ${o.streams} ${o.width} ${o.height} ${o.i420 ? 1 : 0} ${o.seconds}`);
+      },
+    };
+  }
+  const base = {
+    testName: () => invoke('test_name'),
+    ready: () => invoke('ready'),
+    sendFrame: (u8) => invoke('frame_out', u8),
+    startIn: (opts, onFrame) => {
+      const channel = new Channel();
+      channel.onmessage = onFrame;
+      return invoke('start_in', { ...opts, onFrame: channel });
+    },
+    report: (line) => invoke('report', { line }),
+    quit: () => invoke('quit'),
+  };
+  base.testName()
+    .then((name) => (name.startsWith('ws') ? wsTransport(base) : base))
+    .then(runSpike, (e) => base.report(`failed: ${e}`).then(base.quit));
+</script>

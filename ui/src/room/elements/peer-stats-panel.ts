@@ -35,7 +35,7 @@ export class PeerStatsPanel extends LitElement {
   private _intervalId = 0;
 
   /** Cached rendered state so we only requestUpdate when a number changed */
-  private _lastCarrier: 'webrtc' | 'signals' | 'none' = 'none';
+  private _lastCarrier: 'live' | 'webrtc' | 'signals' | 'none' = 'none';
   private _lastRtt: number | null = null;
   /** Signals only: the round trip shown is an unanswered ping's age, a
    *  lower bound (`StreamsStore.signalsRttFor`). */
@@ -127,7 +127,9 @@ export class PeerStatsPanel extends LitElement {
       <div class="panel" title="their voice reaching us">
         <span class="carrier">↓ RCV</span>
         <span><span class="label">jit</span> <span class="value">${fmt(this._lastJitter, 'ms')}</span></span>
-        ${carrier === 'signals'
+        ${carrier === 'live'
+          ? ''
+          : carrier === 'signals'
           ? html`<span title="audio frames that never arrived: mostly frames their sender withheld because they would have arrived late"><span class="label">miss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`
           : html`<span title="packets lost on the way, over the last few seconds"><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`}
         ${this._lastGaps !== null ? html`
@@ -229,7 +231,7 @@ export class PeerStatsPanel extends LitElement {
 
     // Carrier + numbers come from the one authority (Phase 4 item 2):
     // statsFor keys the carrier on `connected` (ICE + DTLS up, via
-    // carrierFor) — the panel used to key on "any _openConnections entry
+    // decideCarrier) — the panel used to key on "any _openConnections entry
     // exists", which claimed webrtc for half-open negotiations while
     // signals carried the audio.
     const peerStats = this.streamsStore.statsFor(this.agentPubKeyB64);

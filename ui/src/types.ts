@@ -1,5 +1,6 @@
 import { AgentPubKey, DnaHash, AgentPubKeyB64, Timestamp } from '@holochain/client';
 import { ActionCommittedSignal } from '@holochain-open-dev/utils';
+import type { LiveRxState } from './live-endpoint';
 
 /**
  * Frontend
@@ -92,6 +93,7 @@ export type AudioLinkState =
   | 'negotiating' // webrtc handshaking, no signals fallback flowing yet
   | 'webrtc' // webrtc connected + recent media
   | 'signals' // voice frames arriving via signals carrier
+  | 'live' // iroh-live is the carrier and its audio blocks are arriving
   | 'muted' // peer reachable but intentionally silent
   | 'down' // reachable, not muted, no working audio path
   | 'unknown';
@@ -118,7 +120,7 @@ export type LastSeenBucket = 'fresh' | 'stale' | 'gone' | 'unknown';
  */
 export type PeerLinkSnapshot = {
   audioLink: AudioLinkState;
-  carrier: 'webrtc' | 'signals' | 'none';
+  carrier: 'webrtc' | 'signals' | 'live' | 'none';
   audio: 'live' | 'stale' | 'muted' | 'off';
   video: 'live' | 'muted' | 'off';
   lastSeen: LastSeenBucket;
@@ -134,6 +136,12 @@ export type PeerLinkSnapshot = {
   relayOwnEnd?: boolean;
   /** The observer's connection to this peer was built with force TURN. */
   forcedTurn?: boolean;
+  /**
+   * The observer's receive state of this peer's iroh-live broadcast.
+   * Additive. Written by `buildPeerLinkSnapshot` (peer-link-policy.ts).
+   * Remote input: a reader goes through `parseLiveRx` (live-endpoint.ts).
+   */
+  liveRx?: LiveRxState;
 };
 
 /**

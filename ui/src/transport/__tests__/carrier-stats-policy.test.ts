@@ -11,6 +11,7 @@ import {
   SIGNALS_LEVEL_HOLD_MS,
   SIGNALS_RTT_EWMA_ALPHA,
   SIGNALS_RTT_PLAUSIBLE_MAX_MS,
+  liveFpsOver,
 } from '../carrier-stats-policy';
 
 const WEBRTC = { rttMs: 40, jitterMs: 5, lossPercent: 0.5 };
@@ -19,9 +20,9 @@ const SIGNALS = { rttMs: 900, jitterMs: 60, lossPercent: 4 };
 describe('statsForPeer — carrier picked by the carrier-coverage authority', () => {
   const table = [
     {
-      name: 'no slot → signals stats (no-webrtc-attempt)',
+      name: 'no slot → signals stats (no-attempt)',
       snap: { slot: undefined, webrtcStats: WEBRTC, signalsStats: SIGNALS },
-      want: { carrier: 'signals', reason: 'no-webrtc-attempt', ...SIGNALS },
+      want: { carrier: 'signals', reason: 'no-attempt', ...SIGNALS },
     },
     {
       name: 'half-open slot → signals stats, NOT webrtc (the panel lie this replaces)',
@@ -30,7 +31,7 @@ describe('statsForPeer — carrier picked by the carrier-coverage authority', ()
         webrtcStats: WEBRTC,
         signalsStats: SIGNALS,
       },
-      want: { carrier: 'signals', reason: 'webrtc-not-yet-connected', ...SIGNALS },
+      want: { carrier: 'signals', reason: 'not-yet-connected', ...SIGNALS },
     },
     {
       name: 'connected slot → webrtc stats',
@@ -61,7 +62,7 @@ describe('statsForPeer — carrier picked by the carrier-coverage authority', ()
       snap: { slot: undefined, webrtcStats: undefined, signalsStats: undefined },
       want: {
         carrier: 'signals',
-        reason: 'no-webrtc-attempt',
+        reason: 'no-attempt',
         rttMs: null,
         jitterMs: null,
         lossPercent: null,
@@ -76,7 +77,7 @@ describe('statsForPeer — carrier picked by the carrier-coverage authority', ()
       },
       want: {
         carrier: 'signals',
-        reason: 'no-webrtc-attempt',
+        reason: 'no-attempt',
         rttMs: 120,
         jitterMs: null,
         lossPercent: null,
@@ -86,9 +87,45 @@ describe('statsForPeer — carrier picked by the carrier-coverage authority', ()
 
   for (const row of table) {
     it(row.name, () => {
-      expect(statsForPeer(row.snap as any)).toEqual(row.want);
+      expect(
+        statsForPeer({ liveLink: undefined, preference: 'webrtc-first', ...row.snap } as any),
+      ).toEqual(row.want);
     });
   }
+});
+
+describe('statsForPeer with a live link', () => {
+  const live = { rx: 'connected', peerRx: 'connected' } as const;
+  it('a connected live link names live and borrows no other carrier numbers', () => {
+    expect(
+      statsForPeer({
+        slot: undefined,
+        webrtcStats: WEBRTC,
+        signalsStats: SIGNALS,
+        liveLink: live,
+        preference: 'webrtc-first',
+      }),
+    ).toEqual({
+      carrier: 'live',
+      reason: 'live-connected',
+      rttMs: null,
+      jitterMs: null,
+      lossPercent: null,
+    });
+  });
+  it('both connected: the preference picks the carrier and its numbers', () => {
+    const snap = {
+      slot: { connected: true },
+      webrtcStats: WEBRTC,
+      signalsStats: SIGNALS,
+      liveLink: live,
+    };
+    expect(statsForPeer({ ...snap, preference: 'webrtc-first' })).toMatchObject({
+      carrier: 'webrtc',
+      ...WEBRTC,
+    });
+    expect(statsForPeer({ ...snap, preference: 'live-first' }).carrier).toBe('live');
+  });
 });
 
 describe('decideFlowGlyph — one flow predicate for both carrier arms (Round 3 item 5)', () => {
@@ -257,12 +294,16 @@ describe('foldSignalsRtt — the pong-echo RTT fold (§9 item 4)', () => {
 
   for (const row of table) {
     it(row.name, () => {
-      expect(foldSignalsRtt(row.input)).toEqual(row.want);
+      expect(
+        foldSignalsRtt({ liveLink: undefined, preference: 'webrtc-first', ...row.input } as any),
+      ).toEqual(row.want);
     });
   }
 
   it('the alpha smooths: a spike moves the EWMA by only alpha of its excess', () => {
     const spiked = foldSignalsRtt({
+      liveLink: undefined,
+      preference: 'webrtc-first',
       pingT0: NOW - 1100,
       now: NOW,
       prevEwmaMs: 100,
@@ -280,7 +321,7 @@ describe('decideMeterLevel — the tile meter reads the active carrier only, and
   const FRESH = NOW - 20;
   const STALE = NOW - SIGNALS_LEVEL_HOLD_MS;
 
-  const table: Array<[string, Parameters<typeof decideMeterLevel>[0], ReturnType<typeof decideMeterLevel>]> = [
+  const table: Array<[string, Omit<Parameters<typeof decideMeterLevel>[0], 'liveLink' | 'preference' | 'liveLevel' | 'lastLiveAudioMs'>, ReturnType<typeof decideMeterLevel>]> = [
     // The field report (2026-10-01): a muted peer on WebRTC is digital
     // silence (analyser 0); the meter must NOT fall through to the last
     // signals peak left over from before WebRTC took over.
@@ -314,7 +355,15 @@ describe('decideMeterLevel — the tile meter reads the active carrier only, and
   ];
 
   it.each(table)('%s', (_name, input, expected) => {
-    expect(decideMeterLevel(input)).toEqual(expected);
+    expect(
+      decideMeterLevel({
+        liveLink: undefined,
+        preference: 'webrtc-first',
+        liveLevel: undefined,
+        lastLiveAudioMs: undefined,
+        ...input,
+      }),
+    ).toEqual(expected);
   });
 });
 
@@ -354,4 +403,82 @@ describe('displayRtt', () => {
   it('with no average yet there is nothing to show', () => {
     expect(displayRtt({ ewmaMs: null, pendingAgeMs: 4200 })).toEqual({ rttMs: null, atLeast: false });
   });
+});
+
+describe('live carrier in the RTT fold and the meter', () => {
+  const live = { rx: 'connected', peerRx: 'connected' } as const;
+  it('foldSignalsRtt: a live carrier folds the sample and skips the quality check', () => {
+    expect(
+      foldSignalsRtt({
+        pingT0: 1000 - 100,
+        now: 1000,
+        prevEwmaMs: undefined,
+        slot: undefined,
+        liveLink: live,
+        preference: 'webrtc-first',
+      }),
+    ).toEqual({ action: 'fold', reason: 'live-active', ewmaMs: 100, emitQualityCheck: false });
+  });
+  describe('decideMeterLevel: a live carrier reads the live level only', () => {
+    const base = {
+      slot: undefined,
+      liveLink: live,
+      preference: 'webrtc-first' as const,
+      webrtcLevel: 0.4,
+      signalsLevel: 0.8,
+      lastVoiceMs: 990,
+      now: 1000,
+    };
+    it('a block inside the hold gives the live level', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: 0.3, lastLiveAudioMs: 1000 - SIGNALS_LEVEL_HOLD_MS + 1 }),
+      ).toEqual({ level: 0.3, reason: 'live-fresh' });
+    });
+    it('a block at the hold boundary reads 0', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: 0.3, lastLiveAudioMs: 1000 - SIGNALS_LEVEL_HOLD_MS }),
+      ).toEqual({ level: 0, reason: 'live-stale' });
+    });
+    it('no block ever reads 0 (stale), never the signals peak', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: undefined, lastLiveAudioMs: undefined }),
+      ).toEqual({ level: 0, reason: 'live-stale' });
+    });
+    it('a level with no arrival stamp is not trusted', () => {
+      expect(
+        decideMeterLevel({ ...base, liveLevel: 0.3, lastLiveAudioMs: undefined }),
+      ).toEqual({ level: 0, reason: 'live-stale' });
+    });
+  });
+  it('decideFlowGlyph: a live carrier is idle with its own reason', () => {
+    expect(
+      decideFlowGlyph({
+        carrier: 'live',
+        now: 1000,
+        windowMs: 3000,
+        encoderRunning: true,
+        lastSentMs: 999,
+        lastRecvMs: 999,
+        webrtcConnected: true,
+        webrtcAudioIn: true,
+        linkMuted: false,
+      }),
+    ).toEqual({ flow: 'idle', reason: 'live-no-flow-source' });
+  });
+});
+
+describe('liveFpsOver: received video frames per second between two records', () => {
+  const table = [
+    { name: 'no earlier record (first of a handle)', prev: undefined, frames: 300, now: 10_000, want: null },
+    { name: '300 frames in 10 s', prev: { frames: 0, at: 0 }, frames: 300, now: 10_000, want: 30 },
+    { name: 'rounds to one decimal', prev: { frames: 0, at: 0 }, frames: 299, now: 10_000, want: 29.9 },
+    { name: 'no frames: 0, not null', prev: { frames: 5, at: 0 }, frames: 5, now: 10_000, want: 0 },
+    { name: 'count went down: a new subscription', prev: { frames: 300, at: 0 }, frames: 12, now: 10_000, want: null },
+    { name: 'no time passed', prev: { frames: 0, at: 10_000 }, frames: 5, now: 10_000, want: null },
+  ];
+  for (const row of table) {
+    it(row.name, () => {
+      expect(liveFpsOver(row.prev, row.frames, row.now)).toBe(row.want);
+    });
+  }
 });

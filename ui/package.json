@@ -7,6 +7,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:live-bridge": "vitest run --config live-bridge/vitest.config.ts",
     "harness": "vite --port 5599 --strictPort --clearScreen false",
     "test:layout": "playwright test",
     "test:harness": "playwright test carrier-handover voice-playout screen-share system-audio-mix early-offer",

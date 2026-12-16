@@ -68,7 +68,7 @@ import {
   closeGuardOutcome,
 } from './transport/close-cleanup-policy';
 import type {
-  CloseCleanupContext,
+  NonLiveCloseCleanupContext,
   CloseCleanupPlan,
 } from './transport/close-cleanup-policy';
 import { decideWebrtcEligibility } from './transport/carrier-coverage';
@@ -186,6 +186,11 @@ export type MediaLinksBindings = {
   /** StreamsStore.webrtcAvailableFor, late-bound (stays on the store —
    *  reads the peer's declared `sdp-fsm` capability). */
   webrtcAvailableFor: (peerB64: AgentPubKeyB64) => boolean;
+  /** `deps.hostWebrtc !== false`: does the host provide WebRTC at all? */
+  hostHasWebrtc: () => boolean;
+  /** `liveLinks.attemptFor`, late-bound: which media carrier we attempt
+   *  with this peer. Read by both handshake ends. */
+  mediaAttemptFor: (peerB64: AgentPubKeyB64) => 'webrtc' | 'live' | 'none';
   /** StreamsStore._nextConnectionEpoch, late-bound (stays on the store —
    *  the peer record's monotonic-per-session epoch counter). */
   nextConnectionEpoch: (peer: AgentPubKeyB64) => number;
@@ -331,6 +336,19 @@ export class MediaLinks {
             this._handleMediaConnected(event.peer, event.connectionId);
             break;
           case 'media-closed':
+            // A give-up of the current attempt ends WebRTC for this link,
+            // so `decideMediaAttempt` moves on (live-links.ts). A new
+            // record with a new `mediaEnded`: copies of a record share it.
+            if (
+              event.phase === 'failed' &&
+              get(this._openConnections)[event.peer]?.connectionId === event.connectionId
+            ) {
+              const r = this.bindings.ensurePeerRecord(event.peer);
+              this.bindings.setPeerRecord(event.peer, {
+                ...r,
+                mediaEnded: { ...r.mediaEnded, webrtc: true },
+              });
+            }
             this._handleMediaClosed(
               event.peer,
               event.connectionId,
@@ -815,7 +833,7 @@ export class MediaLinks {
    * `_applyCloseCleanup` bare delegate.
    */
   applyCloseCleanup(
-    ctx: CloseCleanupContext,
+    ctx: NonLiveCloseCleanupContext,
     plan: CloseCleanupPlan,
     pubKeyB64: AgentPubKeyB64,
     connectionId: string,
@@ -959,7 +977,7 @@ export class MediaLinks {
       connectionId,
       get(this._openConnections)[pubKeyB64],
     );
-    const ctx: CloseCleanupContext = {
+    const ctx: NonLiveCloseCleanupContext = {
       target: 'media',
       via: 'close-event',
       outcome: closeGuardOutcome(slotWrite),
@@ -1388,7 +1406,7 @@ export class MediaLinks {
     // The supervisor only fires against an existing slot
     // (`hasExistingConn` is the first input to the predicate), so the
     // outcome axis is 'live' by construction here.
-    const ctx: CloseCleanupContext = {
+    const ctx: NonLiveCloseCleanupContext = {
       target,
       via: 'stale-teardown',
       outcome: 'live',
@@ -1792,6 +1810,8 @@ export class MediaLinks {
     if (
       decideWebrtcEligibility({
         role: 'initiator',
+        hostHasWebrtc: this.bindings.hostHasWebrtc(),
+        attempt: webrtcAttemptArg(this.bindings.mediaAttemptFor(pubkeyB64)),
         conversationActive,
         peerWebrtcDisabled,
         webrtcGloballyDisabled: this.bindings.webrtcGloballyDisabled(),
@@ -1910,6 +1930,8 @@ export class MediaLinks {
       // docblock (`decideWebrtcEligibility`, carrier-coverage.ts).
       const eligibility = decideWebrtcEligibility({
         role: 'acceptor',
+        hostHasWebrtc: this.bindings.hostHasWebrtc(),
+        attempt: webrtcAttemptArg(this.bindings.mediaAttemptFor(pubKey64)),
         conversationActive: !!get(this.bindings.myModuleStates())['conversation'],
         // `webrtcDisabled` unions our own intent-sourced disable with the
         // peer's broadcast disable — see the initiator arm's comment.
@@ -1928,6 +1950,8 @@ export class MediaLinks {
             break;
           case 'webrtc-globally-disabled':
           case 'peer-webrtc-disabled':
+          case 'host-lacks-webrtc':
+          case 'attempting-other-carrier':
             break;
           case 'peer-caps-unknown':
             // The peer's conversation payload (and therefore their
@@ -2178,4 +2202,15 @@ export class MediaLinks {
     const localConnId = this.bindings.mediaTransport().getConnectionId(pubkeyB64) ?? parsed.connection_id;
     this.logSdpDataEvent(pubkeyB64, localConnId, `fsm-${sdpType}`);
   }
+}
+
+/**
+ * The `attempt` input of `decideWebrtcEligibility` at the two handshake
+ * ends. `'none'` from `decideMediaAttempt` means no carrier is eligible,
+ * so WebRTC itself is not: passing `'webrtc'` then lets the eligibility
+ * report WebRTC's own reason (such as `peer-caps-unknown`, which
+ * `handleInitRequest` logs) instead of `attempting-other-carrier`.
+ */
+function webrtcAttemptArg(a: 'webrtc' | 'live' | 'none'): 'webrtc' | 'live' {
+  return a === 'none' ? 'webrtc' : a;
 }

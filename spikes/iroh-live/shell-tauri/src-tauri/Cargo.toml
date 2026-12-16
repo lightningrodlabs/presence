@@ -1,0 +1,15 @@
+# Throwaway spike: a Tauri shell that measures raw frame transport. No Holochain, no iroh-live.
+[package]
+name = "ilspike-shell-tauri"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.2.0", default-features = false, features = [] }
+
+[dependencies]
+tauri = { version = "2.11", features = [] }
+tungstenite = "0.24"

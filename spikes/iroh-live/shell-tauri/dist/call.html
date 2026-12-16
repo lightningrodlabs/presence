@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ilspike call</title>
+<body style="margin:0;background:#fff">
+<div id="stage"></div>
+<script src="page.js"></script>
+<script>
+  // Throwaway. The page half of the whole-call test (call-tauri).
+  const { invoke } = window.__TAURI__.core;
+  const RUN_MS = 45000;
+  (async () => {
+    try {
+      const [w, h, fps, native, peers, port] = await invoke('config');
+      const stage = document.getElementById('stage');
+      const start = performance.now();
+      const tiles = [], counts = [], paint = [];
+      for (let s = 0; s < peers; s++) {
+        const canvas = document.createElement('canvas');
+        canvas.style.width = '400px';
+        stage.append(canvas);
+        tiles.push(canvas); counts.push(0);
+      }
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+      ws.binaryType = 'arraybuffer';
+      ws.onmessage = (e) => {
+        const t0 = performance.now();
+        const view = new DataView(e.data);
+        const s = view.getUint32(0, true), fw = view.getUint16(4, true), fh = view.getUint16(6, true);
+        const canvas = tiles[s];
+        if (canvas.width !== fw) { canvas.width = fw; canvas.height = fh; }
+        const rgba = i420ToRgba(new Uint8Array(e.data, 16), fw, fh);
+        canvas.getContext('2d').putImageData(new ImageData(rgba, fw, fh), 0, 0);
+        if (t0 - start > WARMUP_MS) { counts[s]++; paint.push(performance.now() - t0); }
+      };
+      let sent = 0;
+      const total = [];
+      if (!native) {
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h; canvas.style.width = '400px';
+        stage.append(canvas);
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        let n = 0;
+        while (performance.now() - start < RUN_MS) {
+          drawPattern(ctx, w, h, n);
+          const t0 = performance.now();
+          const payload = rgbaToI420(ctx.getImageData(0, 0, w, h).data, w, h);
+          await invoke('frame_out', payload);
+          if (t0 - start > WARMUP_MS) { sent++; total.push(performance.now() - t0); }
+          n++;
+          await new Promise((r) => setTimeout(r, Math.max(0, start + n * (1000 / fps) - performance.now())));
+        }
+      } else {
+        await new Promise((r) => setTimeout(r, RUN_MS));
+      }
+      const secs = (RUN_MS - WARMUP_MS) / 1000;
+      await invoke('report', {
+        line: `call ${w}x${h}@${fps} out=${native ? 'native' : 'page'} outFps=${f1(sent / secs)} outTotalP99=${f1(pct(total, 0.99))} ` +
+          `inFps=[${counts.map((c) => f1(c / secs)).join(' ')}] paintP50=${f1(pct(paint, 0.5))} paintP99=${f1(pct(paint, 0.99))} (ms)`,
+      });
+    } catch (e) {
+      await invoke('report', { line: `failed: ${e && e.stack || e}` });
+    }
+    await invoke('quit');
+  })();
+</script>

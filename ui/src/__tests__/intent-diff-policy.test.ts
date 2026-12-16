@@ -47,6 +47,7 @@ function baseIntent(): LocalIntent {
     camera: { wanted: false },
     screenShare: { wanted: false },
     webrtc: { enabled: true, disabledWith: new Set() },
+    media: { preference: 'webrtc-first' },
   };
 }
 
@@ -60,7 +61,7 @@ function input(partial: Partial<IntentDiffInput>): IntentDiffInput {
     carrierDownSince: undefined,
     signalsCadenceMode: 'full',
     signalsTargetCount: 0,
-    webrtcConnectedCount: 0,
+    mediaConnectedCount: 0,
     now: NOW,
     ...partial,
   };
@@ -376,7 +377,7 @@ describe('describeIntentDiffs — carrier down while media is on WebRTC', () => 
 
   it('every present peer on WebRTC → the calm copy, with its own reason', () => {
     expect(
-      describeIntentDiffs(input({ carrierDownSince: down, signalsTargetCount: 0, webrtcConnectedCount: 2 }))
+      describeIntentDiffs(input({ carrierDownSince: down, signalsTargetCount: 0, mediaConnectedCount: 2 }))
     ).toEqual([
       {
         scope: 'carrier',
@@ -388,16 +389,24 @@ describe('describeIntentDiffs — carrier down while media is on WebRTC', () => 
     ]);
   });
 
+  it('one connected live link and no WebRTC link → the calm copy too', () => {
+    const diffs = describeIntentDiffs(
+      input({ carrierDownSince: down, signalsTargetCount: 0, mediaConnectedCount: 1 })
+    );
+    expect(diffs[0].reason).toBe('carrier-down-media-on-webrtc');
+    expect(diffs[0].copy).toBe('Room updates delayed — audio and video not affected');
+  });
+
   it('the calm copy holds past the presence hold too: nobody became unreachable', () => {
     const diffs = describeIntentDiffs(
-      input({ carrierDownSince: NOW - PRESENCE_CARRIER_HOLD_MAX_MS, signalsTargetCount: 0, webrtcConnectedCount: 1 })
+      input({ carrierDownSince: NOW - PRESENCE_CARRIER_HOLD_MAX_MS, signalsTargetCount: 0, mediaConnectedCount: 1 })
     );
     expect(diffs[0].copy).toBe('Room updates delayed — audio and video not affected');
   });
 
   it('one peer still on signals → the connection copy: that peer hears nothing', () => {
     const diffs = describeIntentDiffs(
-      input({ carrierDownSince: down, signalsTargetCount: 1, webrtcConnectedCount: 2 })
+      input({ carrierDownSince: down, signalsTargetCount: 1, mediaConnectedCount: 2 })
     );
     expect(diffs[0].reason).toBe('carrier-down');
     expect(diffs[0].copy).toBe('Your connection dropped — reconnecting…');
@@ -405,14 +414,14 @@ describe('describeIntentDiffs — carrier down while media is on WebRTC', () => 
 
   it('no WebRTC link at all → the connection copy (negative control)', () => {
     const diffs = describeIntentDiffs(
-      input({ carrierDownSince: down, signalsTargetCount: 0, webrtcConnectedCount: 0 })
+      input({ carrierDownSince: down, signalsTargetCount: 0, mediaConnectedCount: 0 })
     );
     expect(diffs[0].reason).toBe('carrier-down');
   });
 
   it('still inside the grace → nothing, as for any carrier outage', () => {
     expect(
-      describeIntentDiffs(input({ carrierDownSince: down + 1, signalsTargetCount: 0, webrtcConnectedCount: 2 }))
+      describeIntentDiffs(input({ carrierDownSince: down + 1, signalsTargetCount: 0, mediaConnectedCount: 2 }))
     ).toEqual([]);
   });
 });

@@ -18,6 +18,10 @@ All notable changes to `@lightningrodlabs/signals-media`.
 
 ### Added
 
+- `voiceCaptureWorkletUrl()`: the default location of the voice capture
+  worklet module, now exported. `VoiceCarrier` uses the same function when the
+  host gives no `workletModuleUrl`. A host that runs `VoiceCapture` itself passes
+  its result. No wire change.
 - `VoiceCarrier.setPeerMuted(peer, muted)` and `isPeerMuted(peer)`: stop
   playing one peer's voice on this device. Receive, counters,
   acknowledgements and `peerAudioLevels` are unchanged. Cleared by `unbind()`.

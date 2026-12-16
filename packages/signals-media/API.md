@@ -806,6 +806,18 @@ Samples per Opus frame — 20 ms at `VOICE_SAMPLE_RATE`.
 
 ---
 
+### `voiceCaptureWorkletUrl`
+
+```ts
+const voiceCaptureWorkletUrl: () => string
+```
+
+Where `voice-capture-worklet.js` lives. `VoiceCarrier` uses it when the host
+gives no `workletModuleUrl`. A host that runs `VoiceCapture` itself passes
+its result as `moduleUrl`.
+
+---
+
 ## Host interfaces
 
 The seam. The library owns encode/decode, pacing and admission; the host owns

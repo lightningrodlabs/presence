@@ -16,6 +16,12 @@ import type {
 import type { OpenConnectionInfo } from '../../types';
 import type { StreamsStore } from '../../streams-store';
 import { CAP_SDP_FSM, WIRE_CAPS } from '../../transport/wire-contract';
+import {
+  parseLiveEndpoint,
+  parseMediaPreference,
+  type LiveEndpointV1,
+  type MediaPreference,
+} from '../../live-endpoint';
 
 /**
  * Conversation module — unified owner of "we're talking" presence.
@@ -88,6 +94,13 @@ export interface ConversationPayload {
    * see the parse note on `parseConversationPayload`.
    */
   caps: string[];
+  /**
+   * Where a reader reaches this seat's iroh-live broadcast. Absent when the
+   * seat has none or the sender predates the field. Additive.
+   */
+  liveEndpoint?: LiveEndpointV1;
+  /** Which carrier this seat prefers for media. Absent reads as the default. Additive. */
+  mediaPreference?: MediaPreference;
 }
 
 export const DEFAULT_CONVERSATION_PAYLOAD: ConversationPayload = {
@@ -222,6 +235,8 @@ export function parseConversationPayload(
       caps: Array.isArray(raw.caps)
         ? raw.caps.filter((c: unknown) => typeof c === 'string')
         : [...WIRE_CAPS],
+      liveEndpoint: parseLiveEndpoint(raw.liveEndpoint) ?? undefined,
+      mediaPreference: parseMediaPreference(raw.mediaPreference),
     };
   } catch {
     return null;
