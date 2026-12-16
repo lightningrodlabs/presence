@@ -158,10 +158,12 @@ export type SimpleEventType =
   | 'PeerLeave'
   // Carrier (WebRTC ↔ signals) transition for a given peer's audio.
   | 'CarrierSwitch'
-  // A live (iroh-live) link torn down because media stopped arriving
-  // while the peer said it was sending. `detail` is the reason from
-  // `decideLiveFrozen`: `audio-frozen` or `video-frozen`. Emitted by
-  // `LiveLinks.checkHealth` (live-links.ts) once per teardown.
+  // A live (iroh-live) link torn down by the frozen rule. `detail` is the
+  // reason from `decideLiveFrozen`: `audio-frozen` (a connected half got
+  // no audio block within the window; audio is the link's heartbeat) or
+  // `connect-timeout` (a half stayed connecting past the same window,
+  // measured from the subscribe). Emitted by `LiveLinks.checkHealth`
+  // (live-links.ts) once per teardown.
   | 'LiveFrozen'
   // Bucketed change in (carrier, rtt-bucket, loss-bucket). Emitted only
   // when the bucket actually changes, so the log volume scales with

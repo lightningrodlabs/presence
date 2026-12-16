@@ -85,28 +85,28 @@ describe('foldLiveSubState', () => {
 describe('decideLiveFrozen', () => {
   const now = 100_000;
   const base = {
-    rxConnected: true,
+    rx: 'connected' as 'connected' | 'connecting' | 'failed' | undefined,
+    subscribedAtMs: now - 61_000 as number | undefined,
     connectedSinceMs: now - 60_000 as number | undefined,
-    peerMicOn: true,
-    peerCameraOn: false,
     lastAudioMs: now - 1000 as number | undefined,
-    lastVideoMs: undefined as number | undefined,
     staleCycles: 0,
     now,
     windowMs: 3000,
   };
   const table: Array<[string, Partial<typeof base>, unknown]> = [
-    ['muted, camera off, any age', { peerMicOn: false, lastAudioMs: 0 }, { action: 'ok', staleCycles: 0, reason: 'nothing-expected' }],
     ['audio flowing', {}, { action: 'ok', staleCycles: 0, reason: 'flowing' }],
     ['audio 4 s old, 0 cycles', { lastAudioMs: now - 4000 }, { action: 'count', staleCycles: 1, reason: 'audio-stale' }],
     ['audio 4 s old, 1 cycle', { lastAudioMs: now - 4000, staleCycles: 1 }, { action: 'teardown', reason: 'audio-frozen' }],
-    ['video stale, audio flowing', { peerCameraOn: true, lastVideoMs: now - 4000 }, { action: 'count', staleCycles: 1, reason: 'video-stale' }],
-    ['video stale at threshold', { peerMicOn: false, peerCameraOn: true, lastVideoMs: now - 4000, staleCycles: 1 }, { action: 'teardown', reason: 'video-frozen' }],
-    ['both stale reports audio', { peerCameraOn: true, lastAudioMs: now - 4000, lastVideoMs: now - 4000 }, { action: 'count', staleCycles: 1, reason: 'audio-stale' }],
     ['connected 1 s ago, nothing received', { connectedSinceMs: now - 1000, lastAudioMs: undefined }, { action: 'ok', staleCycles: 0, reason: 'flowing' }],
     ['connected 4 s ago, nothing received', { connectedSinceMs: now - 4000, lastAudioMs: undefined }, { action: 'count', staleCycles: 1, reason: 'audio-stale' }],
-    ['not connected', { rxConnected: false, lastAudioMs: 0 }, { action: 'ok', staleCycles: 0, reason: 'not-connected' }],
     ['age equal to window is not stale', { lastAudioMs: now - 3000 }, { action: 'ok', staleCycles: 0, reason: 'flowing' }],
+    ['connecting, subscribed 1 s ago', { rx: 'connecting', subscribedAtMs: now - 1000 }, { action: 'ok', staleCycles: 0, reason: 'flowing' }],
+    ['connecting, subscribed 4 s ago, 0 cycles', { rx: 'connecting', subscribedAtMs: now - 4000 }, { action: 'count', staleCycles: 1, reason: 'connect-stale' }],
+    ['connecting, subscribed 4 s ago, 1 cycle', { rx: 'connecting', subscribedAtMs: now - 4000, staleCycles: 1 }, { action: 'teardown', reason: 'connect-timeout' }],
+    ['connecting reads the subscribe time, not old audio', { rx: 'connecting', subscribedAtMs: now - 1000, lastAudioMs: 0 }, { action: 'ok', staleCycles: 0, reason: 'flowing' }],
+    ['connecting with no subscribe time', { rx: 'connecting', subscribedAtMs: undefined }, { action: 'ok', staleCycles: 0, reason: 'flowing' }],
+    ['failed', { rx: 'failed', lastAudioMs: 0 }, { action: 'ok', staleCycles: 0, reason: 'not-connected' }],
+    ['no half', { rx: undefined, lastAudioMs: 0 }, { action: 'ok', staleCycles: 0, reason: 'not-connected' }],
   ];
   it.each(table)('%s', (_n, over, expected) => {
     expect(decideLiveFrozen({ ...base, ...over })).toEqual(expected);

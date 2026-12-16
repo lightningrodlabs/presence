@@ -53,17 +53,36 @@ async fn an_id_in_upper_case_is_the_same_peer() {
     b.close().await;
 }
 
+/// 64 hex characters that are not a point on the curve: the page's
+/// `parseLiveEndpoint` accepts it, iroh does not.
+const NOT_A_POINT: &str = "0202020202020202020202020202020202020202020202020202020202020202";
+
 #[tokio::test]
-async fn an_id_that_does_not_parse_is_an_error_and_changes_nothing() {
+async fn an_id_that_does_not_parse_is_skipped_and_the_rest_are_admitted() {
+    let a = common::open("room", 320, 180, 15).await;
+    let b = common::open("room", 320, 180, 15).await;
+    a.set_publishing(true, true).await.unwrap();
+    let skipped = a
+        .set_audience(&["garbage".into(), NOT_A_POINT.into(), b.endpoint_id()])
+        .unwrap();
+    assert_eq!(skipped, vec!["garbage".to_string(), NOT_A_POINT.to_string()]);
+    let pump = common::pump(&a, 320, 180, 15);
+    let mut sub = b.subscribe(a.origin(), 180);
+    common::until(&mut sub, |s| !s.frames.is_empty()).await;
+    pump.abort();
+    a.close().await;
+    b.close().await;
+}
+
+#[tokio::test]
+async fn a_list_of_only_bad_ids_cuts_the_old_reader() {
     let (a, b, pump) = common::pair(320, 180).await;
     let mut sub = b.subscribe(a.origin(), 180);
     common::until(&mut sub, |s| !s.frames.is_empty()).await;
-    assert!(matches!(
-        a.set_audience(&["garbage".into()]),
-        Err(weave_live::Error::BadId(id)) if id == "garbage"
-    ));
-    let seen = common::until(&mut sub, |s| s.frames.len() >= 30).await;
-    assert!(seen.states.is_empty(), "b still reads: {:?}", seen.states);
+    assert_eq!(a.set_audience(&[NOT_A_POINT.into()]).unwrap(), vec![NOT_A_POINT.to_string()]);
+    common::collect(&mut sub, 2000).await;
+    let (_, frames, audio) = common::collect(&mut sub, 2000).await;
+    assert_eq!((frames.len(), audio), (0, 0), "b left the audience");
     pump.abort();
     a.close().await;
     b.close().await;

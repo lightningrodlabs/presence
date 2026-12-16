@@ -360,10 +360,10 @@ export class LiveLinks {
 
   /**
    * The track-health poll for live links, called by the ping cycle without
-   * waiting. For each peer whose receive half is connected: the frozen-link
-   * decision runs first, from the block stamps, so a stats read that never
-   * settles cannot hold it back. Then the stats read starts, one in flight
-   * per handle. The returned promise settles when the reads started here
+   * waiting. For each peer with a handle: the frozen-link decision runs
+   * first, from the block stamps and the subscribe time, so a stats read
+   * that never settles cannot hold it back. Then, for a connected half,
+   * the stats read starts, one in flight per handle. The returned promise settles when the reads started here
    * have.
    */
   async checkHealth(): Promise<void> {
@@ -374,9 +374,9 @@ export class LiveLinks {
       try {
         const rec = this.b.peerRecord(peer);
         const sub = rec?.liveSub;
-        if (!rec || !sub || rec.liveRx !== 'connected') continue;
+        if (!rec || !sub) continue;
         if (this.checkFrozen(peer, rec)) continue;
-        reads.push(this.readStats(peer, sub));
+        if (rec.liveRx === 'connected') reads.push(this.readStats(peer, sub));
       } catch (e) {
         this.log(`Live health check failed [${peer.slice(0, 8)}]: ${errorText(e)}`);
       }
@@ -386,19 +386,13 @@ export class LiveLinks {
 
   /** Runs the frozen rule. True if it tore the link down. */
   private checkFrozen(peer: string, rec: PeerRecord): boolean {
-    // Audio is the link's heartbeat: `LiveCapture` (Task 13) pushes audio
-    // whenever a link attempts live, and one silent block per second when
-    // it has no usable microphone track. So audio is always expected on a
-    // connected link, whatever the peer's payload says (the payload lags
-    // the audio by a signals round trip). Video is not a liveness signal:
-    // stale video never tears a link down.
+    // Audio is the link's heartbeat (`decideLiveFrozen`'s docblock). Video
+    // is not a liveness signal: stale video never tears a link down.
     const decision = decideLiveFrozen({
-      rxConnected: rec.liveRx === 'connected',
+      rx: rec.liveRx,
+      subscribedAtMs: rec.liveSubscribedAtMs,
       connectedSinceMs: rec.liveConnectedSinceMs,
-      peerMicOn: true,
-      peerCameraOn: false,
       lastAudioMs: rec.liveLastAudioMs,
-      lastVideoMs: rec.liveLastVideoMs,
       staleCycles: rec.liveStaleCycles,
       now: this.b.now(),
       windowMs: MEDIA_LIVE_WINDOW_MS,
@@ -500,9 +494,14 @@ export class LiveLinks {
     this.sentAudience = list;
     this.audienceInFlight = true;
     session.setAudience(list).then(
-      () => {
+      ({ skipped }) => {
         if (this.session !== session) return;
         this.audienceInFlight = false;
+        // The host skips an id it cannot parse and admits the rest
+        // (`Session::set_audience`, crates/weave-live/src/session.rs).
+        if (skipped.length > 0) {
+          this.log(`Live audience skipped: ${skipped.map(id => id.slice(0, 8)).join(' ')}`);
+        }
         // A tick may have computed a newer list meanwhile.
         this.sendAudience(session);
       },
@@ -562,6 +561,7 @@ export class LiveLinks {
       ...rec,
       liveSub: sub,
       liveSubEndpointId: endpoint.endpointId,
+      liveSubscribedAtMs: this.b.now(),
       liveRx: 'connecting',
     });
     this.publish(peer, 'subscribe', true);

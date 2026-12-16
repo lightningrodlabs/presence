@@ -129,7 +129,8 @@ describe('liveMediaOver: requests', () => {
     const audience = session.setAudience(['aa', 'bb']);
     expect(noId(socket.last('setAudience'))).toEqual(noId(request('setAudience')));
     socket.deliver({ id: socket.last('setAudience').id, ok: {} });
-    expect(await audience).toBeUndefined();
+    // A bridge that names no skipped ids: none were skipped.
+    expect(await audience).toEqual({ skipped: [] });
 
     const publishing = session.setPublishing({ audio: true, video: false });
     expect(noId(socket.last('setPublishing'))).toEqual(noId(request('setPublishing')));
@@ -143,6 +144,13 @@ describe('liveMediaOver: requests', () => {
 
     const ids = socket.sentJson().map(m => m.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('setAudience answers the ids the bridge skipped, strings only (final review I3)', async () => {
+    const { session, socket } = await opened();
+    const audience = session.setAudience(['aa', 'bad']);
+    socket.deliver({ id: socket.last('setAudience').id, ok: { skipped: ['bad', 7, null] } });
+    expect(await audience).toEqual({ skipped: ['bad'] });
   });
 
   it('rejects with a LiveError that carries the code', async () => {

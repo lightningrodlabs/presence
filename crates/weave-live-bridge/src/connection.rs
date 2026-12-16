@@ -285,8 +285,9 @@ async fn handle(
         }
         Op::Origin => Ok(serde_json::to_value(control::origin_json(&open(session)?.origin())).unwrap_or_default()),
         Op::SetAudience { endpoint_ids } => {
-            open(session)?.set_audience(&endpoint_ids).map_err(failure)?;
-            Ok(json!({}))
+            // An id that does not parse is skipped, and the reply names it.
+            let skipped = open(session)?.set_audience(&endpoint_ids).map_err(failure)?;
+            Ok(json!({ "skipped": skipped }))
         }
         Op::SetPublishing { audio, video } => {
             open(session)?.set_publishing(audio, video).await.map_err(failure)?;

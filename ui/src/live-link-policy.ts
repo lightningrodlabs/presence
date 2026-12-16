@@ -108,46 +108,50 @@ export function decideLiveRx(s: { handleConnected: boolean; audioArrived: boolea
 }
 
 export type LiveFrozen =
-  | { action: 'ok'; staleCycles: 0; reason: 'flowing' | 'nothing-expected' | 'not-connected' }
-  | { action: 'count'; staleCycles: number; reason: 'audio-stale' | 'video-stale' }
-  | { action: 'teardown'; reason: 'audio-frozen' | 'video-frozen' };
+  | { action: 'ok'; staleCycles: 0; reason: 'flowing' | 'not-connected' }
+  | { action: 'count'; staleCycles: number; reason: 'audio-stale' | 'connect-stale' }
+  | { action: 'teardown'; reason: 'audio-frozen' | 'connect-timeout' };
 
 /**
- * Whether a connected live link stopped delivering what the peer says it
- * sends. Runs on the track-health poll; the caller passes
- * `MEDIA_LIVE_WINDOW_MS` as `windowMs`. Audio is checked before video.
+ * Whether a live link stopped delivering, or never started. Runs on the
+ * track-health poll. The caller passes `MEDIA_LIVE_WINDOW_MS` as
+ * `windowMs`, and a stale poll counts toward
+ * `STALE_CYCLES_REFRESH_THRESHOLD`. Audio is the link's heartbeat: the
+ * sender pushes audio on every link that attempts live (`LiveCapture`,
+ * live-capture.ts). So a connected half is stale when no audio block
+ * arrived within the window, whatever the peer's payload says.
+ * A `connecting` half is measured with the SAME window and count from the
+ * subscribe time (final review I3), so a half that never connects ends as
+ * `connect-timeout`. No window of its own.
  */
 export function decideLiveFrozen(s: {
-  rxConnected: boolean;
+  rx: LiveRxState | undefined;
+  subscribedAtMs: number | undefined;
   connectedSinceMs: number | undefined;
-  peerMicOn: boolean;
-  peerCameraOn: boolean;
   lastAudioMs: number | undefined;
-  lastVideoMs: number | undefined;
   staleCycles: number;
   now: number;
   windowMs: number;
 }): LiveFrozen {
-  if (!s.rxConnected) return { action: 'ok', staleCycles: 0, reason: 'not-connected' };
-  if (!s.peerMicOn && !s.peerCameraOn) {
-    return { action: 'ok', staleCycles: 0, reason: 'nothing-expected' };
+  let from: number | undefined;
+  let kind: 'audio' | 'connect';
+  if (s.rx === 'connected') {
+    from = s.lastAudioMs ?? s.connectedSinceMs;
+    kind = 'audio';
+  } else if (s.rx === 'connecting') {
+    from = s.subscribedAtMs;
+    kind = 'connect';
+  } else {
+    return { action: 'ok', staleCycles: 0, reason: 'not-connected' };
   }
-  const stale = (last: number | undefined): boolean => {
-    const from = last ?? s.connectedSinceMs;
-    return from !== undefined && s.now - from > s.windowMs;
-  };
-  const kind: 'audio' | 'video' | null =
-    s.peerMicOn && stale(s.lastAudioMs)
-      ? 'audio'
-      : s.peerCameraOn && stale(s.lastVideoMs)
-        ? 'video'
-        : null;
-  if (kind === null) return { action: 'ok', staleCycles: 0, reason: 'flowing' };
+  if (from === undefined || s.now - from <= s.windowMs) {
+    return { action: 'ok', staleCycles: 0, reason: 'flowing' };
+  }
   const count = s.staleCycles + 1;
   if (count >= STALE_CYCLES_REFRESH_THRESHOLD) {
-    return { action: 'teardown', reason: kind === 'audio' ? 'audio-frozen' : 'video-frozen' };
+    return { action: 'teardown', reason: kind === 'audio' ? 'audio-frozen' : 'connect-timeout' };
   }
-  return { action: 'count', staleCycles: count, reason: kind === 'audio' ? 'audio-stale' : 'video-stale' };
+  return { action: 'count', staleCycles: count, reason: kind === 'audio' ? 'audio-stale' : 'connect-stale' };
 }
 
 /** The one place the wire report of our subscription state is built. */

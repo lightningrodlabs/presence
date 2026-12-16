@@ -232,13 +232,18 @@ impl Session {
 
     /// Makes `endpoint_ids` the only endpoints that can read this session's
     /// broadcast. A reader that left the list is cut, and one that joined can read.
-    /// If one id does not parse, nothing changes.
-    pub fn set_audience(&self, endpoint_ids: &[String]) -> Result<(), Error> {
+    /// An id that does not parse is skipped and the rest are admitted. The
+    /// answer is the list of skipped ids, in the order given.
+    pub fn set_audience(&self, endpoint_ids: &[String]) -> Result<Vec<String>, Error> {
         self.open_or_closed()?;
-        let peers = endpoint_ids
-            .iter()
-            .map(|id| parse_id(id).ok_or_else(|| Error::BadId(id.clone())))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut peers = Vec::new();
+        let mut skipped = Vec::new();
+        for id in endpoint_ids {
+            match parse_id(id) {
+                Some(peer) => peers.push(peer),
+                None => skipped.push(id.clone()),
+            }
+        }
         // The audience holds each id in the one form that `to_string` gives.
         let ids: Vec<String> = peers.iter().map(|p| p.to_string()).collect();
         let change = self.inner.audience.write().unwrap().replace(&ids);
@@ -247,7 +252,7 @@ impl Session {
                 self.inner.node.reauthorize(peer);
             }
         }
-        Ok(())
+        Ok(skipped)
     }
 
     /// Hands over one frame. Dropped without an error while video is off.
@@ -368,3 +373,4 @@ impl Drop for Inner {
 fn parse_id(id: &str) -> Option<iroh::EndpointId> {
     id.parse().or_else(|_| id.to_lowercase().parse()).ok()
 }
+

@@ -6181,6 +6181,35 @@ describe('the live carrier (Task 10): session, announcement and audience', () =>
     expect(s.live.sessions[0].audiences).toEqual([[B_ID]]);
   });
 
+  // 64 hex characters, not a curve point (crates/weave-live/tests/audience.rs).
+  const NOT_A_POINT = '02'.repeat(32);
+
+  it('negative control: the fake host in refusing mode fails a list that holds an id that is not a point', async () => {
+    const s = makeStartedLive();
+    await flush();
+    const session = s.live.sessions[0];
+    session.notPoints.add(NOT_A_POINT);
+    session.refuseBadIds = true;
+    await expect(session.setAudience([B_ID, NOT_A_POINT])).rejects.toThrow(/not an endpoint id/);
+    await expect(session.setAudience([B_ID])).resolves.toEqual({ skipped: [] });
+    session.refuseBadIds = false;
+    await expect(session.setAudience([B_ID, NOT_A_POINT])).resolves.toEqual({ skipped: [NOT_A_POINT] });
+  });
+
+  it('final review I3: a skipped id is logged and the next joiner is still sent', async () => {
+    const s = makeStartedLive();
+    await flush();
+    s.live.sessions[0].notPoints.add(NOT_A_POINT);
+    announces(s, peerA, { protocol: s.live.protocol, endpointId: NOT_A_POINT, directAddrs: [] });
+    tickWithPresent(s, peerA);
+    await flush();
+    expect(s.logger.customMessages).toContain(`Live audience skipped: ${NOT_A_POINT.slice(0, 8)}`);
+    announces(s, peerB, { protocol: s.live.protocol, endpointId: B_ID, directAddrs: [] });
+    tickWithPresent(s, peerA, peerB);
+    await flush();
+    expect(s.live.sessions[0].audiences).toEqual([[NOT_A_POINT], [NOT_A_POINT, B_ID]]);
+  });
+
   it('a lost session withdraws the endpoint and stops the audience', async () => {
     const s = makeStartedLive();
     await flush();
@@ -6927,6 +6956,39 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     }
     expect(subsOf(s)[0].closed).toBe(false);
     expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connected');
+    expect(frozenEvents(s)).toEqual([]);
+  });
+
+  it('final review I3: a half that stays connecting past the frozen window is torn down as failed', async () => {
+    const s = await subscribedSeat();
+    s.clock.advance(4000);
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(false);
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(true);
+    expect(frozenEvents(s)).toEqual(['connect-timeout']);
+    expect(s.store._peerRecords.get(peerLower)?.mediaEnded.live).toBe(true);
+  });
+
+  it('final review I3: a handle connected with no audio counts as connecting, measured from the subscribe', async () => {
+    const s = await subscribedSeat();
+    s.clock.advance(2000);
+    subsOf(s)[0].emitState({ state: 'connected' });
+    s.clock.advance(2000);
+    await s.store.liveLinks.checkHealth();
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(true);
+    expect(frozenEvents(s)).toEqual(['connect-timeout']);
+  });
+
+  it('final review I3 control: a half that connects within the window is kept', async () => {
+    const s = await subscribedSeat();
+    s.clock.advance(2000);
+    ourHalfUp(subsOf(s)[0]);
+    s.clock.advance(2000);
+    await s.store.liveLinks.checkHealth();
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(false);
     expect(frozenEvents(s)).toEqual([]);
   });
 

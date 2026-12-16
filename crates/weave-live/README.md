@@ -39,7 +39,7 @@ session.close().await;
 - One endpoint and one node per session. The endpoint key is new for each session and is never stored.
 - The audience is empty at first, so nobody can read a new session's broadcast.
 - The audience limits who can read us. It does not limit whom we can read.
-- `set_audience` takes ids in either letter case. If one id does not parse, it returns `Error::BadId` and changes nothing.
+- `set_audience` takes ids in either letter case. It skips an id that does not parse, admits the rest, and returns the skipped ids.
 - A subscription uses a relay only if the origin names this session's own relay. An origin that names another relay is refused with `Failed`.
 - A session that is dropped closes as `close()` does.
 - `set_publishing` applies both kinds or neither.

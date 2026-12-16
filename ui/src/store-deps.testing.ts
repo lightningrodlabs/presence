@@ -512,6 +512,11 @@ export class FakeLiveSession implements LiveSession {
   audienceCalls: string[][] = [];
   /** When set, `setAudience` waits for it before it answers. */
   audienceGate?: Promise<void>;
+  /** Ids this host cannot parse (64 hex, not a curve point). */
+  notPoints = new Set<string>();
+  /** The refusing mode: a list with an id in `notPoints` fails whole,
+   *  as the host did before final review I3. Off: such ids are skipped. */
+  refuseBadIds = false;
   private lostCbs: Array<(reason: string) => void> = [];
 
   constructor(
@@ -524,7 +529,7 @@ export class FakeLiveSession implements LiveSession {
     return this.originValue;
   }
 
-  async setAudience(endpointIds: string[]): Promise<void> {
+  async setAudience(endpointIds: string[]): Promise<{ skipped: string[] }> {
     this.audienceCalls.push([...endpointIds]);
     if (this.audienceGate) await this.audienceGate;
     if (this.failNextAudience) {
@@ -532,7 +537,12 @@ export class FakeLiveSession implements LiveSession {
       this.failNextAudience = undefined;
       throw e;
     }
+    const skipped = endpointIds.filter(id => this.notPoints.has(id));
+    if (this.refuseBadIds && skipped.length > 0) {
+      throw new Error(`not an endpoint id: ${skipped[0]}`);
+    }
     this.audiences.push([...endpointIds]);
+    return { skipped };
   }
 
   async setPublishing(kinds: { audio: boolean; video: boolean }): Promise<void> {

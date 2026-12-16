@@ -64,7 +64,9 @@ async fn ops_out_of_order_get_their_codes() {
     let open = json!({ "op": "open", "roomKey": "room", "video": { "width": 320, "height": 180, "fps": 15 } });
     assert!(c.call(open.clone()).await.get("ok").is_some());
     assert_eq!(c.code(open).await, "already-open");
-    assert_eq!(c.code(json!({ "op": "setAudience", "endpointIds": ["garbage"] })).await, "bad-id");
+    // An id that does not parse is skipped and named, not an error.
+    let r = c.call(json!({ "op": "setAudience", "endpointIds": ["garbage"] })).await;
+    assert_eq!(r["ok"]["skipped"], json!(["garbage"]), "{r}");
     assert_eq!(c.code(json!({ "op": "setMaxHeight", "sub": 99, "maxHeight": 180 })).await, "unknown-sub");
     assert_eq!(c.code(json!({ "op": "subStats", "sub": 99 })).await, "unknown-sub");
     assert_eq!(c.code(json!({ "op": "unsubscribe", "sub": 99 })).await, "unknown-sub");

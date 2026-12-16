@@ -93,8 +93,10 @@ export interface LiveSession {
   readonly protocol: string;
   /** This seat as others address it. A snapshot: read it again after a network change. */
   origin(): Promise<LiveOrigin>;
-  /** Who can read our broadcast. Replaces the previous list. Nobody at first. */
-  setAudience(endpointIds: string[]): Promise<void>;
+  /** Who can read our broadcast. Replaces the previous list. Nobody at
+   *  first. The host skips an id it cannot parse, admits the rest, and
+   *  answers the skipped ids. */
+  setAudience(endpointIds: string[]): Promise<{ skipped: string[] }>;
   setPublishing(kinds: { audio: boolean; video: boolean }): Promise<void>;
   /** 960 samples of 48 kHz mono. Never throws. */
   pushAudio(samples: Float32Array): void;

@@ -115,6 +115,10 @@ export type PeerRecord = {
   liveRx?: LiveRxState;
   /** The handle's own last state was `connected`. Live session. */
   liveHandleConnected?: boolean;
+  /** Store clock, when the handle was opened. The frozen rule measures a
+   *  `connecting` half from here (`decideLiveFrozen`). Live session. NOT
+   *  liveness. */
+  liveSubscribedAtMs?: number;
   /** The peer's last report about us. A close survivor, wiped on leave. */
   livePeerRx?: LiveRxState;
   /** Store clock, last audio block. */
@@ -251,7 +255,7 @@ function clearLiveSession(r: PeerRecord): PeerRecord {
   return {
     ...r,
     liveSub: undefined, liveSubEndpointId: undefined,
-    liveHandleConnected: undefined,
+    liveHandleConnected: undefined, liveSubscribedAtMs: undefined,
     liveLastAudioMs: undefined, liveLastVideoMs: undefined,
     liveConnectedSinceMs: undefined,
     liveStaleCycles: 0, liveStats: undefined,

@@ -318,6 +318,13 @@ function stateOf(msg: { state?: string; reason?: string }): LiveState {
   }
 }
 
+/** The ids a `setAudience` reply names as skipped. A bridge that names
+ *  none skipped none. Strings only. */
+function skippedOf(reply: unknown): { skipped: string[] } {
+  const list = (reply as { skipped?: unknown } | null)?.skipped;
+  return { skipped: Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [] };
+}
+
 /** What the bridge answers: the page adds its own counts. */
 type BridgePublishStats = Omit<LivePublishStats, 'pageBadMessages' | 'pageUnknownSub' | 'pageSkippedPushes'>;
 
@@ -326,7 +333,8 @@ function sessionOver(link: Link, endpointId: string, protocol: string): LiveSess
     endpointId,
     protocol,
     origin: () => link.call('origin') as Promise<LiveOrigin>,
-    setAudience: async endpointIds => void (await link.call('setAudience', { endpointIds })),
+    setAudience: async endpointIds =>
+      skippedOf(await link.call('setAudience', { endpointIds })),
     setPublishing: async kinds => void (await link.call('setPublishing', { audio: kinds.audio, video: kinds.video })),
     pushAudio: samples => link.push(() => encodeAudio(samples)),
     pushVideo: frame => link.push(() => encodeVideo(frame), true),
