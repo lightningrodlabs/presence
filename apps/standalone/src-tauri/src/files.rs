@@ -160,11 +160,17 @@ pub async fn save_text_file(app: AppHandle, filename: String, text: String) -> R
 
 /// Saves a file a member sent. The body is the file's bytes, raw (not JSON),
 /// and the header `x-file-name` the percent-encoded name. The name comes from
-/// another member, so it is cleaned here whatever the page did (`clean_file_name`)
-/// and the file goes into the download directory under it, never over an
-/// existing file. Returns the path.
+/// another member, so it is cleaned here whatever the page did
+/// (`clean_file_name`) and is only the save dialog's suggestion: the user
+/// picks the place and the name, and the dialog asks before it replaces a
+/// file. Returns the path, or `None` when the user closed the dialog.
 #[tauri::command]
-pub async fn save_file(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+pub async fn save_file(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("the file must be sent as raw bytes".to_string());
     };
@@ -177,8 +183,21 @@ pub async fn save_file(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| "no file name".to_string())?;
     let name = clean_file_name(&percent_decode(encoded).ok_or_else(|| "bad file name".to_string())?);
-    let path = write_new(&save_dir(&app)?, &name, bytes)?;
-    Ok(path.display().to_string())
+    // An async command runs off the main thread, where the blocking dialog is allowed.
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .set_directory(save_dir(&app)?)
+        .set_file_name(&name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| format!("not a place to save in: {e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
 }
 
 #[cfg(test)]

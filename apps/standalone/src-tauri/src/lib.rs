@@ -51,6 +51,7 @@ pub fn run() {
                 .level_for("presence_standalone_lib", log::LevelFilter::Info)
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .manage(UserNetworkConfigPath(paths.user_network_config.clone()))
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)
