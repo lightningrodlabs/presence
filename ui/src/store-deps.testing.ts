@@ -54,6 +54,7 @@ import type {
   LiveVideoConfig,
   RawVideoFrame,
 } from './host/live-media';
+import type { LiveSender, LiveWant } from './live-capture';
 
 /** Map-backed KeyValueStore with the Web Storage API subset. */
 export class FakeKeyValueStore {
@@ -615,8 +616,39 @@ export class FakeLiveMedia implements LiveMediaApi {
   }
 }
 
+/** Records what `LiveLinks` asks of the send path (`live-capture.ts`).
+ *  `calls` holds each CHANGE of the wanted state, in order; `reconciles`
+ *  counts every call, so a test can tell "asked again with the same
+ *  want" from "not asked". */
+export class FakeLiveSender implements LiveSender {
+  calls: LiveWant[] = [];
+  reconciles = 0;
+  stops = 0;
+  session: LiveSession | undefined;
+
+  reconcile(want: LiveWant, session: LiveSession): void {
+    this.reconciles++;
+    this.session = session;
+    const last = this.calls[this.calls.length - 1];
+    if (
+      !last ||
+      last.audio !== want.audio ||
+      last.audioSource !== want.audioSource ||
+      last.video !== want.video
+    ) {
+      this.calls.push({ ...want });
+    }
+  }
+
+  stop(): void {
+    this.stops++;
+    this.session = undefined;
+  }
+}
+
 export type FakeDeps = {
   deps: StreamsStoreDeps;
+  sender: FakeLiveSender;
   clock: Clock;
   bus: FakeSignalBus;
   local: FakeKeyValueStore;
@@ -645,6 +677,7 @@ export function makeFakeDeps(
   const session = new FakeKeyValueStore();
   const storage: StorageDep = { local, session };
   const transports: Partial<Record<TransportPurpose, FakeTransport>> = {};
+  const sender = new FakeLiveSender();
   const deps: StreamsStoreDeps = {
     clock,
     storage,
@@ -662,6 +695,7 @@ export function makeFakeDeps(
       ? { liveMedia: { api: opts.liveMedia, roomKey: 'test-room-key' } }
       : {}),
     ...(opts.hostWebrtc !== undefined ? { hostWebrtc: opts.hostWebrtc } : {}),
+    liveSender: sender,
   };
-  return { deps, clock, bus, local, session, transports };
+  return { deps, sender, clock, bus, local, session, transports };
 }

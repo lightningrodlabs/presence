@@ -6971,4 +6971,114 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     await poll;
     expect(s.store._peerRecords.get(peerLower)?.liveStats).toBeUndefined();
   });
+  describe('the send path (Task 13)', () => {
+    const OFF = { audio: false, audioSource: 'silence', video: false };
+
+    const last = <T,>(xs: T[]): T | undefined => xs[xs.length - 1];
+
+    /** The camera counts as live. The real source needs a device, and a
+     *  stubbed lifecycle makes the capture reconciler try to open one and
+     *  write `camera-open-failed`, so the store's one read is replaced. */
+    function cameraLive(s: LiveSeat): void {
+      (s.store as any)._cameraWantedAndLive = () => true;
+    }
+
+    it('captures only while a link attempts iroh-live', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      presenceTick(s);
+      expect(s.sender.calls).toEqual([OFF]);
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      expect(subsOf(s)).toHaveLength(1);
+      expect(s.sender.calls).toEqual([OFF, { audio: true, audioSource: 'silence', video: false }]);
+      expect(s.sender.session).toBe(s.live.sessions[0]);
+    });
+
+    it('the microphone intent chooses the source: mic wanted gives audioSource mic', async () => {
+      // The capture reconciler tries a microphone this fake host lacks.
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const s = await liveSeat({ preference: 'live-first' });
+      (s.store as any)._applyIntent({ type: 'audio-on' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      expect(last(s.sender.calls)).toEqual({ audio: true, audioSource: 'mic', video: false });
+      quiet.mockRestore();
+    });
+
+    it('a system-audio share alone also chooses the microphone output', async () => {
+      // The capture reconciler tries a microphone this fake host lacks.
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const s = await liveSeat({ preference: 'live-first' });
+      (s.store as any)._applyIntent({ type: 'system-audio-on' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      expect(last(s.sender.calls)).toEqual({ audio: true, audioSource: 'mic', video: false });
+      quiet.mockRestore();
+    });
+
+    it('asks the sender on every tick (control for the recording fake)', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      presenceTick(s);
+      const before = s.sender.reconciles;
+      presenceTick(s);
+      expect(s.sender.reconciles).toBe(before + 1);
+      expect(s.sender.calls).toEqual([OFF]);
+    });
+
+    it('publishes video when the camera is on and a link attempts iroh-live', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      cameraLive(s);
+      presenceTick(s);
+      // No live attempt yet: the camera alone publishes nothing.
+      expect(last(s.sender.calls)).toEqual(OFF);
+      expect(last(s.live.sessions[0].publishing)).toEqual({ audio: true, video: false });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      expect(last(s.sender.calls)).toEqual({ audio: true, audioSource: 'silence', video: true });
+      expect(last(s.live.sessions[0].publishing)).toEqual({ audio: true, video: true });
+    });
+
+    it('stops capture when the last live attempt ends', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      cameraLive(s);
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      expect(last(s.sender.calls)?.audio).toBe(true);
+      await s.store.setMediaPreference('webrtc-first');
+      presenceTick(s);
+      expect(last(s.sender.calls)).toEqual(OFF);
+      expect(last(s.live.sessions[0].publishing)).toEqual({ audio: true, video: false });
+    });
+
+    it('a lost session stops the sender', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      presenceTick(s);
+      const stops = s.sender.stops;
+      s.live.sessions[0].lose('host gone');
+      expect(s.sender.stops).toBe(stops + 1);
+      presenceTick(s);
+      expect(s.sender.stops).toBe(stops + 1);
+    });
+
+    it('stop() stops the sender', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      presenceTick(s);
+      const stops = s.sender.stops;
+      await s.store.liveLinks.stop();
+      expect(s.sender.stops).toBe(stops + 1);
+    });
+
+    it('a store with no live sender ticks without one', async () => {
+      const clock = new ManualClock(1_000_000);
+      const fakes = makeFakeDeps({ clock, myPubKey, liveMedia: new FakeLiveMedia(ME_ID) });
+      delete fakes.deps.liveSender;
+      const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+      store.start();
+      live.push(store);
+      await flush();
+      clock.advance(PING_INTERVAL);
+      expect(fakes.sender.reconciles).toBe(0);
+    });
+  });
 });

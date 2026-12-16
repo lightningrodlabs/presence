@@ -115,6 +115,8 @@ import { ScreenShareLinks } from './screen-share-links';
 import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
 import { LiveLinks } from './live-links';
+import { LiveCapture, noLiveSender } from './live-capture';
+import { browserLiveCanvas } from './live-capture-canvas';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
@@ -804,6 +806,12 @@ export class StreamsStore {
           );
         });
       },
+      sender: this.deps.liveSender ?? noLiveSender,
+      micOutputWanted: () => {
+        const mic = get(this._localIntent).mic;
+        return mic.wanted || mic.includeSystemAudio;
+      },
+      cameraWantedAndLive: () => this._cameraWantedAndLive(),
     });
 
     this.presenceLoop = new PresenceLoop({
@@ -1671,7 +1679,30 @@ export class StreamsStore {
       hostWebrtc: typeof RTCPeerConnection !== 'undefined',
       screenCrop: browserScreenCropDeps(),
     };
+    // The send path reaches the capture sources through the store it is
+    // given to, which does not exist yet: late-bound.
+    let sourceStore: StreamsStore | undefined;
+    if (host.liveMedia) {
+      deps.liveSender = new LiveCapture({
+        acquireMic: onTrackChanged =>
+          sourceStore!.micSource.acquire({ id: 'live', outputOnly: true, onTrackChanged }),
+        acquireCamera: onTrackChanged =>
+          sourceStore!.cameraSource.acquire({ id: 'live', onTrackChanged }),
+        audioContext: () => {
+          const ctx = sourceStore!.micSource.ensureAudioContext();
+          if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+          return ctx;
+        },
+        workletModuleUrl: new URL(
+          '../../packages/signals-media/dist/voice-capture-worklet.js',
+          import.meta.url,
+        ).href,
+        makeCanvas: browserLiveCanvas,
+        timers: globalThis,
+      });
+    }
     const streamsStore = new StreamsStore(deps, logger);
+    sourceStore = streamsStore;
     streamsStore.start();
 
     // One subscription serves both jobs: gate the first ping on the initial
@@ -2045,6 +2076,14 @@ export class StreamsStore {
     this._syncCameraOnPayload(true);
   }
 
+  /** Camera wanted AND the capture live: what `cameraOn` says and what
+   *  the live carrier publishes video on. */
+  private _cameraWantedAndLive(): boolean {
+    return (
+      get(this._localIntent).camera.wanted && this.cameraSource.lifecycle.state === 'live'
+    );
+  }
+
   /**
    * The ONE writer of `cameraOn` on my conversation payload: camera wanted
    * AND the capture live (final-review I3 — `videoOn` used to write intent,
@@ -2052,9 +2091,7 @@ export class StreamsStore {
    * Called on the presence tick and at both gesture sites.
    */
   private _syncCameraOnPayload(activate = false): void {
-    const want =
-      get(this._localIntent).camera.wanted &&
-      this.cameraSource.lifecycle.state === 'live';
+    const want = this._cameraWantedAndLive();
     const mine = get(this._myModuleStates)['conversation'];
     // The tick never activates the conversation module; a gesture may (as
     // the pre-reconciler gesture writes did via `_syncConversationPayload`).

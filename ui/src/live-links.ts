@@ -43,6 +43,7 @@ import {
   foldLiveSubState,
   liveRxReport,
 } from './live-link-policy';
+import { decideLivePublishing, type LiveSender } from './live-capture';
 import type { PresenceLogger } from './logging';
 import { resetPeerRecord, type PeerRecord, type PeerRecordResetArm } from './peer-record';
 import type { ConversationPayload } from './room/modules/conversation';
@@ -88,6 +89,13 @@ export type LiveLinksBindings = {
   /** Sends this peer a pong now (the store's immediate pong). Does not
    *  wait for the send, and logs a failed one. */
   sendPong: (peer: string) => void;
+  /** The send path (`live-capture.ts`). */
+  sender: LiveSender;
+  /** `mic.wanted || mic.includeSystemAudio`: is there a microphone output
+   *  to send? It chooses the audio source only, never whether audio goes. */
+  micOutputWanted: () => boolean;
+  /** Camera wanted and its capture live. */
+  cameraWantedAndLive: () => boolean;
 };
 
 export class LiveLinks {
@@ -120,6 +128,10 @@ export class LiveLinks {
   /** The peers with a stats read in flight: one at a time per handle, so a
    *  read that never settles is not asked again and blocks no other peer. */
   private readonly statsInFlight = new Set<LiveSubscription>();
+  /** The `video` we last told the host to publish. */
+  private publishedVideo = false;
+  /** The sender holds capture state that `stop()` of it must clear. */
+  private senderActive = false;
 
   constructor(private readonly b: LiveLinksBindings) {}
 
@@ -158,10 +170,12 @@ export class LiveLinks {
       return;
     }
     this.session = session;
+    this.publishedVideo = false;
     session.onLost(reason => {
       if (this.session !== session) return;
       this.log(`Live session lost: ${reason}`);
       this.session = undefined;
+      this.stopSender();
       this.announced = undefined;
       this.resetAudience();
       this.b.announce(undefined);
@@ -196,12 +210,51 @@ export class LiveLinks {
     }
     const peers = new Set([...this.b.presentPeers(), ...this.subscribed]);
     for (const peer of peers) this.driveSubscription(peer);
+    this.reconcileSender();
+  }
+
+  /** The end of the tick: decide what we publish and tell the host and the
+   *  send path. Capture runs only while a present peer attempts live. */
+  private reconcileSender(): void {
+    const session = this.session;
+    if (!session) {
+      this.stopSender();
+      return;
+    }
+    const decision = decideLivePublishing({
+      sessionOpen: true,
+      anyLiveAttempt: this.b
+        .presentPeers()
+        .some(peer => this.b.peerRecord(peer)?.mediaAttempt === 'live'),
+      micOutputWanted: this.b.micOutputWanted(),
+      cameraWantedAndLive: this.b.cameraWantedAndLive(),
+    });
+    if (decision.video !== this.publishedVideo) {
+      this.publishedVideo = decision.video;
+      session.setPublishing({ audio: true, video: decision.video }).catch(e => {
+        // Asked again when the answer next changes.
+        if (this.session === session) this.publishedVideo = !decision.video;
+        this.log(`Live setPublishing failed: ${errorText(e)}`);
+      });
+    }
+    this.senderActive = true;
+    this.b.sender.reconcile(
+      { audio: decision.audio, audioSource: decision.audioSource, video: decision.video },
+      session,
+    );
+  }
+
+  private stopSender(): void {
+    if (!this.senderActive) return;
+    this.senderActive = false;
+    this.b.sender.stop();
   }
 
   async stop(): Promise<void> {
     this.generation++;
     const session = this.session;
     this.session = undefined;
+    this.stopSender();
     this.announced = undefined;
     this.resetAudience();
     for (const peer of this.subscribed) {
