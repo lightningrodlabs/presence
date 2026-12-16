@@ -95,19 +95,21 @@ export function decideAudioLink(s: AudioLinkInputs): AudioLinkState {
   // The cycle bound is track-health's: one threshold for "inbound audio is
   // cycle-stale", shared with decideTrackRefresh (a bare `2` here silently
   // duplicated it until the 2026-08 retro — working agreement 2).
-  const webrtcAudioLive =
-    !!s.slot?.connected &&
-    !!s.slot?.audio &&
-    s.audioStaleCycles < STALE_CYCLES_REFRESH_THRESHOLD;
-  if (webrtcAudioLive) return 'webrtc';
-
   // The live carrier sends a block every second even for a muted peer, so
   // a fresh block says the link works. Same window as the signals arm.
   const liveAudioLive =
     s.liveCarrier &&
     s.lastLiveAudioMs !== undefined &&
     s.now - s.lastLiveAudioMs < s.mediaLiveWindowMs;
+  // Read before the WebRTC arm, so a link `decideCarrier` gives to live
+  // (live-first with a connected WebRTC slot) reads `live` too (M1).
   if (liveAudioLive) return 'live';
+
+  const webrtcAudioLive =
+    !!s.slot?.connected &&
+    !!s.slot?.audio &&
+    s.audioStaleCycles < STALE_CYCLES_REFRESH_THRESHOLD;
+  if (webrtcAudioLive) return 'webrtc';
 
   const signalsLive =
     s.lastVoiceMs !== undefined && s.now - s.lastVoiceMs < s.mediaLiveWindowMs;

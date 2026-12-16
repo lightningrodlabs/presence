@@ -140,14 +140,23 @@ describe('decideAudioLink — the iroh-live arm', () => {
     expect(decideAudioLink(base({ liveCarrier: true, lastLiveAudioMs: undefined }))).toBe('down');
   });
 
+  it('M1: live carrier (live-first) with a connected WebRTC slot carrying audio → live, as decideCarrier says', () => {
+    expect(
+      decideAudioLink(base({
+        liveCarrier: true, lastLiveAudioMs: NOW - 1_000,
+        slot: { connected: true, audio: true },
+      })),
+    ).toBe('live');
+  });
+
   it('negative control: fresh live audio while another carrier owns the link → not live', () => {
     expect(decideAudioLink(base({ liveCarrier: false, lastLiveAudioMs: NOW - 100 }))).toBe('down');
   });
 
-  it('webrtc audio flowing keeps the webrtc answer (the arm sits after it)', () => {
+  it('webrtc audio flowing keeps the webrtc answer when decideCarrier gives the link to WebRTC', () => {
     expect(
       decideAudioLink(
-        base({ liveCarrier: true, lastLiveAudioMs: NOW - 100, slot: { connected: true, audio: true } }),
+        base({ liveCarrier: false, lastLiveAudioMs: NOW - 100, slot: { connected: true, audio: true } }),
       ),
     ).toBe('webrtc');
   });
