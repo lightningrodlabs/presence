@@ -38,6 +38,11 @@ on:
       - apps/standalone/src-tauri/Cargo.lock
       - apps/standalone/src-tauri/Info.ios.plist
 
+# whisper-rs-sys uses the bindings it ships, as before, so no job needs
+# libclang (apps/standalone/src-tauri/.cargo/config.toml).
+env:
+  WHISPER_DONT_GENERATE_BINDINGS: '1'
+
 concurrency:
   group: standalone-mobile-build-${{ github.ref }}
   cancel-in-progress: true

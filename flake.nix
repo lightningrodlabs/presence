@@ -36,11 +36,17 @@
         inputsFrom = [ inputs'.runtime-tauri.devShells.tauriDev self'.devShells.default ];
         shellHook = ''
           export GST_PLUGIN_PATH_1_0=''${GST_PLUGIN_PATH_1_0:+$GST_PLUGIN_PATH_1_0:}${gstExtraPluginPath}
+          # whisper-rs-sys: use its shipped bindings; this shell has no
+          # libclang (apps/standalone/src-tauri/.cargo/config.toml).
+          export WHISPER_DONT_GENERATE_BINDINGS=1
         '';
       };
 
       devShells.tauriAndroid = pkgs.mkShell {
         inputsFrom = [ inputs'.runtime-tauri.devShells.tauriAndroidDev self'.devShells.default ];
+        shellHook = ''
+          export WHISPER_DONT_GENERATE_BINDINGS=1
+        '';
       };
 
       devShells.default = pkgs.mkShell {

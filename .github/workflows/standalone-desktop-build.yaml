@@ -221,6 +221,14 @@ jobs:
           } >> "$GITHUB_ENV"
           bash ./scripts/macos-signing-keychain.sh create
 
+      - name: Use the shipped whisper bindings
+        # They were generated against glibc and fail their size checks on
+        # MSVC, so Windows generates its own with the image's LLVM
+        # (apps/standalone/src-tauri/.cargo/config.toml).
+        if: runner.os != 'Windows'
+        shell: bash
+        run: echo "WHISPER_DONT_GENERATE_BINDINGS=1" >> "$GITHUB_ENV"
+
       - name: Build
         # bundle.active is false in tauri.conf.json, so a local `tauri build`
         # makes only the binary; CI turns bundling on. Tauri signs with
