@@ -88,7 +88,8 @@ export interface PresenceHost {
    *  downloads through the page. */
   saveTextFile?(filename: string, text: string): Promise<string>;
   /** Save a file a member sent (a Hearth download). `filename` is already
-   *  cleaned; an implementation still keeps it inside its target folder.
+   *  cleaned; an implementation cleans it again and lets the user pick the
+   *  place, or keeps it inside its own target folder.
    *  The answer says what the host knows: `saved` (the file is on disk, at
    *  `where`), `cancelled` (the user declined; nothing was written) or
    *  `handed-off` (the host gave the bytes to something it cannot watch, such

@@ -3,8 +3,9 @@
 //! download uses (field report 2026-12-09, "refusing navigation of window
 //! main to data:text/json").
 //!
-//! The file goes into the user's download directory (the home directory if
-//! there is none) under the page's name, never over an existing file.
+//! A text file goes into the user's download directory (the home directory
+//! if there is none) under the page's name, never over an existing file. A
+//! file a member sent goes where the user's save dialog says (`save_file`).
 
 use std::path::{Path, PathBuf};
 
@@ -164,13 +165,16 @@ pub async fn save_text_file(app: AppHandle, filename: String, text: String) -> R
 /// (`clean_file_name`) and is only the save dialog's suggestion: the user
 /// picks the place and the name, and the dialog asks before it replaces a
 /// file. Returns the path, or `None` when the user closed the dialog.
+///
+/// On Android and iOS there is no dialog: the system picker gives a content
+/// URI, which is not a path this command can write to, and it creates an
+/// empty document before the write fails. The file goes into the download
+/// directory there, never over an existing file (`write_new`).
 #[tauri::command]
 pub async fn save_file(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("the file must be sent as raw bytes".to_string());
     };
@@ -183,21 +187,30 @@ pub async fn save_file(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| "no file name".to_string())?;
     let name = clean_file_name(&percent_decode(encoded).ok_or_else(|| "bad file name".to_string())?);
-    // An async command runs off the main thread, where the blocking dialog is allowed.
-    let Some(picked) = app
-        .dialog()
-        .file()
-        .set_directory(save_dir(&app)?)
-        .set_file_name(&name)
-        .blocking_save_file()
-    else {
-        return Ok(None);
-    };
-    let path = picked
-        .into_path()
-        .map_err(|e| format!("not a place to save in: {e}"))?;
-    std::fs::write(&path, bytes).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    Ok(Some(path.display().to_string()))
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let path = write_new(&save_dir(&app)?, &name, bytes)?;
+        return Ok(Some(path.display().to_string()));
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        // An async command runs off the main thread, where the blocking dialog is allowed.
+        let Some(picked) = app
+            .dialog()
+            .file()
+            .set_directory(save_dir(&app)?)
+            .set_file_name(&name)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = picked
+            .into_path()
+            .map_err(|e| format!("not a place to save in: {e}"))?;
+        std::fs::write(&path, bytes).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+        Ok(Some(path.display().to_string()))
+    }
 }
 
 #[cfg(test)]

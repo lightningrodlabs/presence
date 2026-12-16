@@ -80,21 +80,40 @@ export function gridShape(
   return { cols, rows: Math.ceil(n / cols) };
 }
 
-/** The docked side panel (people, attachments, Hearth): its width in px.
- *  It takes its width out of the room; it does not lie over it. */
+/** The side panel (people, attachments, Hearth): its width in px. */
 export const SIDE_PANEL_DEFAULT_WIDTH = 400;
 export const SIDE_PANEL_MIN_WIDTH = 280;
-/** The least width the panel leaves the room, while the window allows it. */
-export const SIDE_PANEL_ROOM_MIN_WIDTH = 320;
+/** The least width a docked panel leaves the room. The bottom toolbar needs
+ *  it: 14 buttons at their 24px floor plus the row's 20px of margin is 356px
+ *  (`.toggles-panel` in room-view.ts). Layout sizes, not liveness. */
+export const SIDE_PANEL_ROOM_MIN_WIDTH = 400;
+
+/** Where the side panel goes and how wide it is. `docked`: beside the room,
+ *  which gives up `width`. `overlay`: over the room, which keeps its width. */
+export type SidePanelPlacement = {
+  mode: 'docked' | 'overlay';
+  width: number;
+  reason: 'fits-beside-room' | 'window-too-narrow';
+};
 
 /**
- * The side panel's width for a wanted width (the stored one, or a drag) in a
- * window `windowWidth` wide: at least `SIDE_PANEL_MIN_WIDTH`, at most what
- * leaves the room `SIDE_PANEL_ROOM_MIN_WIDTH`. In a window too narrow for
- * both, the panel keeps its minimum and the room gets the rest.
+ * The side panel's placement for a wanted width (the stored one, or a drag)
+ * in a window `windowWidth` wide. The ONE authority for it.
+ *
+ * Docked while the window holds the panel's minimum and the room's minimum
+ * side by side: at least `SIDE_PANEL_MIN_WIDTH`, at most what leaves the room
+ * `SIDE_PANEL_ROOM_MIN_WIDTH`. In a narrower window the panel lies over the
+ * room, no wider than the window, and the room keeps all of its width.
  */
-export function clampSidePanelWidth(wanted: number, windowWidth: number): number {
-  const w = Number.isFinite(wanted) ? wanted : SIDE_PANEL_DEFAULT_WIDTH;
-  const most = Math.max(SIDE_PANEL_MIN_WIDTH, windowWidth - SIDE_PANEL_ROOM_MIN_WIDTH);
-  return Math.round(Math.min(most, Math.max(SIDE_PANEL_MIN_WIDTH, w)));
+export function placeSidePanel(wanted: number, windowWidth: number): SidePanelPlacement {
+  const w = Math.max(SIDE_PANEL_MIN_WIDTH, Number.isFinite(wanted) ? wanted : SIDE_PANEL_DEFAULT_WIDTH);
+  const win = Number.isFinite(windowWidth) ? Math.max(0, windowWidth) : 0;
+  if (win >= SIDE_PANEL_MIN_WIDTH + SIDE_PANEL_ROOM_MIN_WIDTH) {
+    return {
+      mode: 'docked',
+      width: Math.round(Math.min(w, win - SIDE_PANEL_ROOM_MIN_WIDTH)),
+      reason: 'fits-beside-room',
+    };
+  }
+  return { mode: 'overlay', width: Math.round(Math.min(w, win)), reason: 'window-too-narrow' };
 }

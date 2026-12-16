@@ -93,7 +93,7 @@ describe('connectStandaloneHost', () => {
     expect(calls).toContainEqual({ cmd: 'save_text_file', args: { filename: 'a.json', text: 'text' } });
   });
 
-  it('saveFile sends the bytes raw with the name in a percent-encoded header, and returns the path', async () => {
+  it('saveFile sends the bytes raw with the name in a percent-encoded header, and returns the path the user picked', async () => {
     const { bridge, calls } = fakeBridge({ save_file: () => '/d/a b.bin' });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     const bytes = new Uint8Array([1, 2, 3]);

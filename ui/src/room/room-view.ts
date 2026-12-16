@@ -120,7 +120,7 @@ import {
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
   SIDE_PANEL_DEFAULT_WIDTH,
-  clampSidePanelWidth,
+  placeSidePanel,
 } from './layout';
 import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
@@ -614,9 +614,13 @@ export class RoomView extends LitElement {
   _unsubscribe: (() => void) | undefined;
 
 
-  /** Closes the pop-ups. The side panel is not one: it is docked beside the
-   *  room, and only its close button and its toolbar buttons close it. */
+  /** Closes the pop-ups. A docked side panel is not one: it is beside the
+   *  room, and only its close button and its toolbar buttons close it. In a
+   *  window too narrow to dock, the panel lies over the room and closes here. */
   closeClosables = () => {
+    if (this._showAttachmentsPanel && this._sidePanelPlacement().mode === 'overlay') {
+      this._showAttachmentsPanel = false;
+    }
     if (this._hearthImage) {
       this._hearthImage = undefined;
     }
@@ -682,6 +686,13 @@ export class RoomView extends LitElement {
 
   willUpdate(changed: Map<string, unknown>) {
     if (changed.has('hearth') && this.isConnected) this._syncHearthUnread();
+    // The Hearth's settings close with its tab.
+    if (
+      this._hearthSettingsOpen &&
+      !(this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth')
+    ) {
+      this._hearthSettingsOpen = false;
+    }
   }
 
   /** Holds one `unread` subscription, to the current hearth. Called from
@@ -1645,10 +1656,9 @@ export class RoomView extends LitElement {
     this.style.setProperty('--side-panel-width', `${this._sidePanelWidthNow()}px`);
     // The dock keeps the panel's width while closed, so the panel slides
     // out of and into a box of the right size.
-    this.style.setProperty(
-      '--side-panel-dock-width',
-      `${clampSidePanelWidth(this._sidePanelWidth, document.documentElement.clientWidth)}px`
-    );
+    this.style.setProperty('--side-panel-dock-width', `${this._sidePanelPlacement().width}px`);
+    // A panel that closed under a drag ends the drag.
+    if (!this._showAttachmentsPanel) this._onSidePanelDragEnd();
     this._updateGrid();
     this._ensurePeerVideoStreams();
     this._applyAudioOutput();
@@ -2051,11 +2061,17 @@ export class RoomView extends LitElement {
     `;
   }
 
-  /** The docked panel's width now: 0 while closed, else the wanted width
-   *  clamped to this window (`clampSidePanelWidth`). */
+  /** Where the panel goes in this window (`placeSidePanel`, the authority). */
+  _sidePanelPlacement() {
+    return placeSidePanel(this._sidePanelWidth, document.documentElement.clientWidth);
+  }
+
+  /** The width the room gives the panel now: 0 while it is closed and while
+   *  it lies over the room (a narrow window), else the docked width. */
   _sidePanelWidthNow(): number {
     if (!this._showAttachmentsPanel) return 0;
-    return clampSidePanelWidth(this._sidePanelWidth, document.documentElement.clientWidth);
+    const placement = this._sidePanelPlacement();
+    return placement.mode === 'docked' ? placement.width : 0;
   }
 
   /** The panel's resize bar. The pointer is captured, so the moves and the
@@ -2071,10 +2087,10 @@ export class RoomView extends LitElement {
   private _onSidePanelDragMove(e: PointerEvent) {
     if (!this._sidePanelDragging) return;
     const right = this.getBoundingClientRect().right;
-    this._sidePanelWidth = clampSidePanelWidth(
+    this._sidePanelWidth = placeSidePanel(
       right - e.clientX,
       document.documentElement.clientWidth
-    );
+    ).width;
   }
 
   private _onSidePanelDragEnd() {
@@ -2130,7 +2146,7 @@ export class RoomView extends LitElement {
       this._hearthImage = undefined;
     };
     return html`
-      <div class="hearth-image-view" role="dialog" aria-label=${msg('Image')} @click=${close}>
+      <div class="hearth-image-view" role="dialog" aria-modal="true" aria-label=${msg('Image')} @click=${close}>
         <div class="hearth-image-frame">
           <img src=${this._hearthImage} alt=${msg('Image in the message')} />
           <button class="hearth-image-close" title=${msg('Close')} aria-label=${msg('Close')}>
@@ -2757,6 +2773,7 @@ export class RoomView extends LitElement {
           @pointermove=${this._onSidePanelDragMove}
           @pointerup=${this._onSidePanelDragEnd}
           @pointercancel=${this._onSidePanelDragEnd}
+          @lostpointercapture=${this._onSidePanelDragEnd}
         ></div>
         <div class="row close-panel">
           <div
@@ -2858,8 +2875,9 @@ export class RoomView extends LitElement {
                           e.stopPropagation();
                           this._hearthSettingsOpen = !this._hearthSettingsOpen;
                         }}
-                        @keypress=${(e: KeyboardEvent) => {
+                        @keydown=${(e: KeyboardEvent) => {
                           if (e.key !== 'Enter' && e.key !== ' ') return;
+                          e.preventDefault();
                           e.stopPropagation();
                           this._hearthSettingsOpen = !this._hearthSettingsOpen;
                         }}
@@ -5229,7 +5247,9 @@ export class RoomView extends LitElement {
         position: absolute;
         top: 45px;
         bottom: 5px;
-        width: 376px;
+        left: 6px;
+        right: 0;
+        box-sizing: border-box;
         padding: 2px;
       }
 
@@ -5281,7 +5301,7 @@ export class RoomView extends LitElement {
       .divider {
         height: 1px;
         border: 0;
-        width: 380px;
+        width: 100%;
         background: #0d1543;
         margin: 0 0 5px 0;
       }

@@ -13,6 +13,8 @@
  * Each case has a negative control.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { readable, writable } from 'svelte/store';
 
 // plotly.js does not survive jsdom import (see view-teardown-symmetry).
@@ -37,7 +39,13 @@ import type { HearthUnread } from '../room-hearth';
 const mounted: HTMLElement[] = [];
 const stores: StreamsStore[] = [];
 
+/** jsdom has no layout: the window's width, as room-view reads it. */
+function setWindowWidth(px: number) {
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: px });
+}
+
 afterEach(() => {
+  delete (document.documentElement as any).clientWidth;
   for (const el of mounted.splice(0)) el.remove();
   for (const store of stores.splice(0)) store.disconnect('test');
   window.localStorage.clear();
@@ -261,6 +269,7 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
   });
 
   it('the side panel is docked: an outside click or Escape does not close it', async () => {
+    setWindowWidth(1200);
     const el = await mountRoomView('standalone', stubHearth());
     el._showAttachmentsPanel = true;
     el._panelMode = 'hearth';
@@ -271,7 +280,7 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     expect($(el, '.attachment-panel .side-panel-resize')).not.toBeNull();
     // The room gives the panel its width; closed, it gives none.
     expect(el.style.getPropertyValue('--side-panel-width')).toBe(`${el._sidePanelWidthNow()}px`);
-    expect(el._sidePanelWidthNow()).toBeGreaterThan(0);
+    expect(el._sidePanelWidthNow()).toBe(400);
     // The dock stays mounted so the panel can slide; `open` moves it in.
     expect($(el, '.side-panel-dock.open .side-panel-slide .attachment-panel')).not.toBeNull();
     el._showAttachmentsPanel = false;
@@ -309,5 +318,123 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     close.click();
     await el.updateComplete;
     expect($(el, '.hearth-image-view')).toBeNull();
+  });
+
+  it('a window too narrow to dock: the panel lies over the room and an outside click closes it', async () => {
+    setWindowWidth(500);
+    const el = await mountRoomView('standalone', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    // The room gives up no width; the dock has the panel's.
+    expect(el.style.getPropertyValue('--side-panel-width')).toBe('0px');
+    expect(el.style.getPropertyValue('--side-panel-dock-width')).toBe('400px');
+    el.closeClosables();
+    await el.updateComplete;
+    expect(el._showAttachmentsPanel).toBe(false);
+  });
+
+  it('a drag on the resize bar sets the width, keeps it on the device and ends cleanly', async () => {
+    setWindowWidth(1200);
+    const el = await mountRoomView('standalone', stubHearth());
+    el.getBoundingClientRect = () => ({ right: 1200 }) as DOMRect;
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    const bar = $(el, '.side-panel-resize')!;
+    const pointer = (type: string, clientX: number) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(e, { clientX, pointerId: 1 });
+      bar.dispatchEvent(e);
+    };
+    // A move with no button held does nothing.
+    pointer('pointermove', 600);
+    expect(el._sidePanelWidth).toBe(400);
+    pointer('pointerdown', 800);
+    expect(el.hasAttribute('side-panel-dragging')).toBe(true);
+    pointer('pointermove', 700);
+    await el.updateComplete;
+    expect(el._sidePanelWidth).toBe(500);
+    expect(el.style.getPropertyValue('--side-panel-width')).toBe('500px');
+    // Past the room's minimum, the width stops.
+    pointer('pointermove', 100);
+    expect(el._sidePanelWidth).toBe(800);
+    pointer('pointerup', 100);
+    expect(el.hasAttribute('side-panel-dragging')).toBe(false);
+    expect(window.localStorage.getItem('sidePanelWidth')).toBe('800');
+    pointer('pointermove', 900);
+    expect(el._sidePanelWidth).toBe(800);
+  });
+
+  it('a panel that closes under a drag ends the drag; so does a lost capture', async () => {
+    setWindowWidth(1200);
+    const el = await mountRoomView('standalone', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    const down = () => {
+      const e = new Event('pointerdown', { bubbles: true, cancelable: true });
+      Object.assign(e, { clientX: 800, pointerId: 1 });
+      $(el, '.side-panel-resize')!.dispatchEvent(e);
+    };
+    down();
+    el._showAttachmentsPanel = false;
+    await el.updateComplete;
+    expect(el.hasAttribute('side-panel-dragging')).toBe(false);
+    el._showAttachmentsPanel = true;
+    await el.updateComplete;
+    down();
+    $(el, '.side-panel-resize')!.dispatchEvent(new Event('lostpointercapture'));
+    expect(el.hasAttribute('side-panel-dragging')).toBe(false);
+  });
+
+  it('a stored width is read at mount; garbage gives the default', async () => {
+    setWindowWidth(1400);
+    window.localStorage.setItem('sidePanelWidth', '520');
+    expect((await mountRoomView('standalone', stubHearth()))._sidePanelWidth).toBe(520);
+    window.localStorage.setItem('sidePanelWidth', 'wide');
+    expect((await mountRoomView('standalone', stubHearth()))._sidePanelWidth).toBe(400);
+  });
+
+  it('Escape (closeClosables) closes the large image', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    el._hearthImage = 'data:image/webp;base64,AA';
+    await el.updateComplete;
+    el.closeClosables();
+    await el.updateComplete;
+    expect($(el, '.hearth-image-view')).toBeNull();
+  });
+
+  it('the Hearth settings close with the tab', async () => {
+    setWindowWidth(1200);
+    const el = await mountRoomView('standalone', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    el._hearthSettingsOpen = true;
+    await el.updateComplete;
+    expect(el._hearthSettingsOpen).toBe(true);
+    el._panelMode = 'people';
+    await el.updateComplete;
+    expect(el._hearthSettingsOpen).toBe(false);
+  });
+
+  // jsdom computes no layout, so the rules that do the docking are pinned
+  // as source. Each is one a review's mutation left green.
+  it('source pins: the room gives the panel its width, and the closed dock takes no clicks', () => {
+    const src = readFileSync(join(__dirname, '..', '..', 'room', 'room-view.ts'), 'utf8');
+    const rule = (selector: string) => {
+      const at = src.indexOf(`      ${selector} {\n`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return src.slice(at, src.indexOf('\n      }', at));
+    };
+    expect(rule(':host')).toContain('padding-right: var(--side-panel-width, 0px);');
+    expect(rule('.toggles-panel')).toContain('right: calc(10px + var(--side-panel-width, 0px));');
+    expect(rule('.toggles-panel')).toContain('max-width: calc(100vw - 20px - var(--side-panel-width, 0px));');
+    expect(rule('.side-panel-dock')).toContain('pointer-events: none;');
+    expect(rule('.side-panel-dock')).toContain('overflow: hidden;');
+    expect(rule('.side-panel-slide')).toContain('transform: translateX(100%);');
+    expect(rule('.side-panel-dock.open .side-panel-slide')).toContain('transform: none;');
+    // The grid's column choice reads the room's width, not the window's.
+    expect(src).toContain('doc.clientWidth - this._sidePanelWidthNow()');
   });
 });
