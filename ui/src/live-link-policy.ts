@@ -1,0 +1,139 @@
+/**
+ * Pure decisions for the live link: who we publish to, whether to hold a
+ * subscription, how a subscription's state changes our record, and whether
+ * a connected link has gone quiet. Table-pinned in
+ * `__tests__/live-link-policy.test.ts`. No ambient clock: `now` is an input.
+ */
+import type { LiveEndpointV1, LiveRxState } from './live-endpoint';
+import type { LiveState } from './host/live-media';
+import { STALE_CYCLES_REFRESH_THRESHOLD } from './transport/track-health-policy';
+
+/** The size the live session publishes. A media setting, not liveness. */
+export const LIVE_VIDEO = { width: 640, height: 360, fps: 15 } as const;
+/** The height a tile asks a subscription for. A media setting, not liveness. */
+export const LIVE_VIEW_MAX_HEIGHT = 360;
+
+/** Endpoint ids of the present peers on our protocol: sorted, no duplicates. */
+export function computeLiveAudience(s: {
+  presentPeers: string[];
+  endpointOf: (peer: string) => LiveEndpointV1 | null;
+  sessionProtocol: string;
+}): string[] {
+  const ids = new Set<string>();
+  for (const peer of s.presentPeers) {
+    const e = s.endpointOf(peer);
+    if (e && e.protocol === s.sessionProtocol) ids.add(e.endpointId);
+  }
+  return [...ids].sort();
+}
+
+export type LiveSubAction =
+  | { action: 'subscribe'; reason: 'attempt-live' }
+  | { action: 'resubscribe'; reason: 'endpoint-changed' }
+  | { action: 'close'; reason: 'attempt-moved' | 'no-endpoint' | 'no-session' }
+  | { action: 'hold'; reason: 'subscribed' | 'not-attempting' | 'failed-awaiting-attempt' };
+
+export function decideLiveSubscription(s: {
+  sessionOpen: boolean;
+  attempt: 'webrtc' | 'live' | 'none';
+  peerEndpointId: string | undefined;
+  subEndpointId: string | undefined;
+  rx: LiveRxState | undefined;
+}): LiveSubAction {
+  const hasHandle = s.subEndpointId !== undefined;
+  if (!s.sessionOpen) {
+    return hasHandle
+      ? { action: 'close', reason: 'no-session' }
+      : { action: 'hold', reason: 'not-attempting' };
+  }
+  if (s.attempt !== 'live') {
+    return hasHandle
+      ? { action: 'close', reason: 'attempt-moved' }
+      : { action: 'hold', reason: 'not-attempting' };
+  }
+  if (s.peerEndpointId === undefined) {
+    return hasHandle
+      ? { action: 'close', reason: 'no-endpoint' }
+      : { action: 'hold', reason: 'not-attempting' };
+  }
+  if (hasHandle) {
+    return s.subEndpointId === s.peerEndpointId
+      ? { action: 'hold', reason: 'subscribed' }
+      : { action: 'resubscribe', reason: 'endpoint-changed' };
+  }
+  // A failed subscription is not retried here: the attempt moves on the
+  // same tick, because `mediaEnded.live` is set.
+  if (s.rx === 'failed') return { action: 'hold', reason: 'failed-awaiting-attempt' };
+  return { action: 'subscribe', reason: 'attempt-live' };
+}
+
+export type LiveSubEvent =
+  | { action: 'set-rx'; rx: 'connecting' | 'connected' }
+  | { action: 'fail'; reason: string }
+  | { action: 'ignore'; reason: 'closed-by-us' };
+
+export function foldLiveSubState(state: LiveState): LiveSubEvent {
+  switch (state.state) {
+    case 'connecting':
+      return { action: 'set-rx', rx: 'connecting' };
+    case 'connected':
+      return { action: 'set-rx', rx: 'connected' };
+    case 'failed':
+      return { action: 'fail', reason: state.reason };
+    case 'closed':
+      // Only our own close() produces it.
+      return { action: 'ignore', reason: 'closed-by-us' };
+    default: {
+      const exhaustive: never = state;
+      return exhaustive;
+    }
+  }
+}
+
+export type LiveFrozen =
+  | { action: 'ok'; staleCycles: 0; reason: 'flowing' | 'nothing-expected' | 'not-connected' }
+  | { action: 'count'; staleCycles: number; reason: 'audio-stale' | 'video-stale' }
+  | { action: 'teardown'; reason: 'audio-frozen' | 'video-frozen' };
+
+/**
+ * Whether a connected live link stopped delivering what the peer says it
+ * sends. Runs on the track-health poll; the caller passes
+ * `MEDIA_LIVE_WINDOW_MS` as `windowMs`. Audio is checked before video.
+ */
+export function decideLiveFrozen(s: {
+  rxConnected: boolean;
+  connectedSinceMs: number | undefined;
+  peerMicOn: boolean;
+  peerCameraOn: boolean;
+  lastAudioMs: number | undefined;
+  lastVideoMs: number | undefined;
+  staleCycles: number;
+  now: number;
+  windowMs: number;
+}): LiveFrozen {
+  if (!s.rxConnected) return { action: 'ok', staleCycles: 0, reason: 'not-connected' };
+  if (!s.peerMicOn && !s.peerCameraOn) {
+    return { action: 'ok', staleCycles: 0, reason: 'nothing-expected' };
+  }
+  const stale = (last: number | undefined): boolean => {
+    const from = last ?? s.connectedSinceMs;
+    return from !== undefined && s.now - from > s.windowMs;
+  };
+  const kind: 'audio' | 'video' | null =
+    s.peerMicOn && stale(s.lastAudioMs)
+      ? 'audio'
+      : s.peerCameraOn && stale(s.lastVideoMs)
+        ? 'video'
+        : null;
+  if (kind === null) return { action: 'ok', staleCycles: 0, reason: 'flowing' };
+  const count = s.staleCycles + 1;
+  if (count >= STALE_CYCLES_REFRESH_THRESHOLD) {
+    return { action: 'teardown', reason: kind === 'audio' ? 'audio-frozen' : 'video-frozen' };
+  }
+  return { action: 'count', staleCycles: count, reason: kind === 'audio' ? 'audio-stale' : 'video-stale' };
+}
+
+/** The one place the wire report of our subscription state is built. */
+export function liveRxReport(s: { rx: LiveRxState | undefined }): LiveRxState | undefined {
+  return s.rx;
+}
