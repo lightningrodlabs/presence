@@ -75,6 +75,24 @@ export interface CameraSourceBindings {
   /** Clock read for lifecycle timestamps — routed from `StreamsStore.clock`
    *  so this file carries no ambient time (see `no-ambient-clock.test.ts`). */
   now: () => number;
+  /** The exported log (PresenceLogger custom lines). One `CameraSource
+   *  open=…` line per device open (format on the `LiveLink` note in
+   *  `logging.ts`). Absent: the console only. */
+  log?: (message: string) => void;
+}
+
+/** `size=<w>x<h> fps=<n>` from a track's settings, `-` for what it does
+ *  not report. Also read by `LiveCapture` (live-capture.ts). */
+export function trackSettingsText(track: MediaStreamTrack): string {
+  let st: { width?: number; height?: number; frameRate?: number } = {};
+  try {
+    st = typeof track.getSettings === 'function' ? track.getSettings() : {};
+  } catch {
+    // No settings.
+  }
+  const size = st.width && st.height ? `${st.width}x${st.height}` : '-';
+  const fps = typeof st.frameRate === 'number' ? String(Math.round(st.frameRate * 10) / 10) : '-';
+  return `size=${size} fps=${fps}`;
 }
 
 export class CameraSource {
@@ -102,6 +120,16 @@ export class CameraSource {
 
   constructor(bindings: CameraSourceBindings) {
     this.bindings = bindings;
+  }
+
+  /** One line per device open: `via=acquire` (first consumer) or
+   *  `via=swap` (device change, reopen). */
+  private _logOpen(via: 'acquire' | 'swap', ok: boolean, detail: string): void {
+    try {
+      this.bindings.log?.(`CameraSource open=${ok ? 'ok' : 'failed'} via=${via} ${detail}`);
+    } catch {
+      // A log that throws changes nothing here.
+    }
   }
 
   get track(): MediaStreamTrack | null {
@@ -202,6 +230,7 @@ export class CameraSource {
       });
     } catch (e) {
       console.error('CameraSource: _openAndSwap getUserMedia failed', e);
+      this._logOpen('swap', false, `err=${String(e)}`);
       if (opts.markFailed) {
         this._setLifecycle({ state: 'failed', error: String(e), failedAt: this.bindings.now() });
       }
@@ -211,6 +240,7 @@ export class CameraSource {
     const newTrack = newStream.getVideoTracks()[0];
     if (!newTrack) {
       console.error('CameraSource: _openAndSwap got no video track');
+      this._logOpen('swap', false, 'err=no video track');
       try { newStream.getTracks().forEach(t => t.stop()); } catch {}
       if (opts.markFailed) {
         this._setLifecycle({ state: 'failed', error: 'no video track', failedAt: this.bindings.now() });
@@ -219,6 +249,7 @@ export class CameraSource {
     }
 
     newTrack.onended = () => this._onTrackEnded(newTrack);
+    this._logOpen('swap', true, trackSettingsText(newTrack));
 
     this._track = newTrack;
     this._rawStream = newStream;
@@ -289,17 +320,20 @@ export class CameraSource {
           });
         } catch (e) {
           console.error('CameraSource: getUserMedia failed', e);
+          this._logOpen('acquire', false, `err=${String(e)}`);
           this._setLifecycle({ state: 'failed', error: String(e), failedAt: this.bindings.now() });
           return false;
         }
         const track = stream.getVideoTracks()[0];
         if (!track) {
           console.error('CameraSource: getUserMedia returned no video track');
+          this._logOpen('acquire', false, 'err=no video track');
           try { stream.getTracks().forEach(t => t.stop()); } catch {}
           this._setLifecycle({ state: 'failed', error: 'no video track', failedAt: this.bindings.now() });
           return false;
         }
         track.onended = () => this._onTrackEnded(track);
+        this._logOpen('acquire', true, trackSettingsText(track));
         this._rawStream = stream;
         this._track = track;
         this._setLifecycle({ state: 'live', track });

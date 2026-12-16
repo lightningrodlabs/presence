@@ -289,3 +289,76 @@ describe('negative control: the fake track can transition to ended and fire its 
     expect(fired).toBe(1);
   });
 });
+
+describe('CameraSource writes each open to the exported log', () => {
+  class SettingsTrack extends FakeTrack {
+    getSettings() {
+      return { width: 1280, height: 720, frameRate: 30 };
+    }
+  }
+  function camWithLog(clock: ManualClock) {
+    const logs: string[] = [];
+    const bindings: CameraSourceBindings = {
+      getDeviceId: () => undefined,
+      setDeviceId: () => {},
+      onTrackChange: () => {},
+      onLifecycleChange: () => {},
+      now: () => clock.now(),
+      log: m => void logs.push(m),
+    };
+    return { source: new CameraSource(bindings), logs };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (globalThis as any).navigator;
+  });
+
+  it('one line per open with the track settings, none for a second consumer', async () => {
+    const t = new SettingsTrack('video');
+    installFakeNavigator(sequentialStreams(new FakeStream([t])));
+    const { source, logs } = camWithLog(new ManualClock(0));
+    await source.acquire({ id: 'a' });
+    await source.acquire({ id: 'b' });
+    expect(logs).toEqual(['CameraSource open=ok via=acquire size=1280x720 fps=30']);
+  });
+
+  it('a getUserMedia failure writes its text', async () => {
+    installFakeNavigator(async () => {
+      throw new Error('NotReadableError: Could not start video source');
+    });
+    const { source, logs } = camWithLog(new ManualClock(0));
+    await source.acquire({ id: 'a' });
+    expect(logs).toEqual([
+      'CameraSource open=failed via=acquire err=Error: NotReadableError: Could not start video source',
+    ]);
+  });
+
+  it('a stream with no video track writes it', async () => {
+    installFakeNavigator(sequentialStreams(new FakeStream([])));
+    const { source, logs } = camWithLog(new ManualClock(0));
+    await source.acquire({ id: 'a' });
+    expect(logs).toEqual(['CameraSource open=failed via=acquire err=no video track']);
+  });
+
+  it('a device change and a reopen each write their open', async () => {
+    const a = new SettingsTrack('video');
+    const b = new SettingsTrack('video');
+    installFakeNavigator(sequentialStreams(new FakeStream([a]), new FakeStream([b])));
+    const { source, logs } = camWithLog(new ManualClock(0));
+    await source.acquire({ id: 'a' });
+    await source.changeDevice('d2');
+    installFakeNavigator(async () => {
+      throw new Error('gone');
+    });
+    await source.reopen();
+    expect(logs).toEqual([
+      'CameraSource open=ok via=acquire size=1280x720 fps=30',
+      'CameraSource open=ok via=swap size=1280x720 fps=30',
+      'CameraSource open=failed via=swap err=Error: gone',
+    ]);
+  });
+});

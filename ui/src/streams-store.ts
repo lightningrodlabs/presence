@@ -1285,6 +1285,7 @@ export class StreamsStore {
         if (lifecycle.state === 'failed') this._cameraOpenFailed(lifecycle.error);
       },
       now: () => this.clock.now(),
+      log: message => this.logger.logCustomMessage(message),
     });
 
     // Polls the sources' lifecycle on the tick (onLifecycleChange stays a
@@ -1774,6 +1775,7 @@ export class StreamsStore {
         resumeAudioContext: () => sourceStore!.micSource.resumeAudioContextIfSuspended(),
         workletModuleUrl: voiceCaptureWorkletUrl(),
         log: message => logger.logCustomMessage(message, systemClock.now()),
+        now: () => deps.clock.now(),
         makeCanvas: browserLiveCanvas,
         timers: globalThis,
       });

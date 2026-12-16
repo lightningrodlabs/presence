@@ -90,6 +90,14 @@ describe('coverRect', () => {
 class FakeTrack {
   readyState: 'live' | 'ended' = 'live';
   enabled = true;
+  settings: { width?: number; height?: number; frameRate?: number } | undefined = {
+    width: 1280,
+    height: 720,
+    frameRate: 30,
+  };
+  getSettings() {
+    return this.settings ?? {};
+  }
 }
 const asTrack = (t: FakeTrack) => t as unknown as MediaStreamTrack;
 
@@ -158,6 +166,8 @@ function rig(
     makeVoice?: () => VoiceCaptureLike;
     makeSampler?: () => SamplerLike;
     micNull?: boolean;
+    camNull?: boolean;
+    camThrows?: string;
   } = {},
 ) {
   const clock = new ManualClock(0);
@@ -191,6 +201,8 @@ function rig(
       log.camAcquires++;
       log.camCb = cb;
       if (camGate) await camGate;
+      if (opts.camThrows) throw new Error(opts.camThrows);
+      if (opts.camNull) return null;
       return { track: asTrack(camTrack), release: () => void log.camReleases++ };
     },
     audioContext: () => (opts.ctx === false ? null : ({} as AudioContext)),
@@ -205,6 +217,7 @@ function rig(
       };
     }),
     timers: clock as unknown as CaptureTimers,
+    now: () => clock.now(),
     makeVoiceCapture: opts.makeVoice ?? (() => voice),
     makeSampler: opts.makeSampler ?? (() => sampler),
   };
@@ -683,5 +696,188 @@ describe('LiveCapture video', () => {
     const next = new FakeTrack();
     r.log.camCb?.(asTrack(next));
     expect(r.sampler.replaced).toEqual([asTrack(next)]);
+  });
+});
+
+describe('LiveCapture lines in the exported log', () => {
+  const sampleOnce = (r: ReturnType<typeof rig>) =>
+    r.sampler.onSample?.(new FakeBitmap() as unknown as ImageBitmap, 0);
+  const lines = (r: ReturnType<typeof rig>, prefix: string) =>
+    r.log.logs.filter(l => l.startsWith(prefix));
+
+  it('a camera that opens writes the acquire with its settings and the sampler start with its time, once', async () => {
+    const r = rig();
+    r.sampler.start = async (track, periodMs, onSample) => {
+      r.sampler.starts.push({ track, periodMs });
+      r.clock.advance(40);
+      r.sampler.onSample = onSample;
+      return true;
+    };
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    r.capture.reconcile(VIDEO, r.session);
+    expect(lines(r, 'LiveCapture camera')).toEqual([
+      'LiveCapture camera acquire=ok size=1280x720 fps=30',
+    ]);
+    expect(lines(r, 'LiveCapture sampler')).toEqual(['LiveCapture sampler start=ok ms=40']);
+  });
+
+  it('frames write no line', async () => {
+    const r = rig();
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    const before = r.log.logs.length;
+    for (let i = 0; i < 50; i++) sampleOnce(r);
+    r.capture.reconcile(VIDEO, r.session);
+    expect(r.videoFrames).toHaveLength(50);
+    expect(r.log.logs.length).toBe(before);
+  });
+
+  it('a track with no settings reads as dashes', async () => {
+    const r = rig();
+    r.camTrack.settings = undefined;
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture camera')).toEqual(['LiveCapture camera acquire=ok size=- fps=-']);
+  });
+
+  it('an acquire that gives null writes it and the stop', async () => {
+    const r = rig({ camNull: true });
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture')).toEqual([
+      'LiveCapture camera acquire=null',
+      'LiveCapture video stop reason=start-failed',
+    ]);
+  });
+
+  it('an acquire that throws writes its text', async () => {
+    const r = rig({ camThrows: 'NotReadableError: busy' });
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture camera')).toEqual([
+      'LiveCapture camera acquire=error err=NotReadableError: busy',
+    ]);
+  });
+
+  it('a sampler that does not start writes failed and the stop', async () => {
+    const r = rig();
+    r.sampler.result = false;
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler')).toEqual(['LiveCapture sampler start=failed ms=0']);
+    expect(lines(r, 'LiveCapture video stop')).toEqual(['LiveCapture video stop reason=start-failed']);
+  });
+
+  it('a sampler start that throws writes failed with the text', async () => {
+    const bad = new FakeSampler();
+    bad.start = async () => {
+      throw new Error('sampler boom');
+    };
+    const r = rig({ makeSampler: () => bad });
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler')).toEqual([
+      'LiveCapture sampler start=failed ms=0 err=sampler boom',
+    ]);
+    expect(lines(r, 'LiveCapture video stop')).toEqual(['LiveCapture video stop reason=start-failed']);
+  });
+
+  it('the same failure on each retry is written once, until a start succeeds', async () => {
+    const r = rig();
+    r.sampler.result = false;
+    for (let i = 0; i < 3; i++) {
+      r.capture.reconcile(VIDEO, r.session);
+      await settle();
+    }
+    expect(r.log.camAcquires).toBe(3);
+    expect(lines(r, 'LiveCapture sampler')).toEqual(['LiveCapture sampler start=failed ms=0']);
+    expect(lines(r, 'LiveCapture video stop')).toHaveLength(1);
+    r.sampler.result = true;
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    r.capture.reconcile(OFF, r.session);
+    r.sampler.result = false;
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture sampler')).toEqual([
+      'LiveCapture sampler start=failed ms=0',
+      'LiveCapture sampler start=ok ms=0',
+      'LiveCapture sampler start=failed ms=0',
+    ]);
+  });
+
+  it('video off writes one stop with its reason, however many reconciles follow', async () => {
+    const r = rig();
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    r.capture.reconcile(OFF, r.session);
+    r.capture.reconcile(OFF, r.session);
+    expect(lines(r, 'LiveCapture video stop')).toEqual(['LiveCapture video stop reason=want-off']);
+  });
+
+  it('stop at teardown writes its reason', async () => {
+    const r = rig();
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    r.capture.stop();
+    expect(lines(r, 'LiveCapture video stop')).toEqual(['LiveCapture video stop reason=teardown']);
+  });
+
+  it('the camera toggled off and on twice writes each acquire, start and stop', async () => {
+    const r = rig();
+    for (let i = 0; i < 2; i++) {
+      r.capture.reconcile(VIDEO, r.session);
+      await settle();
+      r.capture.reconcile(OFF, r.session);
+    }
+    expect(lines(r, 'LiveCapture')).toEqual([
+      'LiveCapture camera acquire=ok size=1280x720 fps=30',
+      'LiveCapture sampler start=ok ms=0',
+      'LiveCapture video stop reason=want-off',
+      'LiveCapture camera acquire=ok size=1280x720 fps=30',
+      'LiveCapture sampler start=ok ms=0',
+      'LiveCapture video stop reason=want-off',
+    ]);
+  });
+
+  it('a microphone capture that starts writes one line, and blocks write none', async () => {
+    const r = rig();
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    for (let i = 0; i < 20; i++) r.voice.block();
+    r.capture.reconcile(MIC, r.session);
+    expect(lines(r, 'LiveCapture')).toEqual(['LiveCapture mic capture start=ok ms=0']);
+  });
+
+  it('a microphone capture that does not start writes failed once across retries', async () => {
+    const r = rig();
+    r.voice.result = false;
+    for (let i = 0; i < 3; i++) {
+      r.capture.reconcile(MIC, r.session);
+      await settle();
+    }
+    expect(r.voice.starts).toHaveLength(3);
+    expect(lines(r, 'LiveCapture')).toEqual(['LiveCapture mic capture start=failed ms=0']);
+  });
+
+  it('a microphone capture start that throws writes its text', async () => {
+    const bad = new FakeVoiceCapture();
+    bad.start = async () => {
+      throw new Error('boom');
+    };
+    const r = rig({ makeVoice: () => bad });
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    expect(lines(r, 'LiveCapture')).toEqual(['LiveCapture mic capture start=failed ms=0 err=boom']);
+  });
+
+  it('a microphone acquire that gives null writes it once across retries', async () => {
+    const r = rig({ micNull: true });
+    for (let i = 0; i < 3; i++) {
+      r.capture.reconcile(MIC, r.session);
+      await settle();
+    }
+    expect(lines(r, 'LiveCapture')).toEqual(['LiveCapture mic acquire=null']);
   });
 });

@@ -22,6 +22,7 @@ import type { LiveSession } from './host/live-media';
 import { i420Bytes, rgbaToI420 } from './live-frames';
 import { LIVE_VIDEO } from './live-link-policy';
 import { isLiveTrack } from './mic-output-policy';
+import { trackSettingsText } from './camera-source';
 
 /**
  * How often a silent audio block goes out while no microphone block was
@@ -140,8 +141,13 @@ export type LiveCaptureDeps = {
    *  same each tick, `MicSource.resumeAudioContextIfSuspended`). */
   resumeAudioContext: () => void;
   workletModuleUrl: string;
-  /** A failure the send path recovered from. */
+  /** The exported log (PresenceLogger custom lines). Gets a failure the
+   *  send path recovered from and the `LiveCapture …` lines, once per event,
+   *  never per frame (formats on the `LiveLink` note in `logging.ts`). */
   log: (message: string) => void;
+  /** Milliseconds, for how long a capture start took. The store's clock in
+   *  production; `performance.now` when absent. */
+  now?: () => number;
   /** A canvas of this size. `drawImage` draws one bitmap with the centred
    *  cover fit (`coverRect`), `rgba` reads the pixels. */
   makeCanvas: (w: number, h: number) => { drawImage(b: ImageBitmap): void; rgba(): Uint8ClampedArray };
@@ -183,8 +189,32 @@ export class LiveCapture implements LiveSender {
    *  acquired twice at once (the source refuses a duplicate id). */
   private micChain: Promise<void> = Promise.resolve();
   private cameraChain: Promise<void> = Promise.resolve();
+  /** Lines written since the kind last started or was turned off, without
+   *  their `ms=` field. A retry on every tick that goes the same way writes
+   *  nothing more. */
+  private readonly failuresWritten = { mic: new Set<string>(), video: new Set<string>() };
 
   constructor(private readonly deps: LiveCaptureDeps) {}
+
+  private now(): number {
+    return this.deps.now ? this.deps.now() : globalThis.performance.now();
+  }
+
+  /** Writes a `LiveCapture …` line. `repeatable` false: the kind started,
+   *  or was turned off; the memory of written lines is cleared. `true`: a
+   *  line already written since then is not written again, so a start
+   *  retried on each tick (after a failure) writes its lines once. */
+  private line(kind: 'mic' | 'video', text: string, repeatable: boolean): void {
+    const seen = this.failuresWritten[kind];
+    if (repeatable) {
+      const key = text.replace(/ ms=\S+/, '');
+      if (seen.has(key)) return;
+      seen.add(key);
+    } else {
+      seen.clear();
+    }
+    this.safely(() => this.deps.log(`LiveCapture ${text}`));
+  }
 
   reconcile(want: LiveWant, session: LiveSession): void {
     this.session = session;
@@ -194,7 +224,7 @@ export class LiveCapture implements LiveSender {
 
   stop(): void {
     this.stopAudio();
-    this.stopVideo();
+    this.stopVideo('teardown');
     this.session = undefined;
   }
 
@@ -238,27 +268,39 @@ export class LiveCapture implements LiveSender {
 
   private async startMic(a: AudioState): Promise<void> {
     let capture: VoiceCaptureLike | null = null;
+    let startedAt: number | undefined;
     try {
       if (this.audio !== a) return;
       // A retry (no audio context yet, a graph that failed) keeps the handle.
       let handle: LiveTrackHandle | null = a.handle;
       if (!handle) {
+        let acquireError: unknown = undefined;
         try {
           handle = await this.deps.acquireMic(t => this.onMicTrack(a, t));
         } catch (e) {
-          console.error('live: acquireMic failed', e);
+          acquireError = e;
         }
         if (this.audio !== a) {
           releaseQuietly(handle);
           return;
         }
-        if (!handle) return;
+        if (!handle) {
+          this.line(
+            'mic',
+            acquireError === undefined
+              ? 'mic acquire=null'
+              : `mic acquire=error err=${errorText(acquireError)}`,
+            true,
+          );
+          return;
+        }
         a.handle = handle;
         a.track = handle.track;
       }
       const ctx = this.deps.audioContext();
       if (!ctx || !isLiveTrack(handle.track)) return;
       capture = (this.deps.makeVoiceCapture ?? (() => new VoiceCapture()))();
+      startedAt = this.now();
       const ok = await capture.start(
         ctx,
         handle.track,
@@ -269,10 +311,13 @@ export class LiveCapture implements LiveSender {
         capture.stop();
         return;
       }
+      const ms = Math.round(this.now() - startedAt);
       if (!ok) {
+        this.line('mic', `mic capture start=failed ms=${ms}`, true);
         capture.stop();
         return;
       }
+      this.line('mic', `mic capture start=ok ms=${ms}`, false);
       a.ctx = ctx;
       a.capture = capture;
       // A swap that arrived while the graph was being built found no graph.
@@ -280,7 +325,8 @@ export class LiveCapture implements LiveSender {
     } catch (e) {
       // Leave nothing held: the next reconcile starts again, and the
       // heartbeat keeps going meanwhile.
-      this.deps.log(`Live microphone capture failed: ${errorText(e)}`);
+      const ms = startedAt === undefined ? '-' : String(Math.round(this.now() - startedAt));
+      this.line('mic', `mic capture start=failed ms=${ms} err=${errorText(e)}`, true);
       try {
         capture?.stop();
       } catch {
@@ -335,6 +381,7 @@ export class LiveCapture implements LiveSender {
     const a = this.audio;
     if (!a) return;
     this.audio = null;
+    this.failuresWritten.mic.clear();
     if (a.heartbeat !== undefined) this.deps.timers.clearInterval(a.heartbeat as never);
     try {
       a.capture?.stop();
@@ -348,7 +395,7 @@ export class LiveCapture implements LiveSender {
 
   private reconcileVideo(want: boolean): void {
     if (!want) {
-      this.stopVideo();
+      this.stopVideo('want-off');
       return;
     }
     if (this.video) return;
@@ -361,43 +408,65 @@ export class LiveCapture implements LiveSender {
     try {
       if (this.video !== v) return;
       let handle: LiveTrackHandle | null = null;
+      let acquireError: unknown = undefined;
       try {
         handle = await this.deps.acquireCamera(t => {
           if (this.video === v && t) v.sampler?.replaceTrack(t);
         });
       } catch (e) {
-        console.error('live: acquireCamera failed', e);
+        acquireError = e;
       }
       if (this.video !== v) {
         releaseQuietly(handle);
         return;
       }
       if (!handle) {
-        this.video = null;
+        this.line(
+          'video',
+          acquireError === undefined
+            ? 'camera acquire=null'
+            : `camera acquire=error err=${errorText(acquireError)}`,
+          true,
+        );
+        this.stopVideo('start-failed');
         return;
       }
+      this.line('video', `camera acquire=ok ${trackSettingsText(handle.track)}`, true);
       v.handle = handle;
       try {
         this.canvas = this.deps.makeCanvas(LIVE_VIDEO.width, LIVE_VIDEO.height);
       } catch (e) {
-        console.error('live: no canvas for video', e);
-        this.stopVideo();
+        this.line('video', `camera canvas=failed err=${errorText(e)}`, true);
+        this.stopVideo('start-failed');
         return;
       }
       const sampler = (this.deps.makeSampler ?? (() => new FilmstripSampler()))();
       v.sampler = sampler;
-      const ok = await sampler.start(
-        handle.track,
-        1000 / LIVE_VIDEO.fps,
-        bitmap => this.onBitmap(v, bitmap),
-        this.deps.timers,
-      );
-      if (!ok && this.video === v) this.stopVideo();
+      const startedAt = this.now();
+      let ok: boolean;
+      try {
+        ok = await sampler.start(
+          handle.track,
+          1000 / LIVE_VIDEO.fps,
+          bitmap => this.onBitmap(v, bitmap),
+          this.deps.timers,
+        );
+      } catch (e) {
+        const ms = Math.round(this.now() - startedAt);
+        this.line('video', `sampler start=failed ms=${ms} err=${errorText(e)}`, true);
+        if (this.video === v) this.stopVideo('start-failed');
+        else releaseQuietly(v.handle);
+        v.handle = null;
+        return;
+      }
+      const ms = Math.round(this.now() - startedAt);
+      this.line('video', `sampler start=${ok ? 'ok' : 'failed'} ms=${ms}`, !ok);
+      if (!ok && this.video === v) this.stopVideo('start-failed');
     } catch (e) {
       // Nothing stays held and the kind is idle, so the next reconcile
       // starts it again.
-      this.deps.log(`Live camera capture failed: ${errorText(e)}`);
-      if (this.video === v) this.stopVideo();
+      this.line('video', `camera start=failed err=${errorText(e)}`, true);
+      if (this.video === v) this.stopVideo('start-failed');
       else releaseQuietly(v.handle);
       v.handle = null;
     } finally {
@@ -425,11 +494,14 @@ export class LiveCapture implements LiveSender {
     }
   }
 
-  private stopVideo(): void {
+  private stopVideo(reason: 'want-off' | 'start-failed' | 'teardown'): void {
     const v = this.video;
     if (!v) return;
     this.video = null;
     this.canvas = null;
+    // A stop the user or the room asked for starts the failure memory
+    // afresh; a failed start keeps it, so a retry each tick stays quiet.
+    this.line('video', `video stop reason=${reason}`, reason === 'start-failed');
     try {
       v.sampler?.stop(this.deps.timers);
     } catch (e) {

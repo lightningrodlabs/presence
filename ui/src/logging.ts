@@ -166,6 +166,24 @@ export type SimpleEventType =
   // live. Our half reads `connected` only once audio arrived on the
   // handle. Written only on a host with the iroh-live seam.
   //
+  // Not events either: the custom lines of the live send path
+  // (`LiveCapture`, live-capture.ts), once per event and never per frame:
+  //   `LiveCapture camera acquire=ok size=<w>x<h> fps=<n>` (from the track's
+  //     `getSettings`, `-` where it reports none),
+  //   `LiveCapture camera acquire=null`, `… acquire=error err=<text>`,
+  //   `LiveCapture camera canvas=failed err=<text>`,
+  //   `LiveCapture camera start=failed err=<text>` (any other throw),
+  //   `LiveCapture sampler start=<ok|failed> ms=<n> [err=<text>]` (how long
+  //     `FilmstripSampler.start` took),
+  //   `LiveCapture video stop reason=<want-off|start-failed|teardown>`,
+  //   `LiveCapture mic acquire=null`, `… acquire=error err=<text>`,
+  //   `LiveCapture mic capture start=<ok|failed> ms=<n|-> [err=<text>]`.
+  // A start that is retried on each tick and goes the same way again writes
+  // its lines once, until the kind starts or is turned off.
+  // And `CameraSource open=<ok|failed> via=<acquire|swap> <size=… fps=…|
+  // err=<text>>` (camera-source.ts), one per device open, whatever the
+  // consumer.
+  //
   // A live (iroh-live) link torn down by the frozen rule. `detail` is the
   // reason from `decideLiveFrozen`: `audio-frozen` (a connected half got
   // no audio block within the window; audio is the link's heartbeat) or
