@@ -161,7 +161,16 @@ export interface MicSourceBindings {
   /** Clock read for lifecycle timestamps — routed from `StreamsStore.clock`
    *  so this file carries no ambient time (see `no-ambient-clock.test.ts`). */
   now: () => number;
+  /**
+   * Where the page's user gestures arrive, for `_armGestureResume`.
+   * Defaults to `document`; tests pass an `EventTarget`.
+   */
+  gestureTarget?: EventTarget;
 }
+
+/** The events `_armGestureResume` treats as a user gesture: WebKit
+ *  honours `AudioContext.resume()` inside their handlers. */
+const GESTURE_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
 
 export class MicSource {
   private bindings: MicSourceBindings;
@@ -201,6 +210,10 @@ export class MicSource {
   private _lifecycle: CaptureLifecycle = { state: 'idle' };
 
   private _audioContext: AudioContext | null = null;
+
+  /** Removes the gesture listeners `_armGestureResume` added, or null
+   *  when none are armed. */
+  private _disarmGestureResume: (() => void) | null = null;
 
   /** The chosen audio output for the shared context (`setOutputDevice`);
    *  `undefined` = the default output. Held here so a context created
@@ -437,12 +450,55 @@ export class MicSource {
       );
       // Best-effort unlock; in Electron this normally succeeds without a
       // gesture, and the error path is harmless on browsers that require one.
-      this._audioContext.resume().catch(() => {});
-      return this._audioContext;
+      const ctx = this._audioContext;
+      ctx.resume().catch(() => {});
+      // WebKit refuses that resume outside a user gesture, so also resume
+      // on the next one, now and whenever the platform suspends it later.
+      if (ctx.state !== 'running') this._armGestureResume(ctx);
+      ctx.addEventListener?.('statechange', () => {
+        if (this._audioContext !== ctx) return;
+        if (ctx.state === 'running' || ctx.state === 'closed') this._disarmGestureResume?.();
+        else this._armGestureResume(ctx);
+      });
+      return ctx;
     } catch (e) {
       console.error('MicSource: failed to create AudioContext', e);
       return null;
     }
+  }
+
+  /**
+   * Resume `ctx` on the user's next gesture (`GESTURE_EVENTS` on
+   * `bindings.gestureTarget`, else `document`). WebKit (WKWebView on macOS,
+   * WebKitGTK) starts a context created outside a gesture suspended and
+   * honours `resume()` only inside one, so without this signals voice from
+   * a peer arrived and was never played (stand-alone app on macOS,
+   * 2026-12-14). The listeners stay until the context reports `running`
+   * (its `statechange`), it is replaced, or `dispose()`.
+   */
+  private _armGestureResume(ctx: AudioContext): void {
+    if (this._disarmGestureResume) return;
+    const target: EventTarget | undefined =
+      this.bindings.gestureTarget ?? (globalThis as { document?: EventTarget }).document;
+    if (!target) return;
+    // An options object, not the `true` shorthand: Node's EventTarget (the
+    // test environment) does not remove a listener added with `true`.
+    const capture = { capture: true };
+    const disarm = () => {
+      for (const type of GESTURE_EVENTS) target.removeEventListener(type, onGesture, capture);
+      if (this._disarmGestureResume === disarm) this._disarmGestureResume = null;
+    };
+    const onGesture = () => {
+      if (this._audioContext !== ctx || ctx.state === 'closed') {
+        disarm();
+        return;
+      }
+      // Called synchronously inside the handler, which is what WebKit needs.
+      // The context's `statechange` to running removes the listeners.
+      ctx.resume().catch(() => {});
+    };
+    for (const type of GESTURE_EVENTS) target.addEventListener(type, onGesture, capture);
+    this._disarmGestureResume = disarm;
   }
 
   /**
@@ -469,6 +525,7 @@ export class MicSource {
     // `_releaseSystemAudio` before this), so there is nobody to report to.
     this._mixin = null;
     this._closeDevice();
+    this._disarmGestureResume?.();
     const ac = this._audioContext;
     this._audioContext = null;
     if (ac) {
@@ -840,14 +897,18 @@ export class MicSource {
   }
 
   private _audioConstraints(deviceId: string | undefined): MediaTrackConstraints {
-    // Matches the voice module's constraints (the tightest in the tree) so
-    // both WebRTC and the voice encoder see the same shape.
+    // One shape for WebRTC and the voice encoder. No `sampleRate`: the
+    // 48 kHz rate is the AudioContext's (`ensureAudioContext`), which
+    // resamples the track, and WebKitGTK 2.50 with GStreamer 1.20 (the
+    // Linux AppImage) takes any sampleRate constraint, even an ideal one,
+    // as a reason to open another input: on 2026-12-14 it chose an empty
+    // analog jack over the default microphone and peers heard silence.
+    // Pinned in mic-source-mixin.test.ts ("MicSource device request").
     return {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: 1,
-      sampleRate: 48000,
       ...(deviceId ? { deviceId } : {}),
     };
   }

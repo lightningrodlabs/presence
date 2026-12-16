@@ -45,6 +45,9 @@ vi.mock('../host/standalone-host', async importOriginal => {
   };
 });
 
+const warm = vi.fn(() => true);
+vi.mock('../host/media-engine-warmup', () => ({ warmMediaEngine: () => warm() }));
+
 /** Order of what the page did, across the stub app and the bridge. */
 const trail: string[] = [];
 
@@ -88,6 +91,7 @@ const q = (root: Element, sel: string) => root.shadowRoot!.querySelector(sel) as
 beforeEach(() => {
   connectStandaloneHost.mockClear();
   moss.connect.mockClear();
+  warm.mockClear();
   moss.inMoss = false;
   hotReload.run.mockReset();
   hotReload.run.mockImplementation(async () => {});
@@ -107,6 +111,29 @@ async function mount() {
 }
 
 describe('presence-root', () => {
+  it('the stand-alone app warms the media engine on the home screen and in a space; Moss does not', async () => {
+    bind('');
+    const home = await mount();
+    await vi.waitFor(() => expect(q(home, 'standalone-home')).not.toBeNull());
+    expect(warm).toHaveBeenCalled();
+    document.body.innerHTML = '';
+    warm.mockClear();
+
+    bind('presence-a');
+    const space = await mount();
+    await vi.waitFor(() => expect(q(space, 'presence-app')).not.toBeNull());
+    expect(warm).toHaveBeenCalled();
+    document.body.innerHTML = '';
+    delete win.__HC_TAURI_HOLOCHAIN__;
+    delete win.__TAURI_INTERNALS__;
+    warm.mockClear();
+
+    moss.inMoss = true;
+    const inMoss = await mount();
+    await vi.waitFor(() => expect(q(inMoss, 'presence-app')).not.toBeNull());
+    expect(warm).not.toHaveBeenCalled();
+  });
+
   it('a rebind to another space removes the old <presence-app> and creates a new one', async () => {
     bind('presence-a');
     const root = await mount();

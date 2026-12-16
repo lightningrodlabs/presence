@@ -205,17 +205,18 @@ describe('logging in the connection menu', () => {
 
   it('a host save that fails keeps the received logs', async () => {
     const { el, button } = logsView({ received: { p1: {} } });
-    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
     const saveTextFile = vi.fn(async () => {
       throw new Error('disk full');
     });
     (el as any)._host = { saveTextFile };
     button('Download logs (1 peer + local)').click();
-    await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(document.body.querySelector('[data-save-notice]')?.textContent).toContain('Could not save'),
+    );
     await Promise.resolve();
     expect(saveTextFile).toHaveBeenCalledTimes(1);
     expect(el.streamsStore.clearReceivedDiagnostics).not.toHaveBeenCalled();
-    alert.mockRestore();
+    document.body.querySelector('[data-save-notice]')?.remove();
   });
 
   it('"Log a custom event" opens the dialog', () => {
