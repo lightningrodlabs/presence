@@ -4,7 +4,7 @@
  * full row's buttons were too small to hit, and a wrapped row took too
  * much of the screen).
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { html, render } from 'lit';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -12,7 +12,7 @@ import { join } from 'path';
 vi.mock('../room/logs-graph', () => ({}));
 
 import '../room/room-view';
-import { phoneGridShape, selfTilePlacement } from '../room/layout';
+import { decideSelfViewMode, phoneGridShape, selfTilePlacement } from '../room/layout';
 
 function makeView() {
   const el = document.createElement('room-view') as any;
@@ -192,43 +192,71 @@ describe('phoneGridShape', () => {
 });
 
 describe('selfTilePlacement (iOS test build, 2026-12-16: on a phone the own tile took as much room as a peer)', () => {
-  const base = { selfViewHidden: false, phone: true, selfThumbnail: true, otherTileCount: 2 };
   it.each([
-    ['a phone with the setting on and others on screen: thumbnail', base, 'thumbnail'],
-    ['the setting off: grid', { ...base, selfThumbnail: false }, 'grid'],
-    ['not a phone: grid, whatever the setting', { ...base, phone: false }, 'grid'],
-    ['alone in the room: grid, so the own tile fills it', { ...base, otherTileCount: 0 }, 'grid'],
-    ['Show self off: hidden, before anything else', { ...base, selfViewHidden: true }, 'hidden'],
-    ['Show self off and not a phone: hidden', { ...base, selfViewHidden: true, phone: false }, 'hidden'],
+    ['thumbnail with others on screen: thumbnail', { selfView: 'thumbnail', otherTileCount: 2 }, 'thumbnail'],
+    ['thumbnail alone in the room: grid, so the own tile fills it', { selfView: 'thumbnail', otherTileCount: 0 }, 'grid'],
+    ['grid: grid', { selfView: 'grid', otherTileCount: 2 }, 'grid'],
+    ['hidden: hidden', { selfView: 'hidden', otherTileCount: 2 }, 'hidden'],
+    ['hidden alone in the room: hidden', { selfView: 'hidden', otherTileCount: 0 }, 'hidden'],
   ] as const)('%s', (_name, input, want) => {
     expect(selfTilePlacement(input)).toBe(want);
   });
 });
 
-describe('the "Self as small thumbnail" setting', () => {
-  function settingsRow(phone: boolean, on: boolean) {
+describe('decideSelfViewMode (the "Self view" choice in effect)', () => {
+  it.each([
+    ['no choice, a phone: thumbnail', { stored: null, legacyHidden: false, phone: true }, 'thumbnail'],
+    ['no choice, a wide window: grid', { stored: null, legacyHidden: false, phone: false }, 'grid'],
+    ['no choice, the released "Show self" off: hidden', { stored: null, legacyHidden: true, phone: true }, 'hidden'],
+    ['a stored choice wins over the phone default', { stored: 'grid', legacyHidden: false, phone: true }, 'grid'],
+    ['a stored choice wins over the released switch', { stored: 'thumbnail', legacyHidden: true, phone: false }, 'thumbnail'],
+    ['a stored value that is no mode is ignored', { stored: 'big', legacyHidden: false, phone: false }, 'grid'],
+  ] as const)('%s', (_name, input, want) => {
+    expect(decideSelfViewMode(input)).toBe(want);
+  });
+});
+
+describe('the "Self view" rows in the call settings', () => {
+  function settingsRows(phone: boolean) {
     const el = document.createElement('room-view') as any;
     el.requestUpdate = vi.fn();
     el._phone = phone;
-    el._selfThumbnail = on;
     el._host = { kind: 'standalone' };
     const host = document.createElement('div');
-    render(el._renderViewSettingsMenu(), host);
-    return { el, row: host.querySelector('.self-thumbnail-option') as HTMLElement | null };
+    const draw = () => render(el._renderViewSettingsMenu(), host);
+    draw();
+    const rows = () => Array.from(host.querySelectorAll<HTMLElement>(".self-view-option"));
+    const checked = () => rows().find((r) => r.getAttribute('aria-checked') === 'true')?.dataset.mode;
+    return { el, rows, checked, draw };
   }
 
-  it('is in the call settings on a phone only', () => {
-    expect(settingsRow(true, true).row).not.toBeNull();
-    expect(settingsRow(false, true).row).toBeNull();
+  afterEach(() => {
+    localStorage.removeItem('presence:selfView');
+    localStorage.removeItem('presence:selfViewHidden');
   });
 
-  it('is on by default and a click turns it off and stores that', () => {
-    localStorage.removeItem('presence:selfThumbnail');
-    const fresh = document.createElement('room-view') as any;
-    expect(fresh._selfThumbnail).toBe(true);
-    const { el, row } = settingsRow(true, true);
-    row!.click();
-    expect(el._selfThumbnail).toBe(false);
-    expect(localStorage.getItem('presence:selfThumbnail')).toBe('false');
+  it('three rows, one checked, on a phone and in a wide window', () => {
+    for (const phone of [true, false]) {
+      const { rows, checked } = settingsRows(phone);
+      expect(rows().map((r) => r.dataset.mode)).toEqual(['grid', 'thumbnail', 'hidden']);
+      expect(checked()).toBe(phone ? 'thumbnail' : 'grid');
+    }
+  });
+
+  it('a click picks that row and stores it', () => {
+    const { el, rows, checked, draw } = settingsRows(false);
+    rows()[2].click();
+    draw();
+    expect(el._selfView).toBe('hidden');
+    expect(checked()).toBe('hidden');
+    expect(localStorage.getItem('presence:selfView')).toBe('"hidden"');
+  });
+});
+
+describe('the self-view thumbnail takes touch drags (tile-drag.ts; harness/tile-drag.spec.ts)', () => {
+  it('its CSS turns off the browser\'s touch scrolling on the tile', () => {
+    const src = readFileSync(join(__dirname, '../room/room-view.ts'), 'utf8');
+    const rule = src.slice(src.indexOf('.video-container.self-thumbnail {'));
+    expect(rule.slice(0, rule.indexOf('}'))).toContain('touch-action: none;');
   });
 });
