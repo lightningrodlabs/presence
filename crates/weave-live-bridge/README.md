@@ -34,6 +34,8 @@ A text message is JSON and carries control. A binary message carries one video f
 
 A request is `{"id": n, "op": "…", …}`. Its reply is `{"id": n, "ok": {…}}` or `{"id": n, "err": {"code": "…", "message": "…"}}`. A state event is `{"ev": "state", "sub": n, "state": "connecting|connected|failed|closed", "reason": "…"}`. A member with no value is left out.
 
+A video frame whose width or height is zero or odd is refused in both directions (`src/wire.rs`). The page counts it as a bad message.
+
 A binary message has 12 header bytes, little endian: the kind (1 video, 2 audio), a zero byte, the width (2 bytes), the height (2), two zero bytes, and the subscription number (4). The payload follows. Video is one I420 frame of `width * height * 3 / 2` bytes. Audio is 960 samples of 48 kHz mono, as 32-bit floats. The page sends subscription 0. The bridge sends the number of the subscription that the media belongs to.
 
 ## Rules of a connection
@@ -41,7 +43,8 @@ A binary message has 12 header bytes, little endian: the kind (1 video, 2 audio)
 - A connection whose `Origin` header names a web site gets no handshake (`origin_admitted` in `src/connection.rs`). The section "Who can connect" gives the rule.
 - The bridge holds `MAX_CONNECTIONS` connections. One more is closed at once.
 - The first message must be `hello` with the bridge's token. For any other first message, the bridge replies `bad-token` and closes the socket. A connection has `HELLO_TIMEOUT` to upgrade to a WebSocket and say hello. After that the bridge closes it.
-- One session for each connection. `open` replies `{ endpointId, protocol, origin }`. A second `open` gets `already-open`.
+- One session for each connection. `open` replies `{ endpointId, protocol, origin }`. A second `open` gets `already-open`. `open` refuses a video size that is zero, odd or above 1920x1080.
+- The bridge keeps a registry of its open sessions. `stop()` closes every one before it returns (pinned by `stop_closes_a_registered_session_before_it_returns`, `src/server.rs`).
 - Every other request before `open` gets `not-open`.
 - The session lives as long as the socket. If the socket ends, the bridge closes the session. The `close` request does the same and then ends the socket.
 - The page chooses each subscription number. A number in use gets `sub-in-use`, and an unknown number gets `unknown-sub`.
@@ -65,6 +68,7 @@ None of these is a liveness threshold.
 - `MEDIA_QUEUE` (16, `src/connection.rs`): the media messages that can wait for the page. It bounds how late media reaches a slow page.
 - `MAX_MESSAGE_BYTES` (`src/wire.rs`): the header plus one 1920x1080 I420 frame. A larger binary message is counted as bad.
 - `SOCKET_MESSAGE_LIMIT` (two times `MAX_MESSAGE_BYTES`, `src/connection.rs`): the WebSocket library ends the connection above this size.
+- `MAX_DIRECT_ADDRS` (8, `src/control.rs`): the direct addresses of an origin that `subscribe` accepts. A peer sends the origin, so a longer list is refused. It bounds what a peer can make us dial.
 - `AUDIO_SAMPLES` (960, `src/wire.rs`): the samples in one audio block, 20 ms at 48 kHz.
 
 ## Who can connect

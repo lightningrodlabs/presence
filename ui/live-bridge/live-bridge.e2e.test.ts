@@ -123,4 +123,49 @@ describe('the live media client against two real bridges', () => {
     expect(states[2].state).toBe('failed');
     await reader.close();
   });
+
+  it('an audio-only origin that pushes nothing connects a reader', async () => {
+    const video = { width: WIDTH, height: HEIGHT, fps: 15 };
+    const publisher = await a.api.open({ roomKey: 'e2e-audio-only', video });
+    const reader = await b.api.open({ roomKey: 'e2e-audio-only', video });
+    await publisher.setAudience([reader.endpointId]);
+    await publisher.setPublishing({ audio: true, video: false });
+
+    const states: LiveState[] = [];
+    const sub = reader.subscribe(await publisher.origin(), { maxHeight: HEIGHT });
+    sub.on('state', s => states.push(s));
+    try {
+      await until('the reader to connect with nothing pushed', () => states.some(s => s.state === 'connected'));
+    } finally {
+      // Whatever happened, say what the reader saw.
+      console.info(`audio-only origin, nothing pushed: states ${JSON.stringify(states)}`);
+    }
+    expect(states.map(s => s.state)).toEqual(['connecting', 'connected']);
+    await publisher.close();
+    await reader.close();
+  }, LIMIT_MS + 30_000);
+
+  it('an audio-only origin that pushes silence blocks connects a reader (the live heartbeat)', async () => {
+    const video = { width: WIDTH, height: HEIGHT, fps: 15 };
+    const publisher = await a.api.open({ roomKey: 'e2e-silence', video });
+    const reader = await b.api.open({ roomKey: 'e2e-silence', video });
+    await publisher.setAudience([reader.endpointId]);
+    await publisher.setPublishing({ audio: true, video: false });
+    // The heartbeat of LiveCapture: one silent block per LIVE_AUDIO_HEARTBEAT_MS.
+    const beat = setInterval(() => publisher.pushAudio(new Float32Array(960)), 1000);
+    publisher.pushAudio(new Float32Array(960));
+
+    const states: LiveState[] = [];
+    const sub = reader.subscribe(await publisher.origin(), { maxHeight: HEIGHT });
+    sub.on('state', s => states.push(s));
+    try {
+      await until('the reader to connect on silence blocks', () => states.some(s => s.state === 'connected'));
+    } finally {
+      clearInterval(beat);
+      console.info(`audio-only origin, silence blocks: states ${JSON.stringify(states)}`);
+    }
+    expect(states.map(s => s.state)).toEqual(['connecting', 'connected']);
+    await publisher.close();
+    await reader.close();
+  }, LIMIT_MS + 30_000);
 });

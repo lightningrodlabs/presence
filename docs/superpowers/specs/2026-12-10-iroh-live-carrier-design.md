@@ -142,14 +142,16 @@ Rules for the seam:
 
 ### 7.3 Addressing and admission
 
-- Each seat announces its `endpointId` and the `protocol` string in its conversation payload: additive field `liveEndpoint`, and capability `iroh-live:<protocol>` in `caps`. Both go through `CONVERSATION_PAYLOAD_WRITES` and the wire-contract fixture. The conductor stamps the sender of every direct signal, so the mapping from agent to endpoint id is authenticated by Holochain.
+- Each seat announces its endpoint in its conversation payload: additive field `liveEndpoint` with `{ protocol, endpointId, relayUrl?, directAddrs }` (`ui/src/live-endpoint.ts`). It goes through `CONVERSATION_PAYLOAD_WRITES` and the wire-contract fixture. The conductor stamps the sender of every direct signal, so the mapping from agent to endpoint id is authenticated by Holochain.
+- Landed in Stage 3 (decisions of the Stage 3 plan, which supersede the text above where they differ): there is no capability string. `caps` declares what a build can parse, and every seat of one build declares the same list. The carrier depends on the host, so the announcement `liveEndpoint`, which carries the protocol, is the declaration (decision 1). The seat announces the endpoint one time, after the session opens, and withdraws it after a lost session (decision 2).
+- A peer's `directAddrs` list is bounded when it is parsed (`parseLiveEndpoint`, `ui/src/__tests__/live-endpoint.test.ts`). The bridge bounds it again. See `MAX_DIRECT_ADDRS` in `crates/weave-live-bridge/src/control.rs`. The test is `an_origin_with_too_many_addresses_is_refused`.
 - Presence does not use iroh-live's gossip rooms or tickets. The roster stays Presence's own. Each seat publishes one broadcast at a path derived from its endpoint id and the room key.
 - The audience of a seat's broadcast is the set of endpoint ids announced by present peers. On each change of that set, `LiveLinks` calls `setAudience`. A node outside the audience cannot read the broadcast.
 - The host gives the wrapper the relay addresses. Verified 2026-12-14: the Moss production iroh relay carries iroh-live media with no IP path and no n0 address lookup (`spikes/iroh-live/RESULTS.md`, S1 Relay). Both hosts pass the relay URL of the Holochain network configuration. The wrapper names that relay as its only relay and turns the n0 DNS lookup off. Direct paths stay on. The spike showed the lookup-free case only with direct paths off. Because no lookup service is used, `liveEndpoint` carries the endpoint id and the relay URL.
 
 ### 7.4 Carrier decision
 
-`carrierFor` (`ui/src/transport/carrier-coverage.ts`) decides today between WebRTC and signals. This design replaces it with `decideCarrier`, in the same file, with one more arm. `carrierFor` is deleted.
+`carrierFor` (`ui/src/transport/carrier-coverage.ts`) decides today between WebRTC and signals. This design replaces it with `decideCarrier`, in the same file, with one more arm. `carrierFor` is deleted. Landed in Stage 3: `decideCarrier` (pinned by `decideCarrier — one carrier owns each present peer` in `ui/src/transport/__tests__/carrier-coverage.test.ts`).
 
 ```
 decideCarrier({ webrtcSlot, liveLink, preference }) →
@@ -160,8 +162,19 @@ decideCarrier({ webrtcSlot, liveLink, preference }) →
 
 - The invariant does not change: signals carries every present peer that has no connected media carrier. Handover is make-before-break in both directions.
 - `decideLiveEligibility` (new, beside `decideWebrtcEligibility`) is the one answer to "can this link use iroh-live". Its conditions: the host has the seam, the peer announced the same `protocol`, and the user did not turn the carrier off.
-- `preference` is a user setting in `LocalIntent`, written through `_applyIntent`, and announced in the conversation payload. Its values are `webrtc-first` and `live-first`. The default is `webrtc-first` until the Stage 6b report exists (the design's call).
+- `preference` is a user setting in `LocalIntent`, written through `_applyIntent`, and announced in the conversation payload as `mediaPreference`. Its values are `webrtc-first` and `live-first`. The default is `webrtc-first` until the Stage 6b report exists (the design's call).
 - `decideMediaAttempt` (new, pure) picks which media carrier a link attempts. Both seats compute the same answer from the two announced preferences. If the two preferences differ, `live-first` wins, because it is the choice a user made by hand.
+- Decisions of the Stage 3 plan, written here as built:
+  - The live receive state on the wire is `PeerLinkSnapshot.liveRx`: `connecting`, `connected` or `failed`, or absent (decision 3). `failed` stays until the seat subscribes to that peer again, and the other seat reads it as the end of the live attempt. A reader of `liveRx` goes through `parseLiveRx`, because a received snapshot is not validated.
+  - Fallback is symmetric through that report (decision 4). A seat whose WebRTC attempt ended moves to iroh-live and reports `connecting`, and the other seat reads the report and follows. No new wire field carries the attempt.
+  - When every eligible carrier ended for a link, the ended marks are cleared and the link attempts the first carrier again (decision 5). The pace is the carriers' own ends: the FSM's `failed` phase and the subscription failure.
+  - The carrier mode "Signals" turns both media carriers off (decision 6). `ConversationPayload.webrtcDisabled` keeps its name. It is the user's switch only (`!localIntent.webrtc.enabled`). A host without WebRTC does not broadcast it as true, and the caps filter says that the host has no WebRTC.
+  - A host without `RTCPeerConnection` does not declare the `sdp-fsm` capabilities, so peers attempt only iroh-live with that seat (decision 7).
+  - A change of the preference closes the old carrier at once, and signals carries the link until the new carrier connects (decision 8).
+  - A lost session ends the carrier for the room visit, and the link falls back to WebRTC and signals (decision 9). A second session after a loss is not built.
+  - The session opens at 640x360 and 15 fps, by the owner's decision of 2026-12-15 on call quality. A viewer asks for at most 360 lines (decision 10).
+  - The stats record has no bitrate, because the seam counts frames and blocks and not bytes (decision 12).
+  - Review items 9 and 10 of Stage 2 are measurements, and their own text assigns them to Stage 6a (decision 13).
 - Fallback: if the first carrier's attempt ends without a connection, the link attempts the other carrier. For WebRTC the end is the FSM's `failed` phase. For iroh-live the end is the wrapper's subscription failure. No new timeout. With the default, a link where WebRTC fails moves to iroh-live, which is the case of reason 1.
 - On a host without WebRTC the only media carrier is iroh-live. Presence never runs both media carriers to one peer at once, except during a handover.
 - `LiveLinks` keeps per-peer state on `PeerRecord`, with its own `resetPeerRecord` arm and its own rows in `closeCleanupPlan`.
@@ -169,16 +182,22 @@ decideCarrier({ webrtcSlot, liveLink, preference }) →
   - Receive half: the wrapper reports that our subscription to the peer holds a session and read the peer's catalog (the list of its tracks). This does not depend on media bytes, so a muted peer with its camera off is still connected.
   - Send half: the peer reports its receive half for our broadcast in its pong, as an additive field of `PeerLinkSnapshot`.
   - `decideCarrier` returns `live` for a peer only if both halves are true. Until then signals carries the peer. This prevents the one-way audio that `_signalsTargets` had before Phase 1.
-  - The frozen-link rule applies only while the peer's payload says its microphone or camera is on. It reuses the media-flowing predicate and the track-health poll clock. No new liveness window.
+  - The frozen-link rule reuses the media-flowing predicate and the track-health poll clock. No new liveness window.
+  - Landed in Stage 3: audio is the link's heartbeat. This is the heartbeat ruling of Tasks 12 and 13. It supersedes decisions 10 and 11 of the plan. It also replaces the old sentence that applied the rule only while the peer's microphone or camera was on. `LiveCapture` (`ui/src/live-capture.ts`) publishes audio whenever the session publishes. When the microphone is off, muted or ended, it pushes one silent block each `LIVE_AUDIO_HEARTBEAT_MS` (1000, serves the frozen predicate, under `MEDIA_LIVE_WINDOW_MS`, not liveness). `decideLivePublishing` returns `audioSource: 'mic' | 'silence'` (`describe('decideLivePublishing')` in `ui/src/__tests__/live-capture.test.ts`). The track-health poll calls `decideLiveFrozen` (`ui/src/live-link-policy.ts`) with `peerMicOn: true` and `peerCameraOn: false`, so stalled audio tears the link down and stalled video never does. The reason: the peer's payload lags its audio by a signals round trip, and a peer that mutes during a signals stall would otherwise lose a healthy link.
+  - Declared limits of the heartbeat: frozen video with flowing audio is not torn down. A page whose timers are throttled (hidden or muted) can miss the heartbeat and lose the link. Pings are throttled the same way.
+  - A link is live only when both halves report `connected`. The peer's half arrives as `liveRx` in its pong and has no freshness bound (Task 11 ruling). A bound on the pong age would drop a working call at every signals stall, to cover a double fault. Declared limit: after a peer's subscription to us fails, we keep sending it live audio only, with no signals audio, until its next pong arrives. During a signals stall that is one-way silence for the length of the stall. The mitigation is an immediate pong when our own `liveRx` report changes.
+  - The carrier decision owns the picture and the sound. Live audio plays and live frames paint only while `decideCarrier` says `live` for the peer, and the WebRTC `<video>` is muted while it does. So a peer is never heard twice during a carrier change. The first live blocks before both halves connect are not played, and signals or WebRTC carries the peer then.
+  - The live part of a peer's state is reset by three arms of `resetPeerRecord` (`ui/src/peer-record.ts`, pinned in `ui/src/__tests__/peer-record.test.ts`): `live-close`, `live-fail` and `live-leave`. `live-leave` is `live-close` plus the media-leave clears, so a rejoining peer does not find a closed handle. The rows of `closeCleanupPlan` that name them are pinned by `closeCleanupPlan — the live rows` and `closeCleanupPlan — live-only arms` in `ui/src/transport/__tests__/close-cleanup-policy.test.ts`.
 
-iroh-live is not a `PeerTransport`. That interface is shaped for SDP signals and `MediaStream`s. The header comment of `ui/src/transport/types.ts`, which says a QUIC carrier can slot in, gets corrected.
+iroh-live is not a `PeerTransport`. That interface is shaped for SDP signals and `MediaStream`s. The header comment of `ui/src/transport/types.ts` says so since Stage 3 and names `ui/src/live-links.ts`.
 
 ### 7.5 What the user sees
 
 - The tile renders live video through the same canvas path as the filmstrip, and `describePeerTile` gains no carrier names in its copy.
 - The details overlay names the carrier and the iroh path type (direct or relayed).
 - The connection menu gains the carrier preference.
-- `statsFor` and the `CarrierStats` log record gain a `live` part: rendition, bitrate, frame rate, delay, path type, and codec with hardware or software.
+- Landed in Stage 3: the tile paints live video on a canvas while `decideCarrier` says `live`. The details overlay shows the carrier and the path. The preference is in the connection menu.
+- `statsFor` and the `CarrierStats` log record gain a `live` part: rendition, bitrate, frame rate, delay, path type, and codec with hardware or software. As built, the record has no bitrate (decision 12). The part is in `CarrierStats` and `SignalsTraffic`, and the formats are on the two event types in `ui/src/logging.ts`. The `fps` marks are pruned once per record pass (the `passEnded` binding of `CarrierStatsLog`, `ui/src/carrier-stats-log.ts`, pinned in `ui/src/__tests__/carrier-stats-log.test.ts`).
 
 ### 7.6 Measurement (Stages 6a and 6b)
 
@@ -231,7 +250,7 @@ Each stage is one or more branches with its own plan, review and doc sync.
 
   Stage 3 fixes this one, because the tile and the log read it:
 
-  10. The player report updates only when a video frame arrives. An audio-only subscription reports no decoder and no delay, and Stage 6a needs both.
+  10. The player report updates only when a video frame arrives. An audio-only subscription reports no decoder and no delay, and Stage 6a needs both. Done in Stage 3 (Task 1, `crates/weave-live/tests/stats.rs`).
 - Stage 2, the bridge and the stand-alone host's `liveMedia`. Landed 2026-12-15 on branch `feat/iroh-live-carrier`. The plan is `docs/superpowers/plans/2026-12-15-iroh-live-stage-2-bridge-and-standalone-host.md`. It is not a Tauri plugin crate. The parts are:
   - `crates/weave-live-bridge`: a WebSocket server on 127.0.0.1 that serves one `weave-live` session for each connection. Its `README.md` lists its rules and what its tests do not cover.
   - `ui/src/host/live-media.ts` (the seam), `ui/src/host/live-wire.ts` (the binary format) and `ui/src/host/live-media-client.ts` (the client over a socket).
@@ -256,15 +275,15 @@ Each stage is one or more branches with its own plan, review and doc sync.
 
   Stage 3 fixes these, because it is the first code that a call depends on:
 
-  1. Quitting the app, or `Bridge::stop()`, does not close sessions before it returns. A reader keeps a frozen picture until the library's idle timeout. Close the sessions, and call `stop()` when the app exits.
-  2. `open` accepts a size that cannot be pushed: above 1920x1080, or an odd size. The result is a black broadcast with no error. Refuse it at `open`.
-  3. The two codecs disagree on a frame with an odd size. The bridge sends it and the page discards it without a count. Use one rule in both, with a fixture case.
-  4. The page discards a bad binary message, and media for an unknown subscription, without a count. Count both in `stats`.
-  5. A callback that throws when the session ends stops the others. The remaining subscriptions and `onLost` are never told. Catch for each callback.
-  6. `onLost` registered after the loss never runs. `close()` has no limit on its wait for the reply.
-  7. The origin's `directAddrs` list has no limit, and Stage 3 takes it from a peer. Limit the count.
-  8. The page's send buffer has no limit, and `LiveSocket` does not expose `bufferedAmount`. A page that pushes faster than the bridge reads sends stale frames late.
-  9. One queue of 16 messages holds audio and video for every subscription, and the newest message is dropped whatever its kind. Measure whether a short stall of the page drops audio that a person hears. Stage 6a needs the answer.
+  1. Quitting the app, or `Bridge::stop()`, does not close sessions before it returns. A reader keeps a frozen picture until the library's idle timeout. Close the sessions, and call `stop()` when the app exits. Done: the bridge keeps a registry of sessions and `stop()` closes them (`stop_closes_a_registered_session_before_it_returns`, `crates/weave-live-bridge/src/server.rs`). The app calls `stop()` at exit under a named time budget.
+  2. `open` accepts a size that cannot be pushed: above 1920x1080, or an odd size. The result is a black broadcast with no error. Refuse it at `open`. Done (`open_refuses_a_size_it_cannot_push`, `crates/weave-live/tests/lifecycle.rs`).
+  3. The two codecs disagree on a frame with an odd size. The bridge sends it and the page discards it without a count. Use one rule in both, with a fixture case. Done: both refuse a side that is zero or odd (`crates/weave-live-bridge/src/wire.rs`, `crates/weave-live-bridge/fixtures/wire.json`).
+  4. The page discards a bad binary message, and media for an unknown subscription, without a count. Count both in `stats`. Done (`counts a video message of an odd size as a bad message`, `ui/src/host/__tests__/live-media-client.test.ts`).
+  5. A callback that throws when the session ends stops the others. The remaining subscriptions and `onLost` are never told. Catch for each callback. Done (Task 3, `ui/src/host/__tests__/live-media-client.test.ts`).
+  6. `onLost` registered after the loss never runs. `close()` has no limit on its wait for the reply. Done (Task 3, same file).
+  7. The origin's `directAddrs` list has no limit, and Stage 3 takes it from a peer. Limit the count. Done: `MAX_DIRECT_ADDRS` in the bridge and the cap in `parseLiveEndpoint`.
+  8. The page's send buffer has no limit, and `LiveSocket` does not expose `bufferedAmount`. A page that pushes faster than the bridge reads sends stale frames late. Waits for Stage 6a. Stage 3 did not change it.
+  9. One queue of 16 messages holds audio and video for every subscription, and the newest message is dropped whatever its kind. Measure whether a short stall of the page drops audio that a person hears. Stage 6a needs the answer. Waits for Stage 6a.
   10. The wire carries no time. The bridge stamps media when it arrives, so jitter of the page's main thread reaches remote audio. Measure it in Stage 6a.
 
   Fix these before a release build turns the `live` feature on:
@@ -276,7 +295,15 @@ Each stage is one or more branches with its own plan, review and doc sync.
   15. `PROTOCOL` names the upstream revision, and the app links the fork's commit. The pin test reads only the crate's manifest.
 
   Smaller, with no stage: the error codes `bad-media` and `closed` never reach a page. The bridge never removes an ended subscription from its map. It encodes a frame before it knows that the queue has room. `audio_blocks_dropped` also counts audio in another format. An unknown state name ends the page's subscription and leaves the bridge's running. The fake socket throws on a closed socket and a real one does not. The page's tests do not hold two requests and the stats field names of `control.json`.
-- Stage 3, Presence carrier: `decideCarrier`, `decideLiveEligibility`, `LiveLinks`, tile, stats, wire fields. Built against a fake host in the wiring suite, then run on Stage 2.
+- Stage 3, Presence carrier: `decideCarrier`, `decideLiveEligibility`, `LiveLinks`, tile, stats, wire fields. Built against a fake host in the wiring suite, then run on Stage 2. Landed 2026-12-15 on branch `feat/iroh-live-carrier`. The plan is `docs/superpowers/plans/2026-12-15-iroh-live-stage-3-presence-carrier.md`. The parts:
+  - Decisions: `decideCarrier`, `decideLiveEligibility` and `decideMediaAttempt` (`ui/src/transport/carrier-coverage.ts`). `decideLiveSubscription`, `decideLiveFrozen` and `liveRxReport` (`ui/src/live-link-policy.ts`). `decideLivePublishing` (`ui/src/live-capture.ts`).
+  - Owner: `LiveLinks` (`ui/src/live-links.ts`), built over the `LiveMediaApi` seam. The wiring suite runs it against a fake host (`the live carrier (Task 10)` and `(Task 11)` blocks of `ui/src/__tests__/streams-store-wiring.test.ts`).
+  - Send and receive paths: `LiveCapture` (`ui/src/live-capture.ts`), `LivePlayout` (`ui/src/live-playout.ts`) and the frame conversion (`ui/src/live-frames.ts`).
+  - Wire: `liveEndpoint` and `mediaPreference` in `ConversationPayload`, and `liveRx` in `PeerLinkSnapshot`.
+  - View: the tile, the details overlay, the preference in the connection menu and the live part of the stats record.
+  - Review items of Stage 1 and Stage 2 that Stage 3 owned are marked done in this section, each with its test. Items 8 and 9 of Stage 2 wait for Stage 6a. Items 9 and 10 of the Stage 1 review (measurements) wait for Stage 6a as well.
+  - Reviewed per task by sessions that did not write it. The whole-branch review is not part of this record.
+  - End-to-end: `ui/live-bridge/live-bridge.e2e.test.ts` has two cases of an audio-only origin. With audio published and nothing pushed, the reader reached `connected` (observed 2026-12-15). With one silent block pushed each second, the reader also reached `connected`. So an origin that pushes nothing does connect a reader on this revision. The heartbeat serves the frozen-link rule and not the connection.
 - Stage 4, Moss binding, `LiveMediaApi` in `@theweave/api`, Moss release.
 - Stage 5, field run by the owner on two seats per host.
 - Stage 6a, measurement instrumentation and rig (Section 7.6).
@@ -303,7 +330,9 @@ Recorded for the SFU round, not decided here: MoQ has no end-to-end encryption, 
 
 - A parallel carrier is added (working agreement 1). Reason: Section 1. What retires the parallelism: the owner's decision after the Stage 6b report (N4).
 - `carrierFor` is replaced by `decideCarrier`.
-- Additive wire fields: `ConversationPayload.liveEndpoint`, `ConversationPayload.mediaPreference`, capability `iroh-live:<protocol>`, and the live receive state in `PeerLinkSnapshot`. Older builds ignore all four.
+- Additive wire fields: `ConversationPayload.liveEndpoint`, `ConversationPayload.mediaPreference` and the live receive state `PeerLinkSnapshot.liveRx`. Older builds ignore all three. The capability `iroh-live:<protocol>` of the first design is not built (decision 1 of the Stage 3 plan).
+- `ConversationPayload.webrtcDisabled` keeps its name and now covers both media carriers: the user's switch "Signals" turns both off. A host without WebRTC declares no `sdp-fsm` capability and does not broadcast `webrtcDisabled` as true.
+- A change of the media preference closes the old carrier at once and moves the link through signals until the new carrier connects.
 - A seat's iroh endpoint id is visible to the room's peers, and the seat's IP address is visible to peers it connects to directly. The same is true for WebRTC today.
 - Two seats on different iroh-live protocol versions do not use the carrier with each other.
 - Since Stage 2, the lock of the stand-alone app holds iroh 1.7.0 in place of 1.6.0, for every build, with the `live` feature on or off. So the app's Holochain transport (`kitsune2_transport_iroh`) runs on iroh 1.7.0, and Moss runs on the version that its own lock holds.
@@ -345,3 +374,14 @@ Not run for Stage 2, observed 2026-12-15:
 - That WKWebView and WebView2 let the app's page open `ws://127.0.0.1`. WebKitGTK does, under the release CSP.
 
 Section names in this list are sections of `spikes/iroh-live/RESULTS.md`.
+
+Not run for Stage 3, observed 2026-12-15:
+
+- A two-seat run of the carrier. No call used iroh-live between two Presence seats. The owner's run steps are in the Stage 3 report. Every claim about the tile, the sound and the fallback rests on the node suites and the fake host of the wiring suite.
+- The browser halves of the send path: the `AudioWorklet` capture, the camera sampling and the canvas paint, in a real page.
+- The voice worklet URL (`voiceCaptureWorkletUrl`, `packages/signals-media`, changelog "Unreleased", not published) in a built page.
+- A page whose timers are throttled (hidden or muted) against the heartbeat. Section 7.4 declares the limit.
+- A subscription that fails while signals is stalled, in a field run. Section 7.4 declares the limit.
+- Hardware codec features (`vaapi`, `nvidia`), a relay path between two seats, macOS and Windows.
+- The `live` feature of the stand-alone app in a release profile build.
+- The Rust suites ran at Task 2 and again in the gates of Task 17. No task between them changed Rust (checked with `git log` over `crates` and `apps`).
