@@ -18,6 +18,11 @@ All notable changes to `@lightningrodlabs/signals-media`.
 
 ### Added
 
+- `voiceCaptureWorkletUrl()`: the URL of the worklet module `VoiceCapture`
+  needs, for a host that runs a `VoiceCapture` of its own. Presence uses it to
+  read the microphone for transcription where the browser has no
+  `MediaStreamTrackProcessor` (WebKit). `VoiceCarrier` loads the same URL as
+  before.
 - `VoiceCarrier.setPeerMuted(peer, muted)` and `isPeerMuted(peer)`: stop
   playing one peer's voice on this device. Receive, counters,
   acknowledgements and `peerAudioLevels` are unchanged. Cleared by `unbind()`.

@@ -14,6 +14,14 @@ export const VOICE_SAMPLE_RATE = 48000;
 /** Samples per Opus frame: 20 ms at `VOICE_SAMPLE_RATE`. */
 export const VOICE_FRAME_SAMPLES = 960;
 
+/**
+ * Where the worklet module of `VoiceCapture` lives: the file beside this
+ * one. `VoiceCarrier` loads it unless its host overrides the URL, and a host
+ * that runs a `VoiceCapture` of its own passes it to `start`.
+ */
+export const voiceCaptureWorkletUrl = (): string =>
+  new URL('./voice-capture-worklet.js', import.meta.url).href;
+
 export class VoiceCapture {
   private src: MediaStreamAudioSourceNode | null = null;
 

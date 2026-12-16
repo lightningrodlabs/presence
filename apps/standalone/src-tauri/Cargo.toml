@@ -39,7 +39,21 @@ tauri-plugin-dialog = "2"
 holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holochain-0.7.2-mdns.17", default-features = false, features = ["encryption", "schema"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "time"] }
 log = "0.4"
+# Local speech-to-text (src/asr.rs): whisper.cpp linked into the binary. The
+# build flags that keep it portable and fast are in .cargo/config.toml.
+whisper-rs = "0.16"
+# The speech model download and its hash check. reqwest 0.12 with rustls is
+# already in the tree through the Holochain plugin.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+sha2 = "0.10"
+hex = "0.4"
+
+# Metal ships with every supported macOS and iOS, and is several times faster
+# than the CPU on Apple silicon (Moss builds its whisper-server the same way).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
 
 # The home screen's "Scan code" (a share code as a QR code). Mobile only: the
 # page shows the button where this plugin answers (codeScanner in

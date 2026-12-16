@@ -82,8 +82,18 @@ describe('connectStandaloneHost', () => {
     expect(host.assets).toBeUndefined();
     expect(host.requestClose).toBeUndefined();
     expect(host.captureAudioSources).toBeUndefined();
-    expect(host.localModels).toBeUndefined();
     expect(await host.canCreateSharedRooms()).toBe(true);
+  });
+
+  it('transcribes with its own engine: localModels and the speech model list go to the asr_* commands', async () => {
+    const status = { model: 'base.en-q5_1', latency_tier: 'ok', languages: ['en'], state: 'idle' };
+    const { bridge, calls } = fakeBridge({ asr_status: () => status, asr_models: () => [] });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect((await host.localModels!.capabilities()).asr).toMatchObject({ available: true, model: 'base.en-q5_1' });
+    expect(await host.speechModels!.list()).toEqual([]);
+    await host.speechModels!.download('tiny-q5_1');
+    expect(calls.map(c => c.cmd)).toEqual(['asr_status', 'asr_models', 'asr_download_model']);
+    expect(calls[2].args).toEqual({ id: 'tiny-q5_1' });
   });
 
   it('saveTextFile saves with the save_text_file command and returns its path', async () => {

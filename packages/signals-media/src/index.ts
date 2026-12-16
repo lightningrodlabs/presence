@@ -128,6 +128,7 @@ export {
   VoiceCapture,
   VOICE_SAMPLE_RATE,
   VOICE_FRAME_SAMPLES,
+  voiceCaptureWorkletUrl,
 } from './voice-capture.js';
 
 export { webCodecsOpus } from './opus-webcodecs.js';
