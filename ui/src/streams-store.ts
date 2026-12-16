@@ -868,6 +868,7 @@ export class StreamsStore {
       setTimeout: (fn, ms) => this.clock.setTimeout(fn, ms),
       myPubKeyB64: () => this.myPubKeyB64,
       globalPresenceSet: () => this.globalPresenceSet(),
+      isBlocked: k => get(this.blockedAgents).includes(k),
       peerRttEwma: k => this._peerRecord(k)?.signalsRttEwma,
     });
     this.carrierStatsLog = new CarrierStatsLog({
@@ -2630,6 +2631,7 @@ export class StreamsStore {
     this.disconnectFromPeerVideo(pubKey64, 'block');
     this.disconnectFromPeerScreen(pubKey64);
     this.screenShareLinks.closeOutgoingScreenShare(pubKey64, 'block');
+    this._clearPeerModuleStates(pubKey64);
     this.clock.setTimeout(() => {
       this._connectionStatuses.update(currentValue => {
         const connectionStatuses = currentValue;
@@ -2639,6 +2641,22 @@ export class StreamsStore {
         return connectionStatuses;
       });
     }, 500);
+  }
+
+  /** Forgets every module state of one peer and tells each module its
+   *  state ended. At a leave, and at a block: `_processSignal` then drops
+   *  their state pushes and pongs, so a share they stop would stay in the
+   *  room (review I1). After an unblock, their next pong restores them. */
+  private _clearPeerModuleStates(pubkeyB64: AgentPubKeyB64) {
+    const peerModules = get(this._peerModuleStates)[pubkeyB64] || {};
+    this._peerModuleStates.update(all => {
+      const updated = { ...all };
+      delete updated[pubkeyB64];
+      return updated;
+    });
+    for (const [moduleId, envelope] of Object.entries(peerModules)) {
+      this._dispatchPeerModuleTransition(pubkeyB64, moduleId, envelope, null);
+    }
   }
 
   unblockAgent(pubKey64: AgentPubKeyB64) {
@@ -4833,16 +4851,7 @@ export class StreamsStore {
       );
     }
 
-    // Clean up module states for this peer (capture pre-image for transition dispatch)
-    const peerModulesAtLeave = get(this._peerModuleStates)[pubkeyB64] || {};
-    this._peerModuleStates.update(all => {
-      const updated = { ...all };
-      delete updated[pubkeyB64];
-      return updated;
-    });
-    for (const [moduleId, envelope] of Object.entries(peerModulesAtLeave)) {
-      this._dispatchPeerModuleTransition(pubkeyB64, moduleId, envelope, null);
-    }
+    this._clearPeerModuleStates(pubkeyB64);
 
     // Fire event so UI updates (peer-leave = agent left the room, distinct from WebRTC disconnect)
     this.eventCallback({ type: 'peer-leave', pubKeyB64: pubkeyB64 });

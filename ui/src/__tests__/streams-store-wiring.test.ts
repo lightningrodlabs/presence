@@ -6125,6 +6125,35 @@ describe('a blocked peer (block cuts both directions)', () => {
     expect(get(store._screenShareConnectionsOutgoing)[peerA]).toBeUndefined();
   });
 
+  it('their module states are dropped at the block, so their shares leave the room (review I1)', async () => {
+    const { store, bus, clock } = await sharingWith(peerAKey, peerA);
+    // Control: their state arrived with the pong.
+    expect(get(store._peerModuleStates)[peerA]?.['conversation']).toBeDefined();
+    store.blockAgent(peerA);
+    expect(get(store._peerModuleStates)[peerA]).toBeUndefined();
+    // A pong after the unblock brings them back.
+    store.unblockAgent(peerA);
+    clock.advance(1000);
+    await bus.deliver(pongWithCaps(peerAKey, clock));
+    expect(get(store._peerModuleStates)[peerA]?.['conversation']).toBeDefined();
+  });
+
+  it('a log request goes to no blocked peer (review M1)', async () => {
+    const { store, bus, clock } = await sharingWith(peerAKey, peerA);
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    await bus.deliver(pongWithCaps(peerBKey, clock));
+    // They were in the call before the block (a WebRTC link connected).
+    (store as any).diagnosticsHub.noteConversationParticipant(peerA);
+    store.blockAgent(peerA);
+    bus.sent.length = 0;
+    await store.requestDiagnosticLogs();
+    const to = bus
+      .sentOfType('DiagnosticRequest')
+      .flatMap(m => m.to);
+    expect(to).toContain(peerB);
+    expect(to).not.toContain(peerA);
+  });
+
   it('our outgoing screen share to somebody else stays up', async () => {
     const { store, bus, clock, shareOut } = await sharingWith(peerAKey, peerA);
     store._knownAgents.set(knownFresh(clock, peerA, peerB));
