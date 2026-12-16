@@ -305,7 +305,7 @@ Each stage is one or more branches with its own plan, review and doc sync.
   - Wire: `liveEndpoint` and `mediaPreference` in `ConversationPayload`, and `liveRx` in `PeerLinkSnapshot`.
   - View: the tile, the details overlay, the preference in the connection menu and the live part of the stats record.
   - Review items of Stage 1 and Stage 2 that Stage 3 owned are marked done in this section, each with its test. Items 9 and 10 of Stage 2 (measurements) wait for Stage 6a. Stage 1 review item 10 was done in Stage 3 (Task 1). The test of the n0 lookup in Stage 1 item 9 is still open.
-  - Reviewed per task by sessions that did not write it. The final whole-branch review ran 2026-12-15, by a session that did not write the branch. It found no Critical and six Important findings, which one wave fixed. Re-review pending at this writing.
+  - Reviewed per task by sessions that did not write it. The final whole-branch review ran 2026-12-15, by a session that did not write the branch. It found no Critical and six Important findings, which one wave fixed. The fix wave (commits `5364819..02d3a95`) was re-reviewed once on 2026-12-15 by a session that did not write it. It found no Critical and no Important finding, and seven Minor ones, which are not fixed. Every finding was addressed.
   - Findings I2 and I4 of that wave are in Section 7.4 (playout, our receive half). Finding I3 is there too (the connect bound). The others follow.
   - I1: the carrier row shows the user's switch on a host without WebRTC. `StreamsStore.carrierMode` reads `localIntent.webrtc.enabled` (`ui/src/__tests__/carrier-mode.test.ts`, `ui/src/__tests__/connection-menu.test.ts`).
   - I3: `Session::set_audience` (`crates/weave-live/src/session.rs`) skips an endpoint id that does not parse, admits the rest, and returns the skipped ids. The bridge reply carries them as `skipped`, and `LiveLinks` logs them (`crates/weave-live/tests/audience.rs`).
@@ -348,6 +348,11 @@ Recorded for the SFU round, not decided here: MoQ has no end-to-end encryption, 
 - Since Stage 2, the stand-alone app's CSP allows `ws://127.0.0.1:*` in `connect-src`. The page can open a WebSocket to any port of this machine.
 - A seat's origin holds its relay URL and its local network addresses. Stage 3 sends the origin to the room's peers, so each peer in the room learns those addresses.
 - With the `live` feature, any program on the machine can connect to the bridge's port. Only a connection that sends the token gets a session. The app gives the token to its main window only.
+- Known limits of the fix wave, declared and not fixed (recorded 2026-12-15):
+  - On a stand-alone build with neither WebRTC nor the live seam (the default Linux build), the carrier row shows "WebRTC" as the choice while only signals carries the call. `carrierMode()` (`ui/src/streams-store.ts`) returns the user's switch, and `ui/src/room/room-view.ts` renders the row.
+  - After a pong reports that the peer's receive half failed, or that the peer left live, we keep playing the peer's live media and keep its signals voice muted until our next tick closes the handle. That is up to one presence tick of silence in one direction. `decideLivePlayout` (`ui/src/transport/carrier-coverage.ts`) keys on our half.
+  - The connect bound: a receive half that stays `connecting` is ended as `connect-timeout` by `decideLiveFrozen` (`ui/src/live-link-policy.ts`). It measures from the time of our subscription (`liveSubscribedAtMs`) against `MEDIA_LIVE_WINDOW_MS` (3 s), and it ends the link at the second stale tick (`STALE_CYCLES_REFRESH_THRESHOLD`, 2). On a host with WebRTC the link falls back to WebRTC. On a host without WebRTC the link subscribes again and can cycle while the peer does not admit us, with a `LiveFrozen` event and `LiveLink` lines per cycle, and signals carries the call.
+  - Behavior changes of the wave: an audience id that does not parse is skipped and reported (`Session::set_audience`, `crates/weave-live/src/session.rs`), and a peer's signals voice is muted while we play its live audio (`StreamsStore._syncSignalsVoiceMute`, Section 7.4).
 
 ## 11. Left to the builder
 
@@ -370,6 +375,7 @@ These come from the documentation or from inference. Stage 0 checks each one.
 - That the audience of a broadcast can change while it is published. Verified 2026-12-14: a removed watcher is cut and an added one gets frames within 1 s (Audience change).
 - That iroh connects where WebRTC hole punching fails (reason 1). Not checked. Stage 6b measures it.
 - That a node can forward a broadcast without a codec, for Section 9. Verified 2026-12-14 with the library's relay binary on one machine (S4 Forwarding).
+- A two-seat run of the branch at `02d3a95`. Not run (observed 2026-12-15).
 
 Not run for Stage 2, observed 2026-12-15:
 
