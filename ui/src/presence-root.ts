@@ -323,6 +323,15 @@ export class PresenceRoot extends LitElement {
       width: 100%;
       min-height: 100vh;
       background: #2b304a;
+      /* viewport-fit=cover (index.html) draws the page under a phone's
+         status bar, camera cut-out and rounded corners: keep the content
+         inside the safe area. env() is 0 where there is no inset. The
+         bottom inset is left to the fixed toolbar and sheet in room-view,
+         so video may run under the home indicator. */
+      box-sizing: border-box;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-left: env(safe-area-inset-left, 0px);
+      padding-right: env(safe-area-inset-right, 0px);
     }
     .home-btn {
       margin-top: 16px;

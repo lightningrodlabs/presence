@@ -26,27 +26,27 @@ describe('gridTileCount', () => {
   }> = [
     {
       name: 'peers + phantoms + self',
-      input: { visiblePeerCount: 3, phantomCount: 2, selfViewHidden: false },
+      input: { visiblePeerCount: 3, phantomCount: 2, selfInGrid: true },
       want: 6,
     },
     {
-      name: 'hidden self-view takes no grid slot',
-      input: { visiblePeerCount: 3, phantomCount: 2, selfViewHidden: true },
+      name: 'an own tile outside the grid (hidden or thumbnail) takes no slot',
+      input: { visiblePeerCount: 3, phantomCount: 2, selfInGrid: false },
       want: 5,
     },
     {
       name: 'empty room, self visible → the lone own tile',
-      input: { visiblePeerCount: 0, phantomCount: 0, selfViewHidden: false },
+      input: { visiblePeerCount: 0, phantomCount: 0, selfInGrid: true },
       want: 1,
     },
     {
-      name: 'empty room, self hidden → zero tiles',
-      input: { visiblePeerCount: 0, phantomCount: 0, selfViewHidden: true },
+      name: 'empty room, self not in the grid → zero tiles',
+      input: { visiblePeerCount: 0, phantomCount: 0, selfInGrid: false },
       want: 0,
     },
     {
       name: 'phantoms count toward layout sizing even with no live peers',
-      input: { visiblePeerCount: 0, phantomCount: 4, selfViewHidden: true },
+      input: { visiblePeerCount: 0, phantomCount: 4, selfInGrid: false },
       want: 4,
     },
   ];

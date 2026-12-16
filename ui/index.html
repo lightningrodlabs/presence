@@ -2,9 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <!-- maximum-scale=1: iOS zooms in when an input under 16px gets focus
+         and stays zoomed after it, so the room rendered too big and the
+         fixed toolbar ran past the right edge (iOS test build, 2026-12-16).
+         viewport-fit=cover: <presence-root> pads the safe-area insets. -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
     />
     <meta name="Description" content="Put your description here." />
     <base href="/" />
