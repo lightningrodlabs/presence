@@ -1,0 +1,20 @@
+# Build flags for whisper.cpp, which `whisper-rs-sys` compiles with CMake and
+# to which it passes every GGML_* and WHISPER_* variable (src/asr.rs).
+#
+# GGML_NATIVE=OFF: no -march=native, so a binary built in CI does not depend
+# on the runner's exact CPU. With native off, ggml enables no x86 vector
+# extension unless it is named, and the model then runs on scalar code, 10 to
+# 30 times slower. The five flags below name the x86-64-v3 level (Intel from
+# 2013, AMD from 2015), as Moss's scripts/whisper-build-flags.mjs does. ggml
+# reads them only when it builds for x86, so they change nothing on ARM.
+#
+# WHISPER_DONT_GENERATE_BINDINGS: use the bindings the crate ships, so no
+# build needs libclang.
+[env]
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"
+WHISPER_DONT_GENERATE_BINDINGS = "1"

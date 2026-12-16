@@ -88,11 +88,41 @@ export interface PresenceHost {
   acquireScreen?(): Promise<ScreenAcquisition>;
   captureAudioSources?: CaptureAudioSourcesFn;
   localModels?: LocalModelsApi;
+  /** The speech models `localModels` can run, for the user to download and
+   *  choose. Stand-alone only (`standalone-asr.ts`): Moss manages its
+   *  models in its own settings, so this is absent there. */
+  speechModels?: SpeechModelsApi;
   /** Our own profile as peers should see it, for the profile exchange
    *  (`profile-exchange.ts`). Absent on a host that does not take part. */
   ownProfile?: () => PeerProfileV1 | undefined;
   /** The profiles peers told us. Absent with `ownProfile`. */
   peerProfiles?: PeerProfiles;
+}
+
+/** One speech model the host can download and run. */
+export interface SpeechModel {
+  /** whisper.cpp's name for it, such as `base.en-q5_1`. */
+  id: string;
+  sizeBytes: number;
+  latencyTier: 'fast' | 'ok' | 'slow';
+  englishOnly: boolean;
+  installed: boolean;
+  /** The one `localModels` transcribes with. At most one model is active. */
+  active: boolean;
+  /** Bytes received, while a download runs. */
+  downloading?: number;
+  /** Why the last download failed, until the next one starts. */
+  downloadError?: string;
+}
+
+export interface SpeechModelsApi {
+  list(): Promise<SpeechModel[]>;
+  /** Resolves when the model is stored; `list()` shows progress meanwhile.
+   *  The first model stored becomes the active one. */
+  download(id: string): Promise<void>;
+  remove(id: string): Promise<void>;
+  /** `null` leaves no model active, which turns transcription off. */
+  setActive(id: string | null): Promise<void>;
 }
 
 /** Asset services. Absent on a host with no asset system. */

@@ -3,7 +3,7 @@ import { decidePlayout } from './voice-playout.js';
 import { decideVoiceAdmission, nextVoiceEpoch } from './voice-admission.js';
 import { drainReorder, holdFrames, type HeldFrame, type OfferedFrame } from './voice-reorder.js';
 import { estimatePlayoutSenderTimeMs, type PlayoutAnchor } from './av-sync.js';
-import { VoiceCapture, VOICE_SAMPLE_RATE } from './voice-capture.js';
+import { VoiceCapture, VOICE_SAMPLE_RATE, voiceCaptureWorkletUrl } from './voice-capture.js';
 import { webCodecsOpus } from './opus-webcodecs.js';
 import { bytesToBase64, base64ToBytes } from './base64.js';
 import { timersOf } from './timers.js';
@@ -93,10 +93,6 @@ const PLAYOUT_ANCHOR_MAX_AGE_MS = 3000;
 /** Default clock when unbound; `bind()` adopts the host's. Its timers are
  *  the platform's (`timersOf`). */
 const systemClock: Required<MediaClock> = timersOf({ now: () => Date.now() });
-
-/** Where the worklet module lives when the host does not override it. */
-const defaultWorkletUrl = (): string =>
-  new URL('./voice-capture-worklet.js', import.meta.url).href;
 
 export interface VoiceFrame {
   seq: number;
@@ -563,7 +559,7 @@ export class VoiceCarrier {
       ctx,
       handle.track,
       (pcm, ts) => this.encodePcm(pcm, ts),
-      this.host.workletModuleUrl?.() ?? defaultWorkletUrl()
+      this.host.workletModuleUrl?.() ?? voiceCaptureWorkletUrl()
     );
     if (!ok) {
       this.stopCapture().catch(() => {});

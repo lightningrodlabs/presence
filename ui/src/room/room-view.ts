@@ -83,6 +83,7 @@ import {
 } from '@lightningrodlabs/signals-media';
 import { clampPanelPosition, dragPosition, type PanelPos } from './floating-panel';
 import './elements/transcription-request-dialog';
+import './elements/speech-models-menu';
 import './transcripts/transcript-view';
 import { pubkeyPrefixLabel, transcriptLines } from './transcripts/export';
 import { SpeakerLabels, profileNicknameFetcher } from './transcripts/speaker-labels';
@@ -937,6 +938,7 @@ export class RoomView extends LitElement {
     } catch {
       this._asrAvailable = false;
     }
+    this.requestUpdate();
   }
 
   private _renderTranscriptionToolbarButton() {
@@ -972,6 +974,8 @@ export class RoomView extends LitElement {
 
     const tooltip = noSeam
       ? msg('This Moss cannot transcribe — you can show the live transcript of others')
+      : asrUnavailable && this._host?.speechModels
+      ? msg('To transcribe, choose a speech model — click for the list')
       : asrUnavailable
       ? msg('Local transcription not enabled in Moss — click for details')
       : starting
@@ -1037,9 +1041,12 @@ export class RoomView extends LitElement {
     const toggle = () => {
       this._showTranscriptPane = !this._showTranscriptPane;
     };
+    // The stand-alone app's speech models (download, choose, remove). Moss
+    // has no such seam: its models are managed in its own settings.
+    const speechModels = this._host?.speechModels;
     return html`
       <div
-        class="column audio-input-sources transcription-menu secondary-font"
+        class="column audio-input-sources transcription-menu ${speechModels ? 'with-models' : ''} secondary-font"
         @click=${(e: Event) => e.stopPropagation()}
         @keypress=${(e: KeyboardEvent) => e.stopPropagation()}
         @mouseover=${(e: Event) => e.stopPropagation()}
@@ -1057,6 +1064,12 @@ export class RoomView extends LitElement {
             <div>Show live transcript</div>
           </div>
         </div>
+        ${speechModels
+          ? html`<speech-models-menu
+              .models=${speechModels}
+              @speech-models-changed=${() => this._probeAsrAvailability()}
+            ></speech-models-menu>`
+          : html``}
       </div>
     `;
   }
@@ -1066,6 +1079,24 @@ export class RoomView extends LitElement {
       // Nothing to transcribe with: the click opens the menu instead.
       e.stopPropagation();
       this._toggleToolbarMenu('transcription');
+      return;
+    }
+    if (!this._asrAvailable && this._host?.speechModels) {
+      // The stand-alone app. A download can finish while the menu is
+      // closed, and the menu's change event then reaches nobody, so the
+      // click asks again before it decides. With a model chosen it
+      // transcribes; with none it opens the menu, where one is downloaded.
+      e.stopPropagation();
+      void this._probeAsrAvailability().then(() => {
+        if (this._asrAvailable) {
+          this._handleTranscriptionButtonClick(e);
+          return;
+        }
+        const open = this._phone
+          ? this._showMoreSheet && this._sheetSection === 'transcription'
+          : this._showTranscriptionMenu;
+        if (!open) this._toggleToolbarMenu('transcription');
+      });
       return;
     }
     if (!this._asrAvailable) {
@@ -6140,6 +6171,12 @@ export class RoomView extends LitElement {
 
       .transcription-menu {
         width: 180px;
+      }
+
+      /* With the stand-alone app's speech model list below the toggle. */
+      .transcription-menu.with-models {
+        width: 290px;
+        max-width: calc(100vw - 32px);
       }
 
       /* Title flush left; items flush left but indented under it. */

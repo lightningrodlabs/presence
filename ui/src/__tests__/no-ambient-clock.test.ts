@@ -78,6 +78,12 @@ const PINNED_FILES: Array<{
   { relPath: '../share-code.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/host-kind.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
+  // The stand-alone app's speech-to-text: the idle unload runs on the
+  // injected clock; the session and the resample read no time at all.
+  { relPath: '../host/standalone-asr.ts', patterns: FULL_PATTERNS },
+  { relPath: '../host/standalone-asr-session.ts', patterns: FULL_PATTERNS },
+  { relPath: '../host/pcm-resample.ts', patterns: FULL_PATTERNS },
+  { relPath: '../room/modules/track-pcm-reader.ts', patterns: FULL_PATTERNS },
   { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },
   { relPath: '../peer-profile-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../screen-share-crop.ts', patterns: FULL_PATTERNS },

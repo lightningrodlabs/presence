@@ -745,6 +745,18 @@ the caller's failure arm is what releases the device. `addModule` runs once per
 context. `replaceTrack` rebinds only the source node, so the frame counter and
 therefore encoder timestamps stay continuous across a device change.
 
+### `voiceCaptureWorkletUrl`
+
+```ts
+function voiceCaptureWorkletUrl(): string
+```
+
+The URL of the worklet module `VoiceCapture.start` takes as `moduleUrl`: the
+`voice-capture-worklet.js` file beside the package's own modules. `VoiceCarrier`
+loads this URL unless `VoiceHost.workletModuleUrl` overrides it. A host that
+runs a `VoiceCapture` of its own, to read a microphone track as PCM blocks for
+another purpose, passes it to `start`.
+
 ### `FilmstripSampler`
 
 ```ts

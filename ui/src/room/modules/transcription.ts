@@ -10,6 +10,7 @@ import { readLocalStorage } from '../../utils';
 import { parseConversationPayload } from './conversation';
 import { transcriptId, type StoredTranscript, type TranscriptStore } from '../transcripts/store';
 import type { LabelFor } from '../transcripts/export';
+import { workletTrackReader, type TrackPcmReader } from './track-pcm-reader';
 
 export const AUTO_ACCEPT_KEY = 'autoAcceptTranscriptionRequests';
 /**
@@ -257,7 +258,7 @@ class TranscriptionController {
 
   // Capture-side state
   private micHandle: MicAcquireResult | null = null;
-  private reader: ReadableStreamDefaultReader<any> | null = null;
+  private reader: TrackPcmReader | null = null;
   /**
    * The DEVICE track the reader above pulls from — `MicSource.deviceTrack`
    * at build time, never `micHandle.track`. The handle's track is
@@ -670,10 +671,12 @@ class TranscriptionController {
     if (!this.store) return false;
     if (this.session) return true;
 
+    // Two ways to read the microphone: MediaStreamTrackProcessor where the
+    // browser has it, else an AudioWorklet (`track-pcm-reader.ts`; WebKit).
     const g: any = globalThis as any;
-    if (!g.MediaStreamTrackProcessor) {
+    if (!g.MediaStreamTrackProcessor && !g.AudioWorkletNode) {
       const msg = 'Your browser does not support the audio capture API required for transcription.';
-      console.error('transcription: MediaStreamTrackProcessor not available');
+      console.error('transcription: neither MediaStreamTrackProcessor nor AudioWorklet is available');
       this.lastError.set(msg);
       return false;
     }
@@ -1030,6 +1033,25 @@ class TranscriptionController {
 
   private buildTrackReader(track: MediaStreamTrack): boolean {
     const g: any = globalThis as any;
+    if (!g.MediaStreamTrackProcessor) {
+      // WebKit has no MediaStreamTrackProcessor for audio. Read through an
+      // AudioWorklet on MicSource's shared 48 kHz context instead.
+      const ctx = this.store?.micSource.ensureAudioContext();
+      if (!ctx) {
+        console.error('transcription: no AudioContext for the worklet reader');
+        return false;
+      }
+      this.reader = workletTrackReader({
+        ctx,
+        track,
+        onStartFailed: () => {
+          console.error('transcription: the AudioWorklet capture did not start');
+          this.lastError.set('Could not read the microphone for transcription.');
+        },
+      });
+      this.readingTrack = track;
+      return true;
+    }
     try {
       const processor = new g.MediaStreamTrackProcessor({ track });
       this.reader = processor.readable.getReader();
@@ -1058,7 +1080,7 @@ class TranscriptionController {
       this.session &&
       gen === this.pipelineGeneration
     ) {
-      let read: ReadableStreamReadResult<any>;
+      let read: { done: boolean; value?: any };
       try {
         read = await this.reader.read();
       } catch {

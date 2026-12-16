@@ -16,15 +16,24 @@
  * `OWN_PROFILE_KEY` and held by `StandaloneOwnProfile` (one per storage, so
  * the home screen and every host over the same storage share it). Peers'
  * profiles arrive by the profile exchange (`PeerProfiles`).
+ *
+ * Transcription: `localModels` and `speechModels` come from
+ * `standalone-asr.ts`, over whisper.cpp linked into the app.
  */
 import { AppWebsocket, encodeHashToBase64 } from '@holochain/client';
 import { parsePeerProfile, type PeerProfileV1 } from '../peer-profile-policy';
 import type { JoinFailure } from '../share-code';
+import { systemClock, type Clock } from '../clock';
 import type { PresenceHost } from './host';
+import { standaloneAsr } from './standalone-asr';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
 
-export type StandaloneBridge = { invoke(cmd: string, args?: unknown): Promise<unknown> };
+/** `options.headers` goes with a raw-body call (`asr_transcribe`, whose
+ *  `args` is a `Uint8Array`). */
+export type StandaloneBridge = {
+  invoke(cmd: string, args?: unknown, options?: { headers: Record<string, string> }): Promise<unknown>;
+};
 
 /** Where the stand-alone app keeps our own profile, as `{ nickname }`. */
 export const OWN_PROFILE_KEY = 'standaloneProfile';
@@ -33,7 +42,18 @@ export const OWN_PROFILE_KEY = 'standaloneProfile';
 export function tauriBridge(): StandaloneBridge | undefined {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals) return undefined;
-  return { invoke: (cmd, args) => internals.invoke(cmd, args as Record<string, unknown> | undefined) };
+  // Tauri's own `invoke` also takes raw bytes as `args` and an `options`
+  // argument with headers. `@holochain/client` types the two-argument
+  // form it uses, so the full form is spelled here.
+  const invoke = internals.invoke as unknown as (
+    cmd: string,
+    args?: Record<string, unknown> | Uint8Array,
+    options?: { headers: Record<string, string> }
+  ) => Promise<unknown>;
+  return {
+    invoke: (cmd, args, options) =>
+      invoke(cmd, args as Record<string, unknown> | Uint8Array | undefined, options),
+  };
 }
 
 /** A space as `list_spaces` and `join_space` serialize it. */
@@ -210,8 +230,12 @@ export async function connectStandaloneHost(args: {
    *  (`PresenceRoot.switchSpace`): it leaves the call first. Without it
    *  the host has no `leaveSpace`. */
   switchSpace?: (appId: string | null) => Promise<void>;
+  /** The clock of the speech model's idle unload; tests pass a fake. */
+  clock?: Clock;
 }): Promise<PresenceHost> {
   const { bridge, storage, mediaDevices, switchSpace } = args;
+  // Local speech-to-text: whisper.cpp inside the app (`standalone-asr.ts`).
+  const asr = standaloneAsr({ bridge, clock: args.clock ?? systemClock });
   const api = spacesApi(bridge);
   const appClient = await AppWebsocket.connect();
   const myPubKey = appClient.myPubKey;
@@ -246,6 +270,8 @@ export async function connectStandaloneHost(args: {
       return (await api.networkUrls()).relayUrl || undefined;
     },
     leaveSpace: switchSpace ? () => switchSpace(null) : undefined,
+    localModels: asr.localModels,
+    speechModels: asr.speechModels,
     saveTextFile: async (filename, text) =>
       (await bridge.invoke('save_text_file', { filename, text })) as string,
     // Stops the client's signal subscription (the plugin's
@@ -255,6 +281,7 @@ export async function connectStandaloneHost(args: {
     // its transport here is `TauriAppTransport`, whose `close()` is that
     // unsubscribe.
     dispose: () => {
+      asr.dispose();
       (appClient.client as { close?: () => void }).close?.();
     },
     // `navigator.mediaDevices` is undefined outside a secure context (and

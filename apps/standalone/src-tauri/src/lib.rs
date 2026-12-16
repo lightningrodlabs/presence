@@ -3,6 +3,7 @@
 //! and the window is bound to none (the home screen); the space commands in
 //! `spaces.rs` install a space and bind the window to it.
 
+mod asr;
 mod files;
 mod network;
 mod spaces;
@@ -84,6 +85,7 @@ pub fn run() {
         .manage(UserNetworkConfigPath(paths.user_network_config.clone()))
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)
+        .manage(asr::AsrState::default())
         .plugin(tauri_plugin_holochain::init(
             vec_to_locked(vec![]),
             HolochainPluginConfig::new(paths.holochain_dir.clone(), network),
@@ -95,6 +97,14 @@ pub fn run() {
             spaces::remove_space,
             network::network_in_use,
             files::save_text_file,
+            asr::asr_models,
+            asr::asr_download_model,
+            asr::asr_remove_model,
+            asr::asr_set_active_model,
+            asr::asr_status,
+            asr::asr_warm_up,
+            asr::asr_unload,
+            asr::asr_transcribe,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {
