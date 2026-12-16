@@ -52,6 +52,7 @@ import {
   decideLiveRx,
   decideLiveSubscription,
   foldLiveSubState,
+  formatLiveLinkLine,
   liveRxReport,
 } from './live-link-policy';
 import { decideLivePublishing, type LiveSender } from './live-capture';
@@ -143,6 +144,8 @@ export class LiveLinks {
   /** The `moduleStatesAt` of the pong whose report of the peer half was
    *  last applied, by peer. An older pong is not applied. */
   private readonly peerRxAt = new Map<string, number>();
+  /** The `LiveLink` line last logged, by peer: one line per change. */
+  private readonly loggedLink = new Map<string, string>();
   /** Our receive half as last reported to each peer, so a change is sent
    *  in a pong at once instead of at the peer's next ping. */
   private readonly reportedRx = new Map<string, LiveRxState>();
@@ -354,6 +357,7 @@ export class LiveLinks {
       }
       this.b.setPeerRecord(peer, next);
       if (next.liveRx !== rec.liveRx) this.publish(peer, 'attempt-restart', true);
+      else this.logLink(peer);
     }
     if (previous === 'webrtc' && decision.attempt === 'live' && this.b.webrtcSlot(peer)) {
       this.b.closeWebrtc(peer, 'attempt-live');
@@ -775,6 +779,24 @@ export class LiveLinks {
     this.checkCarrier(peer, reason, emitSwitch);
     this.checkPlayout(peer);
     this.reportRx(peer);
+    this.logLink(peer);
+  }
+
+  /** Logs a `LiveLink` line when the peer's (attempt, rx, peerRx) changed
+   *  (`formatLiveLinkLine`), through the PresenceLogger pipeline. Only on
+   *  a host with the live seam. */
+  private logLink(peer: string): void {
+    if (!this.b.liveMedia) return;
+    const rec = this.b.peerRecord(peer);
+    const line = formatLiveLinkLine({
+      peer,
+      attempt: rec?.mediaAttempt,
+      rx: rec?.liveRx,
+      peerRx: rec?.livePeerRx,
+    });
+    if (this.loggedLink.get(peer) === line) return;
+    this.loggedLink.set(peer, line);
+    this.log(line);
   }
 
   /** Leaving the playout rule drops the scheduled head, so none lingers

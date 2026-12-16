@@ -7143,6 +7143,14 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     const endPass = (s: LiveSeat) => (s.store as any)._endLiveRecordPass();
     const withoutLogTick = (s: LiveSeat) => { (s.store.carrierStatsLog as any).tick = () => {}; };
 
+    it('final review I5: a live peer with no stats read yet has no counts, not zeros', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      expect(peerRecordOf(s).live).toMatchObject({
+        videoFrames: null, videoDropped: null, videoFailed: null, audioBlocks: null, audioDropped: null,
+      });
+    });
+
     it('a live-carried peer: carrier=live, the path, and fps as the frame count difference over the window', async () => {
       const s = await connectedSeatWith({ micMuted: true });
       withoutLogTick(s);
@@ -7738,6 +7746,27 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(voiceController.isPeerMuted(peerLower)).toBe(false);
       subsOf(s)[0].emitAudio(block(0.3));
       expect(s.audioOut.plays).toHaveLength(1);
+    });
+
+    it('I5: one LiveLink line per change of attempt, our half or the peer half', async () => {
+      const s = await subscribedSeat();
+      const lines = () => s.logger.customMessages.filter(m => m.startsWith('LiveLink '));
+      const p = peerLower.slice(0, 8);
+      const first = [
+        `LiveLink peer=${p} att=live rx=- prx=-`,
+        `LiveLink peer=${p} att=live rx=connecting prx=-`,
+      ];
+      expect(lines()).toEqual(first);
+      presenceTick(s);
+      expect(lines()).toEqual(first);
+      ourHalfUp(subsOf(s)[0]);
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected' });
+      expect(lines()).toEqual([
+        ...first,
+        `LiveLink peer=${p} att=live rx=connected prx=-`,
+        `LiveLink peer=${p} att=live rx=connected prx=connected`,
+      ]);
     });
 
     it('I2: a pong older than the last applied one does not change the peer half', async () => {

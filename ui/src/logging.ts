@@ -158,6 +158,14 @@ export type SimpleEventType =
   | 'PeerLeave'
   // Carrier (WebRTC ↔ signals) transition for a given peer's audio.
   | 'CarrierSwitch'
+  // Not an event: the custom line (`logCustomMessage`) written by `LiveLinks`
+  // (live-links.ts): `LiveLink peer=<8 chars> att=<webrtc|live|none|->
+  // rx=<connecting|connected|failed|-> prx=<same>` once per change of our
+  // attempt, our receive half or the peer's report of its half, per peer
+  // (`formatLiveLinkLine`, live-link-policy.ts). It says why a link is not
+  // live. Our half reads `connected` only once audio arrived on the
+  // handle. Written only on a host with the iroh-live seam.
+  //
   // A live (iroh-live) link torn down by the frozen rule. `detail` is the
   // reason from `decideLiveFrozen`: `audio-frozen` (a connected half got
   // no audio block within the window; audio is the link's heartbeat) or
@@ -276,8 +284,10 @@ export type SimpleEventType =
   // frames per second between this record and the previous one (`-` on the
   // first record of a subscription), `delay` the player's playout delay,
   // `vf`/`ab` cumulative video frames and audio blocks (received/dropped/
-  // failed), `prx` the peer's report of its receive half of us. No
-  // bitrate. `-` = unknown. `vrx` has no `loss=`
+  // failed; `vf=-`/`ab=-` before the first stats read of the
+  // subscription), `prx` the peer's report of its receive half of us.
+  // `path` and `delay` are the last sample the stats read gave, not a
+  // figure over the window. No bitrate. `-` = unknown. `vrx` has no `loss=`
   // (deleted 2026-12-03): the sender skips clips for a slow target by
   // design, so a seq gap is not a loss; `late=` stays.
   | 'CarrierStats'
@@ -302,7 +312,8 @@ export type SimpleEventType =
   // timers fired (`loop-lag.ts`); `vsend gap=` and `await=` are the
   // spread of the gaps between our voice sends and of the local
   // conductor's time to accept each. With a live session, `live enc=
-  // src= vp= ap= err= skip=`: the encoder name, the source frame rate,
+  // src= vp= ap= err= skip=`: the encoder name and the source frame rate
+  // (both the last sample of the session stats read),
   // video frames and audio blocks pushed (cumulative for the session),
   // pushes the session refused, and video pushes the page skipped because
   // its send queue was full.

@@ -4062,11 +4062,13 @@ export class StreamsStore {
       decoder: st?.decoder ?? null,
       fps,
       delayMs: st?.playoutDelayMs ?? null,
-      videoFrames: frames,
-      videoDropped: st?.videoFramesDropped ?? 0,
-      videoFailed: st?.videoFramesFailed ?? 0,
-      audioBlocks: st?.audioBlocks ?? 0,
-      audioDropped: st?.audioBlocksDropped ?? 0,
+      // No stats read yet: the counts are unknown, printed `-` (final
+      // review I5), not zeros.
+      videoFrames: st ? frames : null,
+      videoDropped: st ? st.videoFramesDropped : null,
+      videoFailed: st ? st.videoFramesFailed : null,
+      audioBlocks: st ? st.audioBlocks : null,
+      audioDropped: st ? st.audioBlocksDropped : null,
       peerRx: rec?.livePeerRx ?? null,
     };
   }

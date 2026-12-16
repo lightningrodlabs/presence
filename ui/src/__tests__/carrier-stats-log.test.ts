@@ -153,6 +153,17 @@ describe('the live part of a peer record', () => {
     expect(r).toContain('| live path=unknown rend=- dec=- fps=- delay=- vf=300/2/0 ab=1000/1 prx=-');
   });
 
+  it('final review I5: with no stats yet, vf and ab read -, not zeros', () => {
+    const r = formatPeerStats({
+      ...liveRecord,
+      live: {
+        ...liveRecord.live!, path: 'unknown', rendition: null, decoder: null, fps: null, delayMs: null,
+        videoFrames: null, videoDropped: null, videoFailed: null, audioBlocks: null, audioDropped: null,
+      },
+    });
+    expect(r).toContain('| live path=unknown rend=- dec=- fps=- delay=- vf=- ab=- prx=connected');
+  });
+
   it('a record whose carrier is not live prints no live part, even with a live field set', () => {
     expect(formatPeerStats({ ...base, live: null })).not.toContain('live');
   });

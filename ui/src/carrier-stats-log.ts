@@ -92,21 +92,23 @@ export type PeerStatsRecord = {
     phase: TargetLinkPhase;
   } | null;
   /** Live section (carrier `live` only): the iroh-live subscription as the
-   *  seam reports it. Counts are cumulative for the subscription; `fps` is
-   *  the video frame difference between two records over the time between
-   *  them (null on the first record of a handle). Null when the carrier is
-   *  not live. */
+   *  seam reports it. Counts are cumulative for the subscription, and null
+   *  before the first stats read of the handle. `fps` is the video frame
+   *  difference between two records over the time between them (null on
+   *  the first record of a handle). `path` and `delayMs` are the last
+   *  sample the stats read gave, not a figure over the window. Null when
+   *  the carrier is not live. */
   live: {
     path: 'direct' | 'relay' | 'unknown';
     rendition: string | null;
     decoder: string | null;
     fps: number | null;
     delayMs: number | null;
-    videoFrames: number;
-    videoDropped: number;
-    videoFailed: number;
-    audioBlocks: number;
-    audioDropped: number;
+    videoFrames: number | null;
+    videoDropped: number | null;
+    videoFailed: number | null;
+    audioBlocks: number | null;
+    audioDropped: number | null;
     peerRx: LiveRxState | null;
   } | null;
   rtc: {
@@ -160,7 +162,8 @@ export type SeatStatsRecord = {
   voiceSend: { gap: Spread | null; await: Spread | null } | null;
   rtc: OwnWebrtcSend | null;
   /** Our live session's publish side, cumulative for the session; null
-   *  with no session. */
+   *  with no session. `enc` and `srcFps` are the last sample the session
+   *  stats read gave, not a figure over the window. */
   live: {
     enc: string | null;
     srcFps: number | null;
@@ -190,7 +193,8 @@ export function formatPeerStats(r: PeerStatsRecord): string {
     const l = r.live;
     parts.push(
       `live path=${l.path} rend=${v(l.rendition)} dec=${v(l.decoder)} fps=${v(l.fps)} delay=${v(l.delayMs)}` +
-      ` vf=${l.videoFrames}/${l.videoDropped}/${l.videoFailed} ab=${l.audioBlocks}/${l.audioDropped} prx=${v(l.peerRx)}`,
+      ` vf=${l.videoFrames === null ? '-' : `${l.videoFrames}/${v(l.videoDropped)}/${v(l.videoFailed)}`}` +
+      ` ab=${l.audioBlocks === null ? '-' : `${l.audioBlocks}/${v(l.audioDropped)}`} prx=${v(l.peerRx)}`,
     );
   }
   if (r.audioRx) {

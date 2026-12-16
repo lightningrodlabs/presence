@@ -5,6 +5,7 @@ import {
   foldLiveSubState,
   decideLiveFrozen,
   decideLiveRx,
+  formatLiveLinkLine,
   liveRxReport,
   LIVE_VIDEO,
   LIVE_VIEW_MAX_HEIGHT,
@@ -129,6 +130,15 @@ describe('decideLiveRx: our half is connected only once audio arrived on the han
   ];
   it.each(table)('handle connected %s, audio arrived %s', (handleConnected, audioArrived, expected) => {
     expect(decideLiveRx({ handleConnected, audioArrived })).toEqual(expected);
+  });
+});
+
+describe('formatLiveLinkLine (final review I5)', () => {
+  it('names the peer by its first 8 characters and prints - for a missing half', () => {
+    expect(formatLiveLinkLine({ peer: 'uhCAkABCDEFGHIJ', attempt: 'live', rx: 'connecting', peerRx: undefined }))
+      .toBe('LiveLink peer=uhCAkABC att=live rx=connecting prx=-');
+    expect(formatLiveLinkLine({ peer: 'p', attempt: undefined, rx: undefined, peerRx: 'failed' }))
+      .toBe('LiveLink peer=p att=- rx=- prx=failed');
   });
 });
 

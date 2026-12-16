@@ -154,6 +154,20 @@ export function decideLiveFrozen(s: {
   return { action: 'count', staleCycles: count, reason: kind === 'audio' ? 'audio-stale' : 'connect-stale' };
 }
 
+/**
+ * The custom log line that explains a live link: our attempt, our
+ * receive half and the peer's report of its half (final review I5).
+ * `LiveLinks` logs it once per change of the three, per peer. `-` is none.
+ */
+export function formatLiveLinkLine(s: {
+  peer: string;
+  attempt: 'webrtc' | 'live' | 'none' | undefined;
+  rx: LiveRxState | undefined;
+  peerRx: LiveRxState | undefined;
+}): string {
+  return `LiveLink peer=${s.peer.slice(0, 8)} att=${s.attempt ?? '-'} rx=${s.rx ?? '-'} prx=${s.peerRx ?? '-'}`;
+}
+
 /** The one place the wire report of our subscription state is built. */
 export function liveRxReport(s: { rx: LiveRxState | undefined }): LiveRxState | undefined {
   return s.rx;
