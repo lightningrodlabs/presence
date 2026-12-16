@@ -6787,7 +6787,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     expect(lastPongLiveRx(s, peerLower)).toBe('failed');
   });
 
-  it('the ping cycle runs the check without waiting for it', async () => {
+  it('the ping cycle runs the check', async () => {
     const s = await connectedSeatWith(MIC_ON);
     s.clock.advance(4000);
     await s.store.pingAgents();
@@ -6795,6 +6795,12 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     s.clock.advance(PING_INTERVAL);
     await s.store.pingAgents();
     expect(subsOf(s)[0].closed).toBe(true);
+  });
+
+  it('the ping cycle does not wait for a check that never settles', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    s.store.liveLinks.checkHealth = () => new Promise<void>(() => {});
+    await s.store.pingAgents();
   });
 
   it('audio blocks keep the link', async () => {
@@ -6810,32 +6816,30 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     expect(frozenEvents(s)).toEqual([]);
   });
 
-  it('a camera that is on needs video frames, and frames keep it', async () => {
-    const s = await connectedSeatWith({ cameraOn: true });
-    for (let i = 0; i < 4; i++) {
-      s.clock.advance(2000);
-      subsOf(s)[0].emitVideo({ width: 2, height: 2, data: new Uint8Array(6) });
-      await s.store.liveLinks.checkHealth();
-    }
-    expect(subsOf(s)[0].closed).toBe(false);
-    s.clock.advance(4000);
-    await s.store.liveLinks.checkHealth();
-    await s.store.liveLinks.checkHealth();
-    expect(subsOf(s)[0].closed).toBe(true);
-    expect(frozenEvents(s)).toEqual(['video-frozen']);
-  });
-
-  it('a muted peer with its camera off is never frozen', async () => {
-    const s = await connectedSeatWith({ micMuted: true, cameraOn: false });
-    for (let i = 0; i < 5; i++) {
-      s.clock.advance(10_000);
+  it('stale video with audio flowing never tears the link down', async () => {
+    const s = await connectedSeatWith({ micMuted: false, cameraOn: true });
+    for (let i = 0; i < 12; i++) {
+      s.clock.advance(4000);
+      subsOf(s)[0].emitAudio(audioBlock());
       await s.store.liveLinks.checkHealth();
     }
     expect(subsOf(s)[0].closed).toBe(false);
     expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connected');
+    expect(frozenEvents(s)).toEqual([]);
   });
 
-  it('a live-carried peer stays present through a pong outage', async () => {
+  it('a connected link with no audio is torn down whatever the peer payload says', async () => {
+    const s = await connectedSeatWith({ micMuted: true, cameraOn: false });
+    s.clock.advance(4000);
+    await s.store.liveLinks.checkHealth();
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(true);
+    expect(frozenEvents(s)).toEqual(['audio-frozen']);
+  });
+
+  // Presence here comes from both halves being connected (computePresentPeers
+  // reads the live link). The blocks only keep the frozen rule quiet.
+  it('a live-carried peer stays present through a pong outage while blocks arrive', async () => {
     const s = await connectedSeatWith(MIC_ON);
     for (let i = 0; i < 8; i++) {
       s.clock.advance(PING_INTERVAL);
@@ -6845,6 +6849,40 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     expect(s.clock.now() - 1_000_000).toBeGreaterThan(PRESENT_STALENESS_MS);
     expect(get(s.store._presentPeers)).toContain(peerLower);
     expect(subsOf(s)[0].closed).toBe(false);
+  });
+
+  it('the same outage with no blocks ends with the link torn down and the peer not present by media', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    for (let i = 0; i < 8; i++) {
+      s.clock.advance(PING_INTERVAL);
+      await s.store.liveLinks.checkHealth();
+    }
+    expect(subsOf(s)[0].closed).toBe(true);
+    s.store._knownAgents.set({});
+    presenceTick(s);
+    expect(get(s.store._presentPeers)).not.toContain(peerLower);
+  });
+
+  it('a throw while checking one peer does not stop the others or reach the ping cycle', async () => {
+    const s = await liveSeat({ preference: 'live-first' });
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s, B_ID) });
+    await liveSeatPong(s, peerAKey, { endpoint: endpointOf(s, C_ID) });
+    presenceTick(s);
+    expect(subsOf(s)).toHaveLength(2);
+    for (const [i, key] of [peerLowerKey, peerAKey].entries()) {
+      subsOf(s)[i].emitState({ state: 'connected' });
+      await liveSeatPong(s, key, { endpoint: endpointOf(s, i ? C_ID : B_ID), liveRx: 'connected' });
+    }
+    // The first peer's teardown throws when it closes its handle.
+    const realClose = subsOf(s)[0].close.bind(subsOf(s)[0]);
+    subsOf(s)[0].close = () => { throw new Error('host closed badly'); };
+    s.clock.advance(4000);
+    await s.store.pingAgents();
+    s.clock.advance(PING_INTERVAL);
+    await s.store.pingAgents();
+    expect(subsOf(s)[1].closed).toBe(true);
+    expect(s.logger.customMessages.some(m => m.includes('host closed badly'))).toBe(true);
+    subsOf(s)[0].close = realClose;
   });
 
   it('a block from a handle that is no longer current stamps nothing', async () => {

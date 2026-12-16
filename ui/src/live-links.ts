@@ -273,26 +273,36 @@ export class LiveLinks {
    * per handle. The returned promise settles when the reads started here
    * have.
    */
-  checkHealth(): Promise<void> {
+  async checkHealth(): Promise<void> {
     const reads: Promise<void>[] = [];
     for (const peer of [...this.subscribed]) {
-      const rec = this.b.peerRecord(peer);
-      const sub = rec?.liveSub;
-      if (!rec || !sub || rec.liveRx !== 'connected') continue;
-      if (this.checkFrozen(peer, rec)) continue;
-      reads.push(this.readStats(peer, sub));
+      // A throw for one peer is logged and does not stop the others.
+      try {
+        const rec = this.b.peerRecord(peer);
+        const sub = rec?.liveSub;
+        if (!rec || !sub || rec.liveRx !== 'connected') continue;
+        if (this.checkFrozen(peer, rec)) continue;
+        reads.push(this.readStats(peer, sub));
+      } catch (e) {
+        this.log(`Live health check failed [${peer.slice(0, 8)}]: ${errorText(e)}`);
+      }
     }
-    return Promise.all(reads).then(() => {});
+    await Promise.all(reads);
   }
 
   /** Runs the frozen rule. True if it tore the link down. */
   private checkFrozen(peer: string, rec: PeerRecord): boolean {
-    const payload = this.b.peerPayload(peer);
+    // Audio is the link's heartbeat: `LiveCapture` (Task 13) pushes audio
+    // whenever a link attempts live, and one silent block per second when
+    // it has no usable microphone track. So audio is always expected on a
+    // connected link, whatever the peer's payload says (the payload lags
+    // the audio by a signals round trip). Video is not a liveness signal:
+    // stale video never tears a link down.
     const decision = decideLiveFrozen({
       rxConnected: rec.liveRx === 'connected',
       connectedSinceMs: rec.liveConnectedSinceMs,
-      peerMicOn: payload?.micMuted === false,
-      peerCameraOn: payload?.cameraOn === true,
+      peerMicOn: true,
+      peerCameraOn: false,
       lastAudioMs: rec.liveLastAudioMs,
       lastVideoMs: rec.liveLastVideoMs,
       staleCycles: rec.liveStaleCycles,
