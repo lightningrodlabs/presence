@@ -17,14 +17,15 @@ npm run tauri -w apps/standalone -- android build --debug --target aarch64 --apk
 
 The APK is at `apps/standalone/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`. For an x86_64 emulator, use `--target x86_64`.
 
-The workflow `.github/workflows/standalone-mobile-build.yaml` runs the same build. A run by hand creates a prerelease `standalone-mobile-v<version>-test.<run number>` with the APK. Runs of that workflow on 2026-12-15 built the APK and the iOS build.
+The workflow `.github/workflows/standalone-build-android.yaml` runs the same build. The release workflow `.github/workflows/standalone-release.yaml` calls it, attaches the APK to the same release as the desktop installers, and sends the iOS build to TestFlight in the same run. Runs of the workflow it replaced, `standalone-mobile-build`, built the APK and the iOS build on 2026-12-15 and 2026-12-16.
 
 ### The runtime revision
 
-`src-tauri/Cargo.toml` pins `tauri-plugin-holochain` at `e238fc0` on branch `fix/android-context-double-init` of `zippy/runtime-tauri`. That branch has two commits on top of `moss-0.16`:
+`src-tauri/Cargo.toml` pins `tauri-plugin-holochain` at `bf4d7bb` on branch `fix/ios-no-socket-path-check` of `zippy/runtime-tauri`. That branch has three commits on top of `moss-0.16`:
 
 - `dcc0eea` removes the plugin's `JNI_OnLoad`. The plugin and tao 0.37 both initialized `ndk_context`, and tao asserts that it was empty, so every APK aborted at launch.
 - `e238fc0` moves to the Moss Holochain fork tag `holochain-0.7.2-mdns.17`, with lair 0.9.0.
+- `bf4d7bb` removes the check that the data root's `socket` path fits the Unix socket limit. The fork's keystore binds no socket, and on an iPhone that path is about 130 bytes against a limit of 103, so `app_paths` failed and every iOS launch aborted (TestFlight build 12, 2026-12-15).
 
 ### Install
 
@@ -69,6 +70,12 @@ The log export (`save_text_file`) writes into that private directory on Android,
 
 The Xcode project is committed in `src-tauri/gen/apple`. The `ios-simulator` job of the mobile workflow generated it on 2026-12-15. To generate it again, run `tauri ios init` on a Mac.
 
+### Run in the simulator
+
+On a Mac with Xcode, `npm run start:ios-sim` builds the app for the iOS Simulator and runs it there, with the app's output in the terminal (`scripts/ios-sim.mjs`). It adds the Rust target, installs the npm packages and fetches the released happ when they are missing. It builds again only when the source changed since its last build. `npm run start:ios-sim -- --rebuild` forces a build. `IOS_SIM_DEVICE="iPhone 17 Pro"` picks a simulator by name.
+
+It is a release build, so the app joins Moss's production network. The simulator has no camera, and the microphone is the Mac's. The simulator's data folder path is longer than an iPhone's, so a launch there also covers the path-length crash of TestFlight build 12.
+
 ### Edits to the generated project
 
 - `project.yml` and both target configurations of `project.pbxproj` set `OTHER_LDFLAGS` to `-lresolv`. `netdev` calls `res_9_ninit`, which is in `libresolv`, and Tauri's configuration can add frameworks only.
@@ -104,7 +111,7 @@ CI reads four secrets of the `lightningrodlabs` organization, the ones the Moss 
 
 A secret of the same name in this repository overrides the organization's. This repository has its own key, because Xcode signs a TestFlight build with a certificate that Apple holds, and Apple allows that only for a key with the Admin role. The key must belong to the team that owns the app record.
 
-Then run the `standalone-mobile-build` workflow by hand. The `ios-testflight` job builds the app, signs it with the key, and uploads it to TestFlight. GitHub shows the run button only for a workflow on the default branch. Enter the bundle id with no team id in front of it when you register the App ID.
+Then run the `standalone-release` workflow by hand, with `ios` checked. Its `ios-testflight` job (`standalone-build-ios.yaml`) builds the app, signs it with the key, and uploads it to TestFlight. GitHub shows the run button only for a workflow on the default branch. Enter the bundle id with no team id in front of it when you register the App ID.
 
 To build on a Mac instead, run these commands in the repository. The Mac needs Xcode, Rust with the `aarch64-apple-ios` target, and Node 22.
 
@@ -123,6 +130,6 @@ Use a higher build number for each upload of one version. The CI run produced th
 
 For one phone on a cable, no upload is needed. Run `npm run tauri -w apps/standalone -- ios dev` with `APPLE_DEVELOPMENT_TEAM` set, and trust the developer on the phone under Settings, General, VPN and Device Management. That build runs on the dev network, so it does not meet Moss peers.
 
-After the upload, open the app in App Store Connect, then TestFlight. Apple processes a build for some minutes. Answer the export compliance question for the build. Add yourself to an internal testing group, and install the TestFlight app on the phone.
+After the upload, open the app in App Store Connect, then TestFlight. Apple processes a build for some minutes. The build number is the release workflow's run number plus 100, and the release notes name it. Answer the export compliance question for the build. Add yourself to an internal testing group, and install the TestFlight app on the phone.
 
 Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text (iOS asks for local network access before the conductor connects to peers on the same network), and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.

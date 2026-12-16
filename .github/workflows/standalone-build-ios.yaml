@@ -1,0 +1,172 @@
+name: standalone-build-ios
+# The iOS builds of the stand-alone Presence app (apps/standalone), on the
+# org's self-hosted Mac, from the committed Xcode project (gen/apple).
+#
+# simulator: an unsigned build for the simulator. It proves that the app
+# compiles and links for iOS, and makes no installer.
+#
+# testflight: a signed build for phones, uploaded to TestFlight as build
+# <build_number> of ui/package.json's version. A release build on Moss's
+# production bootstrap server and relay, bundling the RELEASED happ of that
+# version (scripts/fetch-released-happ.mjs). See apps/standalone/MOBILE.md,
+# "iOS: signing".
+#
+# Called by standalone-release.yaml. Neither job makes a workflow artifact:
+# testers get the phone build from the TestFlight app.
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: 'The TestFlight build number; new for each upload of one version'
+        required: true
+        type: string
+      simulator:
+        required: false
+        type: boolean
+        default: false
+      testflight:
+        required: false
+        type: boolean
+        default: false
+
+# whisper-rs-sys uses the bindings it ships, so no job needs libclang
+# (apps/standalone/src-tauri/.cargo/config.toml).
+env:
+  WHISPER_DONT_GENERATE_BINDINGS: '1'
+
+jobs:
+  ios-simulator:
+    # The caller turns this on only for a pull request from a branch of this
+    # repository: the self-hosted Mac also runs ios-testflight, which holds
+    # the App Store Connect key, so a fork's code (npm postinstall, build.rs)
+    # does not run there.
+    if: inputs.simulator
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The same Rust as the flake's shells.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      # As in the desktop workflow: the self-hosted Mac keeps its build
+      # directory between runs, outside the checkout.
+      - name: Persistent build directory
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: The released happ of this version
+        run: npm run fetch:happ
+
+      # Needs full Xcode. The Xcode project is committed in gen/apple.
+      - name: Build for the simulator
+        run: npm run tauri -w apps/standalone -- ios build --target aarch64-sim --debug --ci
+
+  # A signed build for phones, uploaded to TestFlight. It reads the org's
+  # secrets, the ones the Moss notarization uses:
+  #   APPLE_TEAM_ID      the ten-character team id
+  #   APPLE_API_ISSUER   the App Store Connect API issuer id
+  #   APPLE_API_KEY_ID   the API key id
+  #   APPLE_API_KEY_P8   the AuthKey_<key id>.p8 file, as text or as base64
+  # With the key, Xcode creates the certificate and the provisioning profile
+  # itself (automatic signing), which Apple allows only for an Admin-role key.
+  # This repository's own secrets override the org's for that reason.
+  # Without them the job fails, because the caller asked for an upload.
+  ios-testflight:
+    if: inputs.testflight
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+    steps:
+      - name: Are the Apple secrets set
+        run: |
+          for name in APPLE_DEVELOPMENT_TEAM APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_P8; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The Apple secret behind $name is not available to this repository; a TestFlight upload needs it."
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: aarch64-apple-ios
+
+      # Its own directory, not the one the pull request jobs share, so
+      # nothing a pull request built ends up in the signed app.
+      - name: Persistent build directory
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/presence-standalone/target-signed" >> "$GITHUB_ENV"
+
+      # altool reads the key from ~/private_keys/AuthKey_<key id>.p8, and
+      # tauri reads it from APPLE_API_KEY_PATH.
+      - name: The API key file
+        run: |
+          mkdir -p "$HOME/private_keys"
+          KEY="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          case "$APPLE_API_KEY_P8" in
+            *BEGIN*) printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY" ;;
+            *) printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$KEY" ;;
+          esac
+          chmod 600 "$KEY"
+          echo "APPLE_API_KEY_PATH=$KEY" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      - name: The released happ of this version
+        run: npm run fetch:happ
+
+      # The build number must be new for each upload of one version.
+      - name: Build for phones
+        run: npm run tauri -w apps/standalone -- ios build --export-method app-store-connect --build-number ${{ inputs.build_number }} --ci
+
+      # xcodebuild prints one line for a failed export. Its reasons are in
+      # the distribution log bundle it leaves in the temporary directory.
+      - name: Why the export failed
+        if: failure()
+        run: |
+          D=$(ls -dt "${TMPDIR:-/tmp}"/presence-standalone_iOS_*.xcdistributionlogs 2>/dev/null | head -1)
+          echo "log bundle: $D"
+          [ -n "$D" ] || exit 0
+          ls -l "$D"
+          for f in IDEDistributionAppStoreConnect.log IDEDistributionProvisioning.log DVTITunesSoftwareService.log; do
+            echo "=== $f"
+            grep -v -iE 'BEGIN|PRIVATE KEY|token|Bearer' "$D/$f" | cut -c1-1500
+          done
+
+      - name: Upload to TestFlight
+        run: |
+          IPA=$(find apps/standalone/src-tauri/gen/apple/build -name '*.ipa' | head -1)
+          ls -l "$IPA"
+          xcrun altool --upload-app --type ios --file "$IPA" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+
+      - name: Remove the API key file
+        if: always()
+        run: rm -f "$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"

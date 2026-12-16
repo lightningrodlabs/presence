@@ -178,5 +178,15 @@
       "uiSha256": "db1ace3e6391ddd8b95789fdf25eff40fbb653dc8846c09c3270611e03642cae"
     },
     "releasedAt": 1797266560000
+  },
+  {
+    "version": "0.17.6",
+    "url": "https://github.com/lightningrodlabs/presence/releases/download/v0.17.6/presence.webhapp",
+    "hashes": {
+      "happSha256": "c743e150f26cd432cf8fcda57444a0f87a1d7c7bfc289b87f2869055fcfbd6c7",
+      "webhappSha256": "bddfc516169ff7503ceef8217c426278798b4e2770fa6c36f18c12e3152c6cb9",
+      "uiSha256": "d43f141106d310c8f1c7500f2c2b49566ae6c59b9965e5c6f1a8ccb23ed6430b"
+    },
+    "releasedAt": 1797431872000
   }
 ]

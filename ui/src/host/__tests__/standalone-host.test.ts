@@ -92,8 +92,10 @@ describe('connectStandaloneHost', () => {
     expect((await host.localModels!.capabilities()).asr).toMatchObject({ available: true, model: 'base.en-q5_1' });
     expect(await host.speechModels!.list()).toEqual([]);
     await host.speechModels!.download('tiny-q5_1');
-    expect(calls.map(c => c.cmd)).toEqual(['asr_status', 'asr_models', 'asr_download_model']);
-    expect(calls[2].args).toEqual({ id: 'tiny-q5_1' });
+    // connectStandaloneHost also asks can_save_files at connect (PR #40).
+    const asr = calls.filter(c => c.cmd.startsWith('asr_'));
+    expect(asr.map(c => c.cmd)).toEqual(['asr_status', 'asr_models', 'asr_download_model']);
+    expect(asr[2].args).toEqual({ id: 'tiny-q5_1' });
   });
 
   it('saveTextFile saves with the save_text_file command and returns its path', async () => {

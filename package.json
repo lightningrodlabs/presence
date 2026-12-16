@@ -25,6 +25,7 @@
     "//standalone": "Run both from `nix develop .#tauri`, with workdir/presence.happ already built. Build the happ with `npm run build:happ` in the default shell (`nix develop`): the tauri shell's Rust (cargo 1.99.1, from runtime-tauri) fails to link the zomes for wasm32 (undefined __hc__ host symbols), and its hc is 0.7.2, not the default shell's 0.7.1. The default shell cannot run the Tauri CLI (liblzma.so.5 is not found there).",
     "start:standalone": "npm run tauri dev -w apps/standalone",
     "build:standalone": "npm run tauri build -w apps/standalone",
+    "start:ios-sim": "node scripts/ios-sim.mjs",
     "help": "weave --help",
     "launch:happ": "hc-spin --ui-port $UI_PORT -n $AGENTS workdir/presence.happ",
     "package": "npm run build:packages && npm run build:happ && npm run package -w ui && hc web-app pack workdir --recursive",
