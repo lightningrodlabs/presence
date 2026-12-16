@@ -30,7 +30,7 @@ tauri = { version = "2.11", features = ["devtools"] }
 # fork's moss-0.16 branch, which tracks upstream and differs only in pointing
 # Holochain, kitsune2 and lair at the fork. Move this rev and the holochain tag
 # below together, to the tag Moss ships (moss/holochain-checksums.json).
-tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev = "e238fc04637fa33f8eb5afc580b1709df1a305f0" }
+tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev = "bf4d7bbcba8051db6044fba9cc8c4187b165a57b" }
 tauri-plugin-log = "2"
 # The save dialog of a received Hearth file (`files::save_file`), used from Rust only.
 tauri-plugin-dialog = "2"
