@@ -316,6 +316,15 @@ export class FakeTransport implements PeerTransport {
     return this.iceStates.get(peer);
   }
 
+  /** Last `setVideoSending` value per peer (the receive-video switch). */
+  readonly videoSending = new Map<AgentPubKeyB64, boolean>();
+
+  async setVideoSending(peer: AgentPubKeyB64, sending: boolean): Promise<boolean> {
+    const changed = (this.videoSending.get(peer) ?? true) !== sending;
+    this.videoSending.set(peer, sending);
+    return changed;
+  }
+
   async prioritizeAudio(
     _peer: AgentPubKeyB64,
     _opts: { videoMaxBitrateBps: number | null }

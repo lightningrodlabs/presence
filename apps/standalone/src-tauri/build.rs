@@ -18,6 +18,8 @@ fn main() {
             "asr_warm_up",
             "asr_unload",
             "asr_transcribe",
+            "save_file",
+            "can_save_files",
         ]),
     ))
     .expect("failed to run tauri-build");

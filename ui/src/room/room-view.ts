@@ -11,6 +11,7 @@ import {
 import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
+  mdiForumOutline,
   mdiChartLine,
   mdiChartBar,
   mdiChevronDown,
@@ -123,6 +124,8 @@ import {
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
   phoneGridShape,
+  SIDE_PANEL_DEFAULT_WIDTH,
+  placeSidePanel,
 } from './layout';
 import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
@@ -136,11 +139,15 @@ import {
   STREAM_EVENT_DOM_SETTLE_MS,
 } from './video-bind';
 import { applyAudioSink } from '../audio-sink';
+import '../hearth/elements/hearth-panel';
+import type { RoomHearth, HearthUnread } from '../hearth/room-hearth';
+import { hearthEnabled, setHearthEnabledInMoss } from '../hearth/hearth-enabled';
 import {
   presenceHostContext,
   profilesViewContext,
   type PresenceHost,
   type ProfilesView,
+  type SaveFileResult,
 } from '../host/host';
 
 declare const __APP_VERSION__: string;
@@ -168,6 +175,18 @@ const LOG_SPAN_OPTIONS: ReadonlyArray<{ ms: number; label: string }> = [
 export const QUIT_FINALIZE_MAX_MS = 5000;
 
 
+const SIDE_PANEL_WIDTH_KEY = 'sidePanelWidth';
+
+/** The side panel width this device last dragged to, else the default. */
+function readSidePanelWidth(): number {
+  try {
+    const stored = Number(window.localStorage.getItem(SIDE_PANEL_WIDTH_KEY));
+    return stored > 0 ? stored : SIDE_PANEL_DEFAULT_WIDTH;
+  } catch {
+    return SIDE_PANEL_DEFAULT_WIDTH;
+  }
+}
+
 @localized()
 @customElement('room-view')
 export class RoomView extends LitElement {
@@ -194,6 +213,45 @@ export class RoomView extends LitElement {
 
   @property({ type: Boolean })
   private = false;
+
+  /** The room's Hearth, from room-container; undefined when it is off. */
+  @property({ attribute: false })
+  hearth: RoomHearth | undefined;
+
+  /** The host's save of a received Hearth file; absent where the host has none. */
+  @property({ attribute: false })
+  saveFile: ((filename: string, bytes: Uint8Array) => Promise<SaveFileResult>) | undefined;
+
+  /** The host's opener of an http(s) link in the Hearth; absent where the host has none. */
+  @property({ attribute: false })
+  openExternal: ((url: string) => void) | undefined;
+
+  /** The toolbar badge: Hearth messages received while its tab was not shown. */
+  @state()
+  _hearthUnread: HearthUnread = { count: 0, mentioned: false };
+
+  _hearthUnreadUnsub: (() => void) | undefined;
+  private _hearthUnreadOf: RoomHearth | undefined;
+  /** What room-view last told the Hearth through `setVisible`. */
+  private _hearthShown = false;
+
+  /** Set once the user turned the Moss switch from the panel's menu, to
+   *  show that it applies at the next join. */
+  @state()
+  _hearthTurnedOff = false;
+
+  /** The Hearth tab's gear: whether the Hearth settings show. */
+  @state()
+  _hearthSettingsOpen = false;
+
+  /** The Hearth image shown large over the room; undefined when none. */
+  @state()
+  _hearthImage: string | undefined;
+
+  /** The docked side panel's wanted width; `_sidePanelWidthNow` clamps it to the window. */
+  @state()
+  _sidePanelWidth = readSidePanelWidth();
+  private _sidePanelDragging = false;
 
   @query('#custom-log-textarea')
   _customLogTextarea!: HTMLInputElement;
@@ -489,12 +547,24 @@ export class RoomView extends LitElement {
 
   private _onPhoneQueryChange = () => {
     this._phone = !!this._phoneQuery?.matches;
-    if (!this._phone) {
-      this._showMoreSheet = false;
-      this._sheetSection = null;
+    if (this._phone) {
+      // The desktop menus have no place in the phone row: their sections
+      // are in the sheet.
+      this._showAudioSources = false;
+      this._showVideoSources = false;
+      this._showConnectionMenu = false;
+      this._showTranscriptionMenu = false;
+      this._showViewSettings = false;
+    } else {
+      this._closeMoreSheet();
     }
-    this._updateGrid();
+    if (this.hasUpdated) this._updateGrid();
   };
+
+  _closeMoreSheet(): void {
+    this._showMoreSheet = false;
+    this._sheetSection = null;
+  }
 
   @state()
   _showAudioSources = false;
@@ -515,7 +585,7 @@ export class RoomView extends LitElement {
   _autoJoinVideo = readLocalStorage<boolean>('presence:autoJoinVideo', false);
 
   @state()
-  _panelMode: 'assets' | 'people' = 'assets';
+  _panelMode: 'assets' | 'people' | 'hearth' = 'assets';
 
   /** "Show stats per person": the stats overlays on every person's tile,
    *  our own included. */
@@ -565,7 +635,11 @@ export class RoomView extends LitElement {
   @state()
   _gridRows = 0;
 
-  private _onWindowResize = () => this._updateGrid();
+  private _onWindowResize = () => {
+    // The panel's width is clamped to the window, so it is rendered again.
+    if (this._showAttachmentsPanel) this.requestUpdate();
+    this._updateGrid();
+  };
 
   @state()
   _logsGraphEnabled = true;
@@ -584,8 +658,8 @@ export class RoomView extends LitElement {
 
 
   /**
-   * The ONE toggle of the four toolbar chevron menus (microphone, camera,
-   * connection, transcription). Opening one closes the others: each
+   * The ONE toggle of the five toolbar menus (microphone, camera,
+   * connection, transcription, call settings). Opening one closes the others: each
    * chevron stops the click from reaching `closeClosables`, so before
    * this a second menu opened beside the first (field report 2026-12-15).
    */
@@ -611,13 +685,16 @@ export class RoomView extends LitElement {
     this._showViewSettings = which === 'settings' && !open;
   }
 
+  /** Closes the pop-ups. A docked side panel is not one: it is beside the
+   *  room, and only its close button and its toolbar buttons close it. In a
+   *  window too narrow to dock, the panel lies over the room and closes here. */
   closeClosables = () => {
-    if (this._showMoreSheet) {
-      this._showMoreSheet = false;
-      this._sheetSection = null;
-    }
-    if (this._showAttachmentsPanel) {
+    if (this._showMoreSheet) this._closeMoreSheet();
+    if (this._showAttachmentsPanel && this._sidePanelPlacement().mode === 'overlay') {
       this._showAttachmentsPanel = false;
+    }
+    if (this._hearthImage) {
+      this._hearthImage = undefined;
     }
     if (this._showAudioSources) {
       this._showAudioSources = false;
@@ -676,6 +753,58 @@ export class RoomView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._quitting = false;
+    this._syncHearthUnread();
+    // Here, not in firstUpdated, so a reconnected element listens again.
+    this._listenPhoneQuery();
+  }
+
+  /** Holds one listener on PHONE_QUERY; disconnectedCallback removes it. */
+  _listenPhoneQuery(): void {
+    if (this._phoneQuery || typeof window.matchMedia !== 'function') return;
+    this._phoneQuery = window.matchMedia(PHONE_QUERY);
+    this._phoneQuery.addEventListener('change', this._onPhoneQueryChange);
+    this._onPhoneQueryChange();
+  }
+
+  willUpdate(changed: Map<string, unknown>) {
+    if (changed.has('hearth') && this.isConnected) this._syncHearthUnread();
+    // The Hearth's settings close with its tab.
+    if (
+      this._hearthSettingsOpen &&
+      !(this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth')
+    ) {
+      this._hearthSettingsOpen = false;
+    }
+  }
+
+  /** Holds one `unread` subscription, to the current hearth. Called from
+   *  connectedCallback and when `hearth` changes; disconnectedCallback
+   *  releases it. Not a StoreSubscriber, which does not resubscribe after
+   *  a DOM move. */
+  _syncHearthUnread(): void {
+    if (this._hearthUnreadUnsub && this._hearthUnreadOf === this.hearth) return;
+    this._releaseHearthUnread();
+    const hearth = this.hearth;
+    if (!hearth) return;
+    this._hearthUnreadOf = hearth;
+    this._hearthUnreadUnsub = hearth.unread.subscribe(unread => {
+      this._hearthUnread = unread;
+    });
+  }
+
+  private _releaseHearthUnread(): void {
+    this._hearthUnreadUnsub?.();
+    this._hearthUnreadUnsub = undefined;
+    this._hearthUnreadOf = undefined;
+  }
+
+  /** Tells the Hearth whether its tab is the one shown, when that changes. */
+  private _updateHearthVisible(): void {
+    const shown =
+      !!this.hearth && this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth';
+    if (shown === this._hearthShown) return;
+    this._hearthShown = shown;
+    this.hearth?.setVisible(shown);
   }
 
   async quitRoom() {
@@ -1440,11 +1569,6 @@ export class RoomView extends LitElement {
     this.addEventListener('click', this.sideClickListener);
     document.addEventListener('keydown', this.keyDownListener);
     window.addEventListener('resize', this._onWindowResize);
-    if (typeof window.matchMedia === 'function') {
-      this._phoneQuery = window.matchMedia(PHONE_QUERY);
-      this._phoneQuery.addEventListener('change', this._onPhoneQueryChange);
-      this._phone = this._phoneQuery.matches;
-    }
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
     this._probeAsrAvailability();
@@ -1640,10 +1764,18 @@ export class RoomView extends LitElement {
     }
     this._pruneHiddenShares();
     this._pruneMaximizedShare();
+    // The docked panel's width, read by :host's padding and the toolbar.
+    this.style.setProperty('--side-panel-width', `${this._sidePanelWidthNow()}px`);
+    // The dock keeps the panel's width while closed, so the panel slides
+    // out of and into a box of the right size.
+    this.style.setProperty('--side-panel-dock-width', `${this._sidePanelPlacement().width}px`);
+    // A panel that closed under a drag ends the drag.
+    if (!this._showAttachmentsPanel) this._onSidePanelDragEnd();
     this._updateGrid();
     this._ensurePeerVideoStreams();
     this._applyAudioOutput();
     this._requestNewSpeakerLabels();
+    this._updateHearthVisible();
   }
 
   /**
@@ -1748,7 +1880,7 @@ export class RoomView extends LitElement {
     // nested iframe the absolute values don't reliably match the visible pane,
     // so CSS sizes the tiles in container-query units against the real box.
     const doc = document.documentElement;
-    const W = doc.clientWidth;
+    const W = Math.max(0, doc.clientWidth - this._sidePanelWidthNow());
     const headerHeight = Math.max(
       0,
       container.getBoundingClientRect().top + window.scrollY
@@ -1840,7 +1972,9 @@ export class RoomView extends LitElement {
       if (!container) return;
 
       const rect = container.getBoundingClientRect();
-      const isHorizontal = rect.width > rect.height;
+      // The direction CSS chose (a window rule), not the box's own shape:
+      // with the side panel docked the two can differ.
+      const isHorizontal = getComputedStyle(container).flexDirection !== 'column';
       const clientX =
         e instanceof MouseEvent ? e.clientX : e.touches[0].clientX;
       const clientY =
@@ -1898,6 +2032,11 @@ export class RoomView extends LitElement {
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
     this._releasePanelDrag();
+    this._releaseHearthUnread();
+    if (this._hearthShown) {
+      this._hearthShown = false;
+      this.hearth?.setVisible(false);
+    }
     this.removeEventListener('click', this.sideClickListener);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
@@ -1999,6 +2138,180 @@ export class RoomView extends LitElement {
 
 
   /**
+   * The Hearth's toolbar button: opens the side panel on the Hearth tab (a
+   * second click closes it) and shows the unread count, colored while one
+   * of the unread messages mentions us. Renders only while the room has a
+   * Hearth.
+   */
+  _renderHearthToolbarButton() {
+    const hearth = this.hearth;
+    if (!hearth) return html``;
+    const { count, mentioned } = this._hearthUnread;
+    const open = this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth';
+    const toggle = (e: Event) => {
+      e.stopPropagation();
+      if (open) {
+        this._showAttachmentsPanel = false;
+      } else {
+        this._panelMode = 'hearth';
+        this._showAttachmentsPanel = true;
+        // On a phone this button is in the sheet, which would cover the
+        // panel it opens.
+        this._closeMoreSheet();
+      }
+    };
+    return html`
+      <sl-tooltip content=${msg('Hearth')} hoist>
+        <div
+          class="toggle-btn hearth-button ${open ? '' : 'btn-off'}"
+          tabindex="0"
+          role="button"
+          aria-label=${count > 0 ? `${msg('Hearth')}, ${count} ${msg('unread')}` : msg('Hearth')}
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggle(e);
+          }}
+        >
+          <sl-icon
+            class="toggle-btn-icon ${open ? '' : 'btn-icon-off'}"
+            .src=${wrapPathInSvg(mdiForumOutline)}
+          ></sl-icon>
+          ${count > 0
+            ? html`<div class="hearth-unread ${mentioned ? 'mentioned' : ''}">${count}</div>`
+            : html``}
+        </div>
+      </sl-tooltip>
+    `;
+  }
+
+  /** Where the panel goes in this window (`placeSidePanel`, the authority). */
+  _sidePanelPlacement() {
+    return placeSidePanel(this._sidePanelWidth, document.documentElement.clientWidth);
+  }
+
+  /** The width the room gives the panel now: 0 while it is closed and while
+   *  it lies over the room (a narrow window), else the docked width. */
+  _sidePanelWidthNow(): number {
+    if (!this._showAttachmentsPanel) return 0;
+    const placement = this._sidePanelPlacement();
+    return placement.mode === 'docked' ? placement.width : 0;
+  }
+
+  /** The panel's resize bar. The pointer is captured, so the moves and the
+   *  release come to the bar itself and no document listener is held. */
+  private _onSidePanelDragStart(e: PointerEvent) {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    this._sidePanelDragging = true;
+    // No slide while the bar is dragged: the room follows the pointer.
+    this.toggleAttribute('side-panel-dragging', true);
+  }
+
+  private _onSidePanelDragMove(e: PointerEvent) {
+    if (!this._sidePanelDragging) return;
+    const right = this.getBoundingClientRect().right;
+    this._sidePanelWidth = placeSidePanel(
+      right - e.clientX,
+      document.documentElement.clientWidth
+    ).width;
+  }
+
+  private _onSidePanelDragEnd() {
+    if (!this._sidePanelDragging) return;
+    this._sidePanelDragging = false;
+    this.toggleAttribute('side-panel-dragging', false);
+    try {
+      window.localStorage.setItem(SIDE_PANEL_WIDTH_KEY, String(this._sidePanelWidth));
+    } catch {
+      /* the width then lasts for this visit only */
+    }
+  }
+
+  /** The Hearth tab's content. Its settings open from the tab's gear; the
+   *  Moss off switch is one of them. */
+  _renderHearthPanel() {
+    if (!this.hearth) return html``;
+    return html`
+      <hearth-panel
+        class="hearth-panel"
+        .hearth=${this.hearth}
+        .saveFile=${this.saveFile}
+        .openExternal=${this.openExternal}
+        .settingsOpen=${this._hearthSettingsOpen}
+        @hearth-show-image=${(e: CustomEvent<{ dataUrl: string }>) => {
+          this._hearthImage = e.detail.dataUrl;
+        }}
+      >
+        ${this._host.kind === 'moss'
+          ? html`<button
+              slot="settings"
+              class="hearth-off"
+              ?disabled=${this._hearthTurnedOff}
+              @click=${() => {
+                setHearthEnabledInMoss(window.localStorage, false);
+                this._hearthTurnedOff = true;
+              }}
+            >
+              ${this._hearthTurnedOff
+                ? msg('Applies the next time you join a room.')
+                : msg('Turn off the room Hearth')}
+            </button>`
+          : ''}
+      </hearth-panel>
+    `;
+  }
+
+  /** A Hearth image, large, over the whole room. The close button, a click
+   *  anywhere or Escape closes it (`closeClosables`). */
+  _renderHearthImage() {
+    if (!this._hearthImage) return html``;
+    const close = () => {
+      this._hearthImage = undefined;
+    };
+    return html`
+      <div class="hearth-image-view" role="dialog" aria-modal="true" aria-label=${msg('Image')} @click=${close}>
+        <div class="hearth-image-frame">
+          <img src=${this._hearthImage} alt=${msg('Image in the message')} />
+          <button class="hearth-image-close" title=${msg('Close')} aria-label=${msg('Close')}>
+            <sl-icon .src=${wrapPathInSvg(mdiClose)}></sl-icon>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  /** The Moss switch in the call settings menu (the stand-alone app always
+   *  has the Hearth). It is read when a room is joined, not now. */
+  _renderHearthSwitch() {
+    const on = hearthEnabled('moss', window.localStorage).enabled;
+    const flip = () => {
+      setHearthEnabledInMoss(window.localStorage, !on);
+      this.requestUpdate();
+    };
+    return html`
+      <div class="input-source-title" style="margin-top: 6px;">${msg('Room Hearth')}</div>
+      <div
+        class="audio-source column hearth-switch"
+        tabindex="0"
+        role="switch"
+        aria-checked=${on ? 'true' : 'false'}
+        @click=${flip}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          flip();
+        }}
+      >
+        <div class="row">
+          <div style="${on ? '' : 'color: transparent'}">&#10003;&nbsp;</div>
+          <div>${msg('Room Hearth')}</div>
+        </div>
+        <div class="hearth-switch-note">${msg('Applies the next time you join a room.')}</div>
+      </div>
+    `;
+  }
+
+  /**
    * The connection button (2026-11-21), in the bottom toolbar before the
    * settings gear. Like the other toolbar buttons, its click toggles the
    * thing it names ("Show stats per person") and it is lit while that is
@@ -2071,6 +2384,7 @@ export class RoomView extends LitElement {
           ${this._renderCarrierSelector()}
 
           <div class="cp-section">Video</div>
+          ${this._renderReceiveVideoRow()}
           ${this._renderFilmstripRateControls()}
 
           <div class="cp-section">Logging</div>
@@ -2086,6 +2400,46 @@ export class RoomView extends LitElement {
           </div>
         </div>
       </div>
+    `;
+  }
+
+  /** The receive-video switch (`StreamsStore.setReceiveVideo`). */
+  private _renderReceiveVideoRow() {
+    const on = this._localIntent.value.receiveVideo;
+    return html`
+      <label
+        class="cp-row receive-video-row"
+        title="Off asks everyone to stop sending you camera video, which saves incoming bandwidth. Audio and screen shares continue."
+      >
+        <span class="cp-label">Receive</span>
+        <input
+          type="checkbox"
+          .checked=${on}
+          @change=${(e: Event) => {
+            void this.streamsStore.setReceiveVideo((e.target as HTMLInputElement).checked);
+          }}
+        />
+        video from others
+      </label>
+    `;
+  }
+
+  /** In the connection details: this peer asked to be sent no video. */
+  private _renderNoVideoMarker(pubkeyB64: AgentPubKeyB64) {
+    if (this.streamsStore.peerReceivesVideo(pubkeyB64)) return html``;
+    return html`
+      <sl-tooltip
+        hoist
+        class="tooltip-filled"
+        placement="top"
+        content="Not receiving video: this person turned off incoming video"
+      >
+        <sl-icon
+          class="no-video-marker"
+          style="color: #e7a008; height: 24px; width: 24px;"
+          .src=${wrapPathInSvg(mdiVideoOff)}
+        ></sl-icon>
+      </sl-tooltip>
     `;
   }
 
@@ -2576,6 +2930,15 @@ export class RoomView extends LitElement {
         @click=${(e: MouseEvent) => e.stopPropagation()}
         @keypress=${() => undefined}
       >
+        <div
+          class="side-panel-resize"
+          title=${msg('Drag to resize')}
+          @pointerdown=${this._onSidePanelDragStart}
+          @pointermove=${this._onSidePanelDragMove}
+          @pointerup=${this._onSidePanelDragEnd}
+          @pointercancel=${this._onSidePanelDragEnd}
+          @lostpointercapture=${this._onSidePanelDragEnd}
+        ></div>
         <div class="row close-panel">
           <div
             tabindex="0"
@@ -2639,16 +3002,66 @@ export class RoomView extends LitElement {
               people
             </div>
           </div>
+          ${this.hearth ? html`<div class="sidepanel-tab hearth-tab ${this._effectivePanelMode() ===
+              'hearth'
+                ? 'tab-selected'
+                : ''}"
+                tabindex="0"
+                role="tab"
+                aria-selected=${this._effectivePanelMode() === 'hearth' ? 'true' : 'false'}
+                @click=${() => {
+                  this._panelMode = 'hearth';
+                }}
+                @keypress=${(e: KeyboardEvent) => {
+                  if (e.key === 'Enter' || e.key === ' ')
+                    this._panelMode = 'hearth';
+                }}
+              >
+                <div class="row center-content">
+                  <sl-icon
+                    .src=${wrapPathInSvg(mdiForumOutline)}
+                    style="margin-right: 2px;"
+                  ></sl-icon>
+                  ${msg('hearth')}
+                  ${this._hearthUnread.count > 0
+                    ? html`<span class="hearth-tab-count">${this._hearthUnread.count}</span>`
+                    : ''}
+                  ${this._effectivePanelMode() === 'hearth'
+                    ? html`<sl-icon
+                        class="hearth-tab-gear ${this._hearthSettingsOpen ? 'open' : ''}"
+                        .src=${wrapPathInSvg(mdiCog)}
+                        tabindex="0"
+                        role="button"
+                        aria-label=${msg('Hearth settings')}
+                        aria-expanded=${this._hearthSettingsOpen ? 'true' : 'false'}
+                        title=${msg('Hearth settings')}
+                        @click=${(e: Event) => {
+                          e.stopPropagation();
+                          this._hearthSettingsOpen = !this._hearthSettingsOpen;
+                        }}
+                        @keydown=${(e: KeyboardEvent) => {
+                          if (e.key !== 'Enter' && e.key !== ' ') return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          this._hearthSettingsOpen = !this._hearthSettingsOpen;
+                        }}
+                      ></sl-icon>`
+                    : ''}
+                </div>
+              </div>`
+            : ''}
         </div>
         ${this.renderAttachmentPanelContent()}
       </div>
     `;
   }
 
-  /** The side panel's tab: 'people' on a host with no asset system,
-   *  which has no assets tab. */
-  _effectivePanelMode(): 'assets' | 'people' {
-    return this._host.assets ? this._panelMode : 'people';
+  /** The side panel's tab: 'hearth' only while the room has a Hearth;
+   *  'people' on a host with no asset system, which has no assets tab. */
+  _effectivePanelMode(): 'assets' | 'people' | 'hearth' {
+    if (this._panelMode === 'hearth' && this.hearth) return 'hearth';
+    const mode = this._panelMode === 'hearth' ? 'assets' : this._panelMode;
+    return this._host.assets ? mode : 'people';
   }
 
   renderAttachmentPanelContent() {
@@ -2676,6 +3089,8 @@ export class RoomView extends LitElement {
         `;
       case 'people':
         return this.renderConnectionStatuses();
+      case 'hearth':
+        return this._renderHearthPanel();
       default:
         return html`unknown tab`;
     }
@@ -2900,6 +3315,8 @@ export class RoomView extends LitElement {
                         <div>${msg('Video')}</div>
                       </div>
                     </div>
+
+                    ${this._host.kind === 'moss' ? this._renderHearthSwitch() : ''}
 
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('View Shape')}
@@ -3171,6 +3588,13 @@ export class RoomView extends LitElement {
    * the desktop row holds beyond these five is in the sheet.
    */
   _renderPhoneToolbar() {
+    // The Hearth button is in the sheet, so More carries its unread count.
+    const moreUnread = this.hearth ? this._hearthUnread.count : 0;
+    const toggleMore = (e: Event) => {
+      e.stopPropagation();
+      this._showMoreSheet = !this._showMoreSheet;
+      this._sheetSection = null;
+    };
     return html`
       <div class="toggles-panel phone">
         ${this._renderMicButton()}
@@ -3179,17 +3603,22 @@ export class RoomView extends LitElement {
         <div
           class="toggle-btn more-btn ${this._showMoreSheet ? '' : 'btn-off'}"
           tabindex="0"
+          role="button"
+          aria-expanded=${this._showMoreSheet ? 'true' : 'false'}
+          aria-label=${moreUnread > 0 ? `${msg('More')}, ${moreUnread} ${msg('unread')}` : msg('More')}
           title=${msg('More')}
-          @click=${(e: Event) => {
-            e.stopPropagation();
-            this._showMoreSheet = !this._showMoreSheet;
-            this._sheetSection = null;
+          @click=${toggleMore}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleMore(e);
           }}
         >
           <sl-icon
             class="toggle-btn-icon ${this._showMoreSheet ? '' : 'btn-icon-off'}"
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
+          ${moreUnread > 0
+            ? html`<div class="hearth-unread ${this._hearthUnread.mentioned ? 'mentioned' : ''}">${moreUnread}</div>`
+            : html``}
         </div>
         ${this._renderLeaveButton()}
       </div>
@@ -3206,16 +3635,22 @@ export class RoomView extends LitElement {
   _renderMoreSheet() {
     const section = (which: SheetSection, label: string, icon: string, body: () => unknown) => {
       const open = this._sheetSection === which;
+      const toggle = async () => {
+        this._sheetSection = open ? null : which;
+        if (!open && (which === 'audio' || which === 'video')) {
+          await this.streamsStore.updateMediaDevices();
+        }
+      };
       return html`
         <div
           class="sheet-row ${open ? 'open' : ''}"
           data-section=${which}
           tabindex="0"
-          @click=${async () => {
-            this._sheetSection = open ? null : which;
-            if (!open && (which === 'audio' || which === 'video')) {
-              await this.streamsStore.updateMediaDevices();
-            }
+          role="button"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') void toggle();
           }}
         >
           <sl-icon class="sheet-row-icon" .src=${wrapPathInSvg(icon)}></sl-icon>
@@ -3237,6 +3672,7 @@ export class RoomView extends LitElement {
           ${this._renderWalButton()}
           ${this._renderScreenShareToolbarButton()}
           ${this._renderModuleToolbarButton('timer')}
+          ${this._renderHearthToolbarButton()}
           ${this._renderTranscriptionToolbarButton()}
           ${this._renderConnectionButton()}
         </div>
@@ -3276,6 +3712,8 @@ export class RoomView extends LitElement {
         <!-- screen-share, timer -->
         ${this._renderScreenShareToolbarButton()}
         ${this._renderModuleToolbarButton('timer')}
+
+        ${this._renderHearthToolbarButton()}
 
         ${this._renderTranscriptionToolbarButton()}
 
@@ -4005,6 +4443,7 @@ export class RoomView extends LitElement {
                   </sl-tooltip>`
                 : html``}
               ${this._renderCarrierToggle(pubkeyB64)}
+              ${this._renderNoVideoMarker(pubkeyB64)}
               ${this._renderTranscribingIcon(this._peerModuleStates.value?.[pubkeyB64])}
             </div>
             <peer-stats-panel
@@ -4840,7 +5279,14 @@ export class RoomView extends LitElement {
         </div>
       </div>
       ${this.renderToggles()}
-      ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
+      <!-- Always mounted, so the panel slides: the dock clips the slide,
+           which moves in from the right when the panel opens. -->
+      <div class="side-panel-dock ${this._showAttachmentsPanel ? 'open' : ''}">
+        <div class="side-panel-slide">
+          ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
+        </div>
+      </div>
+      ${this._renderHearthImage()}
       ${this._showAttachmentsPanel
         ? undefined
         : this.renderAttachmentButton(splitMode ? 'room-split' : 'room')}
@@ -4868,6 +5314,22 @@ export class RoomView extends LitElement {
         flex: 1;
         min-width: 0;
         min-height: 0;
+        /* The docked side panel takes its width out of the room: the room's
+           content ends where the panel starts. updated() writes the
+           variable (0px while the panel is closed). */
+        box-sizing: border-box;
+        padding-right: var(--side-panel-width, 0px);
+        transition: padding-right var(--side-panel-slide-time) ease;
+        /* A paint time for the panel's slide; not a liveness window. */
+        --side-panel-slide-time: 200ms;
+      }
+      :host([side-panel-dragging]) {
+        --side-panel-slide-time: 0s;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        :host {
+          --side-panel-slide-time: 0s;
+        }
       }
 
       main {
@@ -4876,19 +5338,132 @@ export class RoomView extends LitElement {
         background: #2b304a;
       }
 
-      .attachment-panel {
+      /* Docked at the room's right edge, over :host's padding, so it
+         covers no tile. The dock is always there and clips the slide;
+         closed, it is empty and takes no clicks. */
+      .side-panel-dock {
         position: absolute;
         top: 0;
-        bottom: 94px;
+        bottom: 0;
         right: 0;
-        width: 400px;
-        background: linear-gradient(
-          #6f7599c4,
-          #6f7599c4 80%,
-          #6f759979 90%,
-          #6f759900
-        );
-        /* background: #6f7599; */
+        width: var(--side-panel-dock-width, 400px);
+        overflow: hidden;
+        pointer-events: none;
+        z-index: 3;
+      }
+      .side-panel-slide {
+        height: 100%;
+        background: #6f7599;
+        transform: translateX(100%);
+        transition: transform var(--side-panel-slide-time) ease;
+      }
+      .side-panel-dock.open {
+        pointer-events: auto;
+      }
+      .side-panel-dock.open .side-panel-slide {
+        transform: none;
+      }
+      .attachment-panel {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+        padding-left: 6px;
+      }
+
+      .side-panel-resize {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 6px;
+        cursor: col-resize;
+        background: #0e142c55;
+        touch-action: none;
+        z-index: 1;
+      }
+      .side-panel-resize:hover {
+        background: #c6d2ff;
+      }
+
+      .hearth-tab-gear {
+        margin-left: 8px;
+        font-size: 20px;
+        border-radius: 50%;
+        cursor: pointer;
+      }
+      .hearth-tab-gear.open,
+      .hearth-tab-gear:hover {
+        color: #fff;
+      }
+
+      .hearth-off {
+        font: inherit;
+        padding: 4px 8px;
+        border-radius: 6px;
+        border: 1px solid #ffffff40;
+        background: #2b304a;
+        color: #fff;
+        cursor: pointer;
+      }
+      .hearth-off:disabled {
+        cursor: default;
+        opacity: 0.7;
+      }
+
+      .hearth-image-view {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 20;
+        padding: 20px;
+        box-sizing: border-box;
+        background: #050b21e0;
+        cursor: zoom-out;
+      }
+      .hearth-image-frame {
+        position: relative;
+        display: flex;
+        max-width: 100%;
+        max-height: 100%;
+        box-sizing: border-box;
+        border: 3px solid #c6d2ff;
+        border-radius: 10px;
+        background: #0e142c;
+        box-shadow: 0 6px 30px #000a;
+      }
+      .hearth-image-view img {
+        display: block;
+        max-width: 100%;
+        max-height: calc(100vh - 46px);
+        object-fit: contain;
+        border-radius: 7px;
+      }
+      .hearth-image-close {
+        position: absolute;
+        top: -14px;
+        right: -14px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        border: 2px solid #c6d2ff;
+        border-radius: 50%;
+        background: #0e142c;
+        color: #fff;
+        font-size: 18px;
+        cursor: pointer;
+      }
+      .hearth-image-close:hover {
+        background: #c6d2ff;
+        color: #0e142c;
       }
 
       .sidepanel-tabs {
@@ -4899,7 +5474,9 @@ export class RoomView extends LitElement {
       }
 
       .sidepanel-tab {
-        width: 50%;
+        /* Equal shares of the row: two or three tabs. */
+        flex: 1 1 0;
+        min-width: 0;
         height: 40px;
         /* background: #ffffff10; */
         background: linear-gradient(#6f7599c4, #6f759900);
@@ -4915,6 +5492,52 @@ export class RoomView extends LitElement {
         background: linear-gradient(#c6d2ff87, #6f759900);
       }
 
+      .hearth-tab-count {
+        margin-left: 6px;
+        font-size: 14px;
+        padding: 0 6px;
+        border-radius: 8px;
+        background: #17529f;
+        color: #facece;
+      }
+
+      .hearth-panel {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+      }
+
+      .hearth-unread {
+        position: absolute;
+        top: -5px;
+        right: -5px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 24px;
+        height: 24px;
+        padding: 0 5px;
+        box-sizing: border-box;
+        border-radius: 12px;
+        border: 2px solid #0e142c;
+        background: #6482c9;
+        color: #fff;
+        font-family: sans-serif;
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1;
+      }
+
+      .hearth-unread.mentioned {
+        background: #d0342c;
+      }
+
+      .hearth-switch-note {
+        font-size: 12px;
+        opacity: 0.8;
+        margin-left: 18px;
+      }
+
       .tab-selected {
         /* background: #ffffff80; */
         background: linear-gradient(#c6d2ff87, #6f759900);
@@ -4927,7 +5550,9 @@ export class RoomView extends LitElement {
         position: absolute;
         top: 45px;
         bottom: 5px;
-        width: 376px;
+        left: 6px;
+        right: 0;
+        box-sizing: border-box;
         padding: 2px;
       }
 
@@ -4939,7 +5564,7 @@ export class RoomView extends LitElement {
         /* background: linear-gradient(-90deg, #2f3052, #6f7599c4); */
         color: #0d1543;
         font-weight: bold;
-        width: 400px;
+        width: 100%;
         height: 40px;
         justify-content: flex-end;
         align-items: center;
@@ -4979,7 +5604,7 @@ export class RoomView extends LitElement {
       .divider {
         height: 1px;
         border: 0;
-        width: 380px;
+        width: 100%;
         background: #0d1543;
         margin: 0 0 5px 0;
       }
@@ -5167,7 +5792,7 @@ export class RoomView extends LitElement {
       .error-message {
         position: fixed;
         bottom: 10px;
-        right: 10px;
+        right: calc(10px + var(--side-panel-width, 0px));
         padding: 5px 10px;
         border-radius: 10px;
         color: #f8c7c7;
@@ -6240,10 +6865,12 @@ export class RoomView extends LitElement {
         position: fixed;
         font-size: 19px;
         bottom: 10px;
-        right: 10px;
+        /* Beside the docked side panel, not under it. */
+        right: calc(10px + var(--side-panel-width, 0px));
+        transition: right var(--side-panel-slide-time) ease;
         padding: 7px 10px;
         box-sizing: border-box;
-        max-width: calc(100vw - 20px);
+        max-width: calc(100vw - 20px - var(--side-panel-width, 0px));
         border-radius: 37px;
         background: #0e142c;
         color: #facece;

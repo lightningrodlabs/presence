@@ -61,6 +61,13 @@ export interface ConversationPayload {
    */
   cameraOn: boolean | undefined;
   /**
+   * False when this agent asks not to be sent camera video. Each sender
+   * obeys it for this agent alone, on both carriers; audio and screen
+   * shares are not covered. Absent parses to true: a build before the
+   * field receives video.
+   */
+  receiveVideo: boolean;
+  /**
    * Global WebRTC kill switch. When true, this agent will not initiate
    * or accept WebRTC with anyone. Broadcast so remote peers can skip
    * InitRequest attempts entirely rather than timing out.
@@ -93,6 +100,7 @@ export interface ConversationPayload {
 export const DEFAULT_CONVERSATION_PAYLOAD: ConversationPayload = {
   micMuted: true,
   cameraOn: false,
+  receiveVideo: true,
   webrtcDisabled: false,
   disableWebrtcWith: [],
   webrtcImpl: 'fsm',
@@ -211,6 +219,7 @@ export function parseConversationPayload(
     return {
       micMuted: raw.micMuted !== undefined ? !!raw.micMuted : !!raw.muted,
       cameraOn: raw.cameraOn === undefined ? undefined : !!raw.cameraOn,
+      receiveVideo: raw.receiveVideo !== false,
       webrtcDisabled: !!raw.webrtcDisabled,
       disableWebrtcWith: Array.isArray(raw.disableWebrtcWith)
         ? raw.disableWebrtcWith.filter((x: unknown) => typeof x === 'string')

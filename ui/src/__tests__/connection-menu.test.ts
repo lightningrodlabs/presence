@@ -24,6 +24,7 @@ function makeView(carrier: 'webrtc' | 'signals' = 'signals') {
     signalsCadence: () => ({ mode: 'full' }),
     voiceEncoderRunning: true,
   };
+  el._localIntent = { value: { receiveVideo: true } };
   el._receivedDiagnosticLogs = { value: {} };
   el._pendingDiagnosticRequests = { value: {} };
   el._failedDiagnosticRequests = { value: {} };
@@ -314,5 +315,31 @@ describe('log requests name a time span', () => {
     expect(spanSelect(view({ pending: { p1: 1 } }).render()).disabled).toBe(true);
     expect(spanSelect(view({ received: { p1: {} } }).render()).disabled).toBe(true);
     expect(spanSelect(view().render()).disabled).toBe(false);
+  });
+});
+
+describe('the receive-video switch', () => {
+  const box = (el: any) =>
+    renderInto(el._renderConnectionMenu()).host.querySelector('.receive-video-row input') as HTMLInputElement;
+
+  it('is in the menu, shows the intent, and a click asks the store', () => {
+    const el = makeView();
+    el.streamsStore.setReceiveVideo = vi.fn(async () => {});
+    const on = box(el);
+    expect(on.checked).toBe(true);
+    on.checked = false;
+    on.dispatchEvent(new Event('change'));
+    expect(el.streamsStore.setReceiveVideo).toHaveBeenCalledWith(false);
+    el._localIntent.value = { receiveVideo: false };
+    expect(box(el).checked).toBe(false);
+  });
+
+  it('a peer that takes no video is marked in the connection details, others are not', async () => {
+    const el = makeView();
+    el.streamsStore.peerReceivesVideo = (p: string) => p !== 'declines';
+    expect(renderInto(el._renderNoVideoMarker('declines')).host.querySelector('.no-video-marker')).not.toBeNull();
+    expect(renderInto(el._renderNoVideoMarker('receives')).host.querySelector('.no-video-marker')).toBeNull();
+    const tile = (await src()).split('private _renderPeerTile(')[1];
+    expect(tile.indexOf('_renderNoVideoMarker(pubkeyB64)')).toBeGreaterThan(tile.indexOf('${this._showConnectionDetails'));
   });
 });

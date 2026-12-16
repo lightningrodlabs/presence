@@ -48,6 +48,10 @@ export type LocalIntent = {
   mic: { wanted: boolean; muted: boolean; includeSystemAudio: boolean };
   camera: { wanted: boolean };
   screenShare: { wanted: boolean };
+  /** Do we want other people's camera video? Broadcast as
+   *  `ConversationPayload.receiveVideo`, which the senders obey; screen
+   *  shares and audio are not covered. On again at each join. */
+  receiveVideo: boolean;
   webrtc: { enabled: boolean; disabledWith: ReadonlySet<AgentPubKeyB64> };
 };
 
@@ -64,6 +68,7 @@ export type IntentGesture =
   | { type: 'system-audio-off' }         // menu row
   | { type: 'system-audio-ended' }       // gesture-equivalent (see header): host/platform ended the grant
   | { type: 'carrier-mode'; mode: 'webrtc' | 'signals' }
+  | { type: 'receive-video'; on: boolean }
   | { type: 'peer-webrtc'; peer: AgentPubKeyB64; disabled: boolean }
   | { type: 'session-end' };             // disconnect(): all wants drop
 
@@ -106,6 +111,8 @@ export function applyIntentGesture(
         ...intent,
         webrtc: { ...intent.webrtc, enabled: gesture.mode === 'webrtc' },
       };
+    case 'receive-video':
+      return { ...intent, receiveVideo: gesture.on };
     case 'peer-webrtc': {
       const next = new Set(intent.webrtc.disabledWith);
       if (gesture.disabled) next.add(gesture.peer);
@@ -118,6 +125,7 @@ export function applyIntentGesture(
         mic: { wanted: false, muted: intent.mic.muted, includeSystemAudio: false },
         camera: { wanted: false },
         screenShare: { wanted: false },
+        receiveVideo: true,
         // carrier selection survives the session — it is persisted intent
       };
     default: {
@@ -140,6 +148,7 @@ export function initialLocalIntent(local: {
     mic: { wanted: false, muted: true, includeSystemAudio: false },
     camera: { wanted: false },
     screenShare: { wanted: false },
+    receiveVideo: true,
     webrtc: {
       enabled: local.getItem('disableAllWebrtc') !== 'true',
       disabledWith: new Set(),

@@ -21,7 +21,7 @@ import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
-import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
+import { describePeerTile, decideSilenceStamps, expectedPeerCamera, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
   decideMeterLevel,
@@ -105,6 +105,7 @@ import {
   type SystemAudioRequestDecision,
 } from './mic-output-policy';
 import { CameraSource } from './camera-source';
+import { awaitFirstFrame, CAMERA_NO_FRAMES_ERROR, CAMERA_NO_PICTURE_COPY } from './camera-first-frame';
 import { CaptureReconciler } from './capture-reconciler';
 import { PeerAudioLevels } from './peer-audio-levels';
 import { MediaSettings } from './media-settings';
@@ -867,6 +868,7 @@ export class StreamsStore {
       setTimeout: (fn, ms) => this.clock.setTimeout(fn, ms),
       myPubKeyB64: () => this.myPubKeyB64,
       globalPresenceSet: () => this.globalPresenceSet(),
+      isBlocked: k => get(this.blockedAgents).includes(k),
       peerRttEwma: k => this._peerRecord(k)?.signalsRttEwma,
     });
     this.carrierStatsLog = new CarrierStatsLog({
@@ -915,10 +917,8 @@ export class StreamsStore {
         });
         return true;
       },
-      peerCameraOn: k => {
-        const peerConv = get(this._peerModuleStates)[k]?.['conversation'];
-        return peerConv ? parseConversationPayload(peerConv)?.cameraOn : undefined;
-      },
+      peerCameraOn: k => this._expectedPeerCamera(k),
+      peerReceivesVideo: k => this.peerReceivesVideo(k),
       logger: this.logger,
       now: () => this.clock.now(),
     });
@@ -1134,6 +1134,7 @@ export class StreamsStore {
         if (lifecycle.state === 'failed') this._cameraOpenFailed(lifecycle.error);
       },
       now: () => this.clock.now(),
+      firstFrame: track => awaitFirstFrame(track, this.clock),
     });
 
     // Polls the sources' lifecycle on the tick (onLifecycleChange stays a
@@ -1199,6 +1200,7 @@ export class StreamsStore {
       this.captureReconciler.tick().catch(() => {});
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
+      this._reconcileVideoSending();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
       // the reconcilers act on, so a surfaced diff always tracks a
       // reconciliation attempt in flight (never a stale phantom warning).
@@ -1389,7 +1391,7 @@ export class StreamsStore {
     // gesture, so the filmstrip's own camera acquire can't hold the gate
     // true — retiring the consumer-count cycle the old gate dodged.
     const cameraWanted = get(this._localIntent).camera.wanted;
-    const hasTargets = get(this._signalsTargets).size > 0;
+    const hasTargets = this.signalsVideoTargets().size > 0;
     const shouldRun = cameraWanted && hasTargets;
 
     if (shouldRun && !this._filmstripEncoderRunning) {
@@ -2207,6 +2209,7 @@ export class StreamsStore {
     return {
       ...DEFAULT_CONVERSATION_PAYLOAD,
       webrtcDisabled: this.webrtcGloballyDisabled,
+      receiveVideo: get(this._localIntent).receiveVideo,
       // A build without RTCPeerConnection must not invite a WebRTC link.
       caps: this.webrtcSupported
         ? DEFAULT_CONVERSATION_PAYLOAD.caps
@@ -2555,7 +2558,13 @@ export class StreamsStore {
     this._syncCameraOnPayload();
     this._reconcileSignalsVideo();
     this.logger.logCustomMessage(`CameraOpenFailed: camera turned off; error=${error}`);
-    this.eventCallback({ type: 'error', error: 'Camera unavailable — click the camera to try again' });
+    this.eventCallback({
+      type: 'error',
+      error:
+        error === CAMERA_NO_FRAMES_ERROR
+          ? CAMERA_NO_PICTURE_COPY
+          : 'Camera unavailable — click the camera to try again',
+    });
   }
 
   /** The menu row's off gesture: stop the host grant and swap back to the device track. */
@@ -2599,6 +2608,12 @@ export class StreamsStore {
     this.screenShareLinks.disconnectFromPeerScreen(pubKeyB64);
   }
 
+  /**
+   * Cut off one peer in both directions: close the media link and both
+   * screen-share directions here; `_presentPeers` drops them from every
+   * signals send, `_sendPings` skips them, and `_processSignal` drops
+   * what they send. The peer is not told: to them we stop answering.
+   */
   blockAgent(pubKey64: AgentPubKeyB64) {
     const currentlyBlockedAgents = get(this.blockedAgents);
     if (!currentlyBlockedAgents.includes(pubKey64)) {
@@ -2615,6 +2630,8 @@ export class StreamsStore {
       );
     this.disconnectFromPeerVideo(pubKey64, 'block');
     this.disconnectFromPeerScreen(pubKey64);
+    this.screenShareLinks.closeOutgoingScreenShare(pubKey64, 'block');
+    this._clearPeerModuleStates(pubKey64);
     this.clock.setTimeout(() => {
       this._connectionStatuses.update(currentValue => {
         const connectionStatuses = currentValue;
@@ -2624,6 +2641,22 @@ export class StreamsStore {
         return connectionStatuses;
       });
     }, 500);
+  }
+
+  /** Forgets every module state of one peer and tells each module its
+   *  state ended. At a leave, and at a block: `_processSignal` then drops
+   *  their state pushes and pongs, so a share they stop would stay in the
+   *  room (review I1). After an unblock, their next pong restores them. */
+  private _clearPeerModuleStates(pubkeyB64: AgentPubKeyB64) {
+    const peerModules = get(this._peerModuleStates)[pubkeyB64] || {};
+    this._peerModuleStates.update(all => {
+      const updated = { ...all };
+      delete updated[pubkeyB64];
+      return updated;
+    });
+    for (const [moduleId, envelope] of Object.entries(peerModules)) {
+      this._dispatchPeerModuleTransition(pubkeyB64, moduleId, envelope, null);
+    }
   }
 
   unblockAgent(pubKey64: AgentPubKeyB64) {
@@ -3176,6 +3209,7 @@ export class StreamsStore {
       audioLink: this.audioLinkFor(peerB64),
       peerMicMuted: !!payload?.micMuted,
       peerCameraOn: payload?.cameraOn,
+      receiveVideo: get(this._localIntent).receiveVideo,
       slot,
       filmstripShownAgeMs: filmstripController.shownFrameAgeMs(peerB64),
       audioSilentSince: rec?.audioSilentSince,
@@ -3194,9 +3228,7 @@ export class StreamsStore {
    */
   filmstripVideoExpected(peerB64: AgentPubKeyB64): boolean {
     if (!get(this._presentPeers).includes(peerB64)) return false;
-    const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
-    const payload = peerConv ? parseConversationPayload(peerConv) : null;
-    if (payload?.cameraOn !== true) return false;
+    if (this._expectedPeerCamera(peerB64) !== true) return false;
     return !get(this._openConnections)[peerB64]?.connected;
   }
 
@@ -3232,15 +3264,14 @@ export class StreamsStore {
     const now = this.clock.now();
     for (const peerB64 of get(this._presentPeers)) {
       if (peerB64 === this.myPubKeyB64) continue;
-      const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
-      const payload = peerConv ? parseConversationPayload(peerConv) : null;
+      const peerCameraOn = this._expectedPeerCamera(peerB64);
       const slot = get(this._openConnections)[peerB64];
       const videoFlowing =
-        webrtcVideoLive(slot, payload?.cameraOn) || this._filmstripLiveFor(peerB64, now);
+        webrtcVideoLive(slot, peerCameraOn) || this._filmstripLiveFor(peerB64, now);
       const rec = this._ensurePeerRecord(peerB64);
       const next = decideSilenceStamps({
         audioLink: this.audioLinkFor(peerB64),
-        peerCameraOn: payload?.cameraOn,
+        peerCameraOn,
         videoFlowing,
         prev: { audioSilentSince: rec.audioSilentSince, videoSilentSince: rec.videoSilentSince },
         now,
@@ -3497,6 +3528,61 @@ export class StreamsStore {
       out[pubkey] = this.peerLinkFor(pubkey);
     }
     return out;
+  }
+
+  /**
+   * The receive-video switch: ask every sender to stop (or resume)
+   * sending us camera video. The payload is the request; the senders'
+   * `_reconcileVideoSending` and `signalsVideoTargets` obey it.
+   */
+  async setReceiveVideo(on: boolean): Promise<void> {
+    if (get(this._localIntent).receiveVideo === on) return;
+    this._applyIntent({ type: 'receive-video', on });
+    this.logger.logCustomMessage(`Receive video: ${on ? 'on' : 'off'}`);
+    await this._syncConversationPayload({ receiveVideo: on });
+  }
+
+  /** Does this peer want our camera video? True unless its conversation
+   *  payload says no. The ONE read of a peer's `receiveVideo`. */
+  peerReceivesVideo(peerB64: AgentPubKeyB64): boolean {
+    const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
+    return (peerConv ? parseConversationPayload(peerConv)?.receiveVideo : undefined) ?? true;
+  }
+
+  /** `_signalsTargets` without the peers that want no video. */
+  signalsVideoTargets(): ReadonlySet<AgentPubKeyB64> {
+    return new Set([...get(this._signalsTargets)].filter(p => this.peerReceivesVideo(p)));
+  }
+
+  /**
+   * The WebRTC half of obeying a peer's `receiveVideo`. Level-triggered:
+   * each connected link is set to what its peer wants, on the presence
+   * tick and on each pushed conversation payload, so a new link and a
+   * camera track added later are covered within one tick.
+   */
+  private _reconcileVideoSending(): void {
+    for (const [peerB64, slot] of Object.entries(get(this._openConnections))) {
+      if (!slot.connected) continue;
+      const sending = this.peerReceivesVideo(peerB64);
+      this.mediaTransport.setVideoSending(peerB64, sending).then(
+        changed => {
+          if (!changed) return;
+          this.logger.logCustomMessage(
+            `Video to ${peerB64.slice(0, 8)} ${sending ? 'resumed' : 'paused'} at their request`,
+          );
+        },
+        e => console.warn('setVideoSending failed', e),
+      );
+    }
+  }
+
+  /** `expectedPeerCamera` over the peer's payload and our own switch. */
+  private _expectedPeerCamera(peerB64: AgentPubKeyB64): boolean | undefined {
+    const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
+    return expectedPeerCamera(
+      peerConv ? parseConversationPayload(peerConv)?.cameraOn : undefined,
+      get(this._localIntent).receiveVideo,
+    );
   }
 
   /**
@@ -4051,6 +4137,8 @@ export class StreamsStore {
       const next = decision.action === 'set' ? decision.envelope : null;
       this._dispatchPeerModuleTransition(pubkeyB64, envelope.moduleId, prev, next);
       this._dispatchPeerModulePayloadChange(pubkeyB64, envelope.moduleId, prev, next);
+      // At once on a push; the presence tick covers a pong-carried change.
+      if (envelope.moduleId === 'conversation') this._reconcileVideoSending();
     } catch (e) {
       console.warn('Failed to parse ModuleState payload:', e);
     }
@@ -4510,6 +4598,16 @@ export class StreamsStore {
           console.warn('Unknown msg_type:', msgType);
           break;
         }
+        // The ONE inbound gate for a blocked peer: nothing they send is
+        // handled, so no voice plays, no handshake is answered and a late
+        // pong restarts no link. Their leave notice still counts, so the
+        // roster stays true.
+        if (
+          msgType !== 'LeaveUi' &&
+          get(this.blockedAgents).includes(encodeHashToBase64(signal.from_agent))
+        ) {
+          break;
+        }
         switch (msgType) {
           case 'PingUi':
             await this.handlePingUi(signal);
@@ -4587,7 +4685,6 @@ export class StreamsStore {
    */
   async handlePingUi(signal: Extract<RoomSignal, { type: 'Message' }>) {
     const pubkeyB64 = encodeHashToBase64(signal.from_agent);
-    if (get(this.blockedAgents).includes(pubkeyB64)) return;
     // console.log(`Got PingUi from ${pubkeyB64}: `, signal);
 
     const streamInfo = getStreamInfo(this._peerRecords.get(pubkeyB64)?.videoStream);
@@ -4754,16 +4851,7 @@ export class StreamsStore {
       );
     }
 
-    // Clean up module states for this peer (capture pre-image for transition dispatch)
-    const peerModulesAtLeave = get(this._peerModuleStates)[pubkeyB64] || {};
-    this._peerModuleStates.update(all => {
-      const updated = { ...all };
-      delete updated[pubkeyB64];
-      return updated;
-    });
-    for (const [moduleId, envelope] of Object.entries(peerModulesAtLeave)) {
-      this._dispatchPeerModuleTransition(pubkeyB64, moduleId, envelope, null);
-    }
+    this._clearPeerModuleStates(pubkeyB64);
 
     // Fire event so UI updates (peer-leave = agent left the room, distinct from WebRTC disconnect)
     this.eventCallback({ type: 'peer-leave', pubKeyB64: pubkeyB64 });

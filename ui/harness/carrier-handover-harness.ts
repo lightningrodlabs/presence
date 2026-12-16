@@ -273,6 +273,6 @@ function render(): void {
   if (el) el.textContent = JSON.stringify(state(), null, 2);
 }
 
-(globalThis as any).carrierHarness = { start, connect, state };
+(globalThis as any).carrierHarness = { start, connect, state, store: () => store };
 void pingLoop;
 render();

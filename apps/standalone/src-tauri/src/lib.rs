@@ -82,6 +82,7 @@ pub fn run() {
                 .level_for("presence_standalone_lib", log::LevelFilter::Info)
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .manage(UserNetworkConfigPath(paths.user_network_config.clone()))
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)
@@ -105,6 +106,8 @@ pub fn run() {
             asr::asr_warm_up,
             asr::asr_unload,
             asr::asr_transcribe,
+            files::save_file,
+            files::can_save_files,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {

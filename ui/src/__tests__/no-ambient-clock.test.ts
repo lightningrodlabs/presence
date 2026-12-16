@@ -76,6 +76,30 @@ const PINNED_FILES: Array<{
   { relPath: '../streams-store.ts', patterns: FULL_PATTERNS },
   { relPath: '../passive-presence.ts', patterns: FULL_PATTERNS },
   { relPath: '../share-code.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-payload.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-attachment.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/webp-size.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-stream.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-unconfirmed.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-reach-policy.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-history.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-storage.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-image-store.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-host.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-dictation.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/room-hearth.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-file-pacing.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-file-shares.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-file-downloads.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/file-size.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-enabled.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-ack-mark.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/hearth-mentions.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/elements/hearth-text.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/elements/hearth-draft.ts', patterns: FULL_PATTERNS },
+  { relPath: '../hearth/elements/hearth-input-keys.ts', patterns: FULL_PATTERNS },
+  // Formats a given time (`new Date(time)`); `now` is an argument.
+  { relPath: '../hearth/elements/hearth-time.ts', patterns: DISPLAY_FORMATTING_PATTERNS },
   { relPath: '../host/host-kind.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
   // The stand-alone app's speech-to-text: the idle unload runs on the
@@ -107,6 +131,7 @@ const PINNED_FILES: Array<{
   // for ambient time.
   { relPath: '../mic-source.ts', patterns: FULL_PATTERNS },
   { relPath: '../camera-source.ts', patterns: FULL_PATTERNS },
+  { relPath: '../camera-first-frame.ts', patterns: FULL_PATTERNS },
   // Peer-tile round: the policy takes `now` as an input and the stamps
   // come from the store's clock; no ambient time anywhere in it.
   { relPath: '../peer-tile-policy.ts', patterns: FULL_PATTERNS },

@@ -44,6 +44,9 @@ export type DiagnosticsHubBindings = {
   myPubKeyB64: () => AgentPubKeyB64;
   /** StreamsStore.globalPresenceSet(), late-bound (recipient list). */
   globalPresenceSet: () => Set<AgentPubKeyB64>;
+  /** Whether we blocked this peer: a blocked peer gets no log request,
+   *  because its answer would be dropped (`_processSignal`). */
+  isBlocked: (pubKeyB64: AgentPubKeyB64) => boolean;
   /** peer record's signalsRttEwma, read-only (RTT-scaled timeout). */
   peerRttEwma: (k: AgentPubKeyB64) => number | undefined;
 };
@@ -178,7 +181,7 @@ export class DiagnosticsHub {
             ...this._conversationParticipants,
             ...this.bindings.globalPresenceSet(),
           ]),
-        ].filter(a => a !== this.bindings.myPubKeyB64());
+        ].filter(a => a !== this.bindings.myPubKeyB64() && !this.bindings.isBlocked(a));
     if (targetKeys.length === 0) return;
 
     // Clear any prior failed state for these peers — manual re-trigger.

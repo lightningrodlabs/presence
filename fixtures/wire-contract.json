@@ -70,6 +70,7 @@
     "writes": [
       "micMuted",
       "cameraOn",
+      "receiveVideo",
       "webrtcDisabled",
       "disableWebrtcWith",
       "webrtcImpl",
@@ -79,6 +80,7 @@
     "reads": [
       "micMuted",
       "cameraOn",
+      "receiveVideo",
       "webrtcDisabled",
       "disableWebrtcWith",
       "webrtcImpl",

@@ -51,6 +51,11 @@ export type HostView =
       transcript?: TranscriptReveal;
     };
 
+export type SaveFileResult =
+  | { result: 'saved'; where: string }
+  | { result: 'handed-off' }
+  | { result: 'cancelled' };
+
 export interface PresenceHost {
   kind: 'moss' | 'standalone';
   appClient: AppClient;
@@ -82,6 +87,20 @@ export interface PresenceHost {
    *  download uses. Absent in Moss, where `saveJsonFile` (`utils.ts`)
    *  downloads through the page. */
   saveTextFile?(filename: string, text: string): Promise<string>;
+  /** Save a file a member sent (a Hearth download). `filename` is already
+   *  cleaned; an implementation cleans it again and lets the user pick the
+   *  place, or keeps it inside its own target folder.
+   *  The answer says what the host knows: `saved` (the file is on disk, at
+   *  `where`), `cancelled` (the user declined; nothing was written) or
+   *  `handed-off` (the host gave the bytes to something it cannot watch, such
+   *  as a browser download, so it cannot say whether the file was kept).
+   *  Only `saved` lets the caller release the bytes. Absent: the Hearth does
+   *  not offer to download. */
+  saveFile?(filename: string, bytes: Uint8Array): Promise<SaveFileResult>;
+  /** Open an http or https link outside the app (any other scheme is
+   *  ignored). Absent: the host has no way to, and a Hearth link is plain
+   *  text (the stand-alone app until it has an opener command). */
+  openExternal?(url: string): void;
   assets?: HostAssets;
   /** The host's picker, then the capture of the chosen source. `area` is
    *  the part of it the user chose to share, null for all of it. */

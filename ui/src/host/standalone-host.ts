@@ -29,10 +29,9 @@ import { standaloneAsr } from './standalone-asr';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
 
-/** `options.headers` goes with a raw-body call (`asr_transcribe`, whose
- *  `args` is a `Uint8Array`). */
+/** `options.headers` go with a raw (`Uint8Array`) payload, where the payload has no room for named arguments. */
 export type StandaloneBridge = {
-  invoke(cmd: string, args?: unknown, options?: { headers: Record<string, string> }): Promise<unknown>;
+  invoke(cmd: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown>;
 };
 
 /** Where the stand-alone app keeps our own profile, as `{ nickname }`. */
@@ -42,18 +41,14 @@ export const OWN_PROFILE_KEY = 'standaloneProfile';
 export function tauriBridge(): StandaloneBridge | undefined {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals) return undefined;
-  // Tauri's own `invoke` also takes raw bytes as `args` and an `options`
-  // argument with headers. `@holochain/client` types the two-argument
-  // form it uses, so the full form is spelled here.
-  const invoke = internals.invoke as unknown as (
+  // The client's type declares two parameters; Tauri's `invoke` takes the
+  // request options (headers) as a third.
+  const invoke = internals.invoke as (
     cmd: string,
-    args?: Record<string, unknown> | Uint8Array,
-    options?: { headers: Record<string, string> }
+    args?: unknown,
+    options?: { headers?: Record<string, string> },
   ) => Promise<unknown>;
-  return {
-    invoke: (cmd, args, options) =>
-      invoke(cmd, args as Record<string, unknown> | Uint8Array | undefined, options),
-  };
+  return { invoke: (cmd, args, options) => invoke(cmd, args, options) };
 }
 
 /** A space as `list_spaces` and `join_space` serialize it. */
@@ -242,6 +237,10 @@ export async function connectStandaloneHost(args: {
   const peerProfiles = new PeerProfiles(storage, encodeHashToBase64(myPubKey));
   const own = standaloneOwnProfile(storage);
   const ownProfile = () => own.get();
+  // False on Android and iOS: Android passes no raw IPC body and neither
+  // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
+  // Hearth disables Accept and says why.
+  const canSaveFiles = (await bridge.invoke('can_save_files').catch(() => false)) === true;
 
   return {
     kind: 'standalone',
@@ -274,6 +273,15 @@ export async function connectStandaloneHost(args: {
     speechModels: asr.speechModels,
     saveTextFile: async (filename, text) =>
       (await bridge.invoke('save_text_file', { filename, text })) as string,
+    // The bytes go as the raw request body (a `Uint8Array`), so a 100 MB file
+    // crosses the IPC once, as bytes, not as a JSON array or base64 text. The
+    // name rides in a header, percent-encoded, because headers are ASCII.
+    saveFile: !canSaveFiles ? undefined : async (filename, bytes) => {
+      const where = (await bridge.invoke('save_file', bytes, {
+        headers: { 'x-file-name': encodeURIComponent(filename) },
+      })) as string | null;
+      return where ? { result: 'saved', where } : { result: 'cancelled' };
+    },
     // Stops the client's signal subscription (the plugin's
     // `holochain://signal` listener). The window's signals follow the
     // window's binding, so without this a dropped client keeps receiving
