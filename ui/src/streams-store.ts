@@ -20,7 +20,7 @@ import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-re
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
-import { DEFAULT_MEDIA_PREFERENCE } from './live-endpoint';
+import { DEFAULT_MEDIA_PREFERENCE, type MediaPreference } from './live-endpoint';
 import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
@@ -445,6 +445,22 @@ export class StreamsStore {
    */
   get webrtcGloballyDisabled(): boolean {
     return !get(this._localIntent).webrtc.enabled;
+  }
+
+  /** The carrier this user prefers, from `localIntent.media.preference`. */
+  get mediaPreference(): MediaPreference {
+    return get(this._localIntent).media.preference;
+  }
+
+  /**
+   * Gesture entry point: record the carrier preference, persist it and
+   * announce it in the conversation payload. Only the announcement and
+   * the stored key change here, links are not torn down.
+   */
+  async setMediaPreference(preference: MediaPreference): Promise<void> {
+    this._applyIntent({ type: 'media-preference', preference });
+    this.deps.storage.local.setItem('mediaPreference', preference);
+    await this._syncConversationPayload({ mediaPreference: preference });
   }
 
   /**
@@ -2202,6 +2218,7 @@ export class StreamsStore {
     return {
       ...DEFAULT_CONVERSATION_PAYLOAD,
       webrtcDisabled: this.webrtcGloballyDisabled,
+      mediaPreference: this.mediaPreference,
     };
   }
 

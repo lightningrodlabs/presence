@@ -59,6 +59,7 @@ const ALLOWED_CALL_SITES: Array<[name: string, header: RegExp]> = [
   // platform refused or failed a camera open; only a click asks again.
   ['_cameraOpenFailed', /^  private _cameraOpenFailed\(/],
   ['setCarrierMode', /^  async setCarrierMode\(mode: 'webrtc' \| 'signals'\): Promise<void> \{/],
+  ['setMediaPreference', /^  async setMediaPreference\(/],
   ['setPeerCarrier', /^  async setPeerCarrier\(/],
 ];
 

@@ -47,6 +47,7 @@ function baseIntent(): LocalIntent {
     camera: { wanted: false },
     screenShare: { wanted: false },
     webrtc: { enabled: true, disabledWith: new Set() },
+    media: { preference: 'webrtc-first' },
   };
 }
 

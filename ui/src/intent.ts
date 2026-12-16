@@ -1,4 +1,9 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
+import {
+  DEFAULT_MEDIA_PREFERENCE,
+  parseMediaPreference,
+  type MediaPreference,
+} from './live-endpoint';
 
 /**
  * LocalIntent — the durable record of what the user last asked for.
@@ -49,6 +54,10 @@ export type LocalIntent = {
   camera: { wanted: boolean };
   screenShare: { wanted: boolean };
   webrtc: { enabled: boolean; disabledWith: ReadonlySet<AgentPubKeyB64> };
+  /** Which carrier a link tries first, WebRTC or iroh-live. Persisted
+   *  ('mediaPreference' in local storage) and announced in the
+   *  conversation payload. It survives the session like `webrtc`. */
+  media: { preference: MediaPreference };
 };
 
 export type IntentGesture =
@@ -64,6 +73,7 @@ export type IntentGesture =
   | { type: 'system-audio-off' }         // menu row
   | { type: 'system-audio-ended' }       // gesture-equivalent (see header): host/platform ended the grant
   | { type: 'carrier-mode'; mode: 'webrtc' | 'signals' }
+  | { type: 'media-preference'; preference: MediaPreference }
   | { type: 'peer-webrtc'; peer: AgentPubKeyB64; disabled: boolean }
   | { type: 'session-end' };             // disconnect(): all wants drop
 
@@ -106,6 +116,8 @@ export function applyIntentGesture(
         ...intent,
         webrtc: { ...intent.webrtc, enabled: gesture.mode === 'webrtc' },
       };
+    case 'media-preference':
+      return { ...intent, media: { preference: gesture.preference } };
     case 'peer-webrtc': {
       const next = new Set(intent.webrtc.disabledWith);
       if (gesture.disabled) next.add(gesture.peer);
@@ -143,6 +155,10 @@ export function initialLocalIntent(local: {
     webrtc: {
       enabled: local.getItem('disableAllWebrtc') !== 'true',
       disabledWith: new Set(),
+    },
+    media: {
+      preference:
+        parseMediaPreference(local.getItem('mediaPreference')) ?? DEFAULT_MEDIA_PREFERENCE,
     },
   };
 }

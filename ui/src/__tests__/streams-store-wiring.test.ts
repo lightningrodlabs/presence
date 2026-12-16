@@ -5038,6 +5038,39 @@ describe('a join with WebRTC already off announces it (field run 2026-11-30)', (
   });
 });
 
+describe('the media preference', () => {
+  const myConversation = (store: StreamsStore) =>
+    parseConversationPayload(get(store._myModuleStates)['conversation']);
+
+  it('a store whose storage holds live-first announces it in its first payload', async () => {
+    const { store } = makeStarted(f => {
+      f.local.setItem('mediaPreference', 'live-first');
+    });
+    await store.activateModule('conversation');
+    expect(myConversation(store)?.mediaPreference).toBe('live-first');
+    expect(store.mediaPreference).toBe('live-first');
+  });
+
+  it('a default store announces webrtc-first (negative control)', async () => {
+    const { store } = makeStarted();
+    await store.activateModule('conversation');
+    expect(myConversation(store)?.mediaPreference).toBe('webrtc-first');
+  });
+
+  it('setMediaPreference sends a ModuleState holding it and stores the key', async () => {
+    const { store, clock, bus, local } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    await store.setMediaPreference('live-first');
+    expect(store.mediaPreference).toBe('live-first');
+    expect(local.getItem('mediaPreference')).toBe('live-first');
+    const sent = bus.sentOfType('ModuleState');
+    expect(sent).toHaveLength(1);
+    const body = JSON.parse(sent[0].payload!);
+    expect(body.moduleId).toBe('conversation');
+    expect(JSON.parse(body.payload).mediaPreference).toBe('live-first');
+  });
+});
+
 /**
  * The signals-media host seam (adoption round, 2026-12-02). The carriers
  * live in `@lightningrodlabs/signals-media`; what is Presence's is the

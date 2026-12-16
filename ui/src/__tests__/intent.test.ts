@@ -18,6 +18,7 @@ const INITIAL: LocalIntent = {
   camera: { wanted: false },
   screenShare: { wanted: false },
   webrtc: { enabled: true, disabledWith: new Set() },
+  media: { preference: 'webrtc-first' },
 };
 
 describe('applyIntentGesture: each gesture from the initial state', () => {
@@ -106,6 +107,7 @@ describe('applyIntentGesture: session-end preserves carrier selection', () => {
       camera: { wanted: true },
       screenShare: { wanted: true },
       webrtc: { enabled: false, disabledWith: new Set(['peerA']) },
+      media: { preference: 'webrtc-first' },
     };
     const next = applyIntentGesture(busy, { type: 'session-end' });
     expect(next.mic.wanted).toBe(false);
@@ -195,5 +197,38 @@ describe('system audio rides the mic: what clears it and what does not', () => {
 
   it('initialLocalIntent starts with includeSystemAudio false', () => {
     expect(initialLocalIntent({ getItem: () => null }).mic.includeSystemAudio).toBe(false);
+  });
+});
+
+describe('the media preference', () => {
+  it('the gesture sets the preference and changes nothing else', () => {
+    expect(
+      applyIntentGesture(INITIAL, { type: 'media-preference', preference: 'live-first' }),
+    ).toEqual({ ...INITIAL, media: { preference: 'live-first' } });
+  });
+
+  it('session-end keeps the preference', () => {
+    const live: LocalIntent = { ...INITIAL, media: { preference: 'live-first' } };
+    expect(applyIntentGesture(live, { type: 'session-end' }).media).toEqual({
+      preference: 'live-first',
+    });
+  });
+
+  it('initialLocalIntent reads a stored live-first', () => {
+    const intent = initialLocalIntent({
+      getItem: k => (k === 'mediaPreference' ? 'live-first' : null),
+    });
+    expect(intent.media.preference).toBe('live-first');
+  });
+
+  it('a bad stored value gives the default', () => {
+    const intent = initialLocalIntent({
+      getItem: k => (k === 'mediaPreference' ? 'carrier-pigeon' : null),
+    });
+    expect(intent.media.preference).toBe('webrtc-first');
+  });
+
+  it('no stored value gives the default', () => {
+    expect(initialLocalIntent({ getItem: () => null }).media.preference).toBe('webrtc-first');
   });
 });
