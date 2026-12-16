@@ -5412,7 +5412,10 @@ export class RoomView extends LitElement {
          closed, it is empty and takes no clicks. */
       .side-panel-dock {
         position: absolute;
-        top: 0;
+        /* Absolute against the viewport (no positioned ancestor), so
+           <presence-root>'s safe-area padding does not move it: start
+           below the status bar and camera cut-out (viewport-fit=cover). */
+        top: env(safe-area-inset-top, 0px);
         bottom: 0;
         right: 0;
         width: var(--side-panel-dock-width, 400px);
@@ -5432,12 +5435,17 @@ export class RoomView extends LitElement {
       .side-panel-dock.open .side-panel-slide {
         transform: none;
       }
+      /* The dock reaches the screen's bottom and right edges, so its
+         content clears the home indicator and a landscape cut-out, as
+         the toolbar and the More sheet do (viewport-fit=cover). */
       .attachment-panel {
         position: relative;
         width: 100%;
         height: 100%;
         box-sizing: border-box;
         padding-left: 6px;
+        padding-right: env(safe-area-inset-right, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
       }
 
       .side-panel-resize {
@@ -5831,6 +5839,14 @@ export class RoomView extends LitElement {
          so the panel's button shows here. */
       .attachments-btn.panel {
         z-index: 2;
+      }
+      /* The room-level buttons are absolute against the viewport (no
+         positioned ancestor), so they clear the status bar and a landscape
+         cut-out themselves, like .self-thumbnail (viewport-fit=cover). */
+      .attachments-btn.room,
+      .attachments-btn.room-split {
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
       }
       @media not (max-aspect-ratio: 1/1) {
         .attachments-btn.panel { display: none; }
