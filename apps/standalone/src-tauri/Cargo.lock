@@ -3193,7 +3193,7 @@ dependencies = [
 [[package]]
 name = "holochain-conductor-runtime"
 version = "0.2.0"
-source = "git+https://github.com/zippy/runtime-tauri?rev=e238fc04637fa33f8eb5afc580b1709df1a305f0#e238fc04637fa33f8eb5afc580b1709df1a305f0"
+source = "git+https://github.com/zippy/runtime-tauri?rev=bf4d7bbcba8051db6044fba9cc8c4187b165a57b#bf4d7bbcba8051db6044fba9cc8c4187b165a57b"
 dependencies = [
  "base64 0.23.1",
  "holochain",
@@ -9188,7 +9188,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-holochain"
 version = "0.2.0"
-source = "git+https://github.com/zippy/runtime-tauri?rev=e238fc04637fa33f8eb5afc580b1709df1a305f0#e238fc04637fa33f8eb5afc580b1709df1a305f0"
+source = "git+https://github.com/zippy/runtime-tauri?rev=bf4d7bbcba8051db6044fba9cc8c4187b165a57b#bf4d7bbcba8051db6044fba9cc8c4187b165a57b"
 dependencies = [
  "app_dirs2",
  "base64 0.23.1",
