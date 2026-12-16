@@ -3574,7 +3574,26 @@ export class StreamsStore {
         e => console.warn('setVideoSending failed', e),
       );
     }
+    // The signals half (`signalsVideoTargets` obeys the wish): the same log
+    // line when a signals target's wish changes, for parity with WebRTC.
+    const targets = get(this._signalsTargets);
+    for (const peerB64 of targets) {
+      const declined = !this.peerReceivesVideo(peerB64);
+      if (declined === this._signalsVideoDeclined.has(peerB64)) continue;
+      if (declined) this._signalsVideoDeclined.add(peerB64);
+      else this._signalsVideoDeclined.delete(peerB64);
+      this.logger.logCustomMessage(
+        `Video to ${peerB64.slice(0, 8)} ${declined ? 'paused' : 'resumed'} at their request (signals)`,
+      );
+    }
+    for (const peerB64 of this._signalsVideoDeclined) {
+      if (!targets.has(peerB64)) this._signalsVideoDeclined.delete(peerB64);
+    }
   }
+
+  /** Signals targets whose payload declines our video, as last logged by
+   *  `_reconcileVideoSending`. Log state only; `signalsVideoTargets` decides. */
+  private _signalsVideoDeclined = new Set<AgentPubKeyB64>();
 
   /** `expectedPeerCamera` over the peer's payload and our own switch. */
   private _expectedPeerCamera(peerB64: AgentPubKeyB64): boolean | undefined {

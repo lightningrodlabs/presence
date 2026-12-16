@@ -6286,6 +6286,25 @@ describe('receive-video switch: a peer that asks for no video gets none from us'
     expect([...voiceHostFor(store).targets()].sort()).toEqual([peerA, peerB].sort());
   });
 
+  it('signals: the pause and the resume are logged once each, as on WebRTC', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    const lines = () => logger.customMessages.filter(m => m.includes('at their request (signals)'));
+    await bus.deliver(push(peerAKey, clock, {}));
+    expect(lines()).toEqual([]);
+    clock.advance(1);
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+    expect(lines()).toEqual([`Video to ${peerA.slice(0, 8)} paused at their request (signals)`]);
+    // A repeat of the same wish logs nothing.
+    clock.advance(1);
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: false }));
+    expect(lines()).toHaveLength(1);
+    clock.advance(1);
+    await bus.deliver(push(peerAKey, clock, { receiveVideo: true }));
+    expect(lines()[1]).toBe(`Video to ${peerA.slice(0, 8)} resumed at their request (signals)`);
+    expect(lines()).toHaveLength(2);
+  });
+
   it('signals: the camera encoder does not run when nobody wants video', async () => {
     const start = vi.spyOn(filmstripController, 'startCapture').mockResolvedValue(true);
     const stop = vi.spyOn(filmstripController, 'stopCapture').mockResolvedValue(undefined);
