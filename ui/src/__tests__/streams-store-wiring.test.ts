@@ -7793,6 +7793,15 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(t.store._peerRecords.get(peerLower)?.liveSub).toBeUndefined();
     });
 
+    it('M5: a pong with no data still reaches the pong drive', async () => {
+      const s = await liveSeat({ preference: 'live-first' });
+      const drive = vi.spyOn(s.store.mediaLinks, 'drivePong');
+      const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await s.bus.deliver(message(peerLowerKey, 'PongUi', JSON.stringify({ formatVersion: 1 })));
+      expect(drive).toHaveBeenCalledTimes(1);
+      quiet.mockRestore();
+    });
+
     it('I5: one LiveLink line per change of attempt, our half or the peer half', async () => {
       const s = await subscribedSeat();
       const lines = () => s.logger.customMessages.filter(m => m.startsWith('LiveLink '));

@@ -5124,12 +5124,16 @@ export class StreamsStore {
     }
 
     // The peer's report of its live receive half, before the media drive
-    // reads it (`LiveLinks.attemptFor`).
-    this.liveLinks.onPong(
-      pubkeyB64,
-      metaData.data.peerLinks?.[this.myPubKeyB64],
-      typeof metaData.data.moduleStatesAt === 'number' ? metaData.data.moduleStatesAt : undefined,
-    );
+    // reads it (`LiveLinks.attemptFor`). A pong with no `data` carries no
+    // report and still reaches the drive below (M5).
+    const pongData = metaData.data as PongMetaDataV1 | undefined;
+    if (pongData) {
+      this.liveLinks.onPong(
+        pubkeyB64,
+        pongData.peerLinks?.[this.myPubKeyB64],
+        typeof pongData.moduleStatesAt === 'number' ? pongData.moduleStatesAt : undefined,
+      );
+    }
     await this.mediaLinks.drivePong(pubkeyB64, signal.from_agent, metaDataExt, now);
     this._drivePongScreenShare(pubkeyB64, now);
   }
