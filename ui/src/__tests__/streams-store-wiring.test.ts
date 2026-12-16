@@ -6380,3 +6380,36 @@ describe('receive-video switch: a peer that asks for no video gets none from us'
     expect(logger.eventsNamed('ReconcileVideo')).toHaveLength(1); // control
   });
 });
+
+describe('connection epochs outrank a restarted store (2026-12-16 call, VeR restart)', () => {
+  /** A started store on its own clock, as a page that started at `startMs`. */
+  function startedAt(startMs: number) {
+    const clock = new ManualClock(startMs);
+    const fakes = makeFakeDeps({ clock, myPubKey });
+    const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
+    store.start();
+    live.push(store);
+    return { ...fakes, clock, store };
+  }
+
+  async function initiate(s: ReturnType<typeof startedAt>, connectionId: string): Promise<number> {
+    s.store._ensurePeerRecord(peerA).pendingInits = [{ connectionId, t0: s.clock.now() }];
+    await s.bus.deliver(
+      message(peerAKey, 'InitAccept', JSON.stringify({ connection_id: connectionId, connection_type: 'video' }))
+    );
+    const calls = s.transports.media!.ensureCalls;
+    const call = calls[calls.length - 1];
+    return (call.opts as { epoch: number }).epoch;
+  }
+
+  it('a store started later allocates a higher epoch than the attempt of the store it replaced', async () => {
+    const old = startedAt(1_000_000);
+    const oldEpoch = await initiate(old, 'old-1');
+
+    // The page restarts 15 s later. Before the change both stores began at
+    // epoch 1, and every peer dropped the new store's offers as stale
+    // ("Dropped stale offer: epoch 1 < current 3" in the 2026-12-16 export).
+    const restarted = startedAt(1_015_000);
+    expect(await initiate(restarted, 'new-1')).toBeGreaterThan(oldEpoch);
+  });
+});
