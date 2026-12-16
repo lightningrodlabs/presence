@@ -3419,7 +3419,9 @@ export class StreamsStore {
   /** Is a WebRTC link expected with this peer? The same predicate both
    *  handshake ends apply (`decideWebrtcEligibility`, role-symmetric). */
   private _webrtcExpectedFor(peerB64: AgentPubKeyB64): boolean {
-    // Task 12 reads the attempt here.
+    // The tile's answer ignores the attempt. The handshake ends read the
+    // attempt through `decideWebrtcEligibility`'s `attempt` input
+    // (media-links.ts).
     return this._webrtcEligibleIgnoringAttempt(peerB64);
   }
 

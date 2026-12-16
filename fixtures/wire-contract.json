@@ -106,5 +106,16 @@
     "moduleStates",
     "moduleStatesAt",
     "profileHash"
+  ],
+  "peerLink": [
+    "audioLink",
+    "carrier",
+    "audio",
+    "video",
+    "lastSeen",
+    "relayed",
+    "relayOwnEnd",
+    "forcedTurn",
+    "liveRx"
   ]
 }
