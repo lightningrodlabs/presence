@@ -1,0 +1,253 @@
+name: standalone-release
+# One GitHub release of the stand-alone Presence app (apps/standalone) with
+# every platform's installers: Linux, macOS and Windows
+# (standalone-build-desktop.yaml), the Android APK
+# (standalone-build-android.yaml), and the iOS build, which goes to
+# TestFlight (standalone-build-ios.yaml). Every build is a release build on
+# Moss's production bootstrap server and relay, bundling the RELEASED happ of
+# ui/package.json's version, so the ref must have that version's entry in
+# fixtures/releases.json (docs/RELEASING.md, step 8).
+#
+# Run by hand from the Actions tab ("Run workflow"). GitHub shows that button
+# only for a workflow on the repository's default branch.
+#   kind test     a prerelease tagged standalone-v<version>-test.<build>
+#   kind release  a release tagged standalone-v<version>, refused if one
+#                 exists; it is not marked latest, so the Moss release
+#                 v<version> stays the repository's latest
+# The release is created as a draft. The builds upload workflow artifacts
+# only, and the publish job attaches them to the draft and publishes it when
+# every chosen build passed. A run with a failed build leaves the draft, with
+# the installers that did build, and no tag; publish or delete it by hand.
+#
+# <build> is the run number plus 100. It names the test files and is the iOS
+# build number on TestFlight, which must be new for each upload of one
+# version. The offset keeps both above the numbers the two workflows this one
+# replaced used (standalone-desktop-build, up to test.34, and
+# standalone-mobile-build, up to TestFlight build 21, on 2026-12-16).
+#
+# A pull request that changes these workflows or the build inputs below
+# builds every platform (iOS for the simulator, from a branch of this
+# repository only) and creates no release.
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 'test: a prerelease. release: the version''s stand-alone release.'
+        required: true
+        type: choice
+        options: [test, release]
+        default: test
+      release_notes:
+        description: 'Short note shown on the release page'
+        required: false
+        default: 'Stand-alone test build.'
+      desktop:
+        description: 'Linux, macOS and Windows installers'
+        type: boolean
+        default: true
+      android:
+        description: 'Android APK'
+        type: boolean
+        default: true
+      ios:
+        description: 'iOS build uploaded to TestFlight'
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - .github/workflows/standalone-release.yaml
+      - .github/workflows/standalone-build-*.yaml
+      - apps/standalone/src-tauri/gen/android/**
+      - apps/standalone/src-tauri/gen/apple/**
+      - apps/standalone/src-tauri/Cargo.lock
+      - apps/standalone/src-tauri/Info.ios.plist
+      # The speech engine compiles whisper.cpp inside the Rust build, with
+      # its own flags (`.cargo/config.toml`), on each platform.
+      - apps/standalone/src-tauri/.cargo/**
+      - apps/standalone/src-tauri/src/asr.rs
+
+# A second run by hand waits for the first, so no draft is left half-filled
+# by a cancel. A newer push to a pull request cancels the older build.
+concurrency:
+  group: standalone-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      build: ${{ steps.names.outputs.BUILD }}
+      suffix: ${{ steps.names.outputs.SUFFIX }}
+      tag: ${{ steps.names.outputs.TAG }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Names
+        id: names
+        env:
+          KIND: ${{ github.event_name == 'workflow_dispatch' && inputs.kind || 'test' }}
+        run: |
+          VERSION=$(node -p "require('./ui/package.json').version")
+          BUILD=$(( ${{ github.run_number }} + 100 ))
+          if [ "$KIND" = release ]; then
+            TAG="standalone-v${VERSION}"
+            SUFFIX=""
+            TITLE="Presence stand-alone ${VERSION}"
+          else
+            TAG="standalone-v${VERSION}-test.${BUILD}"
+            SUFFIX="-test.${BUILD}"
+            TITLE="Presence stand-alone ${VERSION} (test ${BUILD})"
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "BUILD=$BUILD"
+            echo "TAG=$TAG"
+            echo "SUFFIX=$SUFFIX"
+            echo "TITLE=$TITLE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: The version's released happ is recorded
+        # The builds refuse it too, but later and once per platform.
+        run: |
+          node -e '
+            const v = require("./ui/package.json").version;
+            const r = require("./fixtures/releases.json");
+            const list = Array.isArray(r) ? r : (r.releases || []);
+            if (!list.some((e) => e.version === v)) {
+              console.error(`::error::fixtures/releases.json has no entry for ${v}; finish the release ceremony (docs/RELEASING.md, step 8) first.`);
+              process.exit(1);
+            }'
+
+      - name: Create the draft release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KIND: ${{ inputs.kind }}
+          TAG: ${{ steps.names.outputs.TAG }}
+          TITLE: ${{ steps.names.outputs.TITLE }}
+          VERSION: ${{ steps.names.outputs.VERSION }}
+          BUILD: ${{ steps.names.outputs.BUILD }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          DESKTOP: ${{ inputs.desktop }}
+          ANDROID: ${{ inputs.android }}
+          IOS: ${{ inputs.ios }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::The release $TAG exists already."
+            exit 1
+          fi
+          {
+            printf '%s\n\n## Read before installing\n\n' "$RELEASE_NOTES"
+            echo "- The app joins Moss's production network. Paste or scan a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space."
+            echo "- Each install is a new agent, not your Moss identity."
+            if [ "$DESKTOP" = true ]; then
+              echo "- macOS: the builds are signed and notarized. The aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). Both are built on an Apple silicon Mac; the x64 one is cross-compiled."
+              echo "- Windows: the build is not signed. SmartScreen asks first: choose More info, then Run anyway."
+              echo "- Linux: audio and video go over Holochain signals only, because WebKitGTK has no WebRTC."
+            fi
+            if [ "$ANDROID" = true ]; then
+              echo "- Android: for arm64 phones (Android 7 and later). Download the .apk on the phone, open it, and allow your browser to install apps when Android asks."
+              echo "- The APK is a debug build. If an earlier build is installed and Android refuses the update (the signatures differ), uninstall the earlier one first. That deletes its spaces. A debug build lets anyone with adb access to the unlocked phone copy the app's data, its agent keys included."
+            fi
+            if [ "$IOS" = true ]; then
+              echo "- iOS: build ${BUILD} of version ${VERSION} goes to TestFlight. Testers get it from the TestFlight app."
+            fi
+            if [ "$ANDROID" = true ] || [ "$IOS" = true ]; then
+              echo "- On a phone, a file received in the Hearth cannot be saved yet, and the call stops when the app goes to the background."
+            fi
+          } > notes.md
+          cat notes.md
+          FLAGS=(--draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md)
+          if [ "$KIND" = test ]; then FLAGS+=(--prerelease); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${FLAGS[@]}"
+
+  desktop:
+    needs: [prepare]
+    if: github.event_name == 'pull_request' || inputs.desktop
+    permissions:
+      contents: read
+    uses: ./.github/workflows/standalone-build-desktop.yaml
+    secrets: inherit
+    with:
+      build_number: ${{ needs.prepare.outputs.build }}
+      file_suffix: ${{ needs.prepare.outputs.suffix }}
+      sign: ${{ github.event_name == 'workflow_dispatch' }}
+
+  android:
+    needs: [prepare]
+    if: github.event_name == 'pull_request' || inputs.android
+    permissions:
+      contents: read
+    uses: ./.github/workflows/standalone-build-android.yaml
+    secrets: inherit
+    with:
+      build_number: ${{ needs.prepare.outputs.build }}
+      file_suffix: ${{ needs.prepare.outputs.suffix }}
+
+  ios:
+    needs: [prepare]
+    # The self-hosted Mac also runs the TestFlight upload, which holds the
+    # App Store Connect key, so a fork's pull request does not build there.
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.ios)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/standalone-build-ios.yaml
+    secrets: inherit
+    with:
+      build_number: ${{ needs.prepare.outputs.build }}
+      simulator: ${{ github.event_name == 'pull_request' }}
+      testflight: ${{ github.event_name == 'workflow_dispatch' }}
+
+  # On a hosted runner, because the self-hosted Mac has no `gh` (an upload
+  # there failed with exit 127 on 2026-12-12).
+  publish:
+    needs: [prepare, desktop, android, ios]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: presence-standalone-*-${{ needs.prepare.outputs.build }}
+          path: out
+          merge-multiple: true
+
+      - name: Attach the installers to the draft
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mkdir -p out
+          ls -l out
+          if [ -n "$(ls out)" ]; then
+            gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"
+          fi
+
+      - name: Publish, if every chosen build passed
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          KIND: ${{ inputs.kind }}
+          DESKTOP: ${{ needs.desktop.result }}
+          ANDROID: ${{ needs.android.result }}
+          IOS: ${{ needs.ios.result }}
+        run: |
+          failed=""
+          for name in DESKTOP ANDROID IOS; do
+            case "${!name}" in
+              success|skipped) ;;
+              *) failed="$failed $name=${!name}" ;;
+            esac
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Not published:$failed. The draft $TAG keeps what built; publish or delete it by hand."
+            exit 1
+          fi
+          if [ "$KIND" = release ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi

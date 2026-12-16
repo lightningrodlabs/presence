@@ -1,82 +1,33 @@
-name: standalone-desktop-build
-# Test builds of the stand-alone Presence app (apps/standalone) for Linux,
-# macOS (Apple silicon and Intel) and Windows. A run by hand signs and notarizes
-# the macOS builds (Windows is unsigned), on Moss's production bootstrap
-# server and relay (a release build; network.rs), bundling the RELEASED happ of
-# ui/package.json's version (scripts/fetch-released-happ.mjs), so a share code
-# from a Moss group joins.
+name: standalone-build-desktop
+# The desktop installers of the stand-alone Presence app (apps/standalone):
+# Linux (.deb, AppImage), macOS (Apple silicon and Intel .dmg) and Windows
+# (NSIS installer). A release build on Moss's production bootstrap server and
+# relay (network.rs), bundling the RELEASED happ of ui/package.json's version
+# (scripts/fetch-released-happ.mjs), so a share code from a Moss group joins.
 #
-# Run by hand from the Actions tab ("Run workflow"): each run creates a GitHub
-# prerelease tagged standalone-v<version>-test.<run number> and uploads the
-# installers to it. GitHub shows that button only for a workflow on the
-# repository's default branch.
-#
-# A pull request that changes this file builds the three platforms too, so a
-# change to the build is tried before it is merged. It uploads workflow
-# artifacts and creates no release.
+# Called by standalone-release.yaml, which owns the GitHub release. This
+# workflow only builds and uploads the installers as workflow artifacts named
+# presence-standalone-<platform>-<build number>.
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      release_notes:
-        description: 'Short note shown on the release page'
+      build_number:
+        description: 'Number in the artifact names'
+        required: true
+        type: string
+      file_suffix:
+        description: 'Added to each installer name before its extension, for example -test.135; empty for a release'
         required: false
-        default: 'Stand-alone test build.'
-  pull_request:
-    paths:
-      - .github/workflows/standalone-desktop-build.yaml
-      # The speech engine compiles whisper.cpp inside the Rust build, with
-      # its own flags (`.cargo/config.toml`), on each desktop platform.
-      - apps/standalone/src-tauri/Cargo.lock
-      - apps/standalone/src-tauri/.cargo/**
-      - apps/standalone/src-tauri/src/asr.rs
-
-concurrency:
-  group: standalone-desktop-build-${{ github.ref }}
-  cancel-in-progress: true
+        type: string
+        default: ''
+      sign:
+        description: 'Sign and notarize the macOS builds'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
-  create-release:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.tag.outputs.TAG }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Compute tag
-        id: tag
-        shell: bash
-        run: |
-          VERSION=$(node -p "require('./ui/package.json').version")
-          echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "TAG=standalone-v${VERSION}-test.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-
-      - name: Create prerelease
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
-        shell: bash
-        run: |
-          gh release create "${{ steps.tag.outputs.TAG }}" \
-            --title "Presence stand-alone ${{ steps.tag.outputs.VERSION }} (test ${{ github.run_number }})" \
-            --target "${{ github.sha }}" \
-            --prerelease \
-            --notes "${RELEASE_NOTES}
-
-          ## Read before installing
-
-          - The macOS builds are signed and notarized. The Windows build is not signed: SmartScreen asks first, choose More info, then Run anyway.
-          - The app joins Moss's production network. Paste a share code from Presence in Moss (lobby menu: Invite to the stand-alone app) to join that group's space.
-          - Each install is a new agent, not your Moss identity.
-          - On Linux, audio and video go over Holochain signals only: WebKitGTK has no WebRTC.
-          - macOS: the aarch64 .dmg is for Apple silicon, the x64 .dmg for Intel Macs (it also runs on Apple silicon through Rosetta). Both are built on an Apple silicon Mac; the x64 one is cross-compiled."
-
   build:
-    needs: [create-release]
-    # The release job is skipped on a pull request; build anyway.
-    if: ${{ !cancelled() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -185,8 +136,9 @@ jobs:
       # Developer ID signing and notarization of the macOS builds, as Moss
       # does on the same Mac (scripts/macos-signing-keychain.sh, copied from
       # Moss): the certificate goes into a keychain that exists for this job
-      # only, and codesign uses it with no dialog. Only a run by hand signs;
-      # a pull request build keeps the ad-hoc signature (signingIdentity "-").
+      # only, and codesign uses it with no dialog. Only a build with the
+      # sign input signs; a pull request build keeps the ad-hoc signature
+      # (signingIdentity "-").
       # Without the secrets, the run fails here rather than shipping an
       # ad-hoc build under a release that says it is signed.
       #
@@ -198,7 +150,7 @@ jobs:
       # run 49349817119). The key file is written to the job's temporary
       # directory and passed to Tauri as APPLE_API_KEY_PATH.
       - name: Import the macOS signing certificate and the notarization key
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        if: inputs.sign && runner.os == 'macOS'
         env:
           P12_BASE64: ${{ secrets.HBE_APPLE_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.HBE_APPLE_CERTIFICATE_PASS }}
@@ -238,53 +190,33 @@ jobs:
         run: npm run tauri -w apps/standalone -- build --config '{"bundle":{"active":true}}' --bundles ${{ matrix.bundles }} ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 
       - name: Collect installers
-        id: collect
+        env:
+          SUFFIX: ${{ inputs.file_suffix }}
         run: |
           mkdir -p out
           find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} out/ \;
-          # Put the run number in each file name, so the installers of two
-          # test builds download under different names
+          # A test build puts its number in each file name, so the installers
+          # of two test builds download under different names
           # (Presence_0.17.4_amd64-test.19.AppImage).
-          for f in out/*; do
-            case "$f" in
-              *-setup.exe) ext=-setup.exe ;;
-              *) ext=".${f##*.}" ;;
-            esac
-            mv "$f" "${f%"$ext"}-test.${{ github.run_number }}${ext}"
-          done
+          if [ -n "$SUFFIX" ]; then
+            for f in out/*; do
+              case "$f" in
+                *-setup.exe) ext=-setup.exe ;;
+                *) ext=".${f##*.}" ;;
+              esac
+              mv "$f" "${f%"$ext"}${SUFFIX}${ext}"
+            done
+          fi
           ls -l out
           test -n "$(ls out)"
 
       - name: Remove the macOS signing keychain and the notarization key
-        if: always() && github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        if: always() && inputs.sign && runner.os == 'macOS'
         run: |
           bash ./scripts/macos-signing-keychain.sh delete
           rm -f "$RUNNER_TEMP"/AuthKey_*.p8
 
       - uses: actions/upload-artifact@v4
         with:
-          name: presence-standalone-${{ matrix.name }}-test.${{ github.run_number }}
+          name: presence-standalone-${{ matrix.name }}-${{ inputs.build_number }}
           path: out/*
-
-  # One hosted job attaches every platform's installers to the prerelease,
-  # because the self-hosted Mac has no `gh` (the upload step failed there
-  # with exit 127 on 2026-12-12, run 11). It also runs when one build
-  # failed, so the others are still published.
-  upload-release:
-    needs: [create-release, build]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: presence-standalone-*
-          path: out
-          merge-multiple: true
-      - name: Upload to the prerelease
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ls -l out
-          gh release upload "${{ needs.create-release.outputs.tag }}" out/* --clobber --repo "${{ github.repository }}"
