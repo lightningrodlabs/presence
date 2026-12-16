@@ -239,6 +239,13 @@ export class HearthStreamView extends LitElement {
     `;
   }
 
+  /** Asks the page for the large view; room-view shows it over the whole room. */
+  private _showImage(dataUrl: string) {
+    this.dispatchEvent(
+      new CustomEvent('hearth-show-image', { detail: { dataUrl }, bubbles: true, composed: true }),
+    );
+  }
+
   private _renderMessage(
     message: HearthMessage,
     beforeCut: boolean,
@@ -246,6 +253,7 @@ export class HearthStreamView extends LitElement {
     names: HearthMentionName[],
   ) {
     const mine = message.from === this.hearth?.myPubKey;
+    const image = message.attachment?.kind === 'image' ? message.attachment : undefined;
     return html`
       <div class="msg ${mine ? 'mine' : ''} ${beforeCut ? 'before-cut' : ''}">
         <div class="msg-head">
@@ -258,13 +266,21 @@ export class HearthStreamView extends LitElement {
               ></avatar-with-nickname>`}
           <span class="time">${hearthTime(message.created, now)}</span>
         </div>
-        ${message.attachment?.kind === 'image'
+        ${image
           ? html`<img
               class="msg-image"
-              src=${message.attachment.dataUrl}
-              width=${message.attachment.width}
-              height=${message.attachment.height}
+              src=${image.dataUrl}
+              width=${image.width}
+              height=${image.height}
               alt=${msg('Image in the message')}
+              title=${msg('Show it larger')}
+              tabindex="0"
+              @click=${() => this._showImage(image.dataUrl)}
+              @keydown=${(e: KeyboardEvent) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                this._showImage(image.dataUrl);
+              }}
             />`
           : ''}
         ${message.attachment?.kind === 'file' ? this._renderFile(message, message.attachment, mine) : ''}
@@ -375,6 +391,7 @@ export class HearthStreamView extends LitElement {
       height: auto;
       margin-top: 4px;
       border-radius: 8px;
+      cursor: zoom-in;
     }
     a {
       color: inherit;

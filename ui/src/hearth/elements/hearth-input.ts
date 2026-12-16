@@ -450,6 +450,8 @@ export class HearthInput extends LitElement {
   static styles = css`
     :host {
       display: block;
+      /* The mention popup opens above this element (its bottom: 100%). */
+      position: relative;
     }
     .row {
       display: flex;

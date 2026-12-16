@@ -256,6 +256,14 @@ describe('a received image', () => {
     expect(img.getAttribute('src')).toBe(dataUrl);
     expect(img.getAttribute('width')).toBe('40');
     expect(img.getAttribute('height')).toBe('30');
+
+    // A click asks the page for the large view, with the same image.
+    const asked: string[] = [];
+    el.addEventListener('hearth-show-image', e =>
+      asked.push((e as CustomEvent<{ dataUrl: string }>).detail.dataUrl),
+    );
+    img.click();
+    expect(asked).toEqual([dataUrl]);
   });
 
   it('a message whose attachment failed the parse shows its text only', async () => {

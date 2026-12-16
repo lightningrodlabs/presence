@@ -1,23 +1,15 @@
-// The room Hearth panel: the conversation, the input, and a `⋮` menu with
-// the retention setting. Its one property is `hearth`; the elements in it
-// read profiles from `profilesViewContext` and nothing else, so any page that
-// has a `RoomHearth` can mount it. A host-specific menu item comes in through
-// the `menu` slot (room-view puts the Moss off switch there).
+// The room Hearth panel: the conversation and the input, and, while
+// `settingsOpen`, the settings above them (the retention; a host-specific
+// setting comes in through the `settings` slot, where room-view puts the Moss
+// off switch). It has no title of its own: the side panel's tab names it and
+// holds the gear that sets `settingsOpen`. The elements in it read profiles
+// from `profilesViewContext` and nothing else, so any page that has a
+// `RoomHearth` can mount it.
 
 import { css, html, LitElement, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { live } from 'lit/directives/live.js';
 import { localized, msg, str } from '@lit/localize';
-import { wrapPathInSvg } from '@holochain-open-dev/elements';
-import { mdiDotsVertical } from '@mdi/js';
 import type { AgentPubKeyB64 } from '@holochain/client';
-import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
-import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
-import '@shoelace-style/shoelace/dist/components/menu/menu.js';
-import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
-import '@shoelace-style/shoelace/dist/components/menu-label/menu-label.js';
-import '@shoelace-style/shoelace/dist/components/divider/divider.js';
-import type SlMenuItem from '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 
 import type { SaveFileResult } from '../../host/host.js';
 import type { RoomHearth } from '../room-hearth.js';
@@ -25,7 +17,7 @@ import type { HearthDraft } from './hearth-draft.js';
 import './hearth-input.js';
 import './hearth-stream-view.js';
 
-/** The choices of the "Keep messages for" menu, in days. */
+/** The choices of the "Keep messages for" setting, in days. */
 const RETENTION_CHOICES = [1, 3, 7, 14, 30] as const;
 
 @localized()
@@ -41,6 +33,10 @@ export class HearthPanel extends LitElement {
   /** The host's opener of an http(s) link. Absent: links are plain text. */
   @property({ attribute: false })
   openExternal: ((url: string) => void) | undefined;
+
+  /** Whether the settings show; the side panel's gear sets it. */
+  @property({ attribute: false })
+  settingsOpen = false;
 
   @state() private _reachable: AgentPubKeyB64[] = [];
   @state() private _retentionDays = 1;
@@ -84,14 +80,11 @@ export class HearthPanel extends LitElement {
   }
 
   /** The history reads the new value at its next beat. */
-  private _onMenuSelect(e: CustomEvent<{ item: SlMenuItem }>) {
-    const days = Number(e.detail.item.value);
+  private _onRetentionChange(e: Event) {
+    const days = Number((e.target as HTMLSelectElement).value);
     if (!RETENTION_CHOICES.includes(days as (typeof RETENTION_CHOICES)[number])) return;
     this.hearth?.retention.set(days);
     this._retentionDays = days;
-    // A click on the choice already made unchecks its item, and the state
-    // does not change: render again so `live` puts the check back.
-    this.requestUpdate();
   }
 
   private _send = async (draft: HearthDraft): Promise<HearthDraft | undefined> => {
@@ -101,28 +94,21 @@ export class HearthPanel extends LitElement {
 
   render() {
     return html`
-      <div class="header">
-        <span class="title">${msg('Hearth')}</span>
-        <sl-dropdown placement="bottom-end" hoist>
-          <sl-icon-button
-            slot="trigger"
-            label=${msg('Hearth settings')}
-            .src=${wrapPathInSvg(mdiDotsVertical)}
-          ></sl-icon-button>
-          <sl-menu @sl-select=${this._onMenuSelect}>
-            <sl-menu-label>${msg('Keep messages for')}</sl-menu-label>
-            ${RETENTION_CHOICES.map(
-              days => html`<sl-menu-item
-                type="checkbox"
-                value=${String(days)}
-                .checked=${live(this._retentionDays === days)}
-                >${days === 1 ? msg('1 day') : msg(str`${days} days`)}</sl-menu-item
-              >`,
-            )}
-            <slot name="menu"></slot>
-          </sl-menu>
-        </sl-dropdown>
-      </div>
+      ${this.settingsOpen
+        ? html`<div class="settings">
+            <label class="setting">
+              <span>${msg('Keep messages for')}</span>
+              <select class="retention" @change=${this._onRetentionChange}>
+                ${RETENTION_CHOICES.map(
+                  days => html`<option value=${String(days)} ?selected=${this._retentionDays === days}>
+                    ${days === 1 ? msg('1 day') : msg(str`${days} days`)}
+                  </option>`,
+                )}
+              </select>
+            </label>
+            <slot name="settings"></slot>
+          </div>`
+        : ''}
       <hearth-stream-view
         .hearth=${this.hearth}
         .saveFile=${this.saveFile}
@@ -151,19 +137,29 @@ export class HearthPanel extends LitElement {
       min-height: 0;
       color: #fff;
     }
-    .header {
+    .settings {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 6px 8px 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #0e142c;
+      font-size: 14px;
+    }
+    .setting {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 4px 8px;
+      gap: 10px;
     }
-    .title {
-      font-weight: 600;
-      color: #0d1543;
-    }
-    sl-icon-button {
-      font-size: 20px;
-      color: #0d1543;
+    select {
+      font: inherit;
+      padding: 2px 6px;
+      border-radius: 6px;
+      border: 1px solid #ffffff40;
+      background: #2b304a;
+      color: #fff;
     }
     hearth-stream-view {
       flex: 1;

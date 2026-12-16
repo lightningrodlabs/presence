@@ -229,7 +229,7 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     el._showAttachmentsPanel = true;
     el._panelMode = 'hearth';
     await el.updateComplete;
-    const item = $(el, 'hearth-panel sl-menu-item')!;
+    const item = $(el, 'hearth-panel button.hearth-off')!;
     expect(item).not.toBeNull();
     item.click();
     await el.updateComplete;
@@ -241,6 +241,56 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     other._panelMode = 'hearth';
     await other.updateComplete;
     expect($(other, 'hearth-panel')).not.toBeNull();
-    expect($(other, 'hearth-panel sl-menu-item')).toBeNull();
+    expect($(other, 'hearth-panel button.hearth-off')).toBeNull();
+  });
+
+  it('the gear in the Hearth tab opens the panel settings', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'people';
+    await el.updateComplete;
+    // Control: no gear while another tab is shown.
+    expect($(el, '.hearth-tab-gear')).toBeNull();
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    const panel = $(el, 'hearth-panel') as HTMLElement & { settingsOpen: boolean };
+    expect(panel.settingsOpen).toBe(false);
+    $(el, '.hearth-tab-gear')!.click();
+    await el.updateComplete;
+    expect(panel.settingsOpen).toBe(true);
+  });
+
+  it('the side panel is docked: an outside click or Escape does not close it', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    el.closeClosables();
+    await el.updateComplete;
+    expect(el._showAttachmentsPanel).toBe(true);
+    expect($(el, '.attachment-panel .side-panel-resize')).not.toBeNull();
+    // The room gives the panel its width; closed, it gives none.
+    expect(el.style.getPropertyValue('--side-panel-width')).toBe(`${el._sidePanelWidthNow()}px`);
+    expect(el._sidePanelWidthNow()).toBeGreaterThan(0);
+    el._showAttachmentsPanel = false;
+    await el.updateComplete;
+    expect(el.style.getPropertyValue('--side-panel-width')).toBe('0px');
+  });
+
+  it('a Hearth image opens large over the room and a click closes it', async () => {
+    const el = await mountRoomView('standalone', stubHearth());
+    el._showAttachmentsPanel = true;
+    el._panelMode = 'hearth';
+    await el.updateComplete;
+    expect($(el, '.hearth-image-view')).toBeNull();
+    $(el, 'hearth-panel')!.dispatchEvent(
+      new CustomEvent('hearth-show-image', { detail: { dataUrl: 'data:image/webp;base64,AA' }, bubbles: true, composed: true }),
+    );
+    await el.updateComplete;
+    const view = $(el, '.hearth-image-view')!;
+    expect(view.querySelector('img')!.getAttribute('src')).toBe('data:image/webp;base64,AA');
+    view.click();
+    await el.updateComplete;
+    expect($(el, '.hearth-image-view')).toBeNull();
   });
 });

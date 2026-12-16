@@ -79,3 +79,22 @@ export function gridShape(
   const cols = bestColumns(W, H, n, aspect);
   return { cols, rows: Math.ceil(n / cols) };
 }
+
+/** The docked side panel (people, attachments, Hearth): its width in px.
+ *  It takes its width out of the room; it does not lie over it. */
+export const SIDE_PANEL_DEFAULT_WIDTH = 400;
+export const SIDE_PANEL_MIN_WIDTH = 280;
+/** The least width the panel leaves the room, while the window allows it. */
+export const SIDE_PANEL_ROOM_MIN_WIDTH = 320;
+
+/**
+ * The side panel's width for a wanted width (the stored one, or a drag) in a
+ * window `windowWidth` wide: at least `SIDE_PANEL_MIN_WIDTH`, at most what
+ * leaves the room `SIDE_PANEL_ROOM_MIN_WIDTH`. In a window too narrow for
+ * both, the panel keeps its minimum and the room gets the rest.
+ */
+export function clampSidePanelWidth(wanted: number, windowWidth: number): number {
+  const w = Number.isFinite(wanted) ? wanted : SIDE_PANEL_DEFAULT_WIDTH;
+  const most = Math.max(SIDE_PANEL_MIN_WIDTH, windowWidth - SIDE_PANEL_ROOM_MIN_WIDTH);
+  return Math.round(Math.min(most, Math.max(SIDE_PANEL_MIN_WIDTH, w)));
+}

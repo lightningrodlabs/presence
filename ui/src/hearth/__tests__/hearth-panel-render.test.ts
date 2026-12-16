@@ -595,25 +595,37 @@ describe('final review C8, C9', () => {
     expect(stream!.getAttribute('role')).toBe('log');
   });
 
-  it('a click on the retention already chosen keeps it checked (C9)', async () => {
+  it('the settings show only while settingsOpen, with no title of the panel own', async () => {
     const { hearth } = setup();
     const el = await mount(hearth);
-    const items = () =>
-      queryAllDeep(el.shadowRoot!, 'sl-menu-item[type="checkbox"]') as Array<HTMLElement & { checked: boolean; value: string }>;
-    const chosen = () => items().find(i => i.checked);
-    const first = chosen()!;
-    expect(first).toBeDefined();
-    // Control: a click on another choice moves the check.
-    const other = items().find(i => i !== first)!;
-    other.click();
+    // Control: closed by default, and the panel has no header or title.
+    expect(el.shadowRoot!.querySelector('.settings')).toBeNull();
+    expect(el.shadowRoot!.querySelector('.header, .title, sl-dropdown')).toBeNull();
+    (el as unknown as { settingsOpen: boolean }).settingsOpen = true;
     await settle(el);
-    expect(chosen()?.value).toBe(other.value);
-    expect(first.checked).toBe(false);
-    // The same choice again stays checked.
-    other.click();
+    expect(el.shadowRoot!.querySelector('.settings select.retention')).not.toBeNull();
+  });
+
+  it('the retention select shows the stored choice and stores a new one', async () => {
+    const { hearth } = setup();
+    const el = await mount(hearth);
+    (el as unknown as { settingsOpen: boolean }).settingsOpen = true;
     await settle(el);
-    expect(other.checked).toBe(true);
-    expect(items().filter(i => i.checked)).toHaveLength(1);
+    const select = el.shadowRoot!.querySelector('select.retention') as HTMLSelectElement;
+    expect(Number(select.value)).toBe(hearth.retention.get());
+    const other = Array.from(select.options).find(o => o.value !== select.value)!;
+    select.value = other.value;
+    select.dispatchEvent(new Event('change'));
+    await settle(el);
+    expect(hearth.retention.get()).toBe(Number(other.value));
+    // A value that is no choice is refused.
+    const option = document.createElement('option');
+    option.value = '9999';
+    select.append(option);
+    select.value = '9999';
+    select.dispatchEvent(new Event('change'));
+    await settle(el);
+    expect(hearth.retention.get()).toBe(Number(other.value));
   });
 });
 
@@ -624,6 +636,16 @@ describe('source pins', () => {
     const tabs = roomView.match(/class="sidepanel-tab hearth-tab/g) ?? [];
     expect(tabs).toHaveLength(1);
     expect(roomView).toMatch(/\$\{this\.hearth\s*\?\s*html`\s*<div\s+class="sidepanel-tab hearth-tab/);
+  });
+
+  it('the mention popup is placed against the input, not a farther ancestor', () => {
+    // The popup is `position: absolute; bottom: 100%`. With no positioned
+    // hearth-input it opened above the side panel, out of the window
+    // (owner's stand-alone run, 2026-12-15).
+    const input = readFileSync(join(__dirname, '../elements/hearth-input.ts'), 'utf8');
+    expect(input).toMatch(/:host \{[^}]*position: relative;/);
+    const popup = readFileSync(join(__dirname, '../elements/hearth-mention-popup.ts'), 'utf8');
+    expect(popup).toMatch(/\.mention-popup \{\s*position: absolute;\s*bottom: 100%;/);
   });
 
   it('no Hearth element renders through unsafeHTML', () => {
