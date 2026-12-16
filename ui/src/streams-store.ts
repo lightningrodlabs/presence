@@ -988,6 +988,7 @@ export class StreamsStore {
       peers: () => get(this._presentPeers),
       peerRecord: peer => this._carrierStatsPeerRecord(peer),
       seatRecord: () => this._carrierStatsSeatRecord(),
+      passEnded: () => this._endLiveRecordPass(),
       logger: this.logger,
     });
     this._networkStats = this.deps.network
@@ -3930,7 +3931,7 @@ export class StreamsStore {
   private _carrierStatsPeerRecord(peer: AgentPubKeyB64): PeerStatsRecord {
     const stats = this.statsFor(peer);
     const live = stats.carrier === 'live' ? this._liveStatsPart(peer) : null;
-    if (!live) this._liveFrameMarks.delete(peer);
+
     const signals = stats.carrier === 'signals';
     const sigRtt = signals ? this.signalsRttFor(peer) : null;
     const rxCounters = signals ? voiceController.getReceiveCounters(peer) : null;
@@ -3980,7 +3981,11 @@ export class StreamsStore {
   /** The received video frame count and time at the last stats record of
    *  each live peer, for `fps` (`liveFpsOver`). Dropped when the peer's
    *  carrier is not live at a record. */
-  private readonly _liveFrameMarks = new Map<AgentPubKeyB64, { frames: number; at: number }>();
+  private readonly _liveFrameMarks = new Map<AgentPubKeyB64, { frames: number; at: number; pass: number }>();
+  /** The record pass being gathered. Marks carry the pass that wrote them,
+   *  so a peer that missed a pass is told apart without comparing times
+   *  (the production clock moves inside a pass). */
+  private _liveRecordPass = 0;
 
   /** The live part of one peer's stats record. Gathering only. */
   private _liveStatsPart(peer: AgentPubKeyB64): NonNullable<PeerStatsRecord['live']> {
@@ -3993,7 +3998,7 @@ export class StreamsStore {
     let fps: number | null = null;
     if (st) {
       fps = liveFpsOver(this._liveFrameMarks.get(peer), frames, now);
-      this._liveFrameMarks.set(peer, { frames, at: now });
+      this._liveFrameMarks.set(peer, { frames, at: now, pass: this._liveRecordPass });
     } else {
       this._liveFrameMarks.delete(peer);
     }
@@ -4027,15 +4032,20 @@ export class StreamsStore {
     };
   }
 
-  /** The live session's publish side, from its last poll. Also ends the
-   *  record pass (the seat record is built after every peer's): marks not
-   *  taken in this pass belong to peers that left it, so their next fps
-   *  is null instead of spanning the absence. */
-  private _liveSeatPart(): SeatStatsRecord['live'] {
-    const now = this.clock.now();
+  /**
+   * The record pass is over (`CarrierStatsLog` calls this once, after the
+   * seat record): marks not written in this pass belong to peers that were
+   * not in it, so their next `fps` is null instead of spanning the absence.
+   */
+  private _endLiveRecordPass(): void {
     for (const [peer, mark] of this._liveFrameMarks) {
-      if (mark.at !== now) this._liveFrameMarks.delete(peer);
+      if (mark.pass !== this._liveRecordPass) this._liveFrameMarks.delete(peer);
     }
+    this._liveRecordPass++;
+  }
+
+  /** The live session's publish side, from its last poll. */
+  private _liveSeatPart(): SeatStatsRecord['live'] {
     const p = this.liveLinks.publishStats;
     if (!p) return null;
     return {

@@ -278,6 +278,8 @@ export type CarrierStatsLogBindings = {
    *  once per record and only by this log. */
   peerRecord: (peer: string) => PeerStatsRecord;
   seatRecord: () => SeatStatsRecord;
+  /** Called once after the seat record, when a pass is over. */
+  passEnded?: () => void;
   logger: Pick<PresenceLogger, 'logAgentEvent'>;
 };
 
@@ -311,5 +313,6 @@ export class CarrierStatsLog {
       event: 'SignalsTraffic',
       detail: formatSeatStats(this.bindings.seatRecord()),
     });
+    this.bindings.passEnded?.();
   }
 }

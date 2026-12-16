@@ -299,6 +299,24 @@ describe('CarrierStatsLog', () => {
     expect(events).toHaveLength(2);
   });
 
+  it('tells the owner once per pass, after the seat record', () => {
+    const order: string[] = [];
+    let now = 1_000_000;
+    const log = new CarrierStatsLog({
+      now: () => now,
+      myPubKeyB64: () => 'me',
+      peers: () => ['a', 'b'],
+      peerRecord: () => { order.push('peer'); return base; },
+      seatRecord: () => { order.push('seat'); return { traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, live: null, net: null }; },
+      passEnded: () => order.push('end'),
+      logger: { logAgentEvent: () => {} },
+    });
+    log.tick();
+    now += CARRIER_STATS_LOG_INTERVAL_MS;
+    log.tick();
+    expect(order).toEqual(['peer', 'peer', 'seat', 'end']);
+  });
+
   it('with nobody else in the room the seat record still goes out', () => {
     const { log, events, advance } = make([]);
     log.tick();

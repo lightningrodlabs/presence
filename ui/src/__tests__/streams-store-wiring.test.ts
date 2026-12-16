@@ -7068,6 +7068,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     const seatRecordOf = (s: LiveSeat) => (s.store as any)._carrierStatsSeatRecord();
     /** The store's own log takes a record on the presence tick, which
      *  moves the fps mark; these tests take the records themselves. */
+    const endPass = (s: LiveSeat) => (s.store as any)._endLiveRecordPass();
     const withoutLogTick = (s: LiveSeat) => { (s.store.carrierStatsLog as any).tick = () => {}; };
 
     it('a live-carried peer: carrier=live, the path, and fps as the frame count difference over the window', async () => {
@@ -7124,9 +7125,9 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       sub.statsValue = { ...sub.statsValue, videoFrames: 100 };
       await s.store.liveLinks.checkHealth();
       peerRecordOf(s);
-      seatRecordOf(s); // the pass ends; the peer was in it
+      endPass(s); // the pass ends; the peer was in it
       s.clock.advance(10_000);
-      seatRecordOf(s); // a pass without the peer
+      endPass(s); // a pass without the peer
       s.clock.advance(10_000);
       sub.statsValue = { ...sub.statsValue, videoFrames: 900 };
       await s.store.liveLinks.checkHealth();
@@ -7140,11 +7141,34 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       sub.statsValue = { ...sub.statsValue, videoFrames: 100 };
       await s.store.liveLinks.checkHealth();
       peerRecordOf(s);
-      seatRecordOf(s);
+      seatRecordOf(s); // reading the seat record is not the end of a pass
+      endPass(s);
       s.clock.advance(10_000);
       sub.statsValue = { ...sub.statsValue, videoFrames: 400 };
       await s.store.liveLinks.checkHealth();
       expect(peerRecordOf(s).live.fps).toBe(30);
+    });
+
+    it('the real log tick on a clock that moves inside a pass: the second record still has a numeric fps', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      // Like Date.now(): every read is a later time than the one before.
+      const read = s.clock.now.bind(s.clock);
+      let extra = 0;
+      s.clock.now = () => read() + extra++;
+      const sub = subsOf(s)[0];
+      let frames = 0;
+      const records = () => s.logger.eventsNamed('CarrierStats').filter(e => e.agent === peerLower);
+      for (let i = 0; i < 80 && records().length < 2; i++) {
+        frames += 3 * (PING_INTERVAL / 1000);
+        sub.statsValue = { ...sub.statsValue, videoFrames: frames };
+        sub.emitAudio(audioBlock());
+        await s.store.liveLinks.checkHealth();
+        s.clock.advance(PING_INTERVAL);
+      }
+      const r = records();
+      expect(r).toHaveLength(2);
+      expect(r[0].detail).toContain(' fps=- ');
+      expect(r[1].detail).toMatch(/ fps=\d/);
     });
 
     it('the real log tick: the second logged record carries fps for the true interval, the first none', async () => {
