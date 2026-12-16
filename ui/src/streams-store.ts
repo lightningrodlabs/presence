@@ -797,6 +797,13 @@ export class StreamsStore {
       myPreference: () => this.mediaPreference,
       closeWebrtc: (peer, reason) => this.disconnectFromPeerVideo(peer, reason),
       webrtcSlot: peer => get(this._openConnections)[peer],
+      sendPong: peer => {
+        this._sendImmediatePong(peer).catch(e => {
+          this.logger.logCustomMessage(
+            `Pong send failed (${peer.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
+      },
     });
 
     this.presenceLoop = new PresenceLoop({
@@ -2265,7 +2272,10 @@ export class StreamsStore {
   private _initialConversationPayload(): ConversationPayload {
     const base: ConversationPayload = {
       ...DEFAULT_CONVERSATION_PAYLOAD,
-      webrtcDisabled: this.webrtcGloballyDisabled,
+      // The user's switch only. A host without WebRTC says so by the caps
+      // filter below: a broadcast `webrtcDisabled` turns iroh-live off at
+      // the peer too (`mediaDisabledWith`, the live-links binding).
+      webrtcDisabled: !get(this._localIntent).webrtc.enabled,
       mediaPreference: this.mediaPreference,
     };
     // A host without WebRTC cannot honour these, so it does not declare them.
@@ -3592,12 +3602,14 @@ export class StreamsStore {
    * the change in one broadcast.
    */
   async setCarrierMode(mode: 'webrtc' | 'signals'): Promise<void> {
-    // `previous` MUST be read before `_applyIntent`: `carrierMode()`
-    // reads the `webrtcGloballyDisabled` getter, which is now sourced
-    // from `_localIntent` — the same record `_applyIntent` is about to
+    // `previous` MUST be read before `_applyIntent`: it reads
+    // `_localIntent` — the same record `_applyIntent` is about to
     // update. Reading it after would make `previous === mode` always,
     // short-circuiting the teardown below on every call.
-    const previous = this.carrierMode();
+    // It is the user's switch, not `carrierMode()`: on a host without
+    // WebRTC that reads 'signals' whatever the user chose, and the
+    // payload sync below would never run (Task 11 review, item 1).
+    const previous = get(this._localIntent).webrtc.enabled ? 'webrtc' : 'signals';
     this._applyIntent({ type: 'carrier-mode', mode });
     if (previous === mode) return;
 

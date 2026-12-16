@@ -83,6 +83,9 @@ export type LiveLinksBindings = {
   closeWebrtc: (peer: string, reason: string) => void;
   /** The peer's `_openConnections` entry. */
   webrtcSlot: (peer: string) => WebrtcSlot | undefined;
+  /** Sends this peer a pong now (the store's immediate pong). Does not
+   *  wait for the send, and logs a failed one. */
+  sendPong: (peer: string) => void;
 };
 
 export class LiveLinks {
@@ -109,6 +112,9 @@ export class LiveLinks {
   private readonly subscribed = new Set<string>();
   /** Peers whose carrier was live at the last check, for `CarrierSwitch`. */
   private readonly liveCarried = new Set<string>();
+  /** Our receive half as last reported to each peer, so a change is sent
+   *  in a pong at once instead of at the peer's next ping. */
+  private readonly reportedRx = new Map<string, LiveRxState>();
 
   constructor(private readonly b: LiveLinksBindings) {}
 
@@ -200,6 +206,7 @@ export class LiveLinks {
     }
     this.subscribed.clear();
     this.liveCarried.clear();
+    this.reportedRx.clear();
     this._liveLinks.set({});
     if (!session) return;
     try {
@@ -370,7 +377,9 @@ export class LiveLinks {
 
   private onSubState(peer: string, sub: LiveSubscription, state: LiveState): void {
     if (this.b.peerRecord(peer)?.liveSub !== sub) {
-      this.runRow(peer, 'close-event', 'superseded');
+      // The `close-event/superseded` row: nothing to do. This covers a
+      // replaced handle and a handle left behind by `stop()`, `onLost` or
+      // a peer leave, so a late event writes nothing.
       return;
     }
     const ev = foldLiveSubState(state);
@@ -425,7 +434,8 @@ export class LiveLinks {
 
   /** The host ended the session: every link with a handle failed. */
   private onLost(): void {
-    for (const peer of this.subscribed) {
+    const failed = [...this.subscribed];
+    for (const peer of failed) {
       const rec = this.b.peerRecord(peer);
       if (!rec) continue;
       this.b.setPeerRecord(
@@ -435,6 +445,7 @@ export class LiveLinks {
     }
     this.subscribed.clear();
     this._liveLinks.set({});
+    for (const peer of failed) this.reportRx(peer);
     for (const peer of [...this.liveCarried]) this.checkCarrier(peer, 'session-lost', true);
   }
 
@@ -456,6 +467,21 @@ export class LiveLinks {
       });
     }
     this.checkCarrier(peer, reason, emitSwitch);
+    this.reportRx(peer);
+  }
+
+  /** Sends the peer a pong when our report of its broadcast changed: to a
+   *  state, or cleared while the peer is still present. */
+  private reportRx(peer: string): void {
+    const rx = liveRxReport({ rx: this.b.peerRecord(peer)?.liveRx });
+    if (this.reportedRx.get(peer) === rx) return;
+    if (rx === undefined) {
+      this.reportedRx.delete(peer);
+      if (!this.b.presentPeers().includes(peer)) return;
+    } else {
+      this.reportedRx.set(peer, rx);
+    }
+    this.b.sendPong(peer);
   }
 
   private checkCarrier(peer: string, reason: string, emitSwitch: boolean): void {

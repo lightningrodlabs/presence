@@ -6606,4 +6606,137 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     expect(media.opens).toHaveLength(1);
     expect(media.sessions).toHaveLength(1);
   });
+
+  // -- review round 1 ---------------------------------------------------
+
+  const myConversationOf = (s: LiveSeat) =>
+    parseConversationPayload(get(s.store._myModuleStates)['conversation']);
+
+  it('a host without WebRTC announces webrtcDisabled false and no sdp-fsm caps', async () => {
+    const s = await liveSeat({ hostWebrtc: false });
+    const mine = myConversationOf(s)!;
+    expect(mine.webrtcDisabled).toBe(false);
+    expect(mine.caps).not.toContain(CAP_SDP_FSM);
+    expect(mine.caps).not.toContain(CAP_SDP_FSM_SCREEN);
+    expect(s.store.webrtcGloballyDisabled).toBe(true);
+  });
+
+  it('a host without WebRTC whose user chose Signals announces webrtcDisabled true', async () => {
+    const s = await liveSeat({ hostWebrtc: false });
+    await s.store.setCarrierMode('signals');
+    expect(myConversationOf(s)!.webrtcDisabled).toBe(true);
+  });
+
+  it('an ordinary store subscribes to a host without WebRTC and sends it no InitRequest', async () => {
+    const host = await liveSeat({ hostWebrtc: false, live: new FakeLiveMedia(B_ID) });
+    const envelope = get(host.store._myModuleStates)['conversation'];
+    expect(myConversationOf(host)?.liveEndpoint?.endpointId).toBe(B_ID);
+    const s = await liveSeat();
+    await s.bus.deliver(
+      message(
+        peerLowerKey,
+        'PongUi',
+        JSON.stringify({
+          formatVersion: 1,
+          data: {
+            connectionStatuses: {},
+            moduleStatesAt: envelope.updatedAt,
+            moduleStates: { conversation: envelope },
+          },
+        }),
+      ),
+    );
+    presenceTick(s);
+    expect(subsOf(s)).toHaveLength(1);
+    expect(subsOf(s)[0].origin.endpointId).toBe(B_ID);
+    expect(s.bus.sentOfType('InitRequest')).toHaveLength(0);
+  });
+
+  const pongsTo = (s: LiveSeat, peer: string) =>
+    s.bus.sentOfType('PongUi').filter(m => m.to.length === 1 && m.to[0] === peer);
+  const lastPongLiveRx = (s: LiveSeat, peer: string) => {
+    const pongs = pongsTo(s, peer);
+    const data = JSON.parse(pongs[pongs.length - 1].payload!).data;
+    return data.peerLinks?.[peer]?.liveRx;
+  };
+
+  it('a connected state event sends that peer a pong at once', async () => {
+    const s = await subscribedSeat();
+    await flush();
+    const before = pongsTo(s, peerLower).length;
+    subsOf(s)[0].emitState({ state: 'connected' });
+    await flush();
+    expect(pongsTo(s, peerLower)).toHaveLength(before + 1);
+    expect(lastPongLiveRx(s, peerLower)).toBe('connected');
+    expect(s.bus.sentOfType('PingUi')).toHaveLength(0);
+  });
+
+  it('a failed state event sends that peer a pong at once', async () => {
+    const s = await subscribedSeat();
+    await flush();
+    const before = pongsTo(s, peerLower).length;
+    subsOf(s)[0].emitState({ state: 'failed', reason: 'dial' });
+    await flush();
+    expect(pongsTo(s, peerLower)).toHaveLength(before + 1);
+    expect(lastPongLiveRx(s, peerLower)).toBe('failed');
+  });
+
+  it('no pong when the report did not change', async () => {
+    const s = await subscribedSeat();
+    await flush();
+    const before = pongsTo(s, peerLower).length;
+    subsOf(s)[0].emitState({ state: 'connecting' });
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connecting' });
+    await flush();
+    expect(pongsTo(s, peerLower)).toHaveLength(before);
+  });
+
+  it('a failed pong send is logged', async () => {
+    const s = await subscribedSeat();
+    await flush();
+    const hold = s.bus.holdSendsOfType('PongUi');
+    subsOf(s)[0].emitState({ state: 'connected' });
+    hold.fail(new Error('conductor busy'));
+    await flush();
+    expect(s.logger.customMessages.some(m => m.includes('Pong send failed') && m.includes('conductor busy'))).toBe(true);
+  });
+
+  it('a state event from a handle after stop() writes nothing', async () => {
+    const s = await connectedSeat();
+    const sub = subsOf(s)[0];
+    await s.store.liveLinks.stop();
+    expect(get(s.store.liveLinks._liveLinks)).toEqual({});
+    const sent = s.bus.sent.length;
+    sub.emitLateState({ state: 'connected' });
+    sub.emitLateState({ state: 'failed', reason: 'late' });
+    await flush();
+    expect(get(s.store.liveLinks._liveLinks)).toEqual({});
+    expect(s.bus.sent.length).toBe(sent);
+  });
+
+  it('a state event from a handle after the session was lost writes nothing', async () => {
+    const s = await connectedSeat();
+    const sub = subsOf(s)[0];
+    s.live.sessions[0].lose('bridge gone');
+    await flush();
+    expect(get(s.store.liveLinks._liveLinks)).toEqual({});
+    const sent = s.bus.sent.length;
+    sub.emitLateState({ state: 'connected' });
+    await flush();
+    expect(get(s.store.liveLinks._liveLinks)).toEqual({});
+    expect(s.bus.sent.length).toBe(sent);
+  });
+
+  it('a state event from a handle after the peer left writes nothing', async () => {
+    const s = await connectedSeat();
+    const sub = subsOf(s)[0];
+    await s.bus.deliver(message(peerLowerKey, 'LeaveUi', ''));
+    await flush();
+    expect(get(s.store.liveLinks._liveLinks)[peerLower]).toBeUndefined();
+    const sent = s.bus.sent.length;
+    sub.emitLateState({ state: 'connected' });
+    await flush();
+    expect(get(s.store.liveLinks._liveLinks)[peerLower]).toBeUndefined();
+    expect(s.bus.sent.length).toBe(sent);
+  });
 });
