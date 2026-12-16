@@ -38,6 +38,7 @@ import {
   LIVE_VIDEO,
   LIVE_VIEW_MAX_HEIGHT,
   computeLiveAudience,
+  decideLiveFrozen,
   decideLiveSubscription,
   foldLiveSubState,
   liveRxReport,
@@ -45,6 +46,7 @@ import {
 import type { PresenceLogger } from './logging';
 import { resetPeerRecord, type PeerRecord, type PeerRecordResetArm } from './peer-record';
 import type { ConversationPayload } from './room/modules/conversation';
+import { MEDIA_LIVE_WINDOW_MS } from './presence-policy';
 import type { PeerLinkSnapshot } from './types';
 import {
   decideCarrier,
@@ -115,6 +117,9 @@ export class LiveLinks {
   /** Our receive half as last reported to each peer, so a change is sent
    *  in a pong at once instead of at the peer's next ping. */
   private readonly reportedRx = new Map<string, LiveRxState>();
+  /** The peers with a stats read in flight: one at a time per handle, so a
+   *  read that never settles is not asked again and blocks no other peer. */
+  private readonly statsInFlight = new Set<LiveSubscription>();
 
   constructor(private readonly b: LiveLinksBindings) {}
 
@@ -260,6 +265,79 @@ export class LiveLinks {
     return decision.attempt;
   }
 
+  /**
+   * The track-health poll for live links, called by the ping cycle without
+   * waiting. For each peer whose receive half is connected: the frozen-link
+   * decision runs first, from the block stamps, so a stats read that never
+   * settles cannot hold it back. Then the stats read starts, one in flight
+   * per handle. The returned promise settles when the reads started here
+   * have.
+   */
+  checkHealth(): Promise<void> {
+    const reads: Promise<void>[] = [];
+    for (const peer of [...this.subscribed]) {
+      const rec = this.b.peerRecord(peer);
+      const sub = rec?.liveSub;
+      if (!rec || !sub || rec.liveRx !== 'connected') continue;
+      if (this.checkFrozen(peer, rec)) continue;
+      reads.push(this.readStats(peer, sub));
+    }
+    return Promise.all(reads).then(() => {});
+  }
+
+  /** Runs the frozen rule. True if it tore the link down. */
+  private checkFrozen(peer: string, rec: PeerRecord): boolean {
+    const payload = this.b.peerPayload(peer);
+    const decision = decideLiveFrozen({
+      rxConnected: rec.liveRx === 'connected',
+      connectedSinceMs: rec.liveConnectedSinceMs,
+      peerMicOn: payload?.micMuted === false,
+      peerCameraOn: payload?.cameraOn === true,
+      lastAudioMs: rec.liveLastAudioMs,
+      lastVideoMs: rec.liveLastVideoMs,
+      staleCycles: rec.liveStaleCycles,
+      now: this.b.now(),
+      windowMs: MEDIA_LIVE_WINDOW_MS,
+    });
+    switch (decision.action) {
+      case 'ok':
+      case 'count':
+        if (decision.staleCycles !== rec.liveStaleCycles) {
+          this.b.setPeerRecord(peer, { ...rec, liveStaleCycles: decision.staleCycles });
+        }
+        return false;
+      case 'teardown':
+        this.b.logger.logAgentEvent({
+          agent: peer,
+          timestamp: this.b.now(),
+          event: 'LiveFrozen',
+          detail: decision.reason,
+        });
+        this.b.setPeerRecord(peer, { ...rec, mediaEnded: { ...rec.mediaEnded, live: true } });
+        this.runRow(peer, 'stale-teardown', 'live');
+        return true;
+      default: {
+        const exhaustive: never = decision;
+        return exhaustive;
+      }
+    }
+  }
+
+  private async readStats(peer: string, sub: LiveSubscription): Promise<void> {
+    if (this.statsInFlight.has(sub)) return;
+    this.statsInFlight.add(sub);
+    try {
+      const stats = await sub.stats();
+      const rec = this.b.peerRecord(peer);
+      // A handle that was replaced or closed meanwhile has no say.
+      if (rec?.liveSub === sub) this.b.setPeerRecord(peer, { ...rec, liveStats: stats });
+    } catch {
+      // A failed read keeps the old value.
+    } finally {
+      this.statsInFlight.delete(sub);
+    }
+  }
+
   /** Folds the peer's report of its receive state of us, from its pong.
    *  `ownLink` is remote input, so `liveRx` is read through `parseLiveRx`. */
   onPong(peer: string, ownLink: PeerLinkSnapshot | undefined): void {
@@ -363,6 +441,8 @@ export class LiveLinks {
     // Registered after the record holds the handle, so an event the host
     // delivers at once finds it current.
     sub.on('state', state => this.onSubState(peer, sub, state));
+    sub.on('audio', () => this.stamp(peer, sub, 'liveLastAudioMs'));
+    sub.on('video', () => this.stamp(peer, sub, 'liveLastVideoMs'));
   }
 
   /** Our own close of the handle: `live-close`, not a table row. */
@@ -373,6 +453,18 @@ export class LiveLinks {
     this.subscribed.delete(peer);
     this.b.setPeerRecord(peer, resetPeerRecord(rec, 'live-close'));
     this.publish(peer, reason, true);
+  }
+
+  /** Per block and per frame: one record write, no store publish. A handle
+   *  that is no longer the record's current one stamps nothing. */
+  private stamp(
+    peer: string,
+    sub: LiveSubscription,
+    field: 'liveLastAudioMs' | 'liveLastVideoMs',
+  ): void {
+    const rec = this.b.peerRecord(peer);
+    if (rec?.liveSub !== sub) return;
+    this.b.setPeerRecord(peer, { ...rec, [field]: this.b.now() });
   }
 
   private onSubState(peer: string, sub: LiveSubscription, state: LiveState): void {
@@ -387,7 +479,13 @@ export class LiveLinks {
       case 'set-rx': {
         const rec = this.b.ensurePeerRecord(peer);
         if (rec.liveRx === ev.rx) return;
-        this.b.setPeerRecord(peer, { ...rec, liveRx: ev.rx });
+        this.b.setPeerRecord(peer, {
+          ...rec,
+          liveRx: ev.rx,
+          // Written with the state: `decideLiveFrozen` reads a link with no
+          // stamp as not stale.
+          ...(ev.rx === 'connected' ? { liveConnectedSinceMs: this.b.now() } : {}),
+        });
         this.publish(peer, `rx=${ev.rx}`, true);
         break;
       }

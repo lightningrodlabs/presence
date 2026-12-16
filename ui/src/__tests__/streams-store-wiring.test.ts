@@ -1,3 +1,4 @@
+import type { LiveSubscriptionStats } from '../host/live-media';
 import { describe, expect, it, afterEach, beforeEach, vi } from 'vitest';
 import { get } from '@holochain-open-dev/stores';
 import { encodeHashToBase64 } from '@holochain/client';
@@ -6290,10 +6291,12 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       endpoint?: unknown;
       preference?: 'webrtc-first' | 'live-first';
       liveRx?: unknown;
+      /** Extra conversation payload fields, such as `micMuted: false`. */
+      extra?: Record<string, unknown>;
     } = {},
   ): Promise<void> {
     const at = s.clock.now() + ++stamp;
-    const payload: Record<string, unknown> = { ...DEFAULT_CONVERSATION_PAYLOAD };
+    const payload: Record<string, unknown> = { ...DEFAULT_CONVERSATION_PAYLOAD, ...o.extra };
     if (o.endpoint !== undefined) payload.liveEndpoint = o.endpoint;
     if (o.preference !== undefined) payload.mediaPreference = o.preference;
     const data: Record<string, unknown> = {
@@ -6738,5 +6741,196 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     await flush();
     expect(get(s.store.liveLinks._liveLinks)[peerLower]).toBeUndefined();
     expect(s.bus.sent.length).toBe(sent);
+  });
+
+  // -- Task 12: the frozen link and the stats poll ----------------------
+
+  const MIC_ON = { micMuted: false };
+  const audioBlock = () => new Float32Array(960);
+  const frozenEvents = (s: LiveSeat) =>
+    s.logger.agentEvents.filter(e => e.event === 'LiveFrozen').map(e => e.detail);
+
+  /** connectedSeat, with the peer announcing the given payload fields. */
+  async function connectedSeatWith(extra: Record<string, unknown>): Promise<LiveSeat> {
+    const s = await subscribedSeat();
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), extra });
+    subsOf(s)[0].emitState({ state: 'connected' });
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), liveRx: 'connected', extra });
+    return s;
+  }
+
+  it('a connected link whose peer has the microphone on and sends no audio is torn down after two polls', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    await flush();
+    const rec = s.store._peerRecords.get(peerLower)!;
+    // The connect stamp is written with the state: the rule needs it
+    // when no block ever arrived.
+    expect(rec.liveConnectedSinceMs).toBe(s.clock.now());
+    expect(targets(s).has(peerLower)).toBe(false);
+    s.clock.advance(4000);
+    await s.store.liveLinks.checkHealth();
+    expect(s.store._peerRecords.get(peerLower)?.liveStaleCycles).toBe(1);
+    expect(subsOf(s)[0].closed).toBe(false);
+    const before = pongsTo(s, peerLower).length;
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(true);
+    const after = s.store._peerRecords.get(peerLower)!;
+    expect(after.liveRx).toBe('failed');
+    expect(after.mediaEnded.live).toBe(true);
+    expect(after.liveSub).toBeUndefined();
+    expect(targets(s).has(peerLower)).toBe(true);
+    expect(frozenEvents(s)).toEqual(['audio-frozen']);
+    expect(carrierSwitches(s)).toContain('live->signals reason="live-frozen"');
+    // The peer is told at once through the changed report.
+    await flush();
+    expect(pongsTo(s, peerLower)).toHaveLength(before + 1);
+    expect(lastPongLiveRx(s, peerLower)).toBe('failed');
+  });
+
+  it('the ping cycle runs the check without waiting for it', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    s.clock.advance(4000);
+    await s.store.pingAgents();
+    expect(s.store._peerRecords.get(peerLower)?.liveStaleCycles).toBe(1);
+    s.clock.advance(PING_INTERVAL);
+    await s.store.pingAgents();
+    expect(subsOf(s)[0].closed).toBe(true);
+  });
+
+  it('audio blocks keep the link', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    for (let i = 0; i < 6; i++) {
+      s.clock.advance(2000);
+      subsOf(s)[0].emitAudio(audioBlock());
+      await s.store.liveLinks.checkHealth();
+    }
+    expect(subsOf(s)[0].closed).toBe(false);
+    expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connected');
+    expect(s.store._peerRecords.get(peerLower)?.liveStaleCycles).toBe(0);
+    expect(frozenEvents(s)).toEqual([]);
+  });
+
+  it('a camera that is on needs video frames, and frames keep it', async () => {
+    const s = await connectedSeatWith({ cameraOn: true });
+    for (let i = 0; i < 4; i++) {
+      s.clock.advance(2000);
+      subsOf(s)[0].emitVideo({ width: 2, height: 2, data: new Uint8Array(6) });
+      await s.store.liveLinks.checkHealth();
+    }
+    expect(subsOf(s)[0].closed).toBe(false);
+    s.clock.advance(4000);
+    await s.store.liveLinks.checkHealth();
+    await s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].closed).toBe(true);
+    expect(frozenEvents(s)).toEqual(['video-frozen']);
+  });
+
+  it('a muted peer with its camera off is never frozen', async () => {
+    const s = await connectedSeatWith({ micMuted: true, cameraOn: false });
+    for (let i = 0; i < 5; i++) {
+      s.clock.advance(10_000);
+      await s.store.liveLinks.checkHealth();
+    }
+    expect(subsOf(s)[0].closed).toBe(false);
+    expect(s.store._peerRecords.get(peerLower)?.liveRx).toBe('connected');
+  });
+
+  it('a live-carried peer stays present through a pong outage', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    for (let i = 0; i < 8; i++) {
+      s.clock.advance(PING_INTERVAL);
+      subsOf(s)[0].emitAudio(audioBlock());
+      await s.store.liveLinks.checkHealth();
+    }
+    expect(s.clock.now() - 1_000_000).toBeGreaterThan(PRESENT_STALENESS_MS);
+    expect(get(s.store._presentPeers)).toContain(peerLower);
+    expect(subsOf(s)[0].closed).toBe(false);
+  });
+
+  it('a block from a handle that is no longer current stamps nothing', async () => {
+    const s = await subscribedSeat();
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s, C_ID) });
+    presenceTick(s);
+    const [old] = subsOf(s);
+    old.emitLateAudio(audioBlock());
+    expect(s.store._peerRecords.get(peerLower)?.liveLastAudioMs).toBeUndefined();
+  });
+
+  it('a block stamps the store clock without publishing the link store', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    let publishes = 0;
+    const off = s.store.liveLinks._liveLinks.subscribe(() => publishes++);
+    publishes = 0;
+    s.clock.advance(500);
+    subsOf(s)[0].emitAudio(audioBlock());
+    expect(s.store._peerRecords.get(peerLower)?.liveLastAudioMs).toBe(s.clock.now());
+    expect(publishes).toBe(0);
+    off();
+  });
+
+  it('a peer that left and returned gets a new subscription once its attempts ended', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    // The peer goes silent: no pongs, no present entry.
+    s.store._knownAgents.set({});
+    s.clock.advance(PRESENT_STALENESS_MS * 3);
+    presenceTick(s);
+    subsOf(s)[0].emitState({ state: 'failed', reason: 'gone' });
+    // It returns.
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s), extra: MIC_ON });
+    const init = s.bus.sentOfType('InitRequest');
+    expect(init).toHaveLength(1);
+    const connId = JSON.parse(init[0].payload!).connection_id;
+    s.transports.media!.emitPhase(peerLower, connId, 'signaling');
+    s.transports.media!.emitPhase(peerLower, connId, 'failed', 'signaling');
+    presenceTick(s);
+    expect(subsOf(s)).toHaveLength(2);
+    expect(subsOf(s)[1].closed).toBe(false);
+  });
+
+  it('the stats poll stores the path and the decoder', async () => {
+    const s = await connectedSeatWith({ micMuted: true });
+    subsOf(s)[0].statsValue = {
+      ...subsOf(s)[0].statsValue,
+      path: 'direct',
+      decoder: 'h264-hw',
+      audioBlocks: 7,
+    };
+    await s.store.liveLinks.checkHealth();
+    expect(s.store._peerRecords.get(peerLower)?.liveStats).toMatchObject({
+      path: 'direct',
+      decoder: 'h264-hw',
+      audioBlocks: 7,
+    });
+  });
+
+  it('a stats rejection keeps the old value', async () => {
+    const s = await connectedSeatWith({ micMuted: true });
+    subsOf(s)[0].statsValue = { ...subsOf(s)[0].statsValue, path: 'relay' };
+    await s.store.liveLinks.checkHealth();
+    subsOf(s)[0].statsImpl = () => Promise.reject(new Error('host gone'));
+    await s.store.liveLinks.checkHealth();
+    expect(s.store._peerRecords.get(peerLower)?.liveStats?.path).toBe('relay');
+  });
+
+  it('a stats read that never settles does not stop the frozen check, and is not asked again', async () => {
+    const s = await connectedSeatWith(MIC_ON);
+    subsOf(s)[0].statsImpl = () => new Promise(() => {});
+    s.clock.advance(4000);
+    void s.store.liveLinks.checkHealth();
+    void s.store.liveLinks.checkHealth();
+    expect(subsOf(s)[0].statsCalls).toBe(1);
+    expect(subsOf(s)[0].closed).toBe(true);
+  });
+
+  it('a stats result for a replaced handle is dropped', async () => {
+    const s = await connectedSeatWith({ micMuted: true });
+    let release!: (v: LiveSubscriptionStats) => void;
+    subsOf(s)[0].statsImpl = () => new Promise(r => { release = r; });
+    const poll = s.store.liveLinks.checkHealth();
+    await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s, C_ID) });
+    presenceTick(s);
+    release({ ...subsOf(s)[0].statsValue, path: 'direct' });
+    await poll;
+    expect(s.store._peerRecords.get(peerLower)?.liveStats).toBeUndefined();
   });
 });

@@ -158,6 +158,11 @@ export type SimpleEventType =
   | 'PeerLeave'
   // Carrier (WebRTC ↔ signals) transition for a given peer's audio.
   | 'CarrierSwitch'
+  // A live (iroh-live) link torn down because media stopped arriving
+  // while the peer said it was sending. `detail` is the reason from
+  // `decideLiveFrozen`: `audio-frozen` or `video-frozen`. Emitted by
+  // `LiveLinks.checkHealth` (live-links.ts) once per teardown.
+  | 'LiveFrozen'
   // Bucketed change in (carrier, rtt-bucket, loss-bucket). Emitted only
   // when the bucket actually changes, so the log volume scales with
   // real quality changes rather than poll rate.
@@ -352,6 +357,7 @@ export const SIMPLE_EVENT_TAXONOMY = {
   SdpBackstop: 'emitted',
   PeerLeave: 'emitted',
   CarrierSwitch: 'emitted',
+  LiveFrozen: 'emitted',
   QualityBucketChange: 'emitted',
   MyWebrtcDisable: 'emitted',
   MyWebrtcEnable: 'emitted',

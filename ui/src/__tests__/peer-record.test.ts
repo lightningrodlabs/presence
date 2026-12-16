@@ -39,6 +39,7 @@ function fullRecord(): PeerRecord {
     liveRx: 'connected',
     livePeerRx: 'connected',
     liveLastAudioMs: 31, liveLastVideoMs: 32,
+    liveConnectedSinceMs: 30,
     liveStaleCycles: 2,
     liveStats: { id: 'stats' } as unknown as LiveSubscriptionStats,
     mediaAttempt: 'live',
@@ -100,6 +101,7 @@ describe('resetPeerRecord', () => {
   const LIVE_CLEARED = {
     liveSub: undefined, liveSubEndpointId: undefined,
     liveLastAudioMs: undefined, liveLastVideoMs: undefined,
+    liveConnectedSinceMs: undefined,
     liveStaleCycles: 0, liveStats: undefined,
   };
   it('live-close wipes the live session and our receive state, keeps the peer report and the attempt', () => {

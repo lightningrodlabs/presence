@@ -117,6 +117,11 @@ export type PeerRecord = {
   liveLastAudioMs?: number;
   /** Store clock, last video frame. */
   liveLastVideoMs?: number;
+  /** Store clock, when `liveRx` last became `connected`. The frozen-link
+   *  rule measures a link that never delivered from here, so it is written
+   *  with `liveRx`. Live session: wiped by every live arm, kept by
+   *  `media-leave-residue`. NOT liveness. */
+  liveConnectedSinceMs?: number;
   /** Frozen-link polls in a row. Live session. */
   liveStaleCycles: number;
   liveStats?: LiveSubscriptionStats;
@@ -243,6 +248,7 @@ function clearLiveSession(r: PeerRecord): PeerRecord {
     ...r,
     liveSub: undefined, liveSubEndpointId: undefined,
     liveLastAudioMs: undefined, liveLastVideoMs: undefined,
+    liveConnectedSinceMs: undefined,
     liveStaleCycles: 0, liveStats: undefined,
   };
 }

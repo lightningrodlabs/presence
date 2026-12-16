@@ -460,7 +460,14 @@ export class FakeLiveSub implements LiveSubscription {
     this.maxHeight = height;
   }
 
+  /** How many times the page asked for stats. */
+  statsCalls = 0;
+  /** When set, `stats()` returns this instead of `statsValue`. */
+  statsImpl?: () => Promise<LiveSubscriptionStats>;
+
   async stats(): Promise<LiveSubscriptionStats> {
+    this.statsCalls++;
+    if (this.statsImpl) return this.statsImpl();
     return this.statsValue;
   }
 
@@ -477,6 +484,10 @@ export class FakeLiveSub implements LiveSubscription {
   }
   emitAudio(a: Float32Array): void {
     if (!this.closed) for (const cb of this.audioCbs) cb(a);
+  }
+  /** An audio block the host queued before our `close()`. */
+  emitLateAudio(a: Float32Array): void {
+    for (const cb of this.audioCbs) cb(a);
   }
   /** A state event the host queued before our `close()`: it reaches the
    *  callbacks even though the handle is closed. */

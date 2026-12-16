@@ -832,6 +832,7 @@ export class StreamsStore {
       mainStream: () => this.mainStream,
       onPongProfileHash: (peer, hash) => this.profileExchange?.onPong(peer, hash),
       liveTick: () => this.liveLinks.tick(),
+      liveCheckHealth: () => this.liveLinks.checkHealth(),
     });
 
     this._activeAgents = derived(
