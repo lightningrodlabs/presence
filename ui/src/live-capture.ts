@@ -134,7 +134,14 @@ export type LiveCaptureDeps = {
     onTrackChanged: (t: MediaStreamTrack | null) => void,
   ) => Promise<LiveTrackHandle | null>;
   audioContext: () => AudioContext | null;
+  /** Resumes the shared audio context if it is suspended. Called on every
+   *  reconcile while the source is the microphone, because a context can
+   *  suspend after the capture graph was built (the signals path does the
+   *  same each tick, `MicSource.resumeAudioContextIfSuspended`). */
+  resumeAudioContext: () => void;
   workletModuleUrl: string;
+  /** A failure the send path recovered from. */
+  log: (message: string) => void;
   /** A canvas of this size. `drawImage` draws one bitmap with the centred
    *  cover fit (`coverRect`), `rgba` reads the pixels. */
   makeCanvas: (w: number, h: number) => { drawImage(b: ImageBitmap): void; rgba(): Uint8ClampedArray };
@@ -172,6 +179,10 @@ export class LiveCapture implements LiveSender {
   /** One reused I420 buffer: this runs 15 times a second. */
   private readonly i420 = new Uint8Array(i420Bytes(LIVE_VIDEO.width, LIVE_VIDEO.height));
   private canvas: ReturnType<LiveCaptureDeps['makeCanvas']> | null = null;
+  /** Each start waits for the one before it, so one consumer id is never
+   *  acquired twice at once (the source refuses a duplicate id). */
+  private micChain: Promise<void> = Promise.resolve();
+  private cameraChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: LiveCaptureDeps) {}
 
@@ -208,13 +219,27 @@ export class LiveCapture implements LiveSender {
       };
     }
     const a = this.audio;
+    if (a.source !== 'mic') return;
+    this.safely(() => this.deps.resumeAudioContext());
     // Also retries a microphone path that did not come up.
-    if (a.source === 'mic' && !a.capture && !a.starting) void this.startMic(a);
+    if (!a.capture && !a.starting) {
+      a.starting = true;
+      this.micChain = this.micChain.then(() => this.startMic(a));
+    }
+  }
+
+  private safely(fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      this.deps.log(`Live capture: ${errorText(e)}`);
+    }
   }
 
   private async startMic(a: AudioState): Promise<void> {
-    a.starting = true;
+    let capture: VoiceCaptureLike | null = null;
     try {
+      if (this.audio !== a) return;
       // A retry (no audio context yet, a graph that failed) keeps the handle.
       let handle: LiveTrackHandle | null = a.handle;
       if (!handle) {
@@ -233,7 +258,7 @@ export class LiveCapture implements LiveSender {
       }
       const ctx = this.deps.audioContext();
       if (!ctx || !isLiveTrack(handle.track)) return;
-      const capture = (this.deps.makeVoiceCapture ?? (() => new VoiceCapture()))();
+      capture = (this.deps.makeVoiceCapture ?? (() => new VoiceCapture()))();
       const ok = await capture.start(
         ctx,
         handle.track,
@@ -252,6 +277,20 @@ export class LiveCapture implements LiveSender {
       a.capture = capture;
       // A swap that arrived while the graph was being built found no graph.
       if (a.track && a.track !== handle.track) rebind(a, a.track);
+    } catch (e) {
+      // Leave nothing held: the next reconcile starts again, and the
+      // heartbeat keeps going meanwhile.
+      this.deps.log(`Live microphone capture failed: ${errorText(e)}`);
+      try {
+        capture?.stop();
+      } catch {
+        // Already down.
+      }
+      a.capture = null;
+      a.ctx = null;
+      releaseQuietly(a.handle);
+      a.handle = null;
+      a.track = null;
     } finally {
       a.starting = false;
     }
@@ -315,11 +354,12 @@ export class LiveCapture implements LiveSender {
     if (this.video) return;
     const v: VideoState = { handle: null, sampler: null, starting: true };
     this.video = v;
-    void this.startVideo(v);
+    this.cameraChain = this.cameraChain.then(() => this.startVideo(v));
   }
 
   private async startVideo(v: VideoState): Promise<void> {
     try {
+      if (this.video !== v) return;
       let handle: LiveTrackHandle | null = null;
       try {
         handle = await this.deps.acquireCamera(t => {
@@ -353,6 +393,13 @@ export class LiveCapture implements LiveSender {
         this.deps.timers,
       );
       if (!ok && this.video === v) this.stopVideo();
+    } catch (e) {
+      // Nothing stays held and the kind is idle, so the next reconcile
+      // starts it again.
+      this.deps.log(`Live camera capture failed: ${errorText(e)}`);
+      if (this.video === v) this.stopVideo();
+      else releaseQuietly(v.handle);
+      v.handle = null;
     } finally {
       v.starting = false;
     }
@@ -389,6 +436,7 @@ export class LiveCapture implements LiveSender {
       console.error('live: sampler stop failed', e);
     }
     releaseQuietly(v.handle);
+    v.handle = null;
   }
 }
 
@@ -406,4 +454,8 @@ function releaseQuietly(handle: LiveTrackHandle | null): void {
   } catch (e) {
     console.error('live: release failed', e);
   }
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }

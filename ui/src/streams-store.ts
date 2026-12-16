@@ -44,7 +44,7 @@ import {
   type OwnWebrtcSend,
   type WebrtcSendStats,
 } from './transport/webrtc-send-stats';
-import { decideSignalsMediaCadence } from '@lightningrodlabs/signals-media';
+import { decideSignalsMediaCadence, voiceCaptureWorkletUrl } from '@lightningrodlabs/signals-media';
 import type { SignalsMediaCadence } from '@lightningrodlabs/signals-media';
 import type { PeerStats } from './transport/carrier-stats-policy';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
@@ -1688,15 +1688,10 @@ export class StreamsStore {
           sourceStore!.micSource.acquire({ id: 'live', outputOnly: true, onTrackChanged }),
         acquireCamera: onTrackChanged =>
           sourceStore!.cameraSource.acquire({ id: 'live', onTrackChanged }),
-        audioContext: () => {
-          const ctx = sourceStore!.micSource.ensureAudioContext();
-          if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-          return ctx;
-        },
-        workletModuleUrl: new URL(
-          '../../packages/signals-media/dist/voice-capture-worklet.js',
-          import.meta.url,
-        ).href,
+        audioContext: () => sourceStore!.micSource.ensureAudioContext(),
+        resumeAudioContext: () => sourceStore!.micSource.resumeAudioContextIfSuspended(),
+        workletModuleUrl: voiceCaptureWorkletUrl(),
+        log: message => logger.logCustomMessage(message, systemClock.now()),
         makeCanvas: browserLiveCanvas,
         timers: globalThis,
       });

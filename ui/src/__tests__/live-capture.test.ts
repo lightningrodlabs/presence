@@ -151,7 +151,15 @@ class FakeBitmap {
   }
 }
 
-function rig(opts: { ctx?: boolean; canvas?: LiveCaptureDeps['makeCanvas'] } = {}) {
+function rig(
+  opts: {
+    ctx?: boolean;
+    canvas?: LiveCaptureDeps['makeCanvas'];
+    makeVoice?: () => VoiceCaptureLike;
+    makeSampler?: () => SamplerLike;
+    micNull?: boolean;
+  } = {},
+) {
   const clock = new ManualClock(0);
   const voice = new FakeVoiceCapture();
   const sampler = new FakeSampler();
@@ -165,13 +173,18 @@ function rig(opts: { ctx?: boolean; canvas?: LiveCaptureDeps['makeCanvas'] } = {
     micCb: undefined as undefined | ((t: MediaStreamTrack | null) => void),
     camCb: undefined as undefined | ((t: MediaStreamTrack | null) => void),
     drawn: [] as unknown[],
+    resumes: 0,
+    logs: [] as string[],
     canvases: [] as Array<[number, number]>,
   };
   let camGate: Promise<void> | undefined;
+  let micGate: Promise<void> | undefined;
   const deps: LiveCaptureDeps = {
     acquireMic: async cb => {
       log.micAcquires++;
       log.micCb = cb;
+      if (micGate) await micGate;
+      if (opts.micNull) return null;
       return { track: asTrack(micTrack), release: () => void log.micReleases++ };
     },
     acquireCamera: async cb => {
@@ -181,6 +194,8 @@ function rig(opts: { ctx?: boolean; canvas?: LiveCaptureDeps['makeCanvas'] } = {
       return { track: asTrack(camTrack), release: () => void log.camReleases++ };
     },
     audioContext: () => (opts.ctx === false ? null : ({} as AudioContext)),
+    resumeAudioContext: () => void log.resumes++,
+    log: m => void log.logs.push(m),
     workletModuleUrl: 'worklet://x',
     makeCanvas: opts.canvas ?? ((w, h) => {
       log.canvases.push([w, h]);
@@ -190,8 +205,8 @@ function rig(opts: { ctx?: boolean; canvas?: LiveCaptureDeps['makeCanvas'] } = {
       };
     }),
     timers: clock as unknown as CaptureTimers,
-    makeVoiceCapture: () => voice,
-    makeSampler: () => sampler,
+    makeVoiceCapture: opts.makeVoice ?? (() => voice),
+    makeSampler: opts.makeSampler ?? (() => sampler),
   };
   const session = new FakeLiveSession('aa'.repeat(32), 'p/1', {
     endpointId: 'aa'.repeat(32),
@@ -205,10 +220,21 @@ function rig(opts: { ctx?: boolean; canvas?: LiveCaptureDeps['makeCanvas'] } = {
   const capture = new LiveCapture(deps);
   return {
     clock, voice, sampler, micTrack, camTrack, log, session, audioBlocks, videoFrames, capture,
+    holdMic: () => {
+      let open!: () => void;
+      micGate = new Promise<void>(r => (open = r));
+      return () => {
+        micGate = undefined;
+        open();
+      };
+    },
     holdCamera: () => {
       let open!: () => void;
       camGate = new Promise<void>(r => (open = r));
-      return () => open();
+      return () => {
+        camGate = undefined;
+        open();
+      };
     },
   };
 }
@@ -343,6 +369,117 @@ describe('LiveCapture audio', () => {
     expect(n).toBe(2);
   });
 
+  it('a context that suspends after the graph was built is asked to resume on the next reconcile', async () => {
+    const r = rig();
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    const before = r.log.resumes;
+    r.capture.reconcile(MIC, r.session);
+    expect(r.log.resumes).toBe(before + 1);
+    r.capture.reconcile(MIC, r.session);
+    expect(r.log.resumes).toBe(before + 2);
+  });
+
+  it('silence does not touch the audio context', async () => {
+    const r = rig();
+    r.capture.reconcile(SILENCE, r.session);
+    r.capture.reconcile(SILENCE, r.session);
+    expect(r.log.resumes).toBe(0);
+  });
+
+  it('a throwing voice-capture factory holds no handle, logs, keeps the heartbeat and retries', async () => {
+    let fail = true;
+    const r = rig({
+      makeVoice: () => {
+        if (fail) throw new Error('no worklet');
+        return new FakeVoiceCapture();
+      },
+    });
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    expect(r.log.micReleases).toBe(1);
+    expect(r.log.logs.join()).toContain('no worklet');
+    r.clock.advance(LIVE_AUDIO_HEARTBEAT_MS);
+    expect(r.audioBlocks).toHaveLength(1);
+    fail = false;
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    expect(r.log.micAcquires).toBe(2);
+  });
+
+  it('a voice capture whose start throws is stopped and releases the handle', async () => {
+    const bad = new FakeVoiceCapture();
+    bad.start = async () => {
+      throw new Error('boom');
+    };
+    const r = rig({ makeVoice: () => bad });
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    expect(r.log.micReleases).toBe(1);
+    expect(bad.stops).toBe(1);
+  });
+
+  it('an audio context read that throws is contained', async () => {
+    const r = rig();
+    (r.capture as unknown as { deps: LiveCaptureDeps }).deps.audioContext = () => {
+      throw new Error('ctx');
+    };
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    expect(r.log.micReleases).toBe(1);
+    expect(r.log.logs.join()).toContain('ctx');
+  });
+
+  it('with acquireMic pending for 3 s the heartbeat pushed three blocks', async () => {
+    const r = rig();
+    const open = r.holdMic();
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    r.clock.advance(3 * LIVE_AUDIO_HEARTBEAT_MS);
+    expect(r.audioBlocks).toHaveLength(3);
+    open();
+    await settle();
+  });
+
+  it('with acquireMic resolving null the heartbeat keeps pushing', async () => {
+    const r = rig({ micNull: true });
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    r.clock.advance(2 * LIVE_AUDIO_HEARTBEAT_MS);
+    expect(r.audioBlocks).toHaveLength(2);
+  });
+
+  it('reconcile three times while a start is pending makes one acquire', async () => {
+    const r = rig();
+    const open = r.holdMic();
+    r.capture.reconcile(MIC, r.session);
+    r.capture.reconcile(MIC, r.session);
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    expect(r.log.micAcquires).toBe(1);
+    open();
+    await settle();
+    expect(r.log.micAcquires).toBe(1);
+  });
+
+  it('mic to silence to mic before the first acquire resolves ends with one held handle', async () => {
+    const r = rig();
+    const open = r.holdMic();
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    r.capture.reconcile(SILENCE, r.session);
+    r.capture.reconcile(MIC, r.session);
+    await settle();
+    // The second start waits: one acquire so far.
+    expect(r.log.micAcquires).toBe(1);
+    open();
+    await settle();
+    expect(r.log.micAcquires).toBe(2);
+    expect(r.log.micReleases).toBe(1);
+    r.voice.block();
+    expect(r.audioBlocks).toHaveLength(1);
+  });
+
   it('stop releases everything', async () => {
     const r = rig();
     r.capture.reconcile({ audio: true, audioSource: 'mic', video: true }, r.session);
@@ -470,6 +607,65 @@ describe('LiveCapture video', () => {
     await settle();
     expect(r.log.camReleases).toBe(1);
     expect(r.sampler.starts).toHaveLength(0);
+  });
+
+  it('a sampler that throws on start leaves no camera held, logs, and starts again next reconcile', async () => {
+    let fail = true;
+    const bad = new FakeSampler();
+    bad.start = async () => {
+      if (fail) throw new Error('sampler boom');
+      return true;
+    };
+    const r = rig({ makeSampler: () => bad });
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(r.log.camReleases).toBe(1);
+    expect(r.log.logs.join()).toContain('sampler boom');
+    fail = false;
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(r.log.camAcquires).toBe(2);
+  });
+
+  it('a throwing sampler factory leaves no camera held', async () => {
+    const r = rig({
+      makeSampler: () => {
+        throw new Error('no sampler');
+      },
+    });
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(r.log.camReleases).toBe(1);
+  });
+
+  it('video false then true before the first acquire resolves ends with one held camera and frames pushed', async () => {
+    const r = rig();
+    const open = r.holdCamera();
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    r.capture.reconcile(OFF, r.session);
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(r.log.camAcquires).toBe(1);
+    open();
+    await settle();
+    expect(r.log.camAcquires).toBe(2);
+    expect(r.log.camReleases).toBe(1);
+    sampleOnce(r);
+    expect(r.videoFrames).toHaveLength(1);
+  });
+
+  it('reconcile three times while a camera start is pending makes one acquire', async () => {
+    const r = rig();
+    const open = r.holdCamera();
+    r.capture.reconcile(VIDEO, r.session);
+    r.capture.reconcile(VIDEO, r.session);
+    r.capture.reconcile(VIDEO, r.session);
+    await settle();
+    expect(r.log.camAcquires).toBe(1);
+    open();
+    await settle();
+    expect(r.log.camAcquires).toBe(1);
   });
 
   it('a sampler that fails to start releases the camera', async () => {
