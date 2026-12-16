@@ -79,10 +79,12 @@ export type TrackHealthBindings = {
     connectionId: string,
     relay: { relayed: boolean; relayLocal: boolean; relayForced: boolean },
   ) => boolean;
-  /** The peer's broadcast `cameraOn` from its conversation payload
-   *  (`parseConversationPayload` over `_peerModuleStates`); undefined =
-   *  unknown. */
+  /** Camera video we expect from the peer
+   *  (`StreamsStore._expectedPeerCamera`); undefined = unknown. */
   peerCameraOn: (k: AgentPubKeyB64) => boolean | undefined;
+  /** False when this peer asked us to send it no video
+   *  (`StreamsStore.peerReceivesVideo`). */
+  peerReceivesVideo: (k: AgentPubKeyB64) => boolean;
   logger: PresenceLogger;
   now: () => number;
 };
@@ -357,8 +359,9 @@ export class TrackHealthMonitor {
       }
     }
 
-    // Check video track
-    if (myVideoTrack) {
+    // Check video track. A peer that asked for no video sees a muted
+    // track because we paused it; that is not a fault to repair.
+    if (myVideoTrack && this.bindings.peerReceivesVideo(pubkey)) {
       const perceived = streamAndTrackInfo.tracks.find(t => t.kind === 'video');
       if (!perceived || perceived.muted) {
         needsRecovery = true;

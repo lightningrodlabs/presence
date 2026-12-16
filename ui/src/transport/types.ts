@@ -319,6 +319,15 @@ export interface PeerTransport {
   ): Promise<SenderPriorityOutcome[]>;
 
   /**
+   * Start or stop sending our video to one peer, on the link as it is:
+   * no renegotiation, audio untouched, and the setting survives a
+   * `replaceTrack`. Idempotent, and it covers the senders that exist now:
+   * the caller repeats it for senders added later. Resolves true when it
+   * changed a sender.
+   */
+  setVideoSending(peer: AgentPubKeyB64, sending: boolean): Promise<boolean>;
+
+  /**
    * Per-peer track refresh against the current stream: replaces each
    * sender's track with the matching-kind track (forcing re-encoding),
    * adds tracks that have no sender yet. Single-peer counterpart to the

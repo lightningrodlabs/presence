@@ -23,6 +23,7 @@ function base(p: Partial<PeerTileInputs>): PeerTileInputs {
     audioLink: 'down',
     peerMicMuted: false,
     peerCameraOn: undefined,
+    receiveVideo: true,
     slot: undefined,
     filmstripShownAgeMs: null,
     audioSilentSince: undefined,
@@ -41,6 +42,15 @@ const CONNECTING_VIDEO = 'connecting video…';
 type Row = [string, Partial<PeerTileInputs>, PeerTileState];
 
 const ROWS: Row[] = [
+  // ---- Our own receive-video switch is off ----
+  ['5a declined, camera on, live WebRTC video: avatar and the reason', { receiveVideo: false, audioLink: 'webrtc', peerCameraOn: true, slot: { connected: true, video: true } },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: 'video off by you', attention: 'none', reason: 'video-declined', videoHeld: false }],
+  ['5b declined, camera on, held filmstrip frame', { receiveVideo: false, audioLink: 'signals', peerCameraOn: true, filmstripShownAgeMs: 12_000, videoSilentSince: NOW - 60_000 },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: 'video off by you', attention: 'none', reason: 'video-declined', videoHeld: false }],
+  ['5c declined, camera off: nothing to say', { receiveVideo: false, audioLink: 'webrtc', peerCameraOn: false, slot: { connected: true, video: true, videoMuted: true } },
+    { background: 'avatar', audio: 'live', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'audio-flowing', videoHeld: false }],
+  ['5d declined, lost audio still comes first', { receiveVideo: false, audioLink: 'down', peerCameraOn: true, audioSilentSince: NOW - INTENT_DIFF_GRACE_MS },
+    { background: 'avatar', audio: 'silent', quality: 'unknown', statusLine: NO_AUDIO, attention: 'wait', reason: 'silent-wait', videoHeld: false }],
   // ---- Group 1: WebRTC expected ----
   ['1a silence, no stamp yet', { audioLink: 'negotiating' },
     { background: 'avatar', audio: 'silent', quality: 'unknown', statusLine: undefined, attention: 'none', reason: 'silent-under-grace', videoHeld: false }],

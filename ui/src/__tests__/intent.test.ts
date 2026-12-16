@@ -17,6 +17,7 @@ const INITIAL: LocalIntent = {
   mic: { wanted: false, muted: true, includeSystemAudio: false },
   camera: { wanted: false },
   screenShare: { wanted: false },
+  receiveVideo: true,
   webrtc: { enabled: true, disabledWith: new Set() },
 };
 
@@ -105,6 +106,7 @@ describe('applyIntentGesture: session-end preserves carrier selection', () => {
       mic: { wanted: true, muted: false, includeSystemAudio: false },
       camera: { wanted: true },
       screenShare: { wanted: true },
+      receiveVideo: true,
       webrtc: { enabled: false, disabledWith: new Set(['peerA']) },
     };
     const next = applyIntentGesture(busy, { type: 'session-end' });

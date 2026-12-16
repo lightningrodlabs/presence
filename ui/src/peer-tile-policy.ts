@@ -68,6 +68,9 @@ export type PeerTileInputs = {
   /** The peer's broadcast `cameraOn`; undefined = payload absent or a
    *  build that predates the field (spec decision 7). */
   peerCameraOn: boolean | undefined;
+  /** Our own receive-video switch (`LocalIntent.receiveVideo`). Off: the
+   *  tile shows the avatar and waits for no video. */
+  receiveVideo: boolean;
   /** The `_openConnections` slot, if any. */
   slot: PeerTileSlot | undefined;
   /** Age of the filmstrip frame the carrier holds for this peer; null = none. A paint input, NOT liveness. */
@@ -92,6 +95,7 @@ export type PeerTileState = {
   videoHeld: boolean;
 };
 
+const VIDEO_DECLINED_COPY = 'video off by you';
 const NO_AUDIO_COPY = 'no audio — reconnecting…';
 const CANT_CONNECT_COPY = "can't connect — try Reconnect";
 const CANT_CONNECT_NO_CONTROL_COPY = "can't connect";
@@ -124,7 +128,21 @@ export function webrtcVideoLive(
   );
 }
 
-export function describePeerTile(s: PeerTileInputs): PeerTileState {
+/** The peer's camera as far as we expect video from it: with our own
+ *  receive-video switch off, we expect none, whatever the peer says. The
+ *  ONE read of that rule (tile, silence stamps, held frame, track health). */
+export function expectedPeerCamera(
+  peerCameraOn: boolean | undefined,
+  receiveVideo: boolean,
+): boolean | undefined {
+  return receiveVideo ? peerCameraOn : false;
+}
+
+export function describePeerTile(inputs: PeerTileInputs): PeerTileState {
+  const s = {
+    ...inputs,
+    peerCameraOn: expectedPeerCamera(inputs.peerCameraOn, inputs.receiveVideo),
+  };
   const audioFlowing = s.audioLink === 'webrtc' || s.audioLink === 'signals';
   const background: PeerTileState['background'] = webrtcVideoLive(s.slot, s.peerCameraOn)
     ? 'video'
@@ -181,6 +199,10 @@ export function describePeerTile(s: PeerTileInputs): PeerTileState {
         void exhaustive;
       }
     }
+  }
+
+  if (!inputs.receiveVideo && inputs.peerCameraOn === true) {
+    return out(VIDEO_DECLINED_COPY, 'none', 'video-declined');
   }
 
   // Video line (audio flowing or muted): a track that arrived muted, or a

@@ -437,6 +437,14 @@ export class ScreenShareLinks {
     }
   }
 
+  /** Stop sending our screen share to one peer; the share stays on for
+   *  the others. */
+  closeOutgoingScreenShare(pubKeyB64: AgentPubKeyB64, reason: string): void {
+    if (get(this._screenShareConnectionsOutgoing)[pubKeyB64]) {
+      this.bindings.outTransport().closeConnection(pubKeyB64, reason);
+    }
+  }
+
   updateScreenShareConnectionStatus(
     pubKey: AgentPubKeyB64,
     status: ConnectionStatus
