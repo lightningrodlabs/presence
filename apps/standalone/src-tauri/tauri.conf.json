@@ -20,6 +20,10 @@
   "bundle": {
     "active": false,
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "iOS": {
+      "minimumSystemVersion": "15.0",
+      "frameworks": ["SystemConfiguration"]
+    },
     "macOS": {
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-",

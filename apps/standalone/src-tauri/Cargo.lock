@@ -165,12 +165,27 @@ dependencies = [
 
 [[package]]
 name = "anstream"
+version = "0.6.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43d5b281e737544384e969a5ccad3f1cdd24b48086a0fc1b2a5262a26b8f4f4a"
+dependencies = [
+ "anstyle",
+ "anstyle-parse 0.2.7",
+ "anstyle-query",
+ "anstyle-wincon",
+ "colorchoice",
+ "is_terminal_polyfill",
+ "utf8parse",
+]
+
+[[package]]
+name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
 dependencies = [
  "anstyle",
- "anstyle-parse",
+ "anstyle-parse 1.0.1",
  "anstyle-query",
  "anstyle-wincon",
  "colorchoice",
@@ -183,6 +198,15 @@ name = "anstyle"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+
+[[package]]
+name = "anstyle-parse"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e7644824f0aa2c7b9384579234ef10eb7efb6a0deb83f9630a49594dd9c15c2"
+dependencies = [
+ "utf8parse",
+]
 
 [[package]]
 name = "anstyle-parse"
@@ -199,7 +223,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -210,7 +234,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -972,7 +996,7 @@ version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
- "anstream",
+ "anstream 1.0.1",
  "anstyle",
  "clap_lex",
  "strsim",
@@ -1481,7 +1505,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11247e6c4f83c2b15748f4873805483deaa2bbc855e773817c07a9f987f55c62"
 dependencies = [
  "dispatch2",
- "nix",
+ "nix 0.32.0",
  "windows-sys 0.61.2",
 ]
 
@@ -1840,7 +1864,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2250,8 +2274,8 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "fixt"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "holochain_serialized_bytes",
  "lazy_static",
@@ -2933,9 +2957,9 @@ dependencies = [
 
 [[package]]
 name = "hc_seed_bundle"
-version = "0.7.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73b9f72723fd080d50b9660cac618edff928a533e1c7e12dfd41017aadff5e0d"
+checksum = "00cc94233bd4ef9b2f33a0967b0eed9349c8af952d3469b7e951075c0efea058"
 dependencies = [
  "futures",
  "one_err",
@@ -2949,8 +2973,8 @@ dependencies = [
 
 [[package]]
 name = "hdi"
-version = "0.8.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.8.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "getrandom 0.3.4",
  "hdk_derive",
@@ -2968,8 +2992,8 @@ dependencies = [
 
 [[package]]
 name = "hdk"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "getrandom 0.3.4",
  "hdi",
@@ -2985,8 +3009,8 @@ dependencies = [
 
 [[package]]
 name = "hdk_derive"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "darling 0.21.3",
  "heck 0.5.0",
@@ -3066,8 +3090,8 @@ dependencies = [
 
 [[package]]
 name = "holo_hash"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "base64 0.22.1",
  "blake2b_simd",
@@ -3090,8 +3114,8 @@ dependencies = [
 
 [[package]]
 name = "holochain"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3169,7 +3193,7 @@ dependencies = [
 [[package]]
 name = "holochain-conductor-runtime"
 version = "0.2.0"
-source = "git+https://github.com/zippy/runtime-tauri?rev=051d77758e4e82e73b13ad6a14e5317f9aaf0184#051d77758e4e82e73b13ad6a14e5317f9aaf0184"
+source = "git+https://github.com/zippy/runtime-tauri?rev=e238fc04637fa33f8eb5afc580b1709df1a305f0#e238fc04637fa33f8eb5afc580b1709df1a305f0"
 dependencies = [
  "base64 0.23.1",
  "holochain",
@@ -3192,8 +3216,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_cascade"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "async-trait",
  "fixt",
@@ -3216,8 +3240,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_conductor_api"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "derive_more",
  "holo_hash",
@@ -3247,8 +3271,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_conductor_config"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "ansi_term",
  "anyhow",
@@ -3265,8 +3289,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_data"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3289,8 +3313,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_integrity_types"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "derive_builder",
  "holo_hash",
@@ -3308,8 +3332,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_keystore"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3339,8 +3363,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_metrics"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "digest 0.10.7",
  "dirs 6.0.0",
@@ -3364,8 +3388,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_nonce"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "getrandom 0.3.4",
  "holochain_secure_primitive",
@@ -3375,8 +3399,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_p2p"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3419,8 +3443,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_secure_primitive"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "paste",
  "serde",
@@ -3454,8 +3478,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_state"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "async-recursion",
  "bytes",
@@ -3485,8 +3509,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_state_types"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "holo_hash",
  "holochain_integrity_types",
@@ -3495,8 +3519,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_timestamp"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "chrono",
  "serde",
@@ -3504,8 +3528,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_trace"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "chrono",
  "derive_more",
@@ -3520,8 +3544,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_types"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -3564,8 +3588,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_util"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "backtrace",
  "cfg-if",
@@ -3625,8 +3649,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_websocket"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3643,8 +3667,8 @@ dependencies = [
 
 [[package]]
 name = "holochain_zome_types"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "derive_builder",
  "derive_more",
@@ -3746,17 +3770,17 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "human-panic"
-version = "2.0.8"
+version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2815d0c49773c6e0a9753960b3d0e50b822e48e08c77bcb4780be8474c9cc3d"
+checksum = "9a8a07a0957cd4a3cad4a1e4ca7cd5ea07fcacef6ebe2e5d0c7935bfc95120d8"
 dependencies = [
- "anstream",
+ "anstream 0.6.21",
  "anstyle",
  "backtrace",
+ "os_info",
  "serde",
  "serde_derive",
- "sysinfo",
- "toml 1.2.3+spec-1.1.0",
+ "toml 0.9.12+spec-1.1.0",
  "uuid",
 ]
 
@@ -4800,9 +4824,9 @@ dependencies = [
 
 [[package]]
 name = "lair_keystore"
-version = "0.7.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a04faca57c47cf2c233f65acff450dbc2efbce2fdbae1bb86f85cb4d76461cf5"
+checksum = "6a5ed8244b41298f99ff782e7e839aa5d5d349bbff4ba1e602d3482d03fc9599"
 dependencies = [
  "clap",
  "lair_keystore_api",
@@ -4810,15 +4834,14 @@ dependencies = [
  "rpassword",
  "rusqlite",
  "sqlformat",
- "sysinfo",
  "tracing-subscriber",
 ]
 
 [[package]]
 name = "lair_keystore_api"
-version = "0.7.1"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad5c2a6ab008de723eab991d548a6823b8a51371ecec26910721e987b7ece1de"
+checksum = "034b7668179eb525ce13ca7891c1df4ebd85c6dc02625b208471e10cc9d384ea"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -5344,8 +5367,8 @@ checksum = "1fafa6961cabd9c63bcd77a45d7e3b7f3b552b70417831fb0f56db717e72407e"
 
 [[package]]
 name = "mr_bundle"
-version = "0.7.1"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.1-mdns.16#e0f5760e0fd6361f90704473c106952bc6e2b8ea"
+version = "0.7.2"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
 dependencies = [
  "bytes",
  "dunce",
@@ -5653,6 +5676,18 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
@@ -5743,15 +5778,6 @@ dependencies = [
  "socket2",
  "tracing",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ntapi"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
-dependencies = [
- "winapi",
 ]
 
 [[package]]
@@ -5976,16 +6002,6 @@ dependencies = [
  "block2",
  "libc",
  "objc2",
- "objc2-core-foundation",
-]
-
-[[package]]
-name = "objc2-io-kit"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
-dependencies = [
- "libc",
  "objc2-core-foundation",
 ]
 
@@ -6280,6 +6296,22 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
+name = "os_info"
+version = "3.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cf20a545b305cf1da722b236b5155c9bb35f1d5ceb28c048bd96ca842f41b5b"
+dependencies = [
+ "android_system_properties",
+ "log",
+ "nix 0.31.4",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
+ "serde",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "pango"
@@ -6723,11 +6755,13 @@ name = "presence-standalone"
 version = "0.0.0"
 dependencies = [
  "holochain",
+ "human-panic",
  "log",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "tauri-plugin-barcode-scanner",
  "tauri-plugin-dialog",
  "tauri-plugin-holochain",
  "tauri-plugin-log",
@@ -8823,20 +8857,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sysinfo"
-version = "0.38.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92ab6a2f8bfe508deb3c6406578252e491d299cbbf3bc0529ecc3313aee4a52f"
-dependencies = [
- "libc",
- "memchr",
- "ntapi",
- "objc2-core-foundation",
- "objc2-io-kit",
- "windows",
-]
-
-[[package]]
 name = "system-configuration"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9105,6 +9125,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-barcode-scanner"
+version = "2.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b57ad7e6ed3e8927205dade785400d9829b8208f59cfe24324fcb324f61482b2"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "tauri-plugin-dialog"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9149,16 +9183,14 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-holochain"
 version = "0.2.0"
-source = "git+https://github.com/zippy/runtime-tauri?rev=051d77758e4e82e73b13ad6a14e5317f9aaf0184#051d77758e4e82e73b13ad6a14e5317f9aaf0184"
+source = "git+https://github.com/zippy/runtime-tauri?rev=e238fc04637fa33f8eb5afc580b1709df1a305f0#e238fc04637fa33f8eb5afc580b1709df1a305f0"
 dependencies = [
  "app_dirs2",
  "base64 0.23.1",
  "holochain",
  "holochain-conductor-runtime",
- "jni 0.22.4",
  "lair_keystore_api",
  "log",
- "ndk-context",
  "serde",
  "serde_json",
  "sodoken",
@@ -9583,6 +9615,18 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.9.12+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
+dependencies = [
+ "serde_core",
+ "serde_spanned 1.1.3",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_writer",
+]
+
+[[package]]
+name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
@@ -9603,6 +9647,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cda73e2f1397b1262d6dfdcef8aafae14d1de7748d66822d3bfeeb6d03e5e4b"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.7.5+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -10883,12 +10936,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
-name = "windows-link"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
-
-[[package]]
 name = "windows-numerics"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10988,15 +11035,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
-dependencies = [
- "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -11594,7 +11632,7 @@ dependencies = [
  "indexmap 2.14.2",
  "libc",
  "memchr",
- "nix",
+ "nix 0.32.0",
  "typed-path 0.13.0",
  "windows-sys 0.61.2",
  "zeroize",

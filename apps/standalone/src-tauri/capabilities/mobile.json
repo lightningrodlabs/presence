@@ -1,0 +1,7 @@
+{
+  "identifier": "mobile",
+  "description": "Android and iOS only: the QR scanner behind the home screen's \"Scan code\" (tauri-plugin-barcode-scanner, registered under cfg(mobile) in src/lib.rs).",
+  "windows": ["main"],
+  "platforms": ["android", "iOS"],
+  "permissions": ["barcode-scanner:default"]
+}

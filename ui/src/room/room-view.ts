@@ -14,7 +14,10 @@ import {
   mdiForumOutline,
   mdiChartLine,
   mdiChartBar,
+  mdiChevronDown,
   mdiChevronUp,
+  mdiDotsHorizontal,
+  mdiTextBoxOutline,
   mdiClose,
   mdiEyeOffOutline,
   mdiEyeOutline,
@@ -119,6 +122,7 @@ import {
   gridTileCount,
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
+  phoneGridShape,
   SIDE_PANEL_DEFAULT_WIDTH,
   placeSidePanel,
 } from './layout';
@@ -523,6 +527,44 @@ export class RoomView extends LitElement {
   @state()
   _showAttachmentsPanel = false;
 
+  /**
+   * A phone: a touch screen under 600px wide (`PHONE_QUERY`). The toolbar
+   * is then one row of large buttons with a "More" sheet in place of the
+   * chevron menus, and the people grid is one column that scrolls.
+   */
+  @state()
+  _phone = false;
+
+  /** The phone's "More" sheet, and the one section open in it. */
+  @state()
+  _showMoreSheet = false;
+
+  @state()
+  _sheetSection: SheetSection | null = null;
+
+  private _phoneQuery: MediaQueryList | undefined;
+
+  private _onPhoneQueryChange = () => {
+    this._phone = !!this._phoneQuery?.matches;
+    if (this._phone) {
+      // The desktop menus have no place in the phone row: their sections
+      // are in the sheet.
+      this._showAudioSources = false;
+      this._showVideoSources = false;
+      this._showConnectionMenu = false;
+      this._showTranscriptionMenu = false;
+      this._showViewSettings = false;
+    } else {
+      this._closeMoreSheet();
+    }
+    if (this.hasUpdated) this._updateGrid();
+  };
+
+  _closeMoreSheet(): void {
+    this._showMoreSheet = false;
+    this._sheetSection = null;
+  }
+
   @state()
   _showAudioSources = false;
 
@@ -614,10 +656,39 @@ export class RoomView extends LitElement {
   _unsubscribe: (() => void) | undefined;
 
 
+  /**
+   * The ONE toggle of the five toolbar menus (microphone, camera,
+   * connection, transcription, call settings). Opening one closes the others: each
+   * chevron stops the click from reaching `closeClosables`, so before
+   * this a second menu opened beside the first (field report 2026-12-15).
+   */
+  _toggleToolbarMenu(which: SheetSection): void {
+    if (this._phone) {
+      // On a phone a menu is a section of the one sheet.
+      const open = this._showMoreSheet && this._sheetSection === which;
+      this._sheetSection = open ? null : which;
+      this._showMoreSheet = true;
+      return;
+    }
+    const open = {
+      audio: this._showAudioSources,
+      video: this._showVideoSources,
+      connection: this._showConnectionMenu,
+      transcription: this._showTranscriptionMenu,
+      settings: this._showViewSettings,
+    }[which];
+    this._showAudioSources = which === 'audio' && !open;
+    this._showVideoSources = which === 'video' && !open;
+    this._showConnectionMenu = which === 'connection' && !open;
+    this._showTranscriptionMenu = which === 'transcription' && !open;
+    this._showViewSettings = which === 'settings' && !open;
+  }
+
   /** Closes the pop-ups. A docked side panel is not one: it is beside the
    *  room, and only its close button and its toolbar buttons close it. In a
    *  window too narrow to dock, the panel lies over the room and closes here. */
   closeClosables = () => {
+    if (this._showMoreSheet) this._closeMoreSheet();
     if (this._showAttachmentsPanel && this._sidePanelPlacement().mode === 'overlay') {
       this._showAttachmentsPanel = false;
     }
@@ -682,6 +753,16 @@ export class RoomView extends LitElement {
     super.connectedCallback();
     this._quitting = false;
     this._syncHearthUnread();
+    // Here, not in firstUpdated, so a reconnected element listens again.
+    this._listenPhoneQuery();
+  }
+
+  /** Holds one listener on PHONE_QUERY; disconnectedCallback removes it. */
+  _listenPhoneQuery(): void {
+    if (this._phoneQuery || typeof window.matchMedia !== 'function') return;
+    this._phoneQuery = window.matchMedia(PHONE_QUERY);
+    this._phoneQuery.addEventListener('change', this._onPhoneQueryChange);
+    this._onPhoneQueryChange();
   }
 
   willUpdate(changed: Map<string, unknown>) {
@@ -1032,7 +1113,7 @@ export class RoomView extends LitElement {
 
     const toggleMenu = (e: Event) => {
       e.stopPropagation();
-      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+      this._toggleToolbarMenu('transcription');
     };
 
     return html`
@@ -1113,7 +1194,7 @@ export class RoomView extends LitElement {
     if (!this.streamsStore.localModels) {
       // Nothing to transcribe with: the click opens the menu instead.
       e.stopPropagation();
-      this._showTranscriptionMenu = !this._showTranscriptionMenu;
+      this._toggleToolbarMenu('transcription');
       return;
     }
     if (!this._asrAvailable) {
@@ -1285,7 +1366,7 @@ export class RoomView extends LitElement {
               <div style="${isSelected ? '' : 'color: transparent'}">
                 &#10003;&nbsp;
               </div>
-              <div>${deviceLabel(device.label)}</div>
+              <div>${deviceLabel(device.label, msg('Default speaker'))}</div>
             </div>
           </div>
         `;
@@ -1788,6 +1869,12 @@ export class RoomView extends LitElement {
 
     // Circle tiles are 1:1, rectangle tiles are 16:9 — this changes which
     // column count maximizes area, so it must feed the computation.
+    if (this._phone) {
+      const shape = phoneGridShape(n);
+      this._setGrid(shape.cols, shape.rows);
+      return;
+    }
+
     const aspect = this._circleView ? 1 : 16 / 9;
     const cols = bestColumns(W, H, n, aspect);
     this._setGrid(cols, Math.ceil(n / cols));
@@ -1904,6 +1991,8 @@ export class RoomView extends LitElement {
     // below); room-view's own never-assigned handle and its no-op
     // clearInterval are gone (PR #4 F7).
     window.removeEventListener('resize', this._onWindowResize);
+    this._phoneQuery?.removeEventListener('change', this._onPhoneQueryChange);
+    this._phoneQuery = undefined;
     document.removeEventListener('keydown', this.keyDownListener);
     // A teardown mid-drag must not leave the four document-level drag
     // listeners attached (item 4b(2)).
@@ -2035,6 +2124,9 @@ export class RoomView extends LitElement {
       } else {
         this._panelMode = 'hearth';
         this._showAttachmentsPanel = true;
+        // On a phone this button is in the sheet, which would cover the
+        // panel it opens.
+        this._closeMoreSheet();
       }
     };
     return html`
@@ -2206,7 +2298,7 @@ export class RoomView extends LitElement {
     };
     const toggleMenu = (e: Event) => {
       e.stopPropagation();
-      this._showConnectionMenu = !this._showConnectionMenu;
+      this._toggleToolbarMenu('connection');
     };
     const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
     const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
@@ -2973,80 +3065,9 @@ export class RoomView extends LitElement {
     }
   }
 
-  renderToggles() {
-    // Toolbar buttons are explicitly listed (and explicitly ordered) instead
-    // of being collected from getAllModules().filter(m => m.renderToolbarButton).
-    // Reasons: (1) the embedded webview blocks window.prompt() in some module
-    // toolbars (e.g. timer, wal), so each one needs bespoke activation glue
-    // here; (2) we care about left-to-right ordering of mic / video / hand /
-    // wal / screen / timer / hide-self / leave for muscle memory. Adding a
-    // new module's toolbar button means adding one line below, not nothing.
+  /** The body of a toolbar menu. On a phone it renders in the sheet. */
+  _renderAudioSourcesMenu() {
     return html`
-      <div class="toggles-panel">
-        <sl-tooltip
-          content="${this._micOn
-            ? msg('Turn Audio Off')
-            : msg('Turn Audio On')}"
-          hoist
-        >
-          <div
-            class="toggle-btn ${this._micOn ? '' : 'btn-off'} ${this._badgeClassFor(
-              'mic'
-            )}"
-            title="${this._intentDiff('mic')?.copy ?? ''}"
-            tabindex="0"
-            @click=${async () => {
-              if (this._micOn) {
-                await this.streamsStore.audioOff();
-              } else {
-                await this.streamsStore.audioOn(true);
-              }
-            }}
-            @keypress=${async (e: KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                if (this._micOn) {
-                  await this.streamsStore.audioOff();
-                } else {
-                  await this.streamsStore.audioOn(true);
-                }
-              }
-            }}
-          >
-            <sl-icon
-              class="toggle-btn-icon ${this._micOn ? '' : 'btn-icon-off'}"
-              .src=${this._micOn
-                ? wrapPathInSvg(mdiMicrophone)
-                : wrapPathInSvg(mdiMicrophoneOff)}
-            ></sl-icon>
-
-            <!-- Audio input toggle -->
-            <div
-              class="toggle-sub-btn column center-content"
-              tabindex="0"
-              @click=${async (e: any) => {
-                e.stopPropagation();
-                this._showAudioSources = !this._showAudioSources;
-                await this.streamsStore.updateMediaDevices();
-              }}
-              @keypress=${async (e: KeyboardEvent) => {
-                if (e.key === 'Enter') {
-                  e.stopPropagation();
-                  this._showAudioSources = !this._showAudioSources;
-                  await this.streamsStore.updateMediaDevices();
-                }
-              }}
-              @mouseover=${(e: any) => e.stopPropagation()}
-              @focus=${() => {}}
-            >
-              <sl-icon
-                class="sub-btn-icon"
-                .src=${wrapPathInSvg(mdiChevronUp)}
-              ></sl-icon>
-            </div>
-
-            <!-- Audio input sources -->
-            ${this._showAudioSources
-              ? html`
                   <div
                     class="column audio-input-sources secondary-font"
                     @click=${(e: any) => {
@@ -3102,7 +3123,7 @@ export class RoomView extends LitElement {
                             >
                               &#10003;&nbsp;
                             </div>
-                            <div>${deviceLabel(device.label)}</div>
+                            <div>${deviceLabel(device.label, msg('Default microphone'))}</div>
                           </div>
                         </div>
                       `;
@@ -3112,75 +3133,12 @@ export class RoomView extends LitElement {
                       : html``}
                     ${this._renderAudioOutputRows()}
                   </div>
-                `
-              : html``}
-          </div>
-        </sl-tooltip>
+    `;
+  }
 
-        <sl-tooltip
-          content="${this._cameraOn
-            ? msg('Turn Camera Off')
-            : msg('Turn Camera On')}"
-          hoist
-        >
-          <div
-            class="toggle-btn ${this._cameraOn ? '' : 'btn-off'} ${this._badgeClassFor(
-              'camera'
-            )}"
-            title="${this._intentDiff('camera')?.copy ?? ''}"
-            tabindex="0"
-            @click=${async () => {
-              if (this._cameraOn) {
-                await this.streamsStore.videoOff();
-              } else {
-                await this.streamsStore.videoOn();
-              }
-            }}
-            @keypress=${async (e: KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                if (this._cameraOn) {
-                  await this.streamsStore.videoOff();
-                } else {
-                  await this.streamsStore.videoOn();
-                }
-              }
-            }}
-          >
-            <sl-icon
-              class="toggle-btn-icon ${this._cameraOn ? '' : 'btn-icon-off'}"
-              .src=${this._cameraOn
-                ? wrapPathInSvg(mdiVideo)
-                : wrapPathInSvg(mdiVideoOff)}
-            ></sl-icon>
-
-            <!-- Video input toggle -->
-            <div
-              class="toggle-sub-btn column center-content"
-              tabindex="0"
-              @click=${async (e: any) => {
-                e.stopPropagation();
-                this._showVideoSources = !this._showVideoSources;
-                await this.streamsStore.updateMediaDevices();
-              }}
-              @keypress=${async (e: KeyboardEvent) => {
-                if (e.key === 'Enter') {
-                  e.stopPropagation();
-                  this._showVideoSources = !this._showVideoSources;
-                  await this.streamsStore.updateMediaDevices();
-                }
-              }}
-              @mouseover=${(e: any) => e.stopPropagation()}
-              @focus=${() => {}}
-            >
-              <sl-icon
-                class="sub-btn-icon"
-                .src=${wrapPathInSvg(mdiChevronUp)}
-              ></sl-icon>
-            </div>
-
-            <!-- Video Input Sources -->
-            ${this._showVideoSources
-              ? html`
+  /** The body of a toolbar menu. On a phone it renders in the sheet. */
+  _renderVideoSourcesMenu() {
+    return html`
                   <div
                     class="column audio-input-sources secondary-font"
                     @click=${(e: any) => {
@@ -3233,94 +3191,18 @@ export class RoomView extends LitElement {
                             >
                               &#10003;&nbsp;
                             </div>
-                            <div>${deviceLabel(device.label)}</div>
+                            <div>${deviceLabel(device.label, msg('Default camera'))}</div>
                           </div>
                         </div>
                       `;
                     })}
                   </div>
-                `
-              : html``}
-          </div>
-        </sl-tooltip>
+    `;
+  }
 
-        <!-- raise-hand toolbar button (between video and wal) -->
-        ${this._renderModuleToolbarButton('raise-hand')}
-
-        <!-- WAL bypasses _renderModuleToolbarButton because activation
-             routes through the host's asset picker (host.assets), which
-             lives on room-view (not the module). Absent on a host with no
-             asset system. -->
-        ${this._host.assets ? (() => {
-          const walActive = !!(this._myModuleStates.value || {})['wal'];
-          return html`
-        <sl-tooltip
-          content="${walActive
-            ? msg('Stop Sharing Asset')
-            : msg('Share Asset')}"
-          hoist
-        >
-          <div
-            class="toggle-btn share-asset-btn ${walActive ? '' : 'btn-off'}"
-            tabindex="0"
-            @click=${async () => {
-              if (walActive) {
-                await this.stopShareWal();
-              } else {
-                await this.startShareWal();
-              }
-            }}
-            @keypress=${async (e: KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                if (walActive) {
-                  await this.stopShareWal();
-                } else {
-                  await this.startShareWal();
-                }
-              }
-            }}
-          >
-            <sl-icon
-              class="toggle-btn-icon ${walActive ? '' : 'btn-icon-off'}"
-              .src=${wrapPathInSvg(mdiCubeOutline)}
-            ></sl-icon>
-          </div>
-        </sl-tooltip>
-        `;})() : ''}
-
-        <!-- screen-share, timer -->
-        ${this._renderScreenShareToolbarButton()}
-        ${this._renderModuleToolbarButton('timer')}
-
-        ${this._renderHearthToolbarButton()}
-
-        ${this._renderTranscriptionToolbarButton()}
-
-        ${this._renderConnectionButton()}
-
-        <sl-tooltip content="${msg('Call Settings')}" hoist>
-          <div
-            class="toggle-btn"
-            tabindex="0"
-            @click=${(e: any) => {
-              e.stopPropagation();
-              this._showViewSettings = !this._showViewSettings;
-            }}
-            @keypress=${(e: KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                e.stopPropagation();
-                this._showViewSettings = !this._showViewSettings;
-              }
-            }}
-          >
-            <sl-icon
-              class="toggle-btn-icon"
-              .src=${wrapPathInSvg(mdiCog)}
-            ></sl-icon>
-
-            <!-- View settings menu -->
-            ${this._showViewSettings
-              ? html`
+  /** The body of a toolbar menu. On a phone it renders in the sheet. */
+  _renderViewSettingsMenu() {
+    return html`
                   <div
                     class="column audio-input-sources view-settings-menu secondary-font"
                     @click=${(e: any) => {
@@ -3455,10 +3337,358 @@ export class RoomView extends LitElement {
                       </div>
                     </div>
                   </div>
-                `
-              : html``}
+    `;
+  }
+
+  /** The camera button with its chevron menu. */
+  _renderCameraButton() {
+    return html`
+        <sl-tooltip
+          content="${this._cameraOn
+            ? msg('Turn Camera Off')
+            : msg('Turn Camera On')}"
+          hoist
+        >
+          <div
+            class="toggle-btn ${this._cameraOn ? '' : 'btn-off'} ${this._badgeClassFor(
+              'camera'
+            )}"
+            title="${this._intentDiff('camera')?.copy ?? ''}"
+            tabindex="0"
+            @click=${async () => {
+              if (this._cameraOn) {
+                await this.streamsStore.videoOff();
+              } else {
+                await this.streamsStore.videoOn();
+              }
+            }}
+            @keypress=${async (e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                if (this._cameraOn) {
+                  await this.streamsStore.videoOff();
+                } else {
+                  await this.streamsStore.videoOn();
+                }
+              }
+            }}
+          >
+            <sl-icon
+              class="toggle-btn-icon ${this._cameraOn ? '' : 'btn-icon-off'}"
+              .src=${this._cameraOn
+                ? wrapPathInSvg(mdiVideo)
+                : wrapPathInSvg(mdiVideoOff)}
+            ></sl-icon>
+
+            <!-- Video input toggle -->
+            <div
+              class="toggle-sub-btn column center-content"
+              tabindex="0"
+              @click=${async (e: any) => {
+                e.stopPropagation();
+                this._toggleToolbarMenu('video');
+                await this.streamsStore.updateMediaDevices();
+              }}
+              @keypress=${async (e: KeyboardEvent) => {
+                if (e.key === 'Enter') {
+                  e.stopPropagation();
+                  this._toggleToolbarMenu('video');
+                  await this.streamsStore.updateMediaDevices();
+                }
+              }}
+              @mouseover=${(e: any) => e.stopPropagation()}
+              @focus=${() => {}}
+            >
+              <sl-icon
+                class="sub-btn-icon"
+                .src=${wrapPathInSvg(mdiChevronUp)}
+              ></sl-icon>
+            </div>
+
+            <!-- Video Input Sources -->
+            ${this._showVideoSources ? this._renderVideoSourcesMenu() : html``}
           </div>
         </sl-tooltip>
+    `;
+  }
+
+  /** The microphone button with its chevron menu. */
+  _renderMicButton() {
+    return html`
+        <sl-tooltip
+          content="${this._micOn
+            ? msg('Turn Audio Off')
+            : msg('Turn Audio On')}"
+          hoist
+        >
+          <div
+            class="toggle-btn ${this._micOn ? '' : 'btn-off'} ${this._badgeClassFor(
+              'mic'
+            )}"
+            title="${this._intentDiff('mic')?.copy ?? ''}"
+            tabindex="0"
+            @click=${async () => {
+              if (this._micOn) {
+                await this.streamsStore.audioOff();
+              } else {
+                await this.streamsStore.audioOn(true);
+              }
+            }}
+            @keypress=${async (e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                if (this._micOn) {
+                  await this.streamsStore.audioOff();
+                } else {
+                  await this.streamsStore.audioOn(true);
+                }
+              }
+            }}
+          >
+            <sl-icon
+              class="toggle-btn-icon ${this._micOn ? '' : 'btn-icon-off'}"
+              .src=${this._micOn
+                ? wrapPathInSvg(mdiMicrophone)
+                : wrapPathInSvg(mdiMicrophoneOff)}
+            ></sl-icon>
+
+            <!-- Audio input toggle -->
+            <div
+              class="toggle-sub-btn column center-content"
+              tabindex="0"
+              @click=${async (e: any) => {
+                e.stopPropagation();
+                this._toggleToolbarMenu('audio');
+                await this.streamsStore.updateMediaDevices();
+              }}
+              @keypress=${async (e: KeyboardEvent) => {
+                if (e.key === 'Enter') {
+                  e.stopPropagation();
+                  this._toggleToolbarMenu('audio');
+                  await this.streamsStore.updateMediaDevices();
+                }
+              }}
+              @mouseover=${(e: any) => e.stopPropagation()}
+              @focus=${() => {}}
+            >
+              <sl-icon
+                class="sub-btn-icon"
+                .src=${wrapPathInSvg(mdiChevronUp)}
+              ></sl-icon>
+            </div>
+
+            <!-- Audio input sources -->
+            ${this._showAudioSources ? this._renderAudioSourcesMenu() : html``}
+          </div>
+        </sl-tooltip>
+    `;
+  }
+
+  /** The call settings button with its menu. */
+  _renderSettingsButton() {
+    return html`
+        <sl-tooltip content="${msg('Call Settings')}" hoist>
+          <div
+            class="toggle-btn"
+            tabindex="0"
+            @click=${(e: any) => {
+              e.stopPropagation();
+              this._toggleToolbarMenu('settings');
+            }}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                e.stopPropagation();
+                this._toggleToolbarMenu('settings');
+              }
+            }}
+          >
+            <sl-icon
+              class="toggle-btn-icon"
+              .src=${wrapPathInSvg(mdiCog)}
+            ></sl-icon>
+
+            <!-- View settings menu -->
+            ${this._showViewSettings ? this._renderViewSettingsMenu() : html``}
+          </div>
+        </sl-tooltip>
+    `;
+  }
+
+  /** The share-asset button. Nothing on a host with no asset system. */
+  _renderWalButton() {
+    return this._host.assets ? (() => {
+          const walActive = !!(this._myModuleStates.value || {})['wal'];
+          return html`
+        <sl-tooltip
+          content="${walActive
+            ? msg('Stop Sharing Asset')
+            : msg('Share Asset')}"
+          hoist
+        >
+          <div
+            class="toggle-btn share-asset-btn ${walActive ? '' : 'btn-off'}"
+            tabindex="0"
+            @click=${async () => {
+              if (walActive) {
+                await this.stopShareWal();
+              } else {
+                await this.startShareWal();
+              }
+            }}
+            @keypress=${async (e: KeyboardEvent) => {
+              if (e.key === 'Enter') {
+                if (walActive) {
+                  await this.stopShareWal();
+                } else {
+                  await this.startShareWal();
+                }
+              }
+            }}
+          >
+            <sl-icon
+              class="toggle-btn-icon ${walActive ? '' : 'btn-icon-off'}"
+              .src=${wrapPathInSvg(mdiCubeOutline)}
+            ></sl-icon>
+          </div>
+        </sl-tooltip>
+        `;})() : '';
+  }
+
+  /**
+   * The phone toolbar: one row, no chevrons (CSS hides them here). What
+   * the desktop row holds beyond these five is in the sheet.
+   */
+  _renderPhoneToolbar() {
+    // The Hearth button is in the sheet, so More carries its unread count.
+    const moreUnread = this.hearth ? this._hearthUnread.count : 0;
+    const toggleMore = (e: Event) => {
+      e.stopPropagation();
+      this._showMoreSheet = !this._showMoreSheet;
+      this._sheetSection = null;
+    };
+    return html`
+      <div class="toggles-panel phone">
+        ${this._renderMicButton()}
+        ${this._renderCameraButton()}
+        ${this._renderModuleToolbarButton('raise-hand')}
+        <div
+          class="toggle-btn more-btn ${this._showMoreSheet ? '' : 'btn-off'}"
+          tabindex="0"
+          role="button"
+          aria-expanded=${this._showMoreSheet ? 'true' : 'false'}
+          aria-label=${moreUnread > 0 ? `${msg('More')}, ${moreUnread} ${msg('unread')}` : msg('More')}
+          title=${msg('More')}
+          @click=${toggleMore}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleMore(e);
+          }}
+        >
+          <sl-icon
+            class="toggle-btn-icon ${this._showMoreSheet ? '' : 'btn-icon-off'}"
+            .src=${wrapPathInSvg(mdiDotsHorizontal)}
+          ></sl-icon>
+          ${moreUnread > 0
+            ? html`<div class="hearth-unread ${this._hearthUnread.mentioned ? 'mentioned' : ''}">${moreUnread}</div>`
+            : html``}
+        </div>
+        ${this._renderLeaveButton()}
+      </div>
+      ${this._showMoreSheet ? this._renderMoreSheet() : html``}
+    `;
+  }
+
+  /**
+   * The phone's sheet: the buttons the row has no room for, then one row
+   * per menu. A menu's body is the desktop menu's own template, laid out
+   * in the sheet by CSS (.more-sheet .audio-input-sources). One section
+   * is open at a time (_sheetSection).
+   */
+  _renderMoreSheet() {
+    const section = (which: SheetSection, label: string, icon: string, body: () => unknown) => {
+      const open = this._sheetSection === which;
+      const toggle = async () => {
+        this._sheetSection = open ? null : which;
+        if (!open && (which === 'audio' || which === 'video')) {
+          await this.streamsStore.updateMediaDevices();
+        }
+      };
+      return html`
+        <div
+          class="sheet-row ${open ? 'open' : ''}"
+          data-section=${which}
+          tabindex="0"
+          role="button"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${toggle}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') void toggle();
+          }}
+        >
+          <sl-icon class="sheet-row-icon" .src=${wrapPathInSvg(icon)}></sl-icon>
+          <span class="sheet-row-label">${label}</span>
+          <sl-icon
+            class="sheet-row-chevron"
+            .src=${wrapPathInSvg(open ? mdiChevronUp : mdiChevronDown)}
+          ></sl-icon>
+        </div>
+        ${open ? html`<div class="sheet-section">${body()}</div>` : html``}
+      `;
+    };
+    return html`
+      <div
+        class="more-sheet secondary-font"
+        @click=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="sheet-buttons">
+          ${this._renderWalButton()}
+          ${this._renderScreenShareToolbarButton()}
+          ${this._renderModuleToolbarButton('timer')}
+          ${this._renderHearthToolbarButton()}
+          ${this._renderTranscriptionToolbarButton()}
+          ${this._renderConnectionButton()}
+        </div>
+        ${section('audio', msg('Microphone and speaker'), mdiMicrophone, () => this._renderAudioSourcesMenu())}
+        ${section('video', msg('Camera'), mdiVideo, () => this._renderVideoSourcesMenu())}
+        ${section('transcription', msg('Transcript'), mdiTextBoxOutline, () => this._renderTranscriptionMenu())}
+        ${section('connection', msg('Connection'), mdiChartBar, () => this._renderConnectionMenu())}
+        ${section('settings', msg('Call settings'), mdiCog, () => this._renderViewSettingsMenu())}
+      </div>
+    `;
+  }
+
+  renderToggles() {
+    // Toolbar buttons are explicitly listed (and explicitly ordered) instead
+    // of being collected from getAllModules().filter(m => m.renderToolbarButton).
+    // Reasons: (1) the embedded webview blocks window.prompt() in some module
+    // toolbars (e.g. timer, wal), so each one needs bespoke activation glue
+    // here; (2) we care about left-to-right ordering of mic / video / hand /
+    // wal / screen / timer / hide-self / leave for muscle memory. Adding a
+    // new module's toolbar button means adding one line below, not nothing.
+    if (this._phone) return this._renderPhoneToolbar();
+    return html`
+      <div class="toggles-panel">
+        ${this._renderMicButton()}
+
+        ${this._renderCameraButton()}
+
+        <!-- raise-hand toolbar button (between video and wal) -->
+        ${this._renderModuleToolbarButton('raise-hand')}
+
+        <!-- WAL bypasses _renderModuleToolbarButton because activation
+             routes through the host's asset picker (host.assets), which
+             lives on room-view (not the module). Absent on a host with no
+             asset system. -->
+        ${this._renderWalButton()}
+
+        <!-- screen-share, timer -->
+        ${this._renderScreenShareToolbarButton()}
+        ${this._renderModuleToolbarButton('timer')}
+
+        ${this._renderHearthToolbarButton()}
+
+        ${this._renderTranscriptionToolbarButton()}
+
+        ${this._renderConnectionButton()}
+
+        ${this._renderSettingsButton()}
 
         ${this._renderLeaveButton()}
       </div>
@@ -6640,6 +6870,105 @@ export class RoomView extends LitElement {
        * Pinned by "the toolbar stays on one row" in harness/layout.spec.ts.
        */
 
+      /*
+       * A phone (_phone, PHONE_QUERY): one row of five large buttons and
+       * a sheet. Shrinking the full row, as above, left about 26px buttons
+       * on a 400px screen, and a tap on a button opened its chevron menu
+       * (Android test build, 2026-12-15). Wrapping it took two rows of
+       * the screen. Pinned by "on a phone" in harness/layout.spec.ts and
+       * by __tests__/phone-toolbar.test.ts.
+       */
+      .toggles-panel.phone {
+        left: 10px;
+        justify-content: space-evenly;
+        padding: 6px 8px;
+      }
+      .toggles-panel.phone .toggle-btn,
+      .toggles-panel.phone .btn-stop {
+        width: 54px;
+        flex: 0 0 auto;
+      }
+      .toggles-panel.phone .toggle-sub-btn,
+      .more-sheet .toggle-sub-btn {
+        display: none;
+      }
+      .more-sheet {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 20;
+        box-sizing: border-box;
+        max-height: 70vh;
+        overflow-y: auto;
+        padding: 14px 14px 18px;
+        border-radius: 20px 20px 0 0;
+        background: #0e142c;
+        color: #e4e8ff;
+        box-shadow: 0 -2px 10px 2px #050b21;
+        font-size: 17px;
+      }
+      .sheet-buttons {
+        display: flex;
+        flex-direction: row;
+        justify-content: space-evenly;
+        align-items: center;
+        padding-bottom: 10px;
+      }
+      .sheet-buttons:empty {
+        display: none;
+      }
+      .more-sheet .toggle-btn,
+      .more-sheet sl-dropdown {
+        width: 54px;
+        flex: 0 0 auto;
+      }
+      .sheet-row {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        min-height: 48px;
+        padding: 0 6px;
+        border-top: 1px solid #22365c;
+        cursor: pointer;
+      }
+      .sheet-row-icon {
+        font-size: 22px;
+        color: #a4c3ff;
+        margin-right: 14px;
+      }
+      .sheet-row-label {
+        flex: 1;
+        text-align: left;
+      }
+      .sheet-row-chevron {
+        font-size: 22px;
+        color: #6482c9;
+      }
+      .sheet-section {
+        padding: 0 6px 10px 42px;
+      }
+      /* A desktop menu body inside the sheet: in the flow, full width. */
+      .more-sheet .audio-input-sources {
+        position: static;
+        width: auto;
+        max-height: none;
+        overflow: visible;
+        padding: 0;
+        background: none;
+        font-size: 16px;
+        align-items: stretch;
+      }
+      .more-sheet .input-source-title {
+        text-align: left;
+        font-size: 13px;
+        margin: 8px 0 2px;
+      }
+      .more-sheet .audio-source {
+        width: auto;
+        padding: 10px 4px;
+      }
+
       .close-graph-btn {
         all: unset;
         border-radius: 50%;
@@ -6863,7 +7192,17 @@ function streamInfoToTrackStatus(
   return track.muted ? 'muted' : 'on';
 }
 
-function deviceLabel(label: string): string {
+/**
+ * A device's row text. `fallback` names a device the browser gives no
+ * label: Android's WebView lists its default microphone and speaker with
+ * an empty label, which showed as a check mark beside nothing.
+ */
+function deviceLabel(label: string, fallback: string): string {
   if (label === 'Default') return 'System Default';
-  return label;
+  return label || fallback;
 }
+
+/** A touch screen under 600px wide. See `RoomView._phone`. */
+export const PHONE_QUERY = '(pointer: coarse) and (max-width: 600px)';
+
+type SheetSection = 'audio' | 'video' | 'connection' | 'transcription' | 'settings';

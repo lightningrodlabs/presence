@@ -75,7 +75,7 @@ describe('the connection button toggles the stats per person', () => {
     const s = await src();
     const toolbar = s.slice(s.indexOf('<div class="toggles-panel">'));
     const button = toolbar.indexOf('${this._renderConnectionButton()}');
-    const gear = toolbar.indexOf("<sl-tooltip content=\"${msg('Call Settings')}\"");
+    const gear = toolbar.indexOf('${this._renderSettingsButton()}');
     expect(button).toBeGreaterThan(-1);
     expect(gear - button).toBeGreaterThan(0);
     expect(toolbar.slice(button, gear)).not.toContain('<sl-tooltip');

@@ -30,8 +30,32 @@ fn dev_webview_data_dir(holochain_dir: &Path) -> PathBuf {
     holochain_dir.with_file_name(name)
 }
 
+/// Android gives a native library no stderr, so a panic's message is lost
+/// and the app only aborts. This writes it to logcat (tag `presence`,
+/// `adb logcat -s presence`) before the default hook runs.
+#[cfg(target_os = "android")]
+fn log_panics_to_logcat() {
+    use std::ffi::{c_char, c_int, CString};
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    const ANDROID_LOG_ERROR: c_int = 6;
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(text) = CString::new(format!("panic: {info}").replace('\0', " ")) {
+            // SAFETY: both pointers are valid NUL-terminated strings for the call.
+            unsafe { __android_log_write(ANDROID_LOG_ERROR, c"presence".as_ptr(), text.as_ptr()) };
+        }
+        default_hook(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "android")]
+    log_panics_to_logcat();
+
     let paths = tauri_plugin_holochain::app_paths(APP_NAME, env!("CARGO_PKG_AUTHORS"))
         .expect("could not set up the Presence data directory");
 
@@ -44,7 +68,13 @@ pub fn run() {
     let network_in_use = network::NetworkInUse::of(&network);
     let webview_data_dir = tauri::is_dev().then(|| dev_webview_data_dir(&paths.holochain_dir));
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The QR scanner behind the home screen's "Scan code" (mobile only; the
+    // capability is capabilities/mobile.json).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+
+    builder
         .plugin(
             tauri_plugin_log::Builder::default()
                 .level(log::LevelFilter::Warn)
@@ -67,6 +97,7 @@ pub fn run() {
             network::network_in_use,
             files::save_text_file,
             files::save_file,
+            files::can_save_files,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {

@@ -11,6 +11,7 @@ fn main() {
             "network_in_use",
             "save_text_file",
             "save_file",
+            "can_save_files",
         ]),
     ))
     .expect("failed to run tauri-build");
