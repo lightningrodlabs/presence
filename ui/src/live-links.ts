@@ -27,6 +27,7 @@
 import { get, writable, type Writable } from '@holochain-open-dev/stores';
 import type {
   LiveMediaApi,
+  LivePublishStats,
   LiveSession,
   LiveState,
   LiveSubscription,
@@ -137,6 +138,12 @@ export class LiveLinks {
   /** The peers with a stats read in flight: one at a time per handle, so a
    *  read that never settles is not asked again and blocks no other peer. */
   private readonly statsInFlight = new Set<LiveSubscription>();
+  /** The session's own stats as last read. Dropped when the session is
+   *  lost or stopped. Reporting only: nothing decides from it. */
+  private sessionStats: LivePublishStats | undefined;
+  /** One stats read at a time per session: a read that never settles is
+   *  not asked again, blocks nothing, and does not hold up a later session. */
+  private readonly sessionStatsInFlight = new Set<LiveSession>();
   /** The `video` we last told the host to publish. */
   private publishedVideo = false;
   /** The sender holds capture state that `stop()` of it must clear. */
@@ -150,6 +157,11 @@ export class LiveLinks {
   /** Set while a session is open. */
   get sessionProtocol(): string | undefined {
     return this.session?.protocol;
+  }
+
+  /** The session's stats from the last successful poll, if a session is open. */
+  get publishStats(): LivePublishStats | undefined {
+    return this.sessionStats;
   }
 
   /** The endpoint we announce, while a session is open. The store seeds
@@ -187,6 +199,7 @@ export class LiveLinks {
       if (this.session !== session) return;
       this.log(`Live session lost: ${reason}`);
       this.session = undefined;
+      this.sessionStats = undefined;
       this.stopSender();
       this.announced = undefined;
       this.resetAudience();
@@ -266,6 +279,7 @@ export class LiveLinks {
     this.generation++;
     const session = this.session;
     this.session = undefined;
+    this.sessionStats = undefined;
     this.stopSender();
     this.announced = undefined;
     this.resetAudience();
@@ -341,6 +355,7 @@ export class LiveLinks {
    */
   async checkHealth(): Promise<void> {
     const reads: Promise<void>[] = [];
+    if (this.session) reads.push(this.readSessionStats(this.session));
     for (const peer of [...this.subscribed]) {
       // A throw for one peer is logged and does not stop the others.
       try {
@@ -396,6 +411,20 @@ export class LiveLinks {
         const exhaustive: never = decision;
         return exhaustive;
       }
+    }
+  }
+
+  private async readSessionStats(session: LiveSession): Promise<void> {
+    if (this.sessionStatsInFlight.has(session)) return;
+    this.sessionStatsInFlight.add(session);
+    try {
+      const stats = await session.stats();
+      // A session that was lost or stopped meanwhile has no say.
+      if (this.session === session) this.sessionStats = stats;
+    } catch {
+      // A failed read keeps the old value.
+    } finally {
+      this.sessionStatsInFlight.delete(session);
     }
   }
 

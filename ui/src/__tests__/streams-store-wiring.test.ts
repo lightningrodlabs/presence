@@ -7063,6 +7063,122 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
     await poll;
     expect(s.store._peerRecords.get(peerLower)?.liveStats).toBeUndefined();
   });
+  describe('the live part of the stats record (Task 16)', () => {
+    const peerRecordOf = (s: LiveSeat) => (s.store as any)._carrierStatsPeerRecord(peerLower);
+    const seatRecordOf = (s: LiveSeat) => (s.store as any)._carrierStatsSeatRecord();
+    /** The store's own log takes a record on the presence tick, which
+     *  moves the fps mark; these tests take the records themselves. */
+    const withoutLogTick = (s: LiveSeat) => { (s.store.carrierStatsLog as any).tick = () => {}; };
+
+    it('a live-carried peer: carrier=live, the path, and fps as the frame count difference over the window', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      const sub = subsOf(s)[0];
+      sub.statsValue = {
+        ...sub.statsValue, path: 'direct', rendition: '720p', decoder: 'openh264',
+        videoFrames: 100, videoFramesDropped: 1, audioBlocks: 40, playoutDelayMs: 90,
+      };
+      await s.store.liveLinks.checkHealth();
+      const first = peerRecordOf(s);
+      expect(first.carrier).toBe('live');
+      expect(first.live).toMatchObject({
+        path: 'direct', rendition: '720p', decoder: 'openh264', delayMs: 90,
+        videoFrames: 100, videoDropped: 1, videoFailed: 0, audioBlocks: 40, audioDropped: 0, peerRx: 'connected',
+      });
+      expect(first.live.fps).toBeNull();
+      expect([first.rttMs, first.jitterMs, first.lossPercent]).toEqual([null, null, null]);
+      s.clock.advance(10_000);
+      sub.statsValue = { ...sub.statsValue, videoFrames: 400 };
+      await s.store.liveLinks.checkHealth();
+      expect(peerRecordOf(s).live.fps).toBe(30);
+    });
+
+    it('a count that went down is a new subscription: fps null', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      withoutLogTick(s);
+      const sub = subsOf(s)[0];
+      sub.statsValue = { ...sub.statsValue, videoFrames: 500 };
+      await s.store.liveLinks.checkHealth();
+      peerRecordOf(s);
+      s.clock.advance(10_000);
+      sub.statsValue = { ...sub.statsValue, videoFrames: 20 };
+      await s.store.liveLinks.checkHealth();
+      expect(peerRecordOf(s).live.fps).toBeNull();
+    });
+
+    it('a peer whose carrier is not live has no live part (control: the same peer before the link connects)', async () => {
+      const s = await subscribedSeat();
+      await liveSeatPong(s, peerLowerKey, { endpoint: endpointOf(s) });
+      const r = peerRecordOf(s);
+      expect(r.carrier).not.toBe('live');
+      expect(r.live).toBeNull();
+    });
+
+    it('the seat\'s live part reads the session stats, and is null with no session', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      const session = s.live.sessions[0];
+      expect(seatRecordOf(s).live).toBeNull();
+      session.statsOverride = { encoder: 'openh264', sourceFps: 30, pushErrors: 2, pageSkippedPushes: 4 };
+      session.videoPushed = 9;
+      session.audioPushed = 70;
+      await s.store.liveLinks.checkHealth();
+      expect(seatRecordOf(s).live).toEqual({
+        enc: 'openh264', srcFps: 30, videoPushed: 9, audioPushed: 70, pushErrors: 2, skipped: 4,
+      });
+    });
+
+    it('a session stats rejection keeps the old value', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      const session = s.live.sessions[0];
+      session.statsOverride = { encoder: 'a' };
+      await s.store.liveLinks.checkHealth();
+      session.statsImpl = () => Promise.reject(new Error('host gone'));
+      await s.store.liveLinks.checkHealth();
+      expect(seatRecordOf(s).live?.enc).toBe('a');
+    });
+
+    it('a session stats read that never settles is asked once and blocks no peer read', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      const session = s.live.sessions[0];
+      session.statsImpl = () => new Promise(() => {});
+      subsOf(s)[0].statsValue = { ...subsOf(s)[0].statsValue, path: 'relay' };
+      void s.store.liveLinks.checkHealth();
+      void s.store.liveLinks.checkHealth();
+      await flush();
+      expect(session.statsCalls).toBe(1);
+      expect(s.store._peerRecords.get(peerLower)?.liveStats?.path).toBe('relay');
+    });
+
+    it('the value is dropped when the session is lost', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      await s.store.liveLinks.checkHealth();
+      expect(seatRecordOf(s).live).not.toBeNull();
+      s.live.sessions[0].lose('network');
+      expect(seatRecordOf(s).live).toBeNull();
+    });
+
+    it('the value is dropped when the session is stopped, and a read in flight does not bring it back', async () => {
+      const s = await connectedSeatWith({ micMuted: true });
+      const session = s.live.sessions[0];
+      let release!: (v: any) => void;
+      session.statsImpl = () => new Promise(r => { release = r; });
+      const poll = s.store.liveLinks.checkHealth();
+      await s.store.liveLinks.stop();
+      release({ videoFramesPushed: 1, audioBlocksPushed: 1, pushErrors: 0, pageSkippedPushes: 0 });
+      await poll;
+      expect(seatRecordOf(s).live).toBeNull();
+    });
+
+    it('control: the fake session answers with what it was given', async () => {
+      const s = await liveSeat();
+      const session = s.live.sessions[0];
+      session.statsOverride = { encoder: 'x' };
+      expect((await session.stats()).encoder).toBe('x');
+      session.statsImpl = () => Promise.reject(new Error('no'));
+      await expect(session.stats()).rejects.toThrow('no');
+    });
+  });
+
   describe('the send path (Task 13)', () => {
     const OFF = { audio: false, audioSource: 'silence', video: false };
 

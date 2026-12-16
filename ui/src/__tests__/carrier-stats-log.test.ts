@@ -23,6 +23,7 @@ const base: PeerStatsRecord = {
   videoRx: null,
   videoTx: null,
   rtc: null,
+  live: null,
   bytes: { txBytes: 1000, rxBytes: 2000 },
 };
 
@@ -108,13 +109,64 @@ describe('formatPeerStats', () => {
   });
 });
 
+const liveRecord: PeerStatsRecord = {
+  ...base,
+  carrier: 'live',
+  rttMs: null,
+  jitterMs: null,
+  lossPercent: null,
+  live: {
+    path: 'direct', rendition: '720p', decoder: 'openh264', fps: 29.8, delayMs: 120,
+    videoFrames: 300, videoDropped: 2, videoFailed: 0, audioBlocks: 1000, audioDropped: 1, peerRx: 'connected',
+  },
+};
+
+describe('the live part of a peer record', () => {
+  it('prints the live part and neither miss= nor loss=', () => {
+    expect(formatPeerStats(liveRecord)).toBe(
+      'carrier=live rtt=- jit=-' +
+      ' | live path=direct rend=720p dec=openh264 fps=29.8 delay=120 vf=300/2/0 ab=1000/1 prx=connected' +
+      ' | bytes tx=1000 rx=2000',
+    );
+    expect(formatPeerStats(liveRecord)).not.toMatch(/miss=|loss=/);
+  });
+
+  it('unknowns read -', () => {
+    const r = formatPeerStats({
+      ...liveRecord,
+      live: { ...liveRecord.live!, path: 'unknown', rendition: null, decoder: null, fps: null, delayMs: null, peerRx: null },
+    });
+    expect(r).toContain('| live path=unknown rend=- dec=- fps=- delay=- vf=300/2/0 ab=1000/1 prx=-');
+  });
+
+  it('a record whose carrier is not live prints no live part, even with a live field set', () => {
+    expect(formatPeerStats({ ...base, live: null })).not.toContain('live');
+  });
+
+  it('every other carrier keeps its loss label', () => {
+    expect(formatPeerStats({ ...base, carrier: 'none' })).toContain('miss=0.5');
+    expect(formatPeerStats({ ...base, carrier: 'webrtc' })).toContain('loss=0.5');
+  });
+
+  it('the seat\'s live part', () => {
+    const seat = { traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, net: null };
+    expect(
+      formatSeatStats({ ...seat, live: { enc: 'openh264', srcFps: 30, videoPushed: 900, audioPushed: 3000, pushErrors: 1, skipped: 4 } }),
+    ).toContain(' | live enc=openh264 src=30 vp=900 ap=3000 err=1 skip=4');
+    expect(
+      formatSeatStats({ ...seat, live: { enc: null, srcFps: null, videoPushed: 0, audioPushed: 0, pushErrors: 0, skipped: 0 } }),
+    ).toContain(' | live enc=- src=- vp=0 ap=0 err=0 skip=0');
+    expect(formatSeatStats({ ...seat, live: null })).not.toContain('live');
+  });
+});
+
 describe('the conductor\'s connections in the seat record (network-stats.ts)', () => {
   it('its connections, how many are direct, its own relay host', () => {
     const t = new SignalsTraffic();
     expect(
       formatSeatStats({
         traffic: t.totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null,
-        net: { connections: 3, direct: 2, homeRelay: 'relay-a.example', ageMs: 900 },
+        net: { connections: 3, direct: 2, homeRelay: 'relay-a.example', ageMs: 900 }, live: null,
       }),
     ).toMatch(/ \| net conns=3 direct=2 home=relay-a\.example age=900$/);
   });
@@ -136,6 +188,7 @@ describe('formatSeatStats', () => {
     loopLag: null,
     voiceSend: null,
     rtc: null,
+    live: null,
     net: null,
   };
 
@@ -196,7 +249,7 @@ describe('CarrierStatsLog', () => {
       myPubKeyB64: () => 'me',
       peers: () => peers,
       peerRecord,
-      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, net: null }),
+      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, live: null, net: null }),
       logger: { logAgentEvent: e => { events.push(e); } },
     });
     return { log, events, peerRecord, advance: (ms: number) => { now += ms; } };
@@ -253,6 +306,10 @@ describe('CarrierStatsLog', () => {
       const perInterval = peers * (formatPeerStats(signalsFull).length + 120) + 500;
       const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers);
       expect(perInterval * intervals, `${peers} peers`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
+      // The same room with every peer on live.
+      const liveLen = formatPeerStats(liveRecord).length;
+      const liveTotal = (peers * (liveLen + 120) + 500) * intervals;
+      expect(liveTotal, `${peers} peers on live`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
     }
   });
 

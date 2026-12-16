@@ -553,7 +553,23 @@ export class FakeLiveSession implements LiveSession {
     return sub;
   }
 
+  /** How many times the page asked for the session's stats. */
+  statsCalls = 0;
+  /** Fields that replace the counted ones in the answer of `stats()`. */
+  statsOverride: Partial<LivePublishStats> = {};
+  /** When set, `stats()` returns this instead of the counted answer. */
+  statsImpl?: () => Promise<LivePublishStats>;
+
   async stats(): Promise<LivePublishStats> {
+    this.statsCalls++;
+    if (this.statsImpl) return this.statsImpl();
+    return {
+      ...this.countedStats(),
+      ...this.statsOverride,
+    };
+  }
+
+  private countedStats(): LivePublishStats {
     return {
       videoFramesPushed: this.videoPushed,
       audioBlocksPushed: this.audioPushed,

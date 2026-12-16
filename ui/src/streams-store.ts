@@ -46,7 +46,7 @@ import {
 } from './transport/webrtc-send-stats';
 import { decideSignalsMediaCadence, voiceCaptureWorkletUrl } from '@lightningrodlabs/signals-media';
 import type { SignalsMediaCadence } from '@lightningrodlabs/signals-media';
-import type { PeerStats } from './transport/carrier-stats-policy';
+import { liveFpsOver, type PeerStats } from './transport/carrier-stats-policy';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
 import { closeCleanupPlan } from './transport/close-cleanup-policy';
 import type {
@@ -3929,6 +3929,8 @@ export class StreamsStore {
    */
   private _carrierStatsPeerRecord(peer: AgentPubKeyB64): PeerStatsRecord {
     const stats = this.statsFor(peer);
+    const live = stats.carrier === 'live' ? this._liveStatsPart(peer) : null;
+    if (!live) this._liveFrameMarks.delete(peer);
     const signals = stats.carrier === 'signals';
     const sigRtt = signals ? this.signalsRttFor(peer) : null;
     const rxCounters = signals ? voiceController.getReceiveCounters(peer) : null;
@@ -3960,6 +3962,7 @@ export class StreamsStore {
             }
           : null,
       videoTx: signals ? filmstripController.getAckState(peer) : null,
+      live,
       rtc: rtc
         ? {
             kbps: rtc.kbps,
@@ -3974,6 +3977,34 @@ export class StreamsStore {
     };
   }
 
+  /** The received video frame count and time at the last stats record of
+   *  each live peer, for `fps` (`liveFpsOver`). Dropped when the peer's
+   *  carrier is not live at a record. */
+  private readonly _liveFrameMarks = new Map<AgentPubKeyB64, { frames: number; at: number }>();
+
+  /** The live part of one peer's stats record. Gathering only. */
+  private _liveStatsPart(peer: AgentPubKeyB64): NonNullable<PeerStatsRecord['live']> {
+    const rec = this._peerRecords.get(peer);
+    const st = rec?.liveStats;
+    const now = this.clock.now();
+    const frames = st?.videoFrames ?? 0;
+    const fps = st ? liveFpsOver(this._liveFrameMarks.get(peer), frames, now) : null;
+    this._liveFrameMarks.set(peer, { frames, at: now });
+    return {
+      path: st?.path ?? 'unknown',
+      rendition: st?.rendition ?? null,
+      decoder: st?.decoder ?? null,
+      fps,
+      delayMs: st?.playoutDelayMs ?? null,
+      videoFrames: frames,
+      videoDropped: st?.videoFramesDropped ?? 0,
+      videoFailed: st?.videoFramesFailed ?? 0,
+      audioBlocks: st?.audioBlocks ?? 0,
+      audioDropped: st?.audioBlocksDropped ?? 0,
+      peerRx: rec?.livePeerRx ?? null,
+    };
+  }
+
   /** This seat's record for the stats log. */
   private _carrierStatsSeatRecord(): SeatStatsRecord {
     return {
@@ -3984,7 +4015,22 @@ export class StreamsStore {
       loopLag: this._loopLag?.take() ?? null,
       voiceSend: voiceController.takeSendSpread(),
       rtc: this.ownWebrtcSend(),
+      live: this._liveSeatPart(),
       net: this._networkStats?.seat() ?? null,
+    };
+  }
+
+  /** The live session's publish side, from its last poll. */
+  private _liveSeatPart(): SeatStatsRecord['live'] {
+    const p = this.liveLinks.publishStats;
+    if (!p) return null;
+    return {
+      enc: p.encoder ?? null,
+      srcFps: p.sourceFps ?? null,
+      videoPushed: p.videoFramesPushed,
+      audioPushed: p.audioBlocksPushed,
+      pushErrors: p.pushErrors,
+      skipped: p.pageSkippedPushes,
     };
   }
 

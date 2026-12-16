@@ -127,7 +127,9 @@ export class PeerStatsPanel extends LitElement {
       <div class="panel" title="their voice reaching us">
         <span class="carrier">↓ RCV</span>
         <span><span class="label">jit</span> <span class="value">${fmt(this._lastJitter, 'ms')}</span></span>
-        ${carrier === 'signals'
+        ${carrier === 'live'
+          ? ''
+          : carrier === 'signals'
           ? html`<span title="audio frames that never arrived: mostly frames their sender withheld because they would have arrived late"><span class="label">miss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`
           : html`<span title="packets lost on the way, over the last few seconds"><span class="label">loss</span> <span class="value">${fmt(this._lastLoss, '%')}</span></span>`}
         ${this._lastGaps !== null ? html`

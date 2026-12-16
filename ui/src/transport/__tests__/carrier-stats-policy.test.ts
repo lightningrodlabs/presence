@@ -11,6 +11,7 @@ import {
   SIGNALS_LEVEL_HOLD_MS,
   SIGNALS_RTT_EWMA_ALPHA,
   SIGNALS_RTT_PLAUSIBLE_MAX_MS,
+  liveFpsOver,
 } from '../carrier-stats-policy';
 
 const WEBRTC = { rttMs: 40, jitterMs: 5, lossPercent: 0.5 };
@@ -19,7 +20,7 @@ const SIGNALS = { rttMs: 900, jitterMs: 60, lossPercent: 4 };
 describe('statsForPeer — carrier picked by the carrier-coverage authority', () => {
   const table = [
     {
-      name: 'no slot → signals stats (no-webrtc-attempt)',
+      name: 'no slot → signals stats (no-attempt)',
       snap: { slot: undefined, webrtcStats: WEBRTC, signalsStats: SIGNALS },
       want: { carrier: 'signals', reason: 'no-attempt', ...SIGNALS },
     },
@@ -464,4 +465,20 @@ describe('live carrier in the RTT fold and the meter', () => {
       }),
     ).toEqual({ flow: 'idle', reason: 'live-no-flow-source' });
   });
+});
+
+describe('liveFpsOver: received video frames per second between two records', () => {
+  const table = [
+    { name: 'no earlier record (first of a handle)', prev: undefined, frames: 300, now: 10_000, want: null },
+    { name: '300 frames in 10 s', prev: { frames: 0, at: 0 }, frames: 300, now: 10_000, want: 30 },
+    { name: 'rounds to one decimal', prev: { frames: 0, at: 0 }, frames: 299, now: 10_000, want: 29.9 },
+    { name: 'no frames: 0, not null', prev: { frames: 5, at: 0 }, frames: 5, now: 10_000, want: 0 },
+    { name: 'count went down: a new subscription', prev: { frames: 300, at: 0 }, frames: 12, now: 10_000, want: null },
+    { name: 'no time passed', prev: { frames: 0, at: 10_000 }, frames: 5, now: 10_000, want: null },
+  ];
+  for (const row of table) {
+    it(row.name, () => {
+      expect(liveFpsOver(row.prev, row.frames, row.now)).toBe(row.want);
+    });
+  }
 });

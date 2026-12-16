@@ -91,7 +91,7 @@ export type CarrierDecision =
 /**
  * Which carrier owns this peer right now, given the peer's
  * `_openConnections` entry, its live link, and our preference. The ONE
- * carrier decision. Replaces `decideCarrier`.
+ * carrier decision. Replaces `carrierFor`.
  */
 export function decideCarrier(s: {
   webrtcSlot: WebrtcSlot | undefined;

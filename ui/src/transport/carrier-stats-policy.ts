@@ -74,6 +74,22 @@ export function statsForPeer(snap: PeerStatsSnapshot): PeerStats {
   };
 }
 
+/**
+ * Received video frames per second between two stats records of a live
+ * subscription, over the time between them. Null when there is no earlier
+ * record of this handle, when no time has passed, and when the count went
+ * down (a new subscription starts again at zero). Rounded to one decimal.
+ * Reporting only: NOT a liveness predicate.
+ */
+export function liveFpsOver(
+  prev: { frames: number; at: number } | undefined,
+  frames: number,
+  now: number,
+): number | null {
+  if (!prev || frames < prev.frames || now <= prev.at) return null;
+  return Math.round(((frames - prev.frames) * 10_000) / (now - prev.at)) / 10;
+}
+
 // ---------------------------------------------------------------------------
 // Signals-RTT fold (§9 item 4)
 // ---------------------------------------------------------------------------
@@ -171,6 +187,8 @@ export function foldSignalsRtt(input: SignalsRttFoldInputs): SignalsRttFold {
           ? 'webrtc-active'
           : 'live-active',
     ewmaMs,
+    // A live carrier folds the sample and checks no quality bucket: the live
+    // seam reports no RTT, so it has no bucket to check.
     emitQualityCheck: carrier === 'signals',
   };
 }

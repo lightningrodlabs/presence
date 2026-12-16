@@ -25,6 +25,7 @@ import { formatTrafficTotals, type TrafficTotals } from './signals-traffic';
 import type { TargetLinkPhase, VoiceRxCounters } from '@lightningrodlabs/signals-media';
 import type { OwnWebrtcSend, SendLimitation } from './transport/webrtc-send-stats';
 import type { SeatNetwork } from './network-stats';
+import type { LiveRxState } from './live-endpoint';
 
 /**
  * The record interval for a room of up to four peers. A reporting
@@ -90,6 +91,24 @@ export type PeerStatsRecord = {
     ceilingBps: number | null;
     phase: TargetLinkPhase;
   } | null;
+  /** Live section (carrier `live` only): the iroh-live subscription as the
+   *  seam reports it. Counts are cumulative for the subscription; `fps` is
+   *  the video frame difference between two records over the time between
+   *  them (null on the first record of a handle). Null when the carrier is
+   *  not live. */
+  live: {
+    path: 'direct' | 'relay' | 'unknown';
+    rendition: string | null;
+    decoder: string | null;
+    fps: number | null;
+    delayMs: number | null;
+    videoFrames: number;
+    videoDropped: number;
+    videoFailed: number;
+    audioBlocks: number;
+    audioDropped: number;
+    peerRx: LiveRxState | null;
+  } | null;
   rtc: {
     kbps: number | null;
     video: { width: number; height: number; fps: number | null } | null;
@@ -140,6 +159,16 @@ export type SeatStatsRecord = {
    *  conductor's time to accept each (`VoiceController.takeSendSpread`). */
   voiceSend: { gap: Spread | null; await: Spread | null } | null;
   rtc: OwnWebrtcSend | null;
+  /** Our live session's publish side, cumulative for the session; null
+   *  with no session. */
+  live: {
+    enc: string | null;
+    srcFps: number | null;
+    videoPushed: number;
+    audioPushed: number;
+    pushErrors: number;
+    skipped: number;
+  } | null;
   /** Our conductor's connections and our own relay host (`network-stats.ts`).
    *  Null before its first answer, or on a host without the call. */
   net: SeatNetwork | null;
@@ -148,13 +177,22 @@ export type SeatStatsRecord = {
 type Spread = { p50: number; p90: number; p99: number };
 const spread = (s: Spread | null) => (s ? `${s.p50}/${s.p90}/${s.p99}` : '-');
 
-const v = (x: number | null | undefined): string => (x === null || x === undefined ? '-' : String(x));
+const v = (x: number | string | null | undefined): string => (x === null || x === undefined ? '-' : String(x));
 
 export function formatPeerStats(r: PeerStatsRecord): string {
-  const lossLabel = r.carrier === 'webrtc' ? 'loss' : 'miss';
+  // A live record has no loss figure: the seam reports none.
+  const lossPart =
+    r.carrier === 'live' ? '' : ` ${r.carrier === 'webrtc' ? 'loss' : 'miss'}=${v(r.lossPercent)}`;
   const parts: string[] = [
-    `carrier=${r.carrier} rtt=${v(r.rttMs)}${r.rttAtLeast ? '+' : ''} jit=${v(r.jitterMs)} ${lossLabel}=${v(r.lossPercent)}`,
+    `carrier=${r.carrier} rtt=${v(r.rttMs)}${r.rttAtLeast ? '+' : ''} jit=${v(r.jitterMs)}${lossPart}`,
   ];
+  if (r.carrier === 'live' && r.live) {
+    const l = r.live;
+    parts.push(
+      `live path=${l.path} rend=${v(l.rendition)} dec=${v(l.decoder)} fps=${v(l.fps)} delay=${v(l.delayMs)}` +
+      ` vf=${l.videoFrames}/${l.videoDropped}/${l.videoFailed} ab=${l.audioBlocks}/${l.audioDropped} prx=${v(l.peerRx)}`,
+    );
+  }
   if (r.audioRx) {
     const a = r.audioRx;
     parts.push(
@@ -216,6 +254,12 @@ export function formatSeatStats(r: SeatStatsRecord): string {
   if (r.rtc) {
     parts.push(
       `rtc kbps=${r.rtc.kbps} peers=${r.rtc.peers}` + (r.rtc.limitation ? ` lim=${r.rtc.limitation}` : ''),
+    );
+  }
+  if (r.live) {
+    const l = r.live;
+    parts.push(
+      `live enc=${v(l.enc)} src=${v(l.srcFps)} vp=${l.videoPushed} ap=${l.audioPushed} err=${l.pushErrors} skip=${l.skipped}`,
     );
   }
   if (r.net) {
