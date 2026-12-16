@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copied from Moss (scripts/macos-signing-keychain.sh, commit e234c5de), for
-# the stand-alone app's build (.github/workflows/standalone-desktop-build.yaml).
+# the stand-alone app's build (.github/workflows/standalone-build-desktop.yaml).
 #
 # Puts the macOS signing certificate in a keychain of its own for one build,
 # and removes that keychain afterwards. A build machine that is used again

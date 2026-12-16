@@ -1,0 +1,111 @@
+name: standalone-build-android
+# The Android APK of the stand-alone Presence app (apps/standalone): a debug
+# APK for arm64 phones, built in the flake's tauriAndroid shell (the same SDK,
+# NDK and Rust as a local build). Debug, so that chrome://inspect attaches to
+# its webview. See "Signing" below. A release build on Moss's production
+# bootstrap server and relay, bundling the RELEASED happ of ui/package.json's
+# version (scripts/fetch-released-happ.mjs), so a share code from a Moss
+# group joins.
+#
+# Called by standalone-release.yaml, which owns the GitHub release. This
+# workflow only builds and uploads the APK as the workflow artifact
+# presence-standalone-android-<build number>.
+on:
+  workflow_call:
+    inputs:
+      build_number:
+        description: 'Number in the artifact name'
+        required: true
+        type: string
+      file_suffix:
+        description: 'Added to the APK name before its extension, for example -test.135; empty for a release'
+        required: false
+        type: string
+        default: ''
+
+# whisper-rs-sys uses the bindings it ships, so no job needs libclang
+# (apps/standalone/src-tauri/.cargo/config.toml).
+env:
+  WHISPER_DONT_GENERATE_BINDINGS: '1'
+
+jobs:
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Android SDK and NDK in the nix store, the Rust build directory and
+      # Gradle need more than a hosted runner's free disk.
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          large-packages: false
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Read only: the runtime's Android SDK composition is in this cache.
+      - uses: cachix/cachix-action@v15
+        with:
+          name: holochain-ci
+          skipPush: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/standalone/src-tauri -> target
+          key: android-${{ hashFiles('flake.lock') }}
+          cache-on-failure: true
+
+      - run: nix develop .#tauriAndroid -c npm ci
+
+      - name: The released happ of this version
+        run: nix develop .#tauriAndroid -c npm run fetch:happ
+
+      # Signing. A debug APK is signed with the debug keystore of the machine
+      # that built it. A hosted runner makes a new one on each run, so Android
+      # refuses to install one test build over another. If the repository has
+      # the secret ANDROID_DEBUG_KEYSTORE_BASE64 (a base64 debug.keystore with
+      # the standard debug alias and passwords), every run signs with that one
+      # and updates install. Without it the build still succeeds.
+      - name: Use the shared debug keystore, if there is one
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.android"
+            (umask 077 && printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore")
+            echo "Signing with the shared debug keystore."
+          else
+            echo "::notice::No ANDROID_DEBUG_KEYSTORE_BASE64 secret: this APK is signed with a one-run debug key and will not install over another test build."
+          fi
+
+      - name: Build
+        run: nix develop .#tauriAndroid -c npm run tauri -w apps/standalone -- android build --debug --target aarch64 --apk
+
+      - name: Collect the APK
+        env:
+          SUFFIX: ${{ inputs.file_suffix }}
+        run: |
+          mkdir -p out
+          VERSION=$(node -p "require('./ui/package.json').version")
+          APK=$(find apps/standalone/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+          test -n "$APK"
+          cp "$APK" "out/Presence_${VERSION}_android-arm64${SUFFIX}.apk"
+          ls -l out
+          # The declared permissions, for the build log.
+          AAPT=$(nix develop .#tauriAndroid -c bash -c 'ls "$ANDROID_HOME"/build-tools/*/aapt | head -n 1')
+          nix develop .#tauriAndroid -c "$AAPT" dump permissions out/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: presence-standalone-android-${{ inputs.build_number }}
+          path: out/*
