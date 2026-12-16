@@ -22,6 +22,7 @@ import {
 } from '@theweave/api';
 import { ProfilesStore } from '@holochain-open-dev/profiles';
 import type { HostAssets, HostView, PresenceHost } from './host';
+import { revealOf } from '../room/transcripts/reveal';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
 import { followOwnProfile } from './own-profile';
@@ -85,12 +86,17 @@ export function mossHostView(
   switch (view.type) {
     case 'main':
       return { type: 'main' };
-    case 'asset':
+    case 'asset': {
+      // A transcript search hit opens the room's page at the transcript and
+      // never joins the call, even in its own window.
+      const transcript = revealOf(view.wal.context);
+      if (transcript) return { type: 'room', wal: view.wal, autoEnter: false, transcript };
       return {
         type: 'room',
         wal: view.wal,
         autoEnter: renderInfo.renderLocation === 'window',
       };
+    }
     case 'creatable':
     default:
       return { error: NOT_IMPLEMENTED_VIEW };

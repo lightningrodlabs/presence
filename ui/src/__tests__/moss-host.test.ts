@@ -48,6 +48,21 @@ const ROWS: Array<[name: string, renderInfo: RenderInfo, expected: unknown]> = [
     { type: 'room', wal, autoEnter: false },
   ],
   [
+    "applet-view asset with a transcript reveal in 'window' does not auto-enter",
+    appletView({ type: 'asset', wal: { ...wal, context: { transcript: 't1', line: 3, query: 'budget' } } }, 'window'),
+    {
+      type: 'room',
+      wal: { ...wal, context: { transcript: 't1', line: 3, query: 'budget' } },
+      autoEnter: false,
+      transcript: { transcript: 't1', line: 3, query: 'budget' },
+    },
+  ],
+  [
+    "applet-view asset with another context in 'window' auto-enters",
+    appletView({ type: 'asset', wal: { ...wal, context: { view: 'rendered' } } }, 'window'),
+    { type: 'room', wal: { ...wal, context: { view: 'rendered' } }, autoEnter: true },
+  ],
+  [
     'applet-view creatable',
     appletView({ type: 'creatable', name: 'x' }),
     NOT_IMPLEMENTED,

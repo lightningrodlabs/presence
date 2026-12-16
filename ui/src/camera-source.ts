@@ -29,6 +29,8 @@
 
 import type { CaptureLifecycle } from './mic-source';
 import { isLiveTrack } from './mic-source';
+import { CAMERA_NO_FRAMES_ERROR } from './camera-first-frame';
+import type { FirstFrameOutcome } from './camera-first-frame';
 
 export type CameraConsumerId = string;
 
@@ -75,9 +77,27 @@ export interface CameraSourceBindings {
   /** Clock read for lifecycle timestamps — routed from `StreamsStore.clock`
    *  so this file carries no ambient time (see `no-ambient-clock.test.ts`). */
   now: () => number;
+  /**
+   * Does this newly opened track deliver a picture? Asked before a track
+   * becomes `live`; `no-frame` makes the open a failed open (the track is
+   * stopped, nothing is fanned out). Absent, or `unknown`, counts as a
+   * working camera. Production: `awaitFirstFrame` (camera-first-frame.ts).
+   */
+  firstFrame?: (track: MediaStreamTrack) => Promise<FirstFrameOutcome>;
 }
 
 export class CameraSource {
+  /** False iff the host can tell that `track` delivers no picture. */
+  private async _deliversFrames(track: MediaStreamTrack): Promise<boolean> {
+    if (!this.bindings.firstFrame) return true;
+    try {
+      return (await this.bindings.firstFrame(track)) !== 'no-frame';
+    } catch (e) {
+      console.warn('CameraSource: firstFrame threw', e);
+      return true;
+    }
+  }
+
   private bindings: CameraSourceBindings;
 
   private _track: MediaStreamTrack | null = null;
@@ -218,6 +238,15 @@ export class CameraSource {
       return false;
     }
 
+    if (!(await this._deliversFrames(newTrack))) {
+      console.error('CameraSource: _openAndSwap got no frames');
+      try { newStream.getTracks().forEach(t => t.stop()); } catch {}
+      if (opts.markFailed) {
+        this._setLifecycle({ state: 'failed', error: CAMERA_NO_FRAMES_ERROR, failedAt: this.bindings.now() });
+      }
+      return false;
+    }
+
     newTrack.onended = () => this._onTrackEnded(newTrack);
 
     this._track = newTrack;
@@ -297,6 +326,12 @@ export class CameraSource {
           console.error('CameraSource: getUserMedia returned no video track');
           try { stream.getTracks().forEach(t => t.stop()); } catch {}
           this._setLifecycle({ state: 'failed', error: 'no video track', failedAt: this.bindings.now() });
+          return false;
+        }
+        if (!(await this._deliversFrames(track))) {
+          console.error('CameraSource: the camera opened and delivered no frame');
+          try { stream.getTracks().forEach(t => t.stop()); } catch {}
+          this._setLifecycle({ state: 'failed', error: CAMERA_NO_FRAMES_ERROR, failedAt: this.bindings.now() });
           return false;
         }
         track.onended = () => this._onTrackEnded(track);

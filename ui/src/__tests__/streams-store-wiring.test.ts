@@ -5931,3 +5931,142 @@ describe('a stalled conductor send (2026-12-09 five-seat call)', () => {
     expect(bus.sentOfType('PongUi')).toHaveLength(2);
   });
 });
+
+describe('module broadcasts go to present peers (2026-12-11 call)', () => {
+  // Field defect: the conductor's send_direct_signal returns only when
+  // its slowest target is done (join_all in holochain_p2p 0.7.1), so one
+  // unreachable agent among the known agents held every broadcast to
+  // that list for DIRECT_SIGNAL_SEND_TIMEOUT_MS.
+
+  /** peerA is present (ping-fresh). peerB is known and was never seen. */
+  function withOneAbsentKnownAgent() {
+    const started = makeStarted();
+    started.store._knownAgents.set({
+      ...knownFresh(started.clock, peerA),
+      [peerB]: { pubkey: peerB, type: 'known', lastSeen: undefined, appVersion: undefined },
+    });
+    return started;
+  }
+
+  it('the fixture has one present peer and one absent known agent', () => {
+    const { store } = withOneAbsentKnownAgent();
+    expect(get(store._presentPeers)).toEqual([peerA]);
+    expect(Object.keys(get(store._knownAgents))).toContain(peerB);
+  });
+
+  it('ModuleData with no target list goes to present peers only', async () => {
+    const { store, bus } = withOneAbsentKnownAgent();
+    await store.sendModuleData('transcription', 'frame');
+    expect(bus.sentOfType('ModuleData').map(m => m.to)).toEqual([[peerA]]);
+  });
+
+  it('ModuleData with a target list keeps the list it was given', async () => {
+    const { store, bus } = withOneAbsentKnownAgent();
+    await store.sendModuleData('voice', 'abcd', [peerB]);
+    expect(bus.sentOfType('ModuleData').map(m => m.to)).toEqual([[peerB]]);
+  });
+
+  it('a ModuleState push goes to present peers only', async () => {
+    const { store, bus } = withOneAbsentKnownAgent();
+    const before = bus.sentOfType('ModuleState').length;
+    await store.activateModule('raise-hand');
+    const pushes = bus.sentOfType('ModuleState').slice(before);
+    expect(pushes.length).toBeGreaterThan(0);
+    for (const push of pushes) expect(push.to).toEqual([peerA]);
+  });
+
+  it('with no present peer nothing is sent', async () => {
+    const { store, bus } = makeStarted();
+    store._knownAgents.set({
+      [peerB]: { pubkey: peerB, type: 'known', lastSeen: undefined, appVersion: undefined },
+    });
+    await store.sendModuleData('transcription', 'frame');
+    expect(bus.sentOfType('ModuleData')).toHaveLength(0);
+  });
+
+  it('a peer present by its media link alone (no fresh pong) is a target', async () => {
+    const { store, bus, transports } = withOneAbsentKnownAgent();
+    transports.media!.emitPhase(peerB, 'conn-b', 'signaling');
+    transports.media!.emitPhase(peerB, 'conn-b', 'connected', 'connecting');
+    expect([...get(store._presentPeers)].sort()).toEqual([peerA, peerB].sort());
+    await store.sendModuleData('transcription', 'frame');
+    expect([...bus.sentOfType('ModuleData')[0].to].sort()).toEqual([peerA, peerB].sort());
+  });
+
+  it('a blocked agent is not a target (declared change: before, it was)', async () => {
+    const { store, bus, clock } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    store.blockedAgents.set([peerB]);
+    await store.sendModuleData('transcription', 'frame');
+    expect(bus.sentOfType('ModuleData').map(m => m.to)).toEqual([[peerA]]);
+  });
+
+  it('pings and the leave notice still go to every known agent', async () => {
+    const { store, bus } = withOneAbsentKnownAgent();
+    await store.pingAgents();
+    expect([...bus.sentOfType('PingUi')[0].to].sort()).toEqual([peerA, peerB].sort());
+    await store.disconnect();
+    expect([...bus.sentOfType('LeaveUi')[0].to].sort()).toEqual([peerA, peerB].sort());
+  });
+
+  describe('the immediate pong on a new Connected status', () => {
+    const peerC = encodeHashToBase64(new Uint8Array(39).fill(4) as AgentPubKey);
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+    /** peerA and peerB are present, peerC is known and was never seen. */
+    function withTwoPresentAndOneAbsent() {
+      const started = makeStarted();
+      started.store._knownAgents.set({
+        ...knownFresh(started.clock, peerA, peerB),
+        [peerC]: { pubkey: peerC, type: 'known', lastSeen: undefined, appVersion: undefined },
+      });
+      return started;
+    }
+
+    function connect(started: ReturnType<typeof makeStarted>) {
+      const media = started.transports.media!;
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    }
+
+    it('a pong send the conductor holds does not delay the pong to the next peer', async () => {
+      const started = withTwoPresentAndOneAbsent();
+      const before = started.bus.sentOfType('PongUi').length;
+      started.bus.holdSendsOfType('PongUi');
+      connect(started);
+      await settle();
+      const pongs = started.bus.sentOfType('PongUi').slice(before);
+      expect(pongs.map(m => m.to[0]).sort()).toEqual([peerA, peerB].sort());
+    });
+
+    it('goes to present peers only', async () => {
+      const started = withTwoPresentAndOneAbsent();
+      const before = started.bus.sentOfType('PongUi').length;
+      connect(started);
+      await settle();
+      const pongs = started.bus.sentOfType('PongUi').slice(before);
+      expect(pongs.map(m => m.to[0]).sort()).toEqual([peerA, peerB].sort());
+    });
+
+    it('a pong that cannot be built does not throw into the connected handler', async () => {
+      const started = withTwoPresentAndOneAbsent();
+      (started.store as unknown as { _buildPeerLinks: () => never })._buildPeerLinks = () => {
+        throw new Error('build failed');
+      };
+      expect(() => connect(started)).not.toThrow();
+      await settle();
+      expect(started.logger.customMessages.some(m => m.includes('Pong send failed') && m.includes('build failed'))).toBe(true);
+    });
+
+    it('a pong send that fails is logged', async () => {
+      const started = withTwoPresentAndOneAbsent();
+      const hold = started.bus.holdSendsOfType('PongUi');
+      connect(started);
+      await settle();
+      hold.fail(new Error('Request timed out in 5000 ms'));
+      await settle();
+      const lines = started.logger.customMessages.filter(m => m.includes('Pong send failed'));
+      expect(lines.length).toBe(2);
+    });
+  });
+});

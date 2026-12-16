@@ -105,6 +105,7 @@ import {
   type SystemAudioRequestDecision,
 } from './mic-output-policy';
 import { CameraSource } from './camera-source';
+import { awaitFirstFrame, CAMERA_NO_FRAMES_ERROR, CAMERA_NO_PICTURE_COPY } from './camera-first-frame';
 import { CaptureReconciler } from './capture-reconciler';
 import { PeerAudioLevels } from './peer-audio-levels';
 import { MediaSettings } from './media-settings';
@@ -1134,6 +1135,7 @@ export class StreamsStore {
         if (lifecycle.state === 'failed') this._cameraOpenFailed(lifecycle.error);
       },
       now: () => this.clock.now(),
+      firstFrame: track => awaitFirstFrame(track, this.clock),
     });
 
     // Polls the sources' lifecycle on the tick (onLifecycleChange stays a
@@ -2555,7 +2557,13 @@ export class StreamsStore {
     this._syncCameraOnPayload();
     this._reconcileSignalsVideo();
     this.logger.logCustomMessage(`CameraOpenFailed: camera turned off; error=${error}`);
-    this.eventCallback({ type: 'error', error: 'Camera unavailable — click the camera to try again' });
+    this.eventCallback({
+      type: 'error',
+      error:
+        error === CAMERA_NO_FRAMES_ERROR
+          ? CAMERA_NO_PICTURE_COPY
+          : 'Camera unavailable — click the camera to try again',
+    });
   }
 
   /** The menu row's off gesture: stop the host grant and swap back to the device track. */
@@ -3092,9 +3100,7 @@ export class StreamsStore {
   ): Promise<void> {
     const agentsToNotify = targets
       ? Array.from(targets).map(a => decodeHashFromBase64(a))
-      : Object.keys(get(this._knownAgents))
-          .filter(a => a !== this.myPubKeyB64)
-          .map(a => decodeHashFromBase64(a));
+      : this._moduleBroadcastTargets();
     if (agentsToNotify.length > 0) {
       try {
         await this.deps.bus.sendMessage(
@@ -4082,10 +4088,31 @@ export class StreamsStore {
     }
   }
 
+  /**
+   * The targets of a module broadcast (a ModuleState push, and ModuleData
+   * sent with no target list): the present peers, not every known agent.
+   *
+   * Why: the conductor's send_direct_signal returns only when its slowest
+   * target is done (holochain_p2p 0.7.1, `send_remote_signal_direct`,
+   * `join_all`), so one unreachable agent among the known agents held
+   * every awaited broadcast for DIRECT_SIGNAL_SEND_TIMEOUT_MS (the
+   * 2026-12-11 call: 9 known agents, 4 present, every broadcast timed
+   * out). A peer that becomes present later gets our module state from
+   * our pongs. Limits: present is not reachable (a peer stays present
+   * for PRESENT_STALENESS_MS after its last pong, through the carrier
+   * hold, and while its media slot says connected), so a present peer
+   * that went dark still holds an awaited broadcast for the timeout.
+   * And `_presentPeers` has no blocked agent, so a blocked agent gets no
+   * module push; it gets no pong from us either. Pings (`PresenceLoop._sendPings`) and the leave notice
+   * (`_teardownNotifyPeers`) keep the full list: pings are how a peer
+   * becomes present, and neither waits for its send.
+   */
+  private _moduleBroadcastTargets(): AgentPubKey[] {
+    return get(this._presentPeers).map(a => decodeHashFromBase64(a));
+  }
+
   private async _broadcastModuleState(envelope: ModuleStateEnvelope): Promise<void> {
-    const agentsToNotify = Object.keys(get(this._knownAgents))
-      .filter(a => a !== this.myPubKeyB64)
-      .map(a => decodeHashFromBase64(a));
+    const agentsToNotify = this._moduleBroadcastTargets();
     if (agentsToNotify.length > 0) {
       try {
         await this.deps.bus.sendMessage(
@@ -4114,48 +4141,62 @@ export class StreamsStore {
   }
 
   /**
-   * Send an immediate PongUi to all known agents. Used when connection status
-   * changes to Connected so other peers see green rings right away. Reached
-   * by `mediaLinks.updateConnectionStatus` (store-decomposition round
-   * three, Task 4 moved `updateConnectionStatus` there) through the
+   * Send an immediate PongUi to every present peer. Used when connection
+   * status changes to Connected so other peers see green rings right away.
+   * Reached by `mediaLinks.updateConnectionStatus` through the
    * `sendImmediatePongToAll` binding.
+   *
+   * One send per peer, none awaited: a send the conductor holds must not
+   * delay the pong to the next peer (2026-12-11 field log; before, the
+   * loop awaited each send and went to every known agent, so one
+   * unreachable agent delayed the pongs after it by
+   * DIRECT_SIGNAL_SEND_TIMEOUT_MS). Present peers only: an agent that is
+   * not in the call has no screen to update. Does not read
+   * `_pongInFlight`: this pong carries a state change the open reply was
+   * built before. Not bounded: each Connected transition hands the
+   * conductor one pong per present peer, each open for at most the send
+   * timeout.
    */
-  private async _sendImmediatePongToAll() {
-    const knownAgents = get(this._knownAgents);
-    const agentsToPong = Object.keys(knownAgents)
-      .filter(agent => agent !== this.myPubKeyB64 && !get(this.blockedAgents).includes(agent));
-
-    for (const agentB64 of agentsToPong) {
-      const streamInfo = getStreamInfo(this._peerRecords.get(agentB64)?.videoStream);
-      const metaData: PongMetaData<PongMetaDataV1> = {
-        formatVersion: 1,
-        data: {
-          connectionStatuses: get(this._connectionStatuses),
-          screenShareConnectionStatuses: this.screenShareStream
-            ? get(this._screenShareConnectionStatuses)
-            : undefined,
-          knownAgents: get(this._knownAgents),
-          peerLinks: this._buildPeerLinks(),
-          appVersion: __APP_VERSION__,
-          streamInfo,
-          audio: get(this._openConnections)[agentB64]?.audio,
-          moduleStates: Object.keys(get(this._myModuleStates)).length > 0
-            ? get(this._myModuleStates)
-            : undefined,
-          moduleStatesAt: this.clock.now(),
-          ...this._pongProfileHash(),
-        },
-      };
-      try {
-        await this.deps.bus.sendMessage(
-          [decodeHashFromBase64(agentB64)],
-          'PongUi',
-          JSON.stringify(metaData),
+  private _sendImmediatePongToAll(): void {
+    // `_presentPeers` holds neither ourselves nor a blocked agent.
+    for (const agentB64 of get(this._presentPeers)) {
+      this._sendImmediatePong(agentB64).catch(e => {
+        this.logger.logCustomMessage(
+          `Pong send failed (${agentB64.slice(0, 8)}): ${e instanceof Error ? e.message : String(e)}`,
         );
-      } catch (e) {
-        // Best-effort; don't block on failure
-      }
+      });
     }
+  }
+
+  /** One immediate pong. `async`, so a throw while the payload is built
+   *  is a rejection the caller logs, not an exception in the transport's
+   *  connected handler. */
+  private async _sendImmediatePong(agentB64: AgentPubKeyB64): Promise<void> {
+    const streamInfo = getStreamInfo(this._peerRecords.get(agentB64)?.videoStream);
+    const metaData: PongMetaData<PongMetaDataV1> = {
+      formatVersion: 1,
+      data: {
+        connectionStatuses: get(this._connectionStatuses),
+        screenShareConnectionStatuses: this.screenShareStream
+          ? get(this._screenShareConnectionStatuses)
+          : undefined,
+        knownAgents: get(this._knownAgents),
+        peerLinks: this._buildPeerLinks(),
+        appVersion: __APP_VERSION__,
+        streamInfo,
+        audio: get(this._openConnections)[agentB64]?.audio,
+        moduleStates: Object.keys(get(this._myModuleStates)).length > 0
+          ? get(this._myModuleStates)
+          : undefined,
+        moduleStatesAt: this.clock.now(),
+        ...this._pongProfileHash(),
+      },
+    };
+    await this.deps.bus.sendMessage(
+      [decodeHashFromBase64(agentB64)],
+      'PongUi',
+      JSON.stringify(metaData),
+    );
   }
 
   /**

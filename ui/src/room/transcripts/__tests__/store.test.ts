@@ -39,6 +39,14 @@ function contract(name: string, make: () => TranscriptStore) {
       expect(await s.listForRoom('room-c')).toEqual([]);
     });
 
+    it('lists every room newest first', async () => {
+      const s = make();
+      await s.put(transcript('room-a', 1000));
+      await s.put(transcript('room-b', 3000));
+      await s.put(transcript('room-a', 2000));
+      expect((await s.listAll()).map((t) => t.startedAt)).toEqual([3000, 2000, 1000]);
+    });
+
     it('put replaces by id and get returns the latest', async () => {
       const s = make();
       await s.put(transcript('room-a', 1000, 'first'));
@@ -93,6 +101,7 @@ describe('FallbackTranscriptStore', () => {
   class Broken implements TranscriptStore {
     readonly degraded = false;
     async listForRoom(): Promise<StoredTranscript[]> { throw new Error('idb down'); }
+    async listAll(): Promise<StoredTranscript[]> { throw new Error('idb down'); }
     async get(): Promise<StoredTranscript | undefined> { throw new Error('idb down'); }
     async put(): Promise<void> { throw new Error('idb down'); }
     async delete(): Promise<void> { throw new Error('idb down'); }

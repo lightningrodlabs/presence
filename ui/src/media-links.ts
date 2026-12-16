@@ -1637,7 +1637,7 @@ export class MediaLinks {
    * regress a `Connected` peer back to `SdpExchange` (video-toggle
    * SdpExchange re-entry while already connected is expected and must be
    * a no-op). On transition to `Connected`, fires an immediate pong to
-   * every known agent so their UI updates within milliseconds rather than
+   * every present peer so their UI updates within milliseconds rather than
    * waiting for the next ping cycle. Public — was `StreamsStore.updateConnectionStatus`
    * until store-decomposition round three, Task 4 moved it here with no
    * external caller surviving (grepped: every prior caller was itself
@@ -1705,7 +1705,7 @@ export class MediaLinks {
       return connectionStatuses;
     });
 
-    // When transitioning to Connected, send an immediate Pong to all known agents
+    // When transitioning to Connected, send an immediate Pong to every present peer
     // so their UI updates within milliseconds rather than waiting for the next ping cycle
     if (status.type === 'Connected') {
       this.bindings.sendImmediatePongToAll();
