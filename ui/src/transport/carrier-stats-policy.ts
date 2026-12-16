@@ -68,7 +68,7 @@ export function statsForPeer(snap: PeerStatsSnapshot): PeerStats {
       : coverage.carrier === 'signals'
         ? snap.signalsStats
         : coverage.carrier === 'live'
-          ? { rttMs: snap.liveRttMs ?? null, jitterMs: null, lossPercent: null }
+          ? { rttMs: roundedMs(snap.liveRttMs), jitterMs: null, lossPercent: null }
           : undefined;
   return {
     carrier: coverage.carrier,
@@ -435,4 +435,10 @@ export function decideMeterLevel(s: MeterLevelInputs): MeterLevel {
     return { level: s.signalsLevel, reason: 'signals-fresh' };
   }
   return { level: 0, reason: 'signals-stale' };
+}
+
+/** A live round trip in whole milliseconds: the engine reports fractions,
+ *  which the tile and the `CarrierStats` record do not show. */
+function roundedMs(ms: number | null | undefined): number | null {
+  return ms === null || ms === undefined ? null : Math.round(ms);
 }

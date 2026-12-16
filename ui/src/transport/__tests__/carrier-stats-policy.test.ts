@@ -131,6 +131,21 @@ describe('statsForPeer with a live link', () => {
       lossPercent: null,
     });
   });
+  it('the live round trip is rounded to the nearest millisecond', () => {
+    const at = (liveRttMs: number) =>
+      statsForPeer({
+        slot: undefined,
+        webrtcStats: WEBRTC,
+        signalsStats: SIGNALS,
+        liveLink: live,
+        liveRttMs,
+        preference: 'webrtc-first',
+      }).rttMs;
+    expect(at(0.577654)).toBe(1);
+    expect(at(0.4)).toBe(0);
+    expect(at(23.5)).toBe(24);
+    expect(at(10.183)).toBe(10);
+  });
   it('the live round trip is not read when another carrier is active', () => {
     expect(
       statsForPeer({

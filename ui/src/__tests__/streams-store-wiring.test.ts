@@ -6835,6 +6835,12 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(s.store.livePathFor(peerLower)).toBeUndefined();
     });
 
+    it('the media preference is a choice only with the seam AND WebRTC', async () => {
+      expect((await liveSeat()).store.canChooseMediaPreference).toBe(true);
+      expect((await liveSeat({ hostWebrtc: false })).store.canChooseMediaPreference).toBe(false);
+      expect((await liveSeat({ live: null })).store.canChooseMediaPreference).toBe(false);
+    });
+
     it('a third peer whose snapshot says live counts as hearing the target (audibility outage)', async () => {
       const relayVia = async (thirdLink: string) => {
         const s = await liveSeat({ live: null });
@@ -7174,7 +7180,7 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       expect(peerRecordOf(s).live.fps).toBe(30);
     });
 
-    it('a live-carried peer: rtt is the live link round trip, jitter stays unknown, and the record prints it', async () => {
+    it('a live-carried peer: rtt is the live link round trip in whole ms, jitter stays unknown, and the record prints it', async () => {
       const s = await connectedSeatWith({ micMuted: true });
       withoutLogTick(s);
       const sub = subsOf(s)[0];
@@ -7182,8 +7188,9 @@ describe('the live carrier (Task 11): subscriptions, the two halves and the fall
       await s.store.liveLinks.checkHealth();
       const rec = peerRecordOf(s);
       expect(rec.carrier).toBe('live');
-      expect([rec.rttMs, rec.jitterMs]).toEqual([23.4, null]);
-      expect(formatPeerStats(rec)).toContain('carrier=live rtt=23.4 jit=-');
+      // Rounded to whole milliseconds (statsForPeer).
+      expect([rec.rttMs, rec.jitterMs]).toEqual([23, null]);
+      expect(formatPeerStats(rec)).toContain('carrier=live rtt=23 jit=-');
     });
 
     it('control: a live peer whose bridge reports no round trip prints rtt=-', async () => {

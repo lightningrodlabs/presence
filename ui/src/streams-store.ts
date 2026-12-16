@@ -363,6 +363,13 @@ export class StreamsStore {
     return this.deps.liveMedia !== undefined;
   }
 
+  /** True iff the connection menu offers the media preference row: the
+   *  host has the iroh-live seam AND WebRTC. Without WebRTC (WebKitGTK)
+   *  live is the only media carrier and "WebRTC first" cannot apply. */
+  get canChooseMediaPreference(): boolean {
+    return this.canUseLiveMedia && this.deps.hostWebrtc !== false;
+  }
+
   /** Does this peer's media ride the iroh-live carrier right now? The
    *  inputs are the ones `statsFor` uses (`decideCarrier`). */
   liveCarrierFor(peerB64: AgentPubKeyB64): boolean {

@@ -1964,7 +1964,7 @@ export class RoomView extends LitElement {
         <div class="cp-body">
           <div class="cp-section">Carrier</div>
           ${this._renderCarrierSelector()}
-          ${this.streamsStore.canUseLiveMedia
+          ${this.streamsStore.canChooseMediaPreference
             ? html`
                 <div class="cp-section">Media connections try</div>
                 ${this._renderMediaPreferenceSelector()}
@@ -2187,7 +2187,7 @@ export class RoomView extends LitElement {
   }
 
   /** Which media carrier to try first. Rendered only when the host has
-   *  the iroh-live seam (`canUseLiveMedia`). */
+   *  the iroh-live seam and WebRTC (`canChooseMediaPreference`). */
   private _renderMediaPreferenceSelector() {
     return this._renderChoiceRow<'webrtc-first' | 'live-first'>(
       this.streamsStore.mediaPreference,

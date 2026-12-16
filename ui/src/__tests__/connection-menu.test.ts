@@ -27,6 +27,7 @@ function makeView(carrier: 'webrtc' | 'signals' = 'signals', live = false) {
     signalsCadence: () => ({ mode: 'full' }),
     voiceEncoderRunning: true,
     canUseLiveMedia: live,
+    canChooseMediaPreference: live,
     mediaPreference: 'webrtc-first',
     setMediaPreference: vi.fn(async () => {}),
   };
@@ -224,6 +225,17 @@ describe('the media preference row in the connection menu', () => {
     expect(button('Media connections')).toBeDefined();
     expect(button('WebRTC')).toBeUndefined();
     expect(button('Signals')).toBeDefined();
+  });
+
+  it('is absent with the seam on a host without WebRTC: there is nothing to choose', () => {
+    const el = makeView('signals', true);
+    el.streamsStore.canChooseMediaPreference = false;
+    el._showConnectionMenu = true;
+    const { host, text } = renderButton(el);
+    expect(text).not.toContain('Media connections try');
+    const labels = Array.from(host.querySelectorAll('.connection-menu button')).map(b => b.textContent!.trim());
+    expect(labels).not.toContain('WebRTC first');
+    expect(labels).not.toContain('iroh-live first');
   });
 
   it('a click on "iroh-live first" calls setMediaPreference(live-first)', () => {
