@@ -6721,6 +6721,86 @@ export class RoomView extends LitElement {
         max-height: none;
       }
 
+      /* People panel, rectangle tiles: the same rule as the circles above
+         at 16:9. Each tile takes the largest width that some
+         columns-by-rows arrangement allows, where a cell's height limits
+         the width to 16/9 of it. height: auto and max-height: none let
+         aspect-ratio set the height: the generic per-count rules set a
+         full width and capped the height, which made a wide, short strip
+         and cropped the video (field report 2026-12-17). Pinned by
+         "people-panel rectangles keep 16:9" in harness/layout.spec.ts. */
+      .people-panel .video-container.square-view.single {
+        width: min(calc(100cqw / 1 - 9px), calc((100cqh / 1 - 9px) * 16 / 9));
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.double {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.triplett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.quartett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 4 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 4 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.sextett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 6 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 6 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.octett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 8 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 4 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 4 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 8 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.unlimited {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 12 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 6 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 4 - 9px) * 16 / 9)),
+          min(calc(100cqw / 4 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 6 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 12 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+
       .btn-stop {
         display: flex;
         flex-direction: column;
