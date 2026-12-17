@@ -82,10 +82,14 @@ const screenShareModule: ModuleDefinition = {
 
   // The sharer's name and avatar are in the frame's header strip
   // (room-view.ts, renderSharedPanel); a viewer's reconnect button goes in
-  // the header's action slot.
+  // the header's action slot. It closes the incoming WebRTC screen link, so
+  // it renders only while one exists: a share that comes over signals alone
+  // has no slot and nothing to reconnect. Pinned in
+  // `screen-share-render.test.ts`.
   renderShareHeaderActions(agentPubKeyB64, _state, context) {
     if (context.isMe) return html``;
     const store = context.streamsStore;
+    if (!get(store._screenShareConnectionsIncoming)[agentPubKeyB64]) return html``;
     return html`
       <sl-icon
         class="share-header-btn phone-refresh"

@@ -46,6 +46,28 @@ function setup(slot: { connected: boolean } | null) {
   return container;
 }
 
+/** The share header's action slot for the same peer and slot. */
+function setupHeaderActions(slot: { connected: boolean } | null) {
+  const { deps } = makeFakeDeps();
+  const store = new StreamsStore(deps, {} as PresenceLogger);
+  if (slot) {
+    store._screenShareConnectionsIncoming.set({
+      [PEER]: { connectionId: 'c1', connected: slot.connected } as any,
+    });
+  }
+  const context: ModuleRenderContext = {
+    isMe: false,
+    connected: true,
+    circleView: false,
+    streamsStore: store,
+    myPubKeyB64: 'uhCAkme',
+  };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  render(getModule('screen-share')!.renderShareHeaderActions!(PEER, null, context), container);
+  return container;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = '';
@@ -125,5 +147,19 @@ describe('room-view CSS for the signals screen canvas (source pins)', () => {
     expect(src).toMatch(
       /\.video-container\.screen-share peer-screen-filmstrip \{[^}]*flex: 1;[^}]*min-height: 0;[^}]*display: flex;/,
     );
+  });
+});
+
+describe('screen-share header actions: reconnect only with a WebRTC link (2026-12-17)', () => {
+  it('a share that comes over signals alone (no slot) has no reconnect button', () => {
+    expect(setupHeaderActions(null).querySelector('.phone-refresh')).toBeNull();
+  });
+
+  it('a WebRTC slot still establishing has one', () => {
+    expect(setupHeaderActions({ connected: false }).querySelector('.phone-refresh')).not.toBeNull();
+  });
+
+  it('negative control: a connected WebRTC slot has one', () => {
+    expect(setupHeaderActions({ connected: true }).querySelector('.phone-refresh')).not.toBeNull();
   });
 });
