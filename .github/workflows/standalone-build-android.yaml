@@ -250,19 +250,22 @@ jobs:
           rm -rf "$RUNNER_TEMP/aab" && mkdir -p "$RUNNER_TEMP/aab"
           unzip -q out/*.aab 'base/lib/*' -d "$RUNNER_TEMP/aab"
           nix develop .#tauriAndroid -c bash -c '
-            READELF=$(find "${ANDROID_NDK_HOME:-$ANDROID_HOME}" -name llvm-readelf -type f 2>/dev/null | head -n 1)
-            if [ -z "$READELF" ]; then READELF=$(find "$ANDROID_HOME" -name llvm-readelf 2>/dev/null | head -n 1); fi
-            test -n "$READELF" || { echo "::error::llvm-readelf not found"; exit 1; }
+            # ANDROID_NDK_HOME is a symlink in the nix store, which find
+            # does not follow, so name the tool by its path.
+            READELF=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf 2>/dev/null | head -n 1)
+            test -x "$READELF" || { echo "::error::llvm-readelf not found under ANDROID_NDK_HOME=$ANDROID_NDK_HOME"; exit 1; }
             test -n "$(find "$RUNNER_TEMP/aab" -name "*.so")" || { echo "::error::no native libraries in the AAB"; exit 1; }
             bad=0
             for so in $(find "$RUNNER_TEMP/aab" -name "*.so"); do
+              ok=1
               for align in $("$READELF" -lW "$so" | awk "\$1==\"LOAD\" {print \$NF}"); do
                 if [ $((align)) -lt $((0x4000)) ]; then
                   echo "::error::$(basename "$so"): a LOAD segment is aligned to $align"
                   bad=1
+                  ok=0
                 fi
               done
-              echo "$(basename "$so"): ok"
+              [ $ok = 1 ] && echo "$(basename "$so"): ok"
             done
             exit $bad'
 
