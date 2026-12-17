@@ -204,6 +204,23 @@ jobs:
           } > apps/standalone/src-tauri/gen/android/keystore.properties)
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
+      # Fails in minutes, not after the Rust build, on a wrong password, alias
+      # or keystore, and on a keystore whose certificate is not the registered
+      # one.
+      - name: The release key opens and is the registered one
+        if: steps.key.outputs.signed == 'true'
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+        run: |
+          FINGERPRINT=$(nix develop .#tauriAndroid -c keytool -list -v -keystore "$RUNNER_TEMP/presence-release.jks" \
+            -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | awk '/SHA256:/ {print $2; exit}')
+          if [ "$FINGERPRINT" != "$REGISTERED_SHA256" ]; then
+            echo "::error::The keystore did not open, or its key '$KEY_ALIAS' is $FINGERPRINT, not the registered key $REGISTERED_SHA256."
+            exit 1
+          fi
+          echo "The release key opens and is the registered one."
+
       # arm64 only, like the APK. The versionCode is the build number, the
       # same number TestFlight gets, so every upload of one version is new to
       # Play.
