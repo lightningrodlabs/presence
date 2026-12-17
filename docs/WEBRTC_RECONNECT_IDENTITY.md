@@ -344,7 +344,12 @@ closing its old FSM toward the restarted store. Not covered:
   candidate"), which now happens at each restart; ICE normally completes with
   the candidates that follow.
 - A restart onto a clock that reads earlier than the old store's last epoch (a
-  backward step, or an old store whose clock ran ahead) gets the old behavior.
+  backward step, or an old store whose clock ran ahead) gets the old behavior,
+  and a late leave from the old era then carries the higher epoch and closes
+  the new link once.
+- The fix acts only when the restarting initiator runs this build. A seat on
+  0.17.6 or earlier still restarts at epoch 1, and its peers still drop its
+  offers until the old link fails.
 
 **Why it is safe to land incrementally.** The field is optional; the manager and
 FSM fall back to today's connectionId/peerSessionId logic when `epoch` is

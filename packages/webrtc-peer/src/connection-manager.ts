@@ -341,7 +341,7 @@ export class ConnectionManager {
             toState: fsm.state,
             trigger: staleEpoch
               ? `Dropped stale leave: epoch ${message.epoch} < current ${fsm.epoch}`
-              : `Dropped stale leave: from ${message.connectionId.slice(0, 8)}, current remote ${fsm.remoteConnectionId!.slice(0, 8)}`,
+              : `Dropped stale leave: from ${String(message.connectionId).slice(0, 8)}, current remote ${fsm.remoteConnectionId!.slice(0, 8)}`,
             peerSessionId: fsm.peerSessionId,
           });
           return;

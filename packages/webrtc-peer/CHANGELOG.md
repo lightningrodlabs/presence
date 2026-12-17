@@ -11,11 +11,15 @@
   closing FSM's epoch on its `leave`. Field log 2026-12-16: leaves arrived
   13 to 16 s after the remote closed its links, and a leave that late from
   a replaced remote FSM (a re-share, a Reconnect, or a peer closing its old
-  FSM toward a restarted one) closes the new link. Declared: a leave at the
-  same or no epoch from a remote FSM that this FSM never heard from is
-  ignored, and the FSM then ends by its own failure or the host's close; a
-  leave from a sender on 0.5.1 or earlier carries no epoch, so it still
-  closes an FSM that has latched no remote yet.
+  FSM toward a restarted one) closes the new link. Declared: while the FSM
+  has latched a remote FSM, a leave at the same or no epoch from any other
+  remote FSM is ignored, also a real leave from a remote FSM the latch has
+  since moved away from (the latch is trusted on first sight); the FSM then
+  ends by its own failure or the host's close. A leave from a sender on
+  0.5.1 or earlier carries no epoch, so it still closes an FSM that has
+  latched no remote yet. After a restart onto a clock that reads earlier,
+  a late leave from the old era carries the higher epoch and closes the new
+  link once.
 
 ## 0.5.1 — 2026-11-30
 
