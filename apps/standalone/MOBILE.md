@@ -110,7 +110,7 @@ Google requires the first AAB of a new app to be uploaded by hand (`versionCode`
 
 ### Not verified
 
-No release AAB was built at this writing. The release build turns on R8 code shrinking (`isMinifyEnabled`), which no Android build of this app used before, so the first AAB must be installed and started on a phone before it goes to testers. Debug APKs carry a different key and the `versionCode` Tauri derives from the version (17006 for 0.17.6). A tester who installed one must uninstall it before installing from Play, and that deletes its spaces.
+The release build does not use R8 code shrinking (`isMinifyEnabled = false`). Builds 107 and 108 had it on, and 108 crashed at start on a phone (2026-12-17): R8 removed an enum method that Tauri's `PluginManager` reads by reflection. Install and start each AAB on a phone before it goes to testers, for example with `bundletool build-apks --connected-device` and `bundletool install-apks`. Debug APKs carry a different key and the `versionCode` Tauri derives from the version (17006 for 0.17.6). A tester who installed one must uninstall it before installing from Play, and that deletes its spaces.
 
 ## Files on a phone
 

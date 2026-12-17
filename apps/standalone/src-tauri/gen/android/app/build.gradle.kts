@@ -63,13 +63,11 @@ android {
         }
         getByName("release") {
             signingConfigs.findByName("release")?.let { signingConfig = it }
-            isMinifyEnabled = true
-            proguardFiles(
-                *fileTree(".") {
-                  include("**/*.pro")
-                  exclude("build/**")
-                }.files.toTypedArray()
-            )
+            // No R8. Build 108 (2026-12-17) crashed at start: R8 removed an
+            // enum's values() that Tauri's PluginManager reads by reflection,
+            // and the Rust side finds plugin classes by name. The Java part of
+            // the app is small, so shrinking it saves little.
+            isMinifyEnabled = false
         }
     }
     compileOptions {
