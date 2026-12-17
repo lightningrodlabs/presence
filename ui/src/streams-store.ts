@@ -956,6 +956,7 @@ export class StreamsStore {
       now: () => this.clock.now(),
       screenShareStream: () => this.screenShareStream,
       webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
+      webrtcDisabled: peerB64 => this.webrtcDisabled(peerB64),
     });
     // After `screenShareLinks`: `_screenShareConnectionsOutgoing` is a
     // getter onto it. `_peerModuleStates` is an input because the cap
@@ -1231,6 +1232,7 @@ export class StreamsStore {
       this.captureReconciler.tick().catch(() => {});
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
+      this.screenShareLinks.closeRefusedLinks();
       this._reconcileSignalsScreen();
       this._reconcileVideoSending();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
@@ -3763,6 +3765,9 @@ export class StreamsStore {
       for (const pubKeyB64 of Object.keys(get(this._openConnections))) {
         this.disconnectFromPeerVideo(pubKeyB64, 'carrier-mode-signals');
       }
+      // And the WebRTC screen links, both directions: the share goes on
+      // over signals (ScreenShareLinks.closeRefusedLinks).
+      this.screenShareLinks.closeRefusedLinks();
       this._clearPendingWebrtcStatus();
       await this._syncConversationPayload({ webrtcDisabled: true });
       return;

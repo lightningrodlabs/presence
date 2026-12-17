@@ -5227,6 +5227,120 @@ describe('a build without RTCPeerConnection', () => {
 });
 
 /**
+ * Screen share honors the WebRTC choice of both seats, as camera and audio
+ * do (2026-12-17 Moss runs): a seat that chose Signals, or a peer that
+ * broadcasts webrtcDisabled, gets no WebRTC screen link from either end,
+ * and a screen link that a switch to Signals no longer allows is closed.
+ * Before, the sharer offered toward a viewer that had chosen Signals, the
+ * viewer accepted, and a mid-share switch left the WebRTC link running.
+ */
+describe('screen share honors both seats\' WebRTC choice', () => {
+  const envelope = (clock: ManualClock, payload: object) => ({
+    conversation: {
+      moduleId: 'conversation',
+      active: true,
+      payload: JSON.stringify(payload),
+      updatedAt: clock.now(),
+    },
+  });
+  const allScreenCaps = [CAP_SDP_FSM, CAP_SDP_FSM_SCREEN, CAP_SCREEN_FILMSTRIP];
+  const screenStream = () => {
+    const track = { readyState: 'live', onended: null, stop() {} };
+    return {
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+  };
+  const offer = () =>
+    message(
+      peerAKey,
+      'SdpFsmScreen',
+      JSON.stringify({ connection_id: 'sc-1', dir: 'sharer', data: { type: 'offer', payload: {} } }),
+    );
+
+  it('the sharer does not offer toward a viewer that broadcasts webrtcDisabled', async () => {
+    const { store, clock, bus, transports } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    store._peerModuleStates.set({
+      [peerLower]: envelope(clock, { caps: allScreenCaps, webrtcDisabled: true }),
+    });
+    store.screenShareStream = screenStream();
+    await bus.deliver(pongEchoingRtt(peerLowerKey, clock, 50));
+    expect(transports['screen-share-out']!.ensureCalls).toHaveLength(0);
+  });
+
+  it('a viewer with WebRTC off drops a screen offer', async () => {
+    const { bus, transports, logger } = makeStarted(f => {
+      f.local.setItem('disableAllWebrtc', 'true');
+    });
+    await bus.deliver(offer());
+    expect(transports['screen-share-in']!.processedSignals).toHaveLength(0);
+    expect(logger.customMessages.some(m => m.startsWith('Dropped SdpFsmScreen'))).toBe(true);
+  });
+
+  it('negative control: a viewer with WebRTC on takes the same offer', async () => {
+    const { bus, transports } = makeStarted();
+    await bus.deliver(offer());
+    expect(transports['screen-share-in']!.processedSignals).toHaveLength(1);
+  });
+
+  it('a sharer that switches to Signals mid-share closes its WebRTC screen link', async () => {
+    const { store, clock, bus, transports } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    store._peerModuleStates.set({ [peerLower]: envelope(clock, { caps: allScreenCaps }) });
+    store.screenShareStream = screenStream();
+    await bus.deliver(pongEchoingRtt(peerLowerKey, clock, 50));
+    const out = transports['screen-share-out']!;
+    expect(out.ensureCalls).toHaveLength(1);
+    await store.setCarrierMode('signals');
+    expect(out.closeCalls.map(c => c.peer)).toContain(peerLower);
+    expect(get(store._screenShareConnectionsOutgoing)[peerLower]).toBeUndefined();
+  });
+
+  it('a viewer that switches to Signals mid-share closes the incoming WebRTC screen link', async () => {
+    const { store, transports } = makeStarted();
+    const inc = transports['screen-share-in']!;
+    inc.ensureConnection(peerA, { connectionId: 'sv-1' });
+    inc.emitPhase(peerA, 'sv-1', 'signaling');
+    inc.emitPhase(peerA, 'sv-1', 'connected', 'connecting');
+    expect(get(store._screenShareConnectionsIncoming)[peerA]?.connected).toBe(true);
+    await store.setCarrierMode('signals');
+    expect(inc.closeCalls.map(c => c.peer)).toContain(peerA);
+    expect(get(store._screenShareConnectionsIncoming)[peerA]).toBeUndefined();
+  });
+
+  it('a viewer that broadcasts webrtcDisabled mid-share loses the WebRTC screen link on the next tick', async () => {
+    const { store, clock, bus, transports } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    store._peerModuleStates.set({ [peerLower]: envelope(clock, { caps: allScreenCaps }) });
+    store.screenShareStream = screenStream();
+    await bus.deliver(pongEchoingRtt(peerLowerKey, clock, 50));
+    const out = transports['screen-share-out']!;
+    expect(out.ensureCalls).toHaveLength(1);
+    store._peerModuleStates.set({
+      [peerLower]: envelope(clock, { caps: allScreenCaps, webrtcDisabled: true }),
+    });
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    clock.advance(PING_INTERVAL);
+    await new Promise<void>(r => setTimeout(r, 0));
+    expect(out.closeCalls.map(c => c.peer)).toContain(peerLower);
+  });
+
+  it('negative control: with WebRTC on at both ends a tick keeps the screen link', async () => {
+    const { store, clock, bus, transports } = makeStarted();
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    store._peerModuleStates.set({ [peerLower]: envelope(clock, { caps: allScreenCaps }) });
+    store.screenShareStream = screenStream();
+    await bus.deliver(pongEchoingRtt(peerLowerKey, clock, 50));
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    clock.advance(PING_INTERVAL);
+    await new Promise<void>(r => setTimeout(r, 0));
+    expect(transports['screen-share-out']!.closeCalls).toHaveLength(0);
+  });
+});
+
+/**
  * The signals-media host seam (adoption round, 2026-12-02). The carriers
  * live in `@lightningrodlabs/signals-media`; what is Presence's is the
  * host record built from the store (`room/modules/signals-media-host.ts`,
