@@ -71,12 +71,12 @@ The package name `org.lightningrodlabs.presence` is registered in Play Console (
 7C:82:F3:32:76:DD:E5:8F:EC:48:00:73:5D:E5:49:6B:95:0C:C7:B7:0D:7E:A9:93:24:CE:9F:FC:0A:91:F0:AA
 ```
 
-The owner made the key with `keytool` (alias `presence`, RSA 4096, 10000 days) and keeps the keystore and its password outside this repository. If the keystore is lost, the app can never be updated under this package name.
+The owner made the key with `keytool` (alias `presence`, RSA 4096, 10000 days) and keeps the keystore and its password outside this repository. If the keystore is lost, Play can still be updated after an upload key reset, but the package name's registration under Android developer verification names this key.
 
-Use this key for two purposes:
+This key is the upload key, not the app signing key. Play generated its own app signing key at the first upload (2026-12-17) without asking, and Test and release, App integrity, App signing lists two Google keys (SHA-256 `A5:E5:CE:75:…:DA:1D` as the previous key, `B1:D2:4C:64:…:B3:9E` in use) and this key as the upload key. So:
 
-- In Play App Signing, choose to use your own app signing key and upload this one with Google's PEPK tool. Do not let Google generate a key, because Play builds would then carry a key that is not registered for the package name and that differs from other builds.
-- Upload builds with the same key. A separate upload key, which Google can reset, is a later choice. If you make it, change `REGISTERED_SHA256` in `.github/workflows/standalone-build-android.yaml` to the upload key's fingerprint.
+- Play signs what testers install with Google's key. A build signed with this key, such as a release-signed APK from GitHub, cannot update a Play install, and the reverse fails too. Play is the Android channel for testers, and the GitHub APK stays a debug build.
+- If this key leaks, "Request reset" on the App signing page replaces the upload key. If uploads move to a different key, change `REGISTERED_SHA256` in `.github/workflows/standalone-build-android.yaml` to its fingerprint.
 
 ### Repository secrets
 
@@ -106,7 +106,7 @@ Without `keystore.properties` the release build is unsigned.
 
 ### The first upload
 
-Google requires the first AAB of a new app to be uploaded by hand. Download the artifact from the workflow run, then in Play Console open Test and release, then Internal testing, create a release, and upload the AAB. Later uploads can go through the Play Developer API with a service account. That step is not built yet.
+Google requires the first AAB of a new app to be uploaded by hand (`versionCode` 107, 2026-12-17). Download the artifact from the workflow run, then in Play Console open Test and release, then Internal testing, create a release, and upload the AAB. Later uploads can go through the Play Developer API with a service account. That step is not built yet.
 
 ### Not verified
 
