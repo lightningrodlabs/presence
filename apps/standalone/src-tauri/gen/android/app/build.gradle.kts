@@ -30,6 +30,27 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // The release key, for the AAB uploaded to Google Play. Its certificate is
+    // the one registered for org.lightningrodlabs.presence (SHA-256
+    // 7C:82:F3:...:F0:AA, apps/standalone/MOBILE.md, "Google Play"). CI writes
+    // gen/android/keystore.properties (gitignored) from repository secrets;
+    // without the file the release build is unsigned.
+    val keystoreProperties = Properties().apply {
+        val propFile = rootProject.file("keystore.properties")
+        if (propFile.exists()) {
+            propFile.inputStream().use { load(it) }
+        }
+    }
+    signingConfigs {
+        if (keystoreProperties.containsKey("storeFile")) {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -41,6 +62,7 @@ android {
             // APK of several hundred MB.
         }
         getByName("release") {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") {

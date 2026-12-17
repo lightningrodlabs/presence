@@ -61,6 +61,57 @@ On 2026-12-15 the room owner reported a three-way call between Moss, a desktop s
 
 Not observed: a scan, and the app in the background.
 
+## Google Play
+
+### The release key
+
+The package name `org.lightningrodlabs.presence` is registered in Play Console (Android developer verification, 2026-12-17) with one key. Its certificate's SHA-256 fingerprint is:
+
+```
+7C:82:F3:32:76:DD:E5:8F:EC:48:00:73:5D:E5:49:6B:95:0C:C7:B7:0D:7E:A9:93:24:CE:9F:FC:0A:91:F0:AA
+```
+
+The owner made the key with `keytool` (alias `presence`, RSA 4096, 10000 days) and keeps the keystore and its password outside this repository. If the keystore is lost, the app can never be updated under this package name.
+
+Use this key for two purposes:
+
+- In Play App Signing, choose to use your own app signing key and upload this one with Google's PEPK tool. Do not let Google generate a key, because Play builds would then carry a key that is not registered for the package name and that differs from other builds.
+- Upload builds with the same key. A separate upload key, which Google can reset, is a later choice. If you make it, change `REGISTERED_SHA256` in `.github/workflows/standalone-build-android.yaml` to the upload key's fingerprint.
+
+### Repository secrets
+
+The `aab` job of `.github/workflows/standalone-build-android.yaml` reads four secrets:
+
+| Secret | Value |
+|---|---|
+| `ANDROID_RELEASE_KEYSTORE_BASE64` | `base64 -w0 presence-release.jks` |
+| `ANDROID_RELEASE_KEYSTORE_PASSWORD` | the keystore password |
+| `ANDROID_RELEASE_KEY_ALIAS` | `presence` |
+| `ANDROID_RELEASE_KEY_PASSWORD` | the key password; leave it out if it equals the keystore password |
+
+A run by hand of the release workflow fails the AAB job without them. A pull request builds an unsigned AAB, which Play refuses.
+
+### The AAB
+
+The release workflow builds the AAB whenever it builds Android. The AAB is a release build for arm64 only. Its `versionCode` is the run's build number, the number TestFlight gets. The job checks that every native library is aligned to 16 KB pages, which Play requires for apps that target SDK 35 or later, and that the AAB is signed with the registered key. The AAB is the workflow artifact `presence-play-aab-<build>`. It is not attached to the GitHub release.
+
+To build it locally, write `src-tauri/gen/android/keystore.properties` (gitignored) with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`, then run:
+
+```
+nix develop .#tauriAndroid
+npm run tauri -w apps/standalone -- android build --aab --target aarch64
+```
+
+Without `keystore.properties` the release build is unsigned.
+
+### The first upload
+
+Google requires the first AAB of a new app to be uploaded by hand. Download the artifact from the workflow run, then in Play Console open Test and release, then Internal testing, create a release, and upload the AAB. Later uploads can go through the Play Developer API with a service account. That step is not built yet.
+
+### Not verified
+
+No release AAB was built at this writing. The release build turns on R8 code shrinking (`isMinifyEnabled`), which no Android build of this app used before, so the first AAB must be installed and started on a phone before it goes to testers. Debug APKs carry a different key and the `versionCode` Tauri derives from the version (17006 for 0.17.6). A tester who installed one must uninstall it before installing from Play, and that deletes its spaces.
+
 ## Files on a phone
 
 A file received in the Hearth cannot be saved on Android or iOS. `can_save_files` answers false there, so the page has no `saveFile` and the Hearth disables Accept with the reason. Tauri does not pass a raw IPC body on Android, the dialog plugin has no save dialog on mobile, and the app's download directory is private to the app.
