@@ -76,6 +76,7 @@ import './elements/peer-filmstrip';
 import './elements/peer-screen-filmstrip';
 import './elements/toggle-switch';
 import { filmstripController } from './modules/video-filmstrip';
+import { screenFilmstripController } from './modules/screen-filmstrip';
 import {
   FILMSTRIP_FPS_OPTIONS,
   FILMSTRIP_CAPTURE_SIZES,
@@ -4201,7 +4202,9 @@ export class RoomView extends LitElement {
         };
         const content = this._renderShareForModule(mod, agentPubKeyB64, state, context);
         // Screen-share diagnostic overlay: legacy behavior gated by
-        // _showConnectionDetails. Kept as an inline special-case rather than
+        // _showConnectionDetails. A viewer's also holds the tile's stats
+        // panel on the screen carrier, video row only: it shows while the
+        // screen comes over signals (pinned in peer-stats-panel-screen.test.ts). Kept as an inline special-case rather than
         // a ModuleRenderContext extension because only screen-share needs
         // per-tile connection statuses today.
         const diagnosticsOverlay =
@@ -4213,6 +4216,15 @@ export class RoomView extends LitElement {
                   isMe ? 'my-screen-share' : 'their-screen-share',
                   isMe ? undefined : agentPubKeyB64,
                 )}
+                ${isMe
+                  ? html``
+                  : html`<peer-stats-panel
+                      .streamsStore=${this.streamsStore}
+                      .agentPubKeyB64=${agentPubKeyB64}
+                      .filmstrip=${screenFilmstripController}
+                      .videoOnly=${true}
+                      videoLabel="signals ↓ screen"
+                    ></peer-stats-panel>`}
               </div>`
             : html``;
         const maximized = this._maximizedVideo === shareKey;

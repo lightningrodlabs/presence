@@ -6,6 +6,7 @@ import { decideFlowGlyph } from '../../transport/carrier-stats-policy';
 import { filmstripController } from '../modules/video-filmstrip';
 import { voiceController } from '../modules/voice';
 import type { WebrtcSendSample } from '../../transport/webrtc-send-stats';
+import type { FilmstripCarrier } from '@lightningrodlabs/signals-media';
 
 /** The WebRTC ↑ SND row's numbers (`StreamsStore.webrtcSendFor`). */
 type RtcSnd = Omit<WebrtcSendSample, 'bytesSent'> & { kbps: number | null };
@@ -31,6 +32,20 @@ export class PeerStatsPanel extends LitElement {
 
   @property({ type: String })
   agentPubKeyB64 = '';
+
+  /** The carrier the video row reads: the camera's on a tile, the
+   *  screen's on a share frame (room-view.ts, renderSharedPanel). */
+  @property({ attribute: false })
+  filmstrip: FilmstripCarrier = filmstripController;
+
+  /** Only the video row, for a share frame: the link and voice rows
+   *  belong to the person's tile. */
+  @property({ type: Boolean })
+  videoOnly = false;
+
+  /** The video row's label. */
+  @property({ type: String })
+  videoLabel = '↓ VID';
 
   private _intervalId = 0;
 
@@ -112,6 +127,7 @@ export class PeerStatsPanel extends LitElement {
       : this._lastFlow === 'muted' ? '#c3c9eb'
       : '#7adc7a';
     const hasVid = this._lastVidFps !== null;
+    if (this.videoOnly) return hasVid ? this._renderVid(fmt) : html``;
     return html`
       <div class="panel">
         <span class="carrier">${carrierLabel}</span>
@@ -143,16 +159,20 @@ export class PeerStatsPanel extends LitElement {
         </div>
       ` : html``}
       ${this._lastRtcSnd ? this._renderRtcSnd(this._lastRtcSnd, fmt) : html``}
-      ${hasVid ? html`
+      ${hasVid ? this._renderVid(fmt) : html``}
+    `;
+  }
+
+  private _renderVid(fmt: (v: number | null, unit: string) => string) {
+    return html`
         <div class="panel" title="video filmstrip stats">
-          <span class="carrier">↓ VID</span>
+          <span class="carrier">${this.videoLabel}</span>
           <span><span class="label">fps</span> <span class="value">${fmt(this._lastVidFps, '')}</span></span>
           <span><span class="label">jit</span> <span class="value">${fmt(this._lastVidJitter, 'ms')}</span></span>
           <span><span class="label">tr</span> <span class="value">${fmt(this._lastVidTransit, 'ms')}</span></span>
           <span><span class="label">buf</span> <span class="value">${fmt(this._lastVidBuf, '')}</span></span>
           <span title="A/V skew: positive = video lags audio"><span class="label">skew</span> <span class="value">${fmt(this._lastVidSkew, 'ms')}</span></span>
         </div>
-      ` : html``}
     `;
   }
 
@@ -184,7 +204,7 @@ export class PeerStatsPanel extends LitElement {
    * same update cycle.
    */
   willUpdate(changed: PropertyValues) {
-    if (changed.has('agentPubKeyB64')) {
+    if (changed.has('agentPubKeyB64') || changed.has('filmstrip')) {
       this._lastCarrier = 'none';
       this._lastRtt = null;
       this._lastRttAtLeast = false;
@@ -288,7 +308,7 @@ export class PeerStatsPanel extends LitElement {
     // Video filmstrip stats (only for peers actively sending us video).
     // We pull from the controller's map; the controller clears the map
     // on _clearPeerDisplay so when video stops the row disappears.
-    const vid = filmstripController.signalsVideoStats.get(this.agentPubKeyB64);
+    const vid = this.filmstrip.signalsVideoStats.get(this.agentPubKeyB64);
     const vidFps = vid?.fpsActual ?? null;
     const vidJitter = vid?.jitterMs ?? null;
     const vidTransit = vid?.transitMs ?? null;
