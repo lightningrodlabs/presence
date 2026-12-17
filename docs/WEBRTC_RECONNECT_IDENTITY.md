@@ -315,6 +315,42 @@ carries a strictly‑lower epoch and is dropped; the live answer carries the
 current epoch and is adopted. The glare rule (§2) still breaks ties *within* an
 epoch via polite/impolite.
 
+**Across a store restart (2026-12-16).** Item 2 made the epoch survive an
+FSM teardown, but not a restart of the orchestrator itself (a reload, a
+rejoin, an app restart): the new store counted from 1 again, and a peer that
+still held the old store's attempt dropped every new offer as stale until its
+old link failed ("Dropped stale offer: epoch 1 < current 3", 12 to 20 s per
+peer in the 2026-12-16 call). Each allocation is now
+`nextConnectionEpoch(previous, clock.now())` (`ui/src/peer-record.ts`):
+one more than the previous, and never below the clock's milliseconds, so a
+restarted store outranks the attempts of the store it replaced. In the same
+change an FSM-level `leave` closes only the FSM it was meant for: one with a
+lower epoch, or from another remote FSM at the same or no epoch, is dropped as
+`Dropped stale leave`; one at a higher epoch closes
+(`ConnectionManager._handleIncomingSignal`, pinned in the "a leave is scoped to
+the remote FSM it came from" block of `connection-manager.test.ts`). It covers a
+late leave from a replaced remote FSM: a re-share, a Reconnect, or a peer
+closing its old FSM toward the restarted store. Not covered:
+
+- A store that restarts through `disconnect()` sends no FSM `leave`
+  (`ConnectionManager.destroy` sends none). It sends the store-level `LeaveUi`,
+  and `StreamsStore.handleLeaveUi` checks neither session nor age. If that
+  `LeaveUi` arrives after the restarted store's new link came up, the peer
+  closes the new link, and both sides rebuild on the next pong. Trunk had the
+  same cost against the old link; the faster new link makes the window real.
+  The fix would stamp the store's start time on `LeaveUi` and on pongs, and drop
+  a `LeaveUi` older than the newest session seen from that peer.
+- A candidate that overtakes its higher-epoch offer is still dropped ("Deferred
+  candidate"), which now happens at each restart; ICE normally completes with
+  the candidates that follow.
+- A restart onto a clock that reads earlier than the old store's last epoch (a
+  backward step, or an old store whose clock ran ahead) gets the old behavior,
+  and a late leave from the old era then carries the higher epoch and closes
+  the new link once.
+- The fix acts only when the restarting initiator runs this build. A seat on
+  0.17.6 or earlier still restarts at epoch 1, and its peers still drop its
+  offers until the old link fails.
+
 **Why it is safe to land incrementally.** The field is optional; the manager and
 FSM fall back to today's connectionId/peerSessionId logic when `epoch` is
 `undefined`. Existing consumers and all 200 tests are unaffected until the

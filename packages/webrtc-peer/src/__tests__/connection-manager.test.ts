@@ -472,6 +472,96 @@ describe('ConnectionManager', () => {
       expect(newFsm.remoteConnectionId).toBe('b-gen2');
     });
 
+    // 2026-12-16 call: a restarted peer's FSM-level `leave` arrived 13 to 16 s
+    // late and closed whatever FSM existed for that peer. Once a restarted
+    // peer's higher-epoch offer replaces the FSM, a late leave from the
+    // replaced remote FSM must not close the successor.
+    describe('a leave is scoped to the remote FSM it came from', () => {
+      function successorOf(epochs: boolean) {
+        const { a, channel } = createPair();
+        const bAdapter = channel.createAdapter('agent-bbb');
+        bAdapter.sendSignal('agent-aaa', {
+          type: 'offer', connectionId: 'b-old', ...(epochs ? { epoch: 5 } : {}),
+          data: { type: 'offer', sdp: 'offer-old' },
+        });
+        bAdapter.sendSignal('agent-aaa', {
+          type: 'offer', connectionId: 'b-new', ...(epochs ? { epoch: 9 } : {}),
+          data: { type: 'offer', sdp: 'offer-new' },
+        });
+        const fsm = a.manager.getFSM('agent-bbb')!;
+        expect(fsm.remoteConnectionId).toBe('b-new');
+        return { a, bAdapter, fsm };
+      }
+
+      it('a late leave from the replaced remote FSM (lower epoch) does not close the successor', () => {
+        const { a, bAdapter, fsm } = successorOf(true);
+        const logBefore = a.transitionLog.length;
+        bAdapter.sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-old', epoch: 5 });
+        expect(a.manager.getFSM('agent-bbb')).toBe(fsm);
+        expect(fsm.state).not.toBe('closed');
+        expect(
+          a.transitionLog.slice(logBefore).some(e => e.trigger.includes('Dropped stale leave'))
+        ).toBe(true);
+      });
+
+      it('a late leave from the replaced remote FSM with no epoch (an older sender) does not close the successor', () => {
+        const { bAdapter, fsm } = successorOf(false);
+        bAdapter.sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-old' });
+        expect(fsm.state).not.toBe('closed');
+      });
+
+      it('control: a leave from the current remote FSM closes it', () => {
+        const { bAdapter, fsm } = successorOf(true);
+        bAdapter.sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-new', epoch: 9 });
+        expect(fsm.state).toBe('closed');
+      });
+
+      it('control: an older sender\'s leave (no epoch) from the current remote FSM closes it', () => {
+        const { bAdapter, fsm } = successorOf(false);
+        bAdapter.sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-new' });
+        expect(fsm.state).toBe('closed');
+      });
+
+      // Review I2: with nothing latched (our own attempt, no answer yet),
+      // the epoch is the only evidence. This is the restarted initiator's case.
+      it('with no latched remote, a leave at a lower epoch does not close our attempt', () => {
+        const { a, channel } = createPair();
+        a.manager.ensureConnection('agent-bbb', { epoch: 9 });
+        const fsm = a.manager.getFSM('agent-bbb')!;
+        expect(fsm.remoteConnectionId).toBeNull();
+        const logBefore = a.transitionLog.length;
+        channel.createAdapter('agent-bbb').sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-old', epoch: 5 });
+        expect(fsm.state).not.toBe('closed');
+        expect(
+          a.transitionLog.slice(logBefore).some(e => e.trigger.includes('Dropped stale leave: epoch 5 < current 9'))
+        ).toBe(true);
+      });
+
+      it('control: with no latched remote, a leave at our epoch closes our attempt', () => {
+        const { a, channel } = createPair();
+        a.manager.ensureConnection('agent-bbb', { epoch: 9 });
+        const fsm = a.manager.getFSM('agent-bbb')!;
+        channel.createAdapter('agent-bbb').sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-any', epoch: 9 });
+        expect(fsm.state).toBe('closed');
+      });
+
+      // Review M1: a higher epoch proves the remote moved past our attempt.
+      it('a leave at a higher epoch closes the FSM even from a remote FSM it never latched', () => {
+        const { bAdapter, fsm } = successorOf(true);
+        bAdapter.sendSignal('agent-aaa', { type: 'leave', connectionId: 'b-newer', epoch: 12 });
+        expect(fsm.state).toBe('closed');
+      });
+
+      it('closeConnection stamps the closing FSM\'s epoch on its leave', () => {
+        const channel = new FakeSignalingChannel();
+        const { manager } = createManager({ agentId: 'agent-aaa', signalingChannel: channel });
+        manager.ensureConnection('agent-bbb', { epoch: 7 });
+        manager.closeConnection('agent-bbb', 'test');
+        const leave = channel.messageLog.find(e => e.from === 'agent-aaa' && e.message.type === 'leave');
+        expect(leave?.message.epoch).toBe(7);
+      });
+    });
+
     it('CONTRAST: without epochs, a latched stale session drops the live answer (the pre-fix deadlock)', () => {
       const { manager, channel, transitionLog } = createManager({ agentId: 'agent-aaa' });
       const bAdapter = channel.createAdapter('agent-bbb');
