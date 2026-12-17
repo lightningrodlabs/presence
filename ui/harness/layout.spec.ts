@@ -519,6 +519,53 @@ test('people-panel circles use the panel in either direction', async ({ page }) 
 });
 
 /**
+ * Field report 2026-12-17: rectangle tiles in the people panel took the
+ * panel's width and a capped height, so a wide, short panel showed two
+ * long strips stacked and the video was cropped. A rectangle keeps 16:9
+ * and takes the largest arrangement, as a circle does above.
+ */
+test('people-panel rectangles keep 16:9 and use the panel in either direction', async ({ page }) => {
+  const VPS = [
+    { width: 720, height: 1000 },
+    { width: 460, height: 1040 },
+    { width: 1400, height: 700 },
+    { width: 1000, height: 700 },
+  ];
+  for (const vp of VPS) {
+    await page.setViewportSize(vp);
+    for (const split of [50, 15]) {
+      for (const n of [1, 2, 3, 4, 5, 6, 8, 10]) {
+        await page.goto(`/harness/layout-harness.html?mode=split&shape=rect&n=${n}&shares=1&split=${split}`);
+        await page.waitForFunction(() => !!(window as any).harness);
+        const r = await page.evaluate(() => (window as any).harness.peoplePanel());
+        const m = {
+          W: r.panel.w, H: r.panel.h, tiles: r.tiles,
+          pl: r.panel.l, pr: r.panel.r, pt: r.panel.t, pb: r.panel.b,
+        };
+        const at = `vp=${vp.width}x${vp.height} split=${split} n=${n} panel=${Math.round(m.W)}x${Math.round(m.H)}`;
+        expect(m.tiles.length, at).toBe(n);
+        // A class that covers two counts sizes for the larger (sextett:
+        // 5 and 6), as the circles do.
+        const sized = n === 5 ? 6 : n === 7 ? 8 : n > 8 ? 12 : n;
+        let best = 0;
+        for (let c = 1; c <= sized; c += 1) {
+          best = Math.max(best, Math.min(m.W / c, (m.H / Math.ceil(sized / c)) * 16 / 9));
+        }
+        for (const t of m.tiles) {
+          // Inside the 2px border, which aspect-ratio does not include.
+          expect(Math.abs((t.w - 4) / (t.h - 4) - 16 / 9), at).toBeLessThan(0.03);
+          expect(t.w, at).toBeGreaterThanOrEqual(best * 0.85 - 10);
+          expect(t.l, at).toBeGreaterThanOrEqual(m.pl - 0.5);
+          expect(t.r, at).toBeLessThanOrEqual(m.pr + 0.5);
+          expect(t.t, at).toBeGreaterThanOrEqual(m.pt - 0.5);
+          expect(t.b, at).toBeLessThanOrEqual(m.pb + 0.5);
+        }
+      }
+    }
+  }
+});
+
+/**
  * Field report 2026-12-12: on a narrow tile the icons, avatar and name were
  * full size and ran over the picture, and under 200px all of it vanished
  * (a 190px circle under a share showed no name and no icons). The chrome
