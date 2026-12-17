@@ -97,7 +97,20 @@ export const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30;
 /** Weight of the old value in the running averages. */
 const AVERAGE_KEEP = 0.7;
 
-export type SendSample = { bytes: number; awaitMs: number };
+export type SendSample = {
+  bytes: number;
+  awaitMs: number;
+  /**
+   * Set on each part of a chunked clip: the whole clip's size and whether
+   * this is its last part. Absent on a clip sent whole. Each part is one
+   * send for the per-send cost and the capacity sample, and the clip is
+   * one clip for the clip size, read from its last part. Until 2026-12-17
+   * every part counted as a clip, the clip size came out near one part,
+   * and the targets' maximum rate (`FilmstripCarrier._maxBps`) held a
+   * 1280 px screen at about one frame per second.
+   */
+  part?: { clipBytes: number; last: boolean };
+};
 
 export type RateWindow = {
   /** Filmstrip sends that settled in the window. */
@@ -259,12 +272,14 @@ export function updateEstimate(est: LinkEstimate, clips: SendSample[], side: num
       const sample = c.bytes / (transmitMs / 1000);
       cap = cap === null ? sample : AVERAGE_KEEP * cap + (1 - AVERAGE_KEEP) * sample;
     }
+    if (c.part && !c.part.last) continue;
+    const bytes = c.part ? c.part.clipBytes : c.bytes;
     clipBytes = {
       side,
       bytes:
         clipBytes === null
-          ? c.bytes
-          : AVERAGE_KEEP * clipBytes.bytes + (1 - AVERAGE_KEEP) * c.bytes,
+          ? bytes
+          : AVERAGE_KEEP * clipBytes.bytes + (1 - AVERAGE_KEEP) * bytes,
     };
   }
   return { recentAwaits, perSendMs, capacityBytesPerSec: cap, clipBytes };

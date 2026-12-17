@@ -23,6 +23,12 @@ writing.
 
 ### Fixed
 
+- A chunked clip counts as one clip in the send timings. `SendSample` gains an
+  optional `part` (`{ clipBytes, last }`), which `SendTimings.timeSend` takes as
+  a fifth argument, and `updateEstimate` reads the clip size from a clip's last
+  part. Before, every part counted as a clip, so the measured clip size was
+  about one part. The targets' maximum rate then held a 1280 px screen share
+  at about one frame per second (seen in a Moss run on 2026-12-17).
 - On WebKitGTK, filmstrip capture no longer fails on a working camera.
   `FilmstripSampler` put the camera track in a muted `<video>` outside the
   page. WebKitGTK 2.52 suspends a muted video that is not in the viewport.

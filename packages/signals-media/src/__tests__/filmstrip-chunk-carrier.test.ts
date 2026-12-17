@@ -93,6 +93,31 @@ describe('a chunked profile: send', () => {
     expect(atob(joined)).toHaveLength(200);
   });
 
+  it('a chunked frame is timed with its whole size, so the targets\' maximum rate counts whole frames (2026-12-17 Moss run)', async () => {
+    deliverClip(200);
+    for (let i = 0; i < 3; i++) {
+      clips()[i].resolve();
+      await flush();
+    }
+    const whole = clips().reduce((sum, c) => sum + c.body.length, 0);
+    const { filmstrip } = h.timings.drain();
+    expect(filmstrip.map(s => s.part)).toEqual([
+      { clipBytes: whole, last: false },
+      { clipBytes: whole, last: false },
+      { clipBytes: whole, last: true },
+    ]);
+    // Fixed mode at the profile's maximum level: the measured clip size
+    // is the reference at that side, so the maximum rate is fps x clip.
+    carrier.setRateMode({ mode: 'fixed', fps: CHUNKED.maxFps, side: CHUNKED.maxSide });
+    deliverClip(200);
+    for (let i = 3; i < 6; i++) {
+      clips()[i].resolve();
+      await flush();
+    }
+    statsWindow();
+    expect((carrier as any)._maxBps()).toBeCloseTo(CHUNKED.maxFps * whole * 8, 0);
+  });
+
   it('the in-flight token is held until the last part settles', async () => {
     deliverClip(200);
     for (let i = 0; i < 2; i++) {

@@ -26,11 +26,17 @@ export class SendTimings {
   private samples: Record<SendKind, SendSample[]> = { voice: [], filmstrip: [] };
 
   /** Records the send's await once `p` settles, whether it resolves or rejects. */
-  timeSend(kind: SendKind, bytes: number, now: () => number, p: Promise<unknown>): Promise<void> {
+  timeSend(
+    kind: SendKind,
+    bytes: number,
+    now: () => number,
+    p: Promise<unknown>,
+    part?: SendSample['part'],
+  ): Promise<void> {
     const startedAt = now();
     const record = () => {
       const list = this.samples[kind];
-      list.push({ bytes, awaitMs: now() - startedAt });
+      list.push(part ? { bytes, awaitMs: now() - startedAt, part } : { bytes, awaitMs: now() - startedAt });
       if (list.length > SEND_TIMINGS_MAX_SAMPLES) list.splice(0, list.length - SEND_TIMINGS_MAX_SAMPLES);
     };
     return p.then(record, record);
@@ -56,8 +62,8 @@ export function teeSendTimings(...records: SendTimings[]): SendTimings {
   // No constructor runs: only `timeSend` and `drain` are overridden, so a
   // method added to SendTimings later runs on a tee with no `samples`.
   const tee = Object.create(SendTimings.prototype) as SendTimings;
-  tee.timeSend = (kind, bytes, now, p) => {
-    const settled = records.map(r => r.timeSend(kind, bytes, now, p));
+  tee.timeSend = (kind, bytes, now, p, part) => {
+    const settled = records.map(r => r.timeSend(kind, bytes, now, p, part));
     return settled[0] ?? p.then(() => {}, () => {});
   };
   tee.drain = () => {

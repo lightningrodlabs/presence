@@ -21,6 +21,14 @@ describe('teeSendTimings', () => {
     expect(b.drain().filmstrip).toHaveLength(1);
   });
 
+  it('a part of a chunked clip keeps its part info in every record', async () => {
+    const a = new SendTimings(), b = new SendTimings();
+    const part = { clipBytes: 30, last: true };
+    await teeSendTimings(a, b).timeSend('filmstrip', 10, () => 0, Promise.resolve(), part);
+    expect(a.drain().filmstrip[0].part).toEqual(part);
+    expect(b.drain().filmstrip[0].part).toEqual(part);
+  });
+
   it('drain throws', () => {
     expect(() => teeSendTimings(new SendTimings()).drain()).toThrow(/write-only/);
   });

@@ -809,13 +809,15 @@ export class FilmstripCarrier {
     // measured on the clock it was sent on.
     const clock = this._clock;
     if (!host) return;
+    const clipBytes = bodies.reduce((sum, b) => sum + b.length, 0);
     for (let i = 0; i < bodies.length; i++) {
       if (i > 0) {
         if (this.host !== host || !this._sendsInFlight.has(token)) break;
         this._sendsInFlight.set(token, clock.now());
       }
       const body = bodies[i];
-      await this._timings().timeSend('filmstrip', body.length, () => clock.now(), host.send('filmstrip', body, targets));
+      const part = bodies.length > 1 ? { clipBytes, last: i === bodies.length - 1 } : undefined;
+      await this._timings().timeSend('filmstrip', body.length, () => clock.now(), host.send('filmstrip', body, targets), part);
     }
     this._sendsInFlight.delete(token);
     if (this._chunkedToken === token) this._chunkedToken = null;
