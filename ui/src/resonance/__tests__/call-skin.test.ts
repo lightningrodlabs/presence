@@ -12,6 +12,8 @@ import { join } from 'path';
 vi.mock('../../room/logs-graph', () => ({}));
 
 import '../../room/room-view';
+import { RoomView } from '../../room/room-view';
+import { resonanceTokens, resonanceSkinTokens } from '../tokens';
 
 function makeView(skin: string) {
   const el = document.createElement('room-view') as any;
@@ -126,14 +128,73 @@ describe('call skin styles', () => {
     expect(r).toMatch(/border-radius:\s*8px/);
   });
   it('labels render from data-label at 11/600 --ink-2', () => {
-    const r = rule('.toggle-btn::after');
+    const r = rule('.toggle-btn::before');
     expect(r).toContain('attr(data-label)');
     expect(r).toContain('var(--ink-2)');
     expect(r).toMatch(/font-size:\s*11px/);
     expect(r).toMatch(/font-weight:\s*600/);
   });
-  it('the call stays dark: the tokens are scoped on the host', () => {
-    expect(src).toContain('resonanceTokens');
-    expect(src).toMatch(/static styles = \[\s*resonanceTokens/);
+  it('the call stays dark: the tokens are scoped to the skin on the host', () => {
+    expect(src).toMatch(/static styles = \[\s*resonanceSkinTokens/);
+    expect(src).not.toMatch(/static styles = \[\s*resonanceTokens/);
+  });
+  it('skin rules do not draw on .toggle-btn::after (the intent badge owns it)', () => {
+    expect(src).not.toMatch(/\[skin='resonance'\][^{]*\.toggle-btn::after/);
+    expect(src).toMatch(/\.intent-badge::after \{/);
+  });
+  it('the off state has its own skin background, after the generic button rule', () => {
+    const off = src.indexOf(":host([skin='resonance']) .toggle-btn.btn-off {");
+    const generic = src.indexOf(":host([skin='resonance']) .toggle-btn {");
+    expect(off).toBeGreaterThan(generic);
+    expect(src.slice(off, src.indexOf('}', off))).toContain('var(--danger-bg)');
+  });
+});
+
+/** Selectors whose block sets a Resonance custom property. */
+function tokenSelectors(cssText: string): string[] {
+  const out: string[] = [];
+  for (const m of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (/--surface\s*:/.test(m[2])) out.push(m[1].trim());
+  }
+  return out;
+}
+
+describe('the room view sets no Resonance token outside the skin', () => {
+  const sheets = ((RoomView as any).styles as any[]).flat(Infinity);
+  const tokenText = sheets
+    .map((x) => x.cssText as string)
+    .filter((t) => /--surface\s*:/.test(t))
+    .join('\n');
+
+  it('every block that sets a token is scoped to skin=resonance', () => {
+    const selectors = tokenSelectors(tokenText);
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const sel of selectors) expect(sel).toContain("[skin='resonance']");
+  });
+
+  it('negative control: the unscoped token sheet is flagged by the same check', () => {
+    const sels = tokenSelectors(resonanceTokens.cssText);
+    expect(sels.some((s) => !s.includes("[skin='resonance']"))).toBe(true);
+  });
+
+  it('the scoped dark values equal the appendix dark block', () => {
+    const body = (t: string) => /\{([^{}]*)\}/.exec(t)![1].replace(/\s+/g, ' ').trim();
+    expect(body(resonanceSkinTokens.cssText)).toBe(body(resonanceTokens.cssText));
+  });
+});
+
+describe('call skin: view shape picker', () => {
+  function settings(skin: string) {
+    const el = document.createElement('room-view') as any;
+    el.requestUpdate = vi.fn();
+    el.skin = skin;
+    el._host = { kind: 'standalone' };
+    const host = document.createElement('div');
+    render(el._renderViewSettingsMenu(), host);
+    return host.textContent!;
+  }
+  it('is hidden under the skin and shown in classic', () => {
+    expect(settings('resonance')).not.toContain('View Shape');
+    expect(settings('classic')).toContain('View Shape');
   });
 });

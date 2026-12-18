@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 import { LitElement, css, html, nothing } from 'lit';
-import { resonanceTokens } from '../resonance/tokens';
+import { resonanceSkinTokens } from '../resonance/tokens';
 import type { Skin } from '../resonance/skin';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import {
@@ -3393,6 +3393,9 @@ export class RoomView extends LitElement {
 
                     ${this._host.kind === 'moss' ? this._renderHearthSwitch() : ''}
 
+                    ${this.skin === 'resonance'
+                      ? ''
+                      : html`
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('View Shape')}
                     </div>
@@ -3442,6 +3445,7 @@ export class RoomView extends LitElement {
                         <div>${msg('Rectangle')}</div>
                       </div>
                     </div>
+                    `}
                   </div>
     `;
   }
@@ -5405,7 +5409,7 @@ export class RoomView extends LitElement {
   }
 
   static styles = [
-    resonanceTokens,
+    resonanceSkinTokens,
     sharedStyles,
     css`
       /* Fill .room-container (a flex row) and lay our own children out in a
@@ -7502,8 +7506,8 @@ export class RoomView extends LitElement {
         min-width: 600px;
       }
 
-      /* The Resonance call skin (stand-alone app). resonanceTokens sets the
-         dark token values on this host, and the page's appearance never
+      /* The Resonance call skin (stand-alone app). resonanceSkinTokens sets the
+         dark token values on this host, under the skin only, and the page's appearance never
          reaches the call: it stays dark in both. */
       :host([skin='resonance']) .toggles-panel {
         background: var(--surface);
@@ -7520,7 +7524,10 @@ export class RoomView extends LitElement {
       :host([skin='resonance']) .toggle-btn:hover:not(.btn-off) {
         background: var(--line-strong);
       }
-      :host([skin='resonance']) .toggle-btn::after {
+      :host([skin='resonance']) .toggle-btn.btn-off {
+        background: var(--danger-bg);
+      }
+      :host([skin='resonance']) .toggle-btn::before {
         content: attr(data-label);
         position: absolute;
         top: calc(100% + 4px);
@@ -7538,7 +7545,7 @@ export class RoomView extends LitElement {
         background: var(--danger);
         position: relative;
       }
-      :host([skin='resonance']) .btn-stop::after {
+      :host([skin='resonance']) .btn-stop::before {
         content: attr(data-label);
         position: absolute;
         top: calc(100% + 4px);
