@@ -45,6 +45,13 @@ export LINUXDEPLOY_OUTPUT_VERSION=spike
   -e /spike/out/screen-capture-g6 -d screen-capture-g6.desktop -i screen-capture-g6.png \
   --plugin gstreamer --output appimage
 mv screen-capture-g6-*.AppImage /spike/out/screen-capture-g6.AppImage
+echo "== AppDir check =="
+test -f AppDir/usr/lib/gstreamer-1.0/libgstpipewire.so
+ls AppDir/usr/lib | grep -E "pipewire|spa" || echo "(no libpipewire/spa in AppDir/usr/lib: PipeWire client library and its modules come from the host)"
+find AppDir -name "apprun-hooks" -o -name "*gstreamer*hook*" | head
+H=$(ls AppDir/apprun-hooks/*gstreamer* | head -1); test -n "$H"
+grep -E "GST_PLUGIN_SYSTEM_PATH_1_0|GST_PLUGIN_SCANNER|GST_PLUGIN_PATH" "$H"
+grep -q GST_PLUGIN_SYSTEM_PATH_1_0 "$H"; grep -q GST_PLUGIN_SCANNER "$H"
 dpkg -l | grep -E "libgstreamer1.0-0|libpipewire-0.3-0|gstreamer1.0-pipewire" | awk "{print \$2, \$3}" > /spike/out/versions.txt
 chown -R '"$(id -u):$(id -g)"' /spike/out
 '

@@ -100,7 +100,7 @@ fn capture(
     };
     let (w, h) = (w & !1, h & !1);
     let desc = format!(
-        "pipewiresrc name=src fd={} path={} do-timestamp=true ! videorate drop-only=true max-rate={} ! videoconvert ! videoscale ! video/x-raw,width={},height={} ! jpegenc quality=60 ! appsink name=sink sync=false max-buffers=1 drop=true",
+        "pipewiresrc name=src fd={} path={} do-timestamp=true ! video/x-raw,format=(string){{BGRx,BGRA}} ! videorate drop-only=true max-rate={} ! videoconvert ! videoscale ! video/x-raw,width={},height={} ! jpegenc quality=60 ! appsink name=sink sync=false max-buffers=4 drop=true",
         fd.as_raw_fd(), node, fps, w, h
     );
     eprintln!("pipeline: {desc}");
@@ -114,6 +114,7 @@ fn capture(
     let window = Duration::from_secs(seconds);
     let mut sizes: Vec<usize> = Vec::new();
     let mut printed_caps = false;
+    let mut pipeline_failed = false;
     while start.elapsed() < window {
         if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(200)) {
             if !printed_caps {
@@ -136,20 +137,34 @@ fn capture(
                 if let gst::MessageView::Error(e) = msg.view() {
                     eprintln!("pipeline error: {} ({:?})", e.error(), e.debug());
                 }
+                pipeline_failed = true;
                 break;
             }
         }
     }
     let wall = start.elapsed().as_secs_f64();
     let cpu = cpu_seconds() - cpu0;
+    let caps = src.static_pad("src").and_then(|p| p.current_caps());
     if !printed_caps {
-        let c = src.static_pad("src").and_then(|p| p.current_caps());
-        println!("SRC CAPS {}", c.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
+        println!("SRC CAPS {}", caps.as_ref().map(|c| c.to_string()).unwrap_or_else(|| "none".into()));
     }
+    let dmabuf = caps.as_ref().map(|c| c.to_string().contains("memory:DMABuf")).unwrap_or(false);
+    println!("SRC_DMABUF {}", if dmabuf { "YES (FAIL: R3 wants system memory)" } else { "no" });
     let _ = pipeline.set_state(gst::State::Null);
     sizes.sort();
     println!("FRAMES {}", sizes.len());
     println!("JPEG_MEDIAN {}", sizes.get(sizes.len() / 2).copied().unwrap_or(0));
     println!("CPU_PERCENT {:.1}", cpu / wall * 100.0);
+    // Where PipeWire and SPA libraries and modules were loaded from (AppImage isolation).
+    for l in std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines() {
+        if l.contains("pipewire") || l.contains("spa") || l.contains("gstpipewire") {
+            if let Some(path) = l.split_whitespace().nth(5) {
+                println!("MAPS {path}");
+            }
+        }
+    }
+    if pipeline_failed {
+        return Err("pipeline reported an error".into());
+    }
     Ok(())
 }
