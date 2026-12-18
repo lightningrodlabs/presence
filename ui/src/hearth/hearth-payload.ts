@@ -19,8 +19,17 @@ export const MAX_RECEIVED_CHARACTERS = 10_000;
 /** How far a message's `created` may be from our clock (clocks can differ, also by a wrong time zone). Message validity, NOT liveness. */
 export const MAX_CLOCK_DIFFERENCE_MS = 24 * 60 * 60 * 1000;
 
+/** The channel of a message sent without one. */
+export const DEFAULT_CHANNEL_ID = 'general';
+const CHANNEL_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** Whether the value is a channel id: lower case letters, digits and dashes, 1 to 40 characters, not starting with a dash. */
+export function isChannelId(value: unknown): value is string {
+  return typeof value === 'string' && CHANNEL_ID.test(value);
+}
+
 export type HearthChunk =
-  | { t: 'Msg'; created: number; text: string; attachment?: Attachment }
+  | { t: 'Msg'; created: number; text: string; attachment?: Attachment; ch?: string }
   | { t: 'Ack'; created: number }
   | { t: 'Ping'; created: number }
   | { t: 'FileReq'; fileId: string; transferId: string; offset: number; length: number }
@@ -88,6 +97,14 @@ export function parseHearthChunk(value: unknown, now: number): HearthChunk | und
     fullText.length > MAX_RECEIVED_CHARACTERS
       ? `${fullText.slice(0, MAX_RECEIVED_CHARACTERS)}…`
       : fullText;
+  // A channel id that is not valid refuses the message; it is not filed under the default.
+  if (f.ch !== undefined && !isChannelId(f.ch)) return undefined;
   const parsed = parseAttachment(attachment);
-  return parsed ? { t, created, text, attachment: parsed } : { t, created, text };
+  return {
+    t,
+    created,
+    text,
+    ...(parsed ? { attachment: parsed } : {}),
+    ...(f.ch !== undefined ? { ch: f.ch } : {}),
+  };
 }

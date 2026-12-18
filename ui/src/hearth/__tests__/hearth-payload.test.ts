@@ -112,3 +112,21 @@ describe('parseHearthChunk file shapes', () => {
     }
   });
 });
+
+describe('parseHearthChunk channel id', () => {
+  it('keeps a valid ch and adds no key without one', () => {
+    expect(parse({ t: 'Msg', created: 5, text: 'hi', ch: 'marketing' })).toEqual({
+      t: 'Msg', created: 5, text: 'hi', ch: 'marketing',
+    });
+    expect('ch' in parse({ t: 'Msg', created: 5, text: 'hi' })!).toBe(false);
+  });
+
+  it.each([['Marketing'], [''], ['a'.repeat(41)], [7], ['-x']])('refuses ch %j', (ch) => {
+    expect(parse({ t: 'Msg', created: 5, text: 'hi', ch })).toBeUndefined();
+  });
+
+  it('accepts the longest id, 40 characters', () => {
+    expect(parse({ t: 'Msg', created: 5, text: 'hi', ch: 'a'.repeat(40) })).toBeDefined();
+  });
+});
+
