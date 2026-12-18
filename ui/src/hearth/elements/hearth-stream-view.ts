@@ -304,11 +304,11 @@ export class HearthStreamView extends LitElement {
   private _renderChatMessage(message: HearthMessage, now: number, names: HearthMentionName[]) {
     const hearth = this.hearth;
     const mine = message.from === hearth?.myPubKey;
-    const author = mine ? msg('you') : (hearth?.nicknameOf(message.from) ?? message.from.slice(0, 8));
+    const author = mine ? (hearth?.myNickname() ?? msg('you')) : (hearth?.nicknameOf(message.from) ?? message.from.slice(0, 8));
     const image = message.attachment?.kind === 'image' ? message.attachment : undefined;
     return html`
       <div class="chat-msg ${mine ? 'mine' : ''}">
-        <span class="chat-avatar" style="background: var(--av-${avatarColor(message.from)})" aria-hidden="true"
+        <span class="chat-avatar" style="background: var(${avatarColor(message.from)})" aria-hidden="true"
           >${initials(author)}</span
         >
         <div class="chat-main">
