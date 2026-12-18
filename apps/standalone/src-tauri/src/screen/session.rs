@@ -16,7 +16,11 @@ use super::portal::{self, PortalSession, SourceKind};
 /// An open capture. Dropping it stops the pipeline, ends the slot and
 /// closes the portal session.
 pub struct ScreenSession {
-    // Field order is drop order: the pipeline stops before the portal closes.
+    // `Drop` tells the pipeline to stop before the portal closes, but the
+    // stop is a message the frame thread reads between its steps
+    // (`Ctl::Stop`), so the portal can close while the pipelines are
+    // still on their way to Null. The PipeWire fd stays open until the
+    // frame thread has set the capture pipeline to Null.
     stream: Option<FrameStream>,
     slot: Option<Arc<FrameSlot>>,
     closed_watch: Option<oneshot::Sender<()>>,
