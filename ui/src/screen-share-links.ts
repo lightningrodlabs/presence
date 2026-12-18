@@ -85,6 +85,10 @@ export type ScreenShareLinksBindings = {
   /** StreamsStore.screenShareStream, late-bound (reassigned outside the
    *  constructor by the gesture methods, which stay on the store). */
   screenShareStream: () => MediaStream | undefined | null;
+  /** True while our share is a native capture session
+   *  (`StreamsStore.nativeScreenSource`): it has no stream and goes over
+   *  signals only. */
+  nativeScreenShare: () => boolean;
   /** StreamsStore.webrtcGloballyDisabled, late-bound: the store's one read
    *  of whether this seat does WebRTC at all (kill switch or no
    *  RTCPeerConnection). */
@@ -500,6 +504,13 @@ export class ScreenShareLinks {
    * those peers simply do not get our share.
    */
   ensureOutgoingScreenShare(pubkeyB64: AgentPubKeyB64): void {
+    // A native share (the stand-alone app's capture in Rust) has no track
+    // for a WebRTC screen sender, and is refused here by name rather than
+    // by the absent stream or `webrtcSupported: false`: a WebKitGTK built
+    // with WebRTC would otherwise open a screen link carrying nothing,
+    // which also drops that viewer from the signals targets (spec
+    // 2026-12-17 section 5.4).
+    if (this.bindings.nativeScreenShare()) return;
     const screenShareStream = this.bindings.screenShareStream();
     if (!screenShareStream) return;
     // A sharer without WebRTC never offers a WebRTC screen link, even toward

@@ -21,7 +21,7 @@ import {
 import { ManualClock } from '../clock.testing';
 import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
 import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
-import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
+import { makeFakeDeps, FakeLogger, FakeKeyValueStore, FakeNativeScreenSource } from '../store-deps.testing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
   PING_INTERVAL,
@@ -6997,5 +6997,285 @@ describe('connection epochs outrank a restarted store (2026-12-16 call, VeR rest
     // ("Dropped stale offer: epoch 1 < current 3" in the 2026-12-16 export).
     const restarted = startedAt(1_015_000);
     expect(await initiate(restarted, 'new-1')).toBeGreaterThan(oldEpoch);
+  });
+});
+
+/**
+ * A native screen share (spec 2026-12-17 sections 5.4 and 5.6): the
+ * stand-alone app's host answers `acquireScreen` with a
+ * `NativeScreenSource`, which the screen filmstrip carrier takes as its
+ * clip source. No stream exists, so no WebRTC screen link is offered.
+ */
+describe('a native screen share (spec 2026-12-17)', () => {
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+  const conversationEnvelope = (clock: ManualClock, payload: object) => ({
+    moduleId: 'conversation',
+    active: true,
+    payload: JSON.stringify(payload),
+    updatedAt: clock.now(),
+  });
+  const allScreenCaps = [CAP_SDP_FSM, CAP_SDP_FSM_SCREEN, CAP_SCREEN_FILMSTRIP];
+
+  function nativeStore(source = new FakeNativeScreenSource()) {
+    const acquireScreen = vi.fn(async (): Promise<ScreenAcquisition> => ({
+      kind: 'native',
+      source: source.asSource(),
+    }));
+    const started = makeStarted(f => {
+      f.deps.acquireScreen = acquireScreen;
+    });
+    return { ...started, source, acquireScreen };
+  }
+
+  /** An acquisition the test settles by hand. */
+  function deferredStore() {
+    let settle!: { resolve: (a: ScreenAcquisition) => void; reject: (e: unknown) => void };
+    const acquireScreen = vi.fn(
+      () =>
+        new Promise<ScreenAcquisition>((resolve, reject) => {
+          settle = { resolve, reject };
+        })
+    );
+    const started = makeStarted(f => {
+      f.deps.acquireScreen = acquireScreen;
+    });
+    return { ...started, acquireScreen, settle: () => settle };
+  }
+
+  const screenCaptureLines = (logger: FakeLogger) =>
+    logger.customMessages.filter(m => m.startsWith('ScreenCapture'));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('starts the share', async () => {
+    const { store, events, source } = nativeStore();
+    expect(store.screenShareActive).toBe(false);
+    await store.screenShareOn();
+    expect(store.screenShareActive).toBe(true);
+    expect(store.nativeScreenSource).toBe(source);
+    expect(store.screenShareStream).toBeFalsy();
+    expect(get(store.localIntent).screenShare.wanted).toBe(true);
+    expect(get(store._myModuleStates)['screen-share']?.active).toBe(true);
+    expect(events.filter(e => e.type === 'my-screen-share-on')).toHaveLength(1);
+    expect(events.filter(e => e.type === 'error')).toEqual([]);
+  });
+
+  it('the screen carrier uses the clip source when a signals screen target exists', async () => {
+    const { store, clock, source } = nativeStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({
+      [peerA]: { conversation: conversationEnvelope(clock, { caps: [CAP_SCREEN_FILMSTRIP] }) },
+    });
+    await store.screenShareOn();
+    await flush();
+    expect(source.startCalls).toHaveLength(1);
+    expect(await screenFilmstripHostFor(store).acquireClipSource!()).toBe(source);
+  });
+
+  it('negative control: with no signals screen target, the carrier does not start the source', async () => {
+    const { store, clock, source } = nativeStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({ [peerA]: { conversation: conversationEnvelope(clock, { caps: [] }) } });
+    await store.screenShareOn();
+    await flush();
+    expect(source.startCalls).toHaveLength(0);
+  });
+
+  it('the host resolves no clip source for a stream share or no share', async () => {
+    const { store } = makeStarted();
+    expect(await screenFilmstripHostFor(store).acquireClipSource!()).toBeNull();
+  });
+
+  const screenOffersAfterPong = async (acquisition: () => ScreenAcquisition) => {
+    const { store, clock, bus, transports } = makeStarted(f => {
+      f.deps.webrtcSupported = true;
+      f.deps.acquireScreen = async () => acquisition();
+    });
+    store._knownAgents.set(knownFresh(clock, peerLower));
+    store._peerModuleStates.set({
+      [peerLower]: { conversation: conversationEnvelope(clock, { caps: allScreenCaps }) },
+    });
+    await store.screenShareOn();
+    await bus.deliver(pongEchoingRtt(peerLowerKey, clock, 50));
+    return transports['screen-share-out']!.ensureCalls;
+  };
+
+  it('no WebRTC screen link is opened for a native share', async () => {
+    const source = new FakeNativeScreenSource();
+    expect(await screenOffersAfterPong(() => ({ kind: 'native', source: source.asSource() }))).toHaveLength(0);
+  });
+
+  it('negative control: a stream share toward the same peer gets an offer', async () => {
+    const track = { readyState: 'live', onended: null, stop() {}, enabled: true };
+    const stream = {
+      getTracks: () => [track],
+      getVideoTracks: () => [track],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+    const calls = await screenOffersAfterPong(() => ({ kind: 'stream', stream, area: null }));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.peer).toBe(peerLower);
+  });
+
+  it('screenShareOff closes the source once and clears the share', async () => {
+    const stop = vi.spyOn(screenFilmstripController, 'stopCapture');
+    const { store, clock, events, source } = nativeStore();
+    store._knownAgents.set(knownFresh(clock, peerA));
+    store._peerModuleStates.set({
+      [peerA]: { conversation: conversationEnvelope(clock, { caps: [CAP_SCREEN_FILMSTRIP] }) },
+    });
+    await store.screenShareOn();
+    await flush();
+    await store.stopScreenShare();
+    expect(source.closeCount).toBe(1);
+    expect(store.nativeScreenSource).toBeNull();
+    expect(store.screenShareActive).toBe(false);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']?.active).toBeFalsy();
+    expect(stop).toHaveBeenCalled();
+    expect(events.filter(e => e.type === 'my-screen-share-off')).toHaveLength(1);
+    store.screenShareOff();
+    expect(source.closeCount).toBe(1);
+  });
+
+  it('the source ending writes screen-share-track-ended once and stops the share', async () => {
+    const { store, source } = nativeStore();
+    await store.screenShareOn();
+    const gestures: string[] = [];
+    const apply = (store as unknown as { _applyIntent: (g: { type: string }) => void })._applyIntent.bind(store);
+    vi.spyOn(store as unknown as { _applyIntent: (g: { type: string }) => void }, '_applyIntent').mockImplementation(
+      g => {
+        gestures.push(g.type);
+        apply(g);
+      }
+    );
+    source.end();
+    source.end();
+    await flush();
+    expect(gestures.filter(g => g === 'screen-share-track-ended')).toHaveLength(1);
+    expect(store.screenShareActive).toBe(false);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']?.active).toBeFalsy();
+    expect(source.closeCount).toBe(1);
+  });
+
+  it('a cancelled picker writes no intent and emits no error', async () => {
+    const { store, events, settle } = deferredStore();
+    const on = store.screenShareOn();
+    await Promise.resolve();
+    settle().reject({ reason: 'cancelled' });
+    await on;
+    expect(store.screenShareActive).toBe(false);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(events.filter(e => e.type === 'error')).toEqual([]);
+  });
+
+  it.each(['unavailable', 'failed'])('negative control: %s emits the error event and writes no intent', async reason => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { store, events, settle } = deferredStore();
+    const on = store.screenShareOn();
+    await Promise.resolve();
+    settle().reject({ reason });
+    await on;
+    expect(store.screenShareActive).toBe(false);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    const errors = events.filter(e => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors[0])).toContain(reason);
+  });
+
+  it('a start that resolves after disconnect closes its source and shares nothing', async () => {
+    const { store, events, settle } = deferredStore();
+    const on = store.screenShareOn();
+    await Promise.resolve();
+    store.disconnect('test');
+    live.splice(live.indexOf(store), 1);
+    const source = new FakeNativeScreenSource();
+    settle().resolve({ kind: 'native', source: source.asSource() });
+    await on;
+    expect(source.closeCount).toBe(1);
+    expect(store.screenShareActive).toBe(false);
+    expect(store.nativeScreenSource).toBeNull();
+    expect(events.filter(e => e.type === 'my-screen-share-on')).toEqual([]);
+  });
+
+  it('a start that resolves after screenShareOff closes its source and shares nothing', async () => {
+    const { store, events, settle } = deferredStore();
+    const on = store.screenShareOn();
+    await Promise.resolve();
+    store.screenShareOff();
+    const source = new FakeNativeScreenSource();
+    settle().resolve({ kind: 'native', source: source.asSource() });
+    await on;
+    expect(source.closeCount).toBe(1);
+    expect(store.screenShareActive).toBe(false);
+    expect(get(store.localIntent).screenShare.wanted).toBe(false);
+    expect(get(store._myModuleStates)['screen-share']).toBeUndefined();
+    expect(events.filter(e => e.type === 'my-screen-share-on')).toEqual([]);
+  });
+
+  it('negative control: the same deferred start with no off shares the source', async () => {
+    const { store, settle } = deferredStore();
+    const on = store.screenShareOn();
+    await Promise.resolve();
+    const source = new FakeNativeScreenSource();
+    settle().resolve({ kind: 'native', source: source.asSource() });
+    await on;
+    expect(source.closeCount).toBe(0);
+    expect(store.nativeScreenSource).toBe(source);
+  });
+
+  it('a second screenShareOn while the first is pending calls acquireScreen once', async () => {
+    const { store, acquireScreen, settle } = deferredStore();
+    const first = store.screenShareOn();
+    await Promise.resolve();
+    const second = store.screenShareOn();
+    await Promise.resolve();
+    expect(acquireScreen).toHaveBeenCalledTimes(1);
+    const source = new FakeNativeScreenSource();
+    settle().resolve({ kind: 'native', source: source.asSource() });
+    await Promise.all([first, second]);
+    expect(acquireScreen).toHaveBeenCalledTimes(1);
+    expect(store.nativeScreenSource).toBe(source);
+    expect(source.closeCount).toBe(0);
+  });
+
+  it('disconnect closes a running native source', async () => {
+    const { store, source } = nativeStore();
+    await store.screenShareOn();
+    store.disconnect('test');
+    live.splice(live.indexOf(store), 1);
+    expect(source.closeCount).toBe(1);
+    expect(store.nativeScreenSource).toBeNull();
+  });
+
+  it('one ScreenCapture log line at start and one at end, with no other text from the source', async () => {
+    const source = new FakeNativeScreenSource();
+    source.sourceType = 'window';
+    source.width = 1280;
+    source.height = 720;
+    const { store, logger } = nativeStore(source);
+    await store.screenShareOn();
+    expect(screenCaptureLines(logger)).toEqual(['ScreenCapture start source=window size=1280x720 format=BGRx']);
+    source.end();
+    await flush();
+    store.screenShareOff();
+    expect(screenCaptureLines(logger)).toEqual([
+      'ScreenCapture start source=window size=1280x720 format=BGRx',
+      'ScreenCapture end source=window size=1280x720 format=BGRx',
+    ]);
+    expect(logger.customMessages.join('\n')).not.toContain(source.title);
+  });
+
+  it('a format string carrying other text is not logged as is', async () => {
+    const source = new FakeNativeScreenSource();
+    source.format = 'BGRx Secret Window Title';
+    const { store, logger } = nativeStore(source);
+    await store.screenShareOn();
+    expect(screenCaptureLines(logger)).toEqual(['ScreenCapture start source=monitor size=1920x1080 format=other']);
+    expect(logger.customMessages.join('\n')).not.toContain('Secret');
   });
 });

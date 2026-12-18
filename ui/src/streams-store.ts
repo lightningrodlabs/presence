@@ -97,7 +97,8 @@ import {
 import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
 import { ScreenShareCropper, browserScreenCropDeps } from './screen-share-crop';
-import type { ShareArea } from './screen-share-crop';
+import type { ScreenAcquisition, ShareArea } from './screen-share-crop';
+import type { NativeScreenSource } from './host/native-screen-source';
 import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -955,6 +956,7 @@ export class StreamsStore {
       logger: this.logger,
       now: () => this.clock.now(),
       screenShareStream: () => this.screenShareStream,
+      nativeScreenShare: () => this.nativeScreenSource !== null,
       webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
       webrtcDisabled: peerB64 => this.webrtcDisabled(peerB64),
     });
@@ -1469,7 +1471,7 @@ export class StreamsStore {
   private _reconcileSignalsScreen(): void {
     const shouldRun =
       get(this._localIntent).screenShare.wanted &&
-      !!this.screenShareStream &&
+      this.screenShareActive &&
       get(this._screenSignalsTargets).size > 0;
 
     if (shouldRun && !this._screenFilmstripRunning) {
@@ -2359,93 +2361,133 @@ export class StreamsStore {
   }
 
   async screenShareOn() {
-    if (this.screenShareStream) {
-      this.screenShareStream.getVideoTracks().forEach(track => {
-        // eslint-disable-next-line no-param-reassign
-        track.enabled = true;
-      });
-    } else {
-      const acquireScreen = this.deps.acquireScreen;
-      // No host seam: nothing can be shared, so no intent is written
-      // (the button does not render; `canShareScreen`).
-      if (!acquireScreen) return;
-      let raw: MediaStream | null = null;
-      let area: ShareArea | null = null;
-      try {
-        const acquired = await acquireScreen();
-        if (acquired.kind === 'native') {
-          // Placeholder: Task 6 of docs/superpowers/plans/2026-12-17-native-screen-capture.md replaces this.
-          acquired.source.close();
-          this.eventCallback({ type: 'error', error: 'native-screen-not-wired' });
-          return;
-        }
-        ({ stream: raw, area } = acquired);
-      } catch (e: any) {
-        if (!e.toString().includes('Selection canceled by user')) {
-          const error = `Failed to get media devices (screen share): ${e.toString()}`;
-          console.error(error);
-          this.eventCallback({
-            type: 'error',
-            error,
-          });
-        }
-      }
-      // Canceled picker or acquisition failure: nothing was shared, so
-      // don't activate the module or announce anything.
-      if (!raw) return;
-      let sent: MediaStream = raw;
-      if (area) {
-        // The user chose a portion of the screen. Without a cropper the
-        // whole capture would go out, so the share is refused (fail closed).
-        const cropped = this._buildScreenShareCrop(raw, area);
-        if (!cropped) {
-          raw.getTracks().forEach(track => track.stop());
-          const error = 'Screen share refused: the selected area cannot be cropped here';
-          console.error(error);
-          this.eventCallback({ type: 'error', error });
-          return;
-        }
-        sent = cropped;
-      }
-      this._screenShareRawStream = raw;
-      this.screenShareStream = sent;
-      this.screenShareOutTransport.setLocalStream(this.screenShareStream);
-      for (const track of this.screenShareStream.getTracks()) {
-        try {
-          this.screenShareOutTransport.addTrack(track, this.screenShareStream);
-        } catch (_e) {
-          // duplicate-track adds are silently ignored
-        }
-      }
-      // A display-capture track ending is a user/platform action (the
-      // browser's native "Stop sharing" bar, the OS revoking capture) —
-      // there is no picker-less way to re-acquire it, so `ended` here
-      // *is* the user ending the share. This is the ONE documented
-      // gesture-equivalent (intent.ts, IntentGesture): writing intent
-      // from a track event is banned everywhere else (mic/camera `ended`
-      // is Task 3's reconciler's concern, not a gesture). The watch is on
-      // the RAW capture tracks: with a cropper, the sent track is the
-      // generator's, which the platform never ends.
-      for (const track of raw.getTracks()) {
-        track.onended = () => {
-          this._applyIntent({ type: 'screen-share-track-ended' });
-          this.stopScreenShare();
-        };
-      }
-    }
-    // Activate the module only after a source has been picked, so the share
-    // pane opens on remote peers (and locally) only once sharing actually
-    // starts. The activation must precede 'my-screen-share-on' so the local
-    // video element is rendered when room-view sets its srcObject.
-    //
-    // Intent is applied here too, not as the method's first statement: a
-    // canceled picker expressed no intent (brief, Task 1).
-    this._applyIntent({ type: 'screen-share-on' });
-    await this.activateModule('screen-share');
-    this._reconcileSignalsScreen();
-    this.eventCallback({
-      type: 'my-screen-share-on',
+    // One start at a time: a second click while the host's picker is open
+    // waits for the first instead of opening a second picker.
+    if (this._screenShareStarting) return this._screenShareStarting;
+    let startDone!: () => void;
+    this._screenShareStarting = new Promise<void>(resolve => {
+      startDone = resolve;
     });
+    try {
+      if (this.screenShareActive) {
+        this.screenShareStream?.getVideoTracks().forEach(track => {
+          // eslint-disable-next-line no-param-reassign
+          track.enabled = true;
+        });
+      } else {
+        const acquireScreen = this.deps.acquireScreen;
+        // No host seam: nothing can be shared, so no intent is written
+        // (the button does not render; `canShareScreen`).
+        if (!acquireScreen) return;
+        // `screenShareOff` (and so `disconnect()`) moves this on: an
+        // acquisition that resolves after either shares nothing.
+        const gen = this._screenShareGen;
+        let acquired: ScreenAcquisition | null = null;
+        try {
+          acquired = await acquireScreen();
+        } catch (e: unknown) {
+          // The native source rejects with a plain `{ reason }` object
+          // (`NativeScreenSource.open`). `cancelled` is the user's own
+          // Cancel in the portal dialog, as a canceled browser picker is.
+          const nativeReason = (e as { reason?: unknown } | null)?.reason;
+          const cancelled =
+            nativeReason === 'cancelled' || String(e).includes('Selection canceled by user');
+          if (!cancelled) {
+            const error =
+              typeof nativeReason === 'string'
+                ? `Failed to capture the screen: ${nativeReason}`
+                : `Failed to get media devices (screen share): ${String(e)}`;
+            console.error(error);
+            this.eventCallback({
+              type: 'error',
+              error,
+            });
+          }
+        }
+        // Canceled picker or acquisition failure: nothing was shared, so
+        // don't activate the module or announce anything.
+        if (!acquired) return;
+        if (gen !== this._screenShareGen) {
+          // Turned off, or the room left, while the picker was open.
+          if (acquired.kind === 'native') acquired.source.close();
+          else acquired.stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        if (acquired.kind === 'native') {
+          // The Rust side captures and encodes; the screen carrier takes
+          // the source as its clip source (`screenFilmstripHostFor`). No
+          // stream exists, so no WebRTC screen link is offered
+          // (`ScreenShareLinks.ensureOutgoingScreenShare`).
+          const source = acquired.source;
+          this.nativeScreenSource = source;
+          this._logScreenCapture('start', source);
+          // The session ending without our `close()` (the portal's stop,
+          // the capture failing) is the platform ending the share: the
+          // same gesture-equivalent as a display track's `ended` below.
+          source.onEnded = () => {
+            this._applyIntent({ type: 'screen-share-track-ended' });
+            this.stopScreenShare();
+          };
+        } else {
+          const { stream: raw, area } = acquired;
+          let sent: MediaStream = raw;
+          if (area) {
+            // The user chose a portion of the screen. Without a cropper the
+            // whole capture would go out, so the share is refused (fail closed).
+            const cropped = this._buildScreenShareCrop(raw, area);
+            if (!cropped) {
+              raw.getTracks().forEach(track => track.stop());
+              const error = 'Screen share refused: the selected area cannot be cropped here';
+              console.error(error);
+              this.eventCallback({ type: 'error', error });
+              return;
+            }
+            sent = cropped;
+          }
+          this._screenShareRawStream = raw;
+          this.screenShareStream = sent;
+          this.screenShareOutTransport.setLocalStream(this.screenShareStream);
+          for (const track of this.screenShareStream.getTracks()) {
+            try {
+              this.screenShareOutTransport.addTrack(track, this.screenShareStream);
+            } catch (_e) {
+              // duplicate-track adds are silently ignored
+            }
+          }
+          // A display-capture track ending is a user/platform action (the
+          // browser's native "Stop sharing" bar, the OS revoking capture) —
+          // there is no picker-less way to re-acquire it, so `ended` here
+          // *is* the user ending the share. This is the ONE documented
+          // gesture-equivalent (intent.ts, IntentGesture): writing intent
+          // from a track event is banned everywhere else (mic/camera `ended`
+          // is Task 3's reconciler's concern, not a gesture). The watch is on
+          // the RAW capture tracks: with a cropper, the sent track is the
+          // generator's, which the platform never ends.
+          for (const track of raw.getTracks()) {
+            track.onended = () => {
+              this._applyIntent({ type: 'screen-share-track-ended' });
+              this.stopScreenShare();
+            };
+          }
+        }
+      }
+      // Activate the module only after a source has been picked, so the share
+      // pane opens on remote peers (and locally) only once sharing actually
+      // starts. The activation must precede 'my-screen-share-on' so the local
+      // video element is rendered when room-view sets its srcObject.
+      //
+      // Intent is applied here too, not as the method's first statement: a
+      // canceled picker expressed no intent (brief, Task 1).
+      this._applyIntent({ type: 'screen-share-on' });
+      await this.activateModule('screen-share');
+      this._reconcileSignalsScreen();
+      this.eventCallback({
+        type: 'my-screen-share-on',
+      });
+    } finally {
+      this._screenShareStarting = null;
+      startDone();
+    }
   }
 
   /**
@@ -2453,6 +2495,20 @@ export class StreamsStore {
    */
   screenShareOff() {
     this._applyIntent({ type: 'screen-share-off' });
+    // A start whose picker is still open shares nothing (`screenShareOn`).
+    this._screenShareGen += 1;
+    if (this.nativeScreenSource) {
+      const source = this.nativeScreenSource;
+      this.nativeScreenSource = null;
+      // The app ending the share, not the platform: no `onEnded`.
+      source.onEnded = null;
+      source.close();
+      this._logScreenCapture('end', source);
+      this.eventCallback({
+        type: 'my-screen-share-off',
+      });
+      this._reconcileSignalsScreen();
+    }
     if (this.screenShareStream) {
       // Clear the raw `ended` watch first: this is the app ending the
       // share, not the platform, and stopping the raw track must not
@@ -2478,6 +2534,22 @@ export class StreamsStore {
       });
       this._reconcileSignalsScreen();
     }
+  }
+
+  /**
+   * One `ScreenCapture` custom log line per native session start and end
+   * (spec 2026-12-17 section 5.6). Only the source type, the negotiated
+   * size and the pixel format, each held to a closed shape: logs reach
+   * peers in `DiagnosticResponse`, so no text the source could carry (a
+   * window title) is written.
+   */
+  private _logScreenCapture(phase: 'start' | 'end', source: NativeScreenSource): void {
+    const sourceType = source.sourceType === 'window' ? 'window' : 'monitor';
+    const dim = (n: number) => (Number.isFinite(n) ? Math.round(n) : 0);
+    const format = /^[A-Za-z0-9_]{1,16}$/.test(source.format) ? source.format : 'other';
+    this.logger.logCustomMessage(
+      `ScreenCapture ${phase} source=${sourceType} size=${dim(source.width)}x${dim(source.height)} format=${format}`,
+    );
   }
 
   /**
@@ -2914,9 +2986,34 @@ export class StreamsStore {
   _screenSignalsTargets!: Readable<Set<AgentPubKeyB64>>;
 
   /**
-   * Our own screen share stream
+   * Our own screen share stream (a browser capture; null for a native
+   * share, which has no stream: `nativeScreenSource`). Read it where the
+   * stream itself is needed; "is a share of ours running" is
+   * `screenShareActive`.
    */
   screenShareStream: MediaStream | undefined | null;
+
+  /** The stand-alone app's native capture session of our running share
+   *  (spec 2026-12-17 section 5.4); null for a browser share or none.
+   *  Ended by `screenShareOff` (and so `disconnect()`), or by itself
+   *  (`onEnded`, set in `screenShareOn`). */
+  nativeScreenSource: NativeScreenSource | null = null;
+
+  /**
+   * The ONE read of "a share of ours is running": a browser stream or a
+   * native capture session. Code that needs the stream itself reads
+   * `screenShareStream`.
+   */
+  get screenShareActive(): boolean {
+    return !!this.screenShareStream || this.nativeScreenSource !== null;
+  }
+
+  /** The running `screenShareOn`, while one is; a second call returns it. */
+  private _screenShareStarting: Promise<void> | null = null;
+
+  /** Moved on by `screenShareOff` (which `disconnect()` calls): a start
+   *  that captured the value before then shares nothing. */
+  private _screenShareGen = 0;
 
   /** The crop pipeline of our running share; null when not cropping. */
   private _screenShareCropper: ScreenShareCropper | null = null;
