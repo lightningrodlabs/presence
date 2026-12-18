@@ -41,6 +41,12 @@ const screenShareModule: ModuleDefinition = {
 
     // Self side: render own screen stream
     if (isMe) {
+      // A native share has no stream: the element paints the source's clips.
+      if (store.nativeScreenSource) {
+        return html`<peer-screen-filmstrip
+          .nativeSource=${store.nativeScreenSource}
+        ></peer-screen-filmstrip>`;
+      }
       return html`
         <video
           muted

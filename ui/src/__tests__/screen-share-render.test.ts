@@ -163,3 +163,36 @@ describe('screen-share header actions: reconnect only with a WebRTC link (2026-1
     expect(setupHeaderActions({ connected: true }).querySelector('.phone-refresh')).not.toBeNull();
   });
 });
+
+describe('screen-share renderShare, our own share', () => {
+  function own(native: boolean) {
+    const { deps } = makeFakeDeps();
+    const store = new StreamsStore(deps, {} as PresenceLogger);
+    if (native) store.nativeScreenSource = { subscribe: () => () => {}, latest: () => null } as any;
+    const context: ModuleRenderContext = {
+      isMe: true,
+      connected: true,
+      circleView: false,
+      streamsStore: store,
+      myPubKeyB64: 'uhCAkme',
+    };
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    render(getModule('screen-share')!.renderShare!('uhCAkme', null, context), container);
+    return { container, store };
+  }
+
+  it('our own native share renders the canvas element and no my-own-screen video', () => {
+    const { container, store } = own(true);
+    const el = container.querySelector('peer-screen-filmstrip') as PeerScreenFilmstrip | null;
+    expect(el).not.toBeNull();
+    expect(el!.nativeSource).toBe(store.nativeScreenSource);
+    expect(container.querySelector('#my-own-screen')).toBeNull();
+  });
+
+  it('a stream share still renders the my-own-screen video (negative control)', () => {
+    const { container } = own(false);
+    expect(container.querySelector('#my-own-screen')).not.toBeNull();
+    expect(container.querySelector('peer-screen-filmstrip')).toBeNull();
+  });
+});

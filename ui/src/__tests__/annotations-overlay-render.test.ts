@@ -480,4 +480,42 @@ describe('strokes', () => {
     canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
     expect(reached).toBe(1);
   });
+
+  it('finds the surface on our own native share (the canvas element, no video)', async () => {
+    await import('../room/elements/peer-screen-filmstrip');
+    (globalThis as any).createImageBitmap = async () => ({ width: 800, height: 450, close() {} });
+    const proto = HTMLCanvasElement.prototype as any;
+    const saved = proto.getContext;
+    proto.getContext = () => ({ drawImage() {}, clearRect() {} });
+    try {
+      const frame = document.createElement('div');
+      const own = document.createElement('peer-screen-filmstrip') as any;
+      own.nativeSource = {
+        subscribe: () => () => {},
+        latest: () => ({ bytes: new ArrayBuffer(4), w: 800, h: 450, repeat: false }),
+      };
+      frame.appendChild(own);
+      const el = document.createElement('module-annotations-share-overlay') as ModuleAnnotationsShareOverlay;
+      el.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300, x: 0, y: 0, toJSON() {} }) as DOMRect;
+      el.sharerPubKeyB64 = SHARER;
+      el.shareModuleId = 'screen-share';
+      el.context = {
+        isMe: true,
+        connected: true,
+        circleView: false,
+        streamsStore: makeStore(sharerStates('screen-share')) as any,
+        myPubKeyB64: ME,
+      };
+      frame.appendChild(el);
+      document.body.appendChild(frame);
+      mounted.push(frame);
+      await own.updateComplete;
+      await new Promise(r => setTimeout(r, 0));
+      await el.updateComplete;
+      expect((el as any)._surface).toEqual(containedVideoBox(400, 300, 800, 450));
+    } finally {
+      proto.getContext = saved;
+    }
+  });
 });

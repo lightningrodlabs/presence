@@ -164,3 +164,127 @@ describe('peer-screen-filmstrip', () => {
     expect(active).toBe(0);
   });
 });
+
+describe('peer-screen-filmstrip, native own-share mode', () => {
+  type Clip = { bytes: ArrayBuffer; w: number; h: number; repeat: boolean };
+  const mkClip = (w = 800, h = 450, repeat = false): Clip => ({
+    bytes: new ArrayBuffer(4),
+    w,
+    h,
+    repeat,
+  });
+  function fakeSource(initial: Clip | null = null) {
+    const subs = new Set<(c: Clip) => void>();
+    return {
+      subs,
+      source: {
+        subscribe: (fn: (c: Clip) => void) => {
+          subs.add(fn);
+          return () => subs.delete(fn);
+        },
+        latest: () => initial,
+      } as any,
+      emit: (c: Clip) => subs.forEach(f => f(c)),
+    };
+  }
+  let bitmaps: Array<{ width: number; height: number; close: ReturnType<typeof vi.fn>; resolve?: () => void }> = [];
+  beforeEach(() => {
+    vi.useRealTimers();
+    bitmaps = [];
+    (globalThis as any).createImageBitmap = vi.fn(async () => {
+      const b = { width: 800, height: 450, close: vi.fn() };
+      bitmaps.push(b);
+      return b;
+    });
+  });
+  const flush = () => new Promise(r => setTimeout(r, 0));
+  async function mountNative(source: any) {
+    const parent = document.createElement('div');
+    const sizes: Event[] = [];
+    parent.addEventListener('frame-size', e => sizes.push(e));
+    const el = document.createElement('peer-screen-filmstrip') as PeerScreenFilmstrip;
+    el.nativeSource = source;
+    parent.appendChild(el);
+    document.body.appendChild(parent);
+    await el.updateComplete;
+    await flush();
+    return { el, sizes, parent };
+  }
+
+  it('paints latest() on connect and each later clip, without the establishing line', async () => {
+    const f = fakeSource(mkClip());
+    const { el } = await mountNative(f.source);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]).toBe(bitmaps[0]);
+    expect(el.painted).toBe(true);
+    expect(el.querySelector('.share-establishing')).toBeNull();
+    f.emit(mkClip());
+    await flush();
+    expect(drawn).toHaveLength(2);
+  });
+
+  it('frame-size fires when the size changes and not otherwise', async () => {
+    const f = fakeSource(mkClip());
+    const { sizes } = await mountNative(f.source);
+    expect(sizes).toHaveLength(1);
+    f.emit(mkClip());
+    await flush();
+    expect(sizes).toHaveLength(1);
+    (globalThis as any).createImageBitmap = vi.fn(async () => {
+      const b = { width: 400, height: 400, close: vi.fn() };
+      bitmaps.push(b);
+      return b;
+    });
+    f.emit(mkClip(400, 400));
+    await flush();
+    expect(sizes).toHaveLength(2);
+  });
+
+  it('a decode that rejects is skipped; a bitmap after disconnect is closed, not painted', async () => {
+    const f = fakeSource();
+    const { el } = await mountNative(f.source);
+    (globalThis as any).createImageBitmap = vi.fn(async () => {
+      throw new Error('bad jpeg');
+    });
+    f.emit(mkClip());
+    await flush();
+    expect(drawn).toHaveLength(0);
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    const late = { width: 800, height: 450, close: vi.fn() };
+    (globalThis as any).createImageBitmap = vi.fn(async () => {
+      await gate;
+      return late;
+    });
+    f.emit(mkClip());
+    el.remove();
+    release();
+    await flush();
+    expect(drawn).toHaveLength(0);
+    expect(late.close).toHaveBeenCalled();
+  });
+
+  it('an older bitmap that arrives after a newer one is closed, not painted', async () => {
+    const f = fakeSource();
+    await mountNative(f.source);
+    let releaseOld!: () => void;
+    const old = { width: 800, height: 450, close: vi.fn() };
+    const fresh = { width: 800, height: 450, close: vi.fn() };
+    let n = 0;
+    (globalThis as any).createImageBitmap = vi.fn(async () => {
+      if (n++ === 0) {
+        await new Promise<void>(r => (releaseOld = r));
+        return old;
+      }
+      return fresh;
+    });
+    f.emit(mkClip());
+    f.emit(mkClip());
+    await flush();
+    releaseOld();
+    await flush();
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]).toBe(fresh);
+    expect(old.close).toHaveBeenCalled();
+  });
+});

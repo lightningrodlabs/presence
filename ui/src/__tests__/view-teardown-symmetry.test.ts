@@ -710,3 +710,38 @@ describe('PeerScreenFilmstrip teardown (screen share over signals)', () => {
     }
   });
 });
+
+describe('PeerScreenFilmstrip native mode teardown', () => {
+  it('the subscription is released on disconnect and retaken on reconnect', async () => {
+    await import('../room/elements/peer-screen-filmstrip');
+    let live = 0;
+    let total = 0;
+    const source = {
+      subscribe: () => {
+        live += 1;
+        total += 1;
+        return () => {
+          live -= 1;
+        };
+      },
+      latest: () => null,
+    };
+    const frame = document.createElement('div');
+    const el = document.createElement('peer-screen-filmstrip') as any;
+    el.nativeSource = source;
+    frame.appendChild(el);
+    document.body.appendChild(frame);
+    await el.updateComplete;
+    expect(live).toBe(1);
+    frame.remove();
+    expect(live).toBe(0);
+    const frame2 = document.createElement('div');
+    frame2.appendChild(el);
+    document.body.appendChild(frame2);
+    await el.updateComplete;
+    expect(live).toBe(1);
+    expect(total).toBe(2);
+    frame2.remove();
+    expect(live).toBe(0);
+  });
+});
