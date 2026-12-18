@@ -505,11 +505,12 @@ export class ScreenShareLinks {
    */
   ensureOutgoingScreenShare(pubkeyB64: AgentPubKeyB64): void {
     // A native share (the stand-alone app's capture in Rust) has no track
-    // for a WebRTC screen sender, and is refused here by name rather than
-    // by the absent stream or `webrtcSupported: false`: a WebKitGTK built
-    // with WebRTC would otherwise open a screen link carrying nothing,
-    // which also drops that viewer from the signals targets (spec
-    // 2026-12-17 section 5.4).
+    // for a WebRTC screen sender. It also has no `screenShareStream`, so the
+    // check below already refuses it, and every other opener of an outgoing
+    // screen link requires that stream too; this explicit check is defense
+    // in depth, so a later change that gives a native share a stream does
+    // not open a screen link carrying nothing, which would also drop that
+    // viewer from the signals targets (spec 2026-12-17 section 5.4).
     if (this.bindings.nativeScreenShare()) return;
     const screenShareStream = this.bindings.screenShareStream();
     if (!screenShareStream) return;
