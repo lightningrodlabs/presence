@@ -84,6 +84,9 @@ import { RoomStore } from './room/room-store';
 import { roomTranscriptKey } from './room/transcripts/store';
 import type { TranscriptReveal } from './room/transcripts/reveal';
 import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
+import { readSkin } from './resonance/skin';
+import { startSpaceChannels } from './resonance/space-channels';
+import type { RoomHearth } from './hearth/room-hearth';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
 declare const __APP_VERSION__: string;
@@ -182,6 +185,10 @@ export class PresenceApp extends LitElement {
   @state()
   _provisionedCell: ProvisionedCell | undefined;
 
+  /** The space's channels (Resonance skin, stand-alone app only). */
+  _spaceChannels: RoomHearth | undefined;
+  private _stopSpaceChannels: (() => void) | undefined;
+
   @state()
   _activeMainRoomParticipants: PassiveParticipant[] = [];
 
@@ -271,7 +278,35 @@ export class PresenceApp extends LitElement {
   @state()
   _unsubscribe: (() => void) | undefined;
 
+  /** Resonance skin, stand-alone app only: one Hearth on the main cell for
+   *  the space's channels. Start failures leave the app without channels. */
+  private _startSpaceChannels(cell: ProvisionedCell): void {
+    if (this._stopSpaceChannels) return;
+    if (readSkin(window.localStorage) !== 'resonance' || !this.host.spaces) return;
+    if (!this._mainRoomStore) return;
+    try {
+      const started = startSpaceChannels({
+        roomClient: this._mainRoomStore.client,
+        spaceKey: roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), 'presence'),
+        profiles: this.host.profiles,
+        allAgents: this._mainRoomStore.allAgents,
+        local: window.localStorage,
+        session: window.sessionStorage,
+        idb: window.indexedDB,
+        clock: systemClock,
+        log: line => console.debug(line),
+      });
+      this._spaceChannels = started.hearth;
+      this._stopSpaceChannels = started.stop;
+    } catch (e) {
+      console.warn('Space channels start failed', e instanceof Error ? e.name : '');
+    }
+  }
+
   disconnectedCallback(): void {
+    this._stopSpaceChannels?.();
+    this._stopSpaceChannels = undefined;
+    this._spaceChannels = undefined;
     this._mainRoomPresence.stop();
     if (this._unsubscribe) this._unsubscribe();
     if (this._cfTurnRefreshTimer) window.clearTimeout(this._cfTurnRefreshTimer);
@@ -497,6 +532,7 @@ export class PresenceApp extends LitElement {
     if (!this.isConnected) return;
 
     this._provisionedCell = cellTypes.provisioned;
+    this._startSpaceChannels(cellTypes.provisioned);
 
     const loadFinished = systemClock.now();
     const timeElapsed = loadFinished - start;

@@ -36,7 +36,7 @@ function stubRoomClient() {
   };
 }
 
-function setup() {
+function setup(moduleId?: string) {
   const stub = stubRoomClient();
   const local = new FakeKeyValueStore() as unknown as Storage;
   const session = new FakeKeyValueStore();
@@ -51,6 +51,7 @@ function setup() {
     myNickname: () => 'Me',
     nicknameOf: agent => (agent === encodeHashToBase64(ANA) ? 'Ana' : undefined),
     nicknameChanges: readable(0),
+    ...(moduleId ? { moduleId } : {}),
     log: () => {},
   });
   const received: Array<[string, unknown]> = [];
@@ -63,6 +64,30 @@ const moduleData = (payload: string): RoomSignal => ({
   from_agent: ANA,
   msg_type: 'ModuleData',
   payload,
+});
+
+describe('hearthHostFor with another module id', () => {
+  it('passes on a channels payload and drops a hearth payload', () => {
+    const { emit, received } = setup('channels');
+    const chunk = { t: 'Ping', created: 5 };
+    emit(moduleData(JSON.stringify({ moduleId: 'hearth', chunk })));
+    expect(received).toEqual([]);
+    emit(moduleData(JSON.stringify({ moduleId: 'channels', chunk })));
+    expect(received).toEqual([[encodeHashToBase64(ANA), chunk]]);
+  });
+
+  it('a default host drops a channels payload, and a channels host sends under its id', async () => {
+    const def = setup();
+    def.emit(moduleData(JSON.stringify({ moduleId: 'channels', chunk: { t: 'Ping', created: 5 } })));
+    expect(def.received).toEqual([]);
+    const ch = setup('channels');
+    await ch.host.send([encodeHashToBase64(ANA)], { t: 'Ping', created: 5 });
+    expect(ch.sendMessage.mock.calls[0]).toEqual([
+      expect.anything(),
+      'ModuleData',
+      expect.stringContaining('"moduleId":"channels"'),
+    ]);
+  });
 });
 
 describe('hearthHostFor', () => {

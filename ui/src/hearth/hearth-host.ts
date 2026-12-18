@@ -122,7 +122,6 @@ export function nicknameReaders(
   };
 }
 
-const HEARTH_PAYLOAD_HEAD = `"moduleId":${JSON.stringify(HEARTH_MODULE_ID)}`;
 
 /**
  * A string test on the payload's head, before any parse. `send` below and
@@ -130,8 +129,11 @@ const HEARTH_PAYLOAD_HEAD = `"moduleId":${JSON.stringify(HEARTH_MODULE_ID)}`;
  * hearth payload has it within its first characters; the parse that follows
  * still checks the id exactly.
  */
-function namesHearthModule(payload: unknown): boolean {
-  return typeof payload === 'string' && payload.slice(0, 32).includes(HEARTH_PAYLOAD_HEAD);
+function namesModule(payload: unknown, moduleId: string): boolean {
+  return (
+    typeof payload === 'string' &&
+    payload.slice(0, 32).includes(`"moduleId":${JSON.stringify(moduleId)}`)
+  );
 }
 
 /** Filled by `room-container.ts` while a call is open. */
@@ -162,9 +164,12 @@ export function hearthHostFor(input: {
   nicknameOf: HearthHost['nicknameOf'];
   nicknameChanges: HearthHost['nicknameChanges'];
   dictation?: HearthDictation;
+  /** The wire module id this host sends and receives; default `hearth`. */
+  moduleId?: string;
   log: (line: string) => void;
 }): { host: HearthHost; slots: HearthHostSlots; dispose(): void } {
   const { roomClient, roomKey, local, session } = input;
+  const moduleId = input.moduleId ?? HEARTH_MODULE_ID;
   const slots: HearthHostSlots = { signalsMediaTargets: () => [] };
   const unsubscribes = new Set<() => void>();
 
@@ -175,16 +180,16 @@ export function hearthHostFor(input: {
       roomClient.sendMessage(
         to.map(agent => decodeHashFromBase64(agent)),
         'ModuleData',
-        JSON.stringify({ moduleId: HEARTH_MODULE_ID, chunk }),
+        JSON.stringify({ moduleId, chunk }),
       ),
     onChunk(listener) {
       const unsubscribe = roomClient.onSignal((signal: RoomSignal) => {
         if (signal.type !== 'Message' || signal.msg_type !== 'ModuleData') return;
         // Every ModuleData of the room passes here, voice batches and clips
         // too: only one that names the hearth module is parsed.
-        if (!namesHearthModule(signal.payload)) return;
+        if (!namesModule(signal.payload, moduleId)) return;
         const parsed = parseSignalPayload<{ moduleId?: unknown; chunk?: unknown }>(signal.payload);
-        if (!parsed.ok || parsed.value.moduleId !== HEARTH_MODULE_ID) return;
+        if (!parsed.ok || parsed.value.moduleId !== moduleId) return;
         listener(encodeHashToBase64(signal.from_agent), parsed.value.chunk);
       });
       const remove = () => {
