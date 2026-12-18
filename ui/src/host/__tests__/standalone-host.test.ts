@@ -159,8 +159,76 @@ describe('connectStandaloneHost', () => {
       mediaDevices: { getDisplayMedia } as unknown as MediaDevices,
     });
     // No area picker here: the whole source is shared (`ScreenAcquisition`).
-    expect(await withScreen.acquireScreen!()).toEqual({ stream, area: null });
+    expect(await withScreen.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
     expect(getDisplayMedia).toHaveBeenCalledWith({ video: true });
+  });
+
+  it('screen_capture_available picks native, none or getDisplayMedia', async () => {
+    const stream = { id: 'screen' } as unknown as MediaStream;
+    const getDisplayMedia = vi.fn(async (_c: unknown) => stream);
+    const md = { getDisplayMedia } as unknown as MediaDevices;
+    let frames = 0;
+    const connect = async (answer?: () => unknown) => {
+      const { bridge } = fakeBridge({
+        ...(answer ? { screen_capture_available: answer } : {}),
+        screen_capture_start: () => ({ id: 1, width: 10, height: 10, format: 'BGRx', sourceType: 'monitor' }),
+        screen_capture_next_frame: () => {
+          frames += 1;
+          if (frames > 1) return new Promise(() => {});
+          const b = new Uint8Array([1, 0, 10, 0, 10, 0, 1, 0, 0, 0, 0x78]);
+          return b.buffer;
+        },
+      });
+      const b: StandaloneBridge = {
+        invoke: (c, a, o) => (c === 'screen_capture_available' && answer ? Promise.resolve().then(answer) : bridge.invoke(c, a, o)),
+      };
+      return connectStandaloneHost({ bridge: b, storage: storageWithProfile(), mediaDevices: md });
+    };
+    const nat = await connect(() => 'native');
+    expect(nat.acquireScreen).toBeTypeOf('function');
+    // acquireScreen opens the native session through the bridge.
+    const got = await nat.acquireScreen!();
+    expect(got.kind).toBe('native');
+    if (got.kind === 'native') got.source.close();
+
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect((await connect(() => 'unavailable')).acquireScreen).toBeUndefined();
+    const na = await connect(() => 'not-applicable');
+    expect(await na.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
+    const rej = await connect(() => { throw new Error('no such command'); });
+    expect(await rej.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
+  });
+
+  it('asks screen_capture_available and can_save_files at once, not one after the other (M5)', async () => {
+    // Each probe answers only once the other was asked, so a serial connect
+    // never resolves.
+    let release: { screen?: () => void; save?: () => void } = {};
+    const asked = new Set<string>();
+    const bridge: StandaloneBridge = {
+      async invoke(cmd) {
+        if (cmd !== 'screen_capture_available' && cmd !== 'can_save_files') return undefined;
+        asked.add(cmd);
+        const mine = cmd === 'screen_capture_available' ? 'screen' : 'save';
+        const other = mine === 'screen' ? 'save' : 'screen';
+        await new Promise<void>(r => {
+          release[mine] = r;
+          release[other]?.();
+          if (release[other]) r();
+        });
+        return cmd === 'screen_capture_available' ? 'unavailable' : true;
+      },
+    };
+    const host = await Promise.race([
+      connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen }),
+      new Promise<'stuck'>(r => setTimeout(() => r('stuck'), 200)),
+    ]);
+    expect(host).not.toBe('stuck');
+    expect([...asked].sort()).toEqual(['can_save_files', 'screen_capture_available']);
+    // Each answer is read as before.
+    const h = host as Awaited<ReturnType<typeof connectStandaloneHost>>;
+    expect(h.acquireScreen).toBeUndefined();
+    expect(h.saveFile).toBeTypeOf('function');
+    release = {};
   });
 
   it('profiles.myProfile yields the stored own profile', async () => {
@@ -212,7 +280,7 @@ describe('connectStandaloneHost', () => {
     });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     expect(await host.bootstrapUrl()).toBe('http://192.168.1.5:8888');
-    expect(calls.map(c => c.cmd).filter(c => c !== 'can_save_files')).toEqual(['network_in_use']);
+    expect(calls.map(c => c.cmd).filter(c => c !== 'can_save_files' && c !== 'screen_capture_available')).toEqual(['network_in_use']);
   });
 
   it.each([

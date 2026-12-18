@@ -14,8 +14,11 @@
  *
  * Capture: the carrier samples the video track of our running share
  * (`StreamsStore.screenShareStream`, the cropper's output when an area was
- * chosen). The share's lifetime is the store's (`screenShareOn`/
- * `screenShareOff`), so the handle releases nothing.
+ * chosen), or, for the stand-alone app's native share, takes the store's
+ * `nativeScreenSource` as its clip source (`acquireClipSource`). The
+ * share's lifetime is the store's (`screenShareOn`/`screenShareOff`), so
+ * the handle releases nothing and the clip source's `stop` ends no
+ * session.
  */
 import { mdiMonitorShare } from '@mdi/js';
 import { get } from '@holochain-open-dev/stores';
@@ -62,6 +65,9 @@ export function screenFilmstripHostFor(store: StreamsStore): FilmstripHost {
     targets: () => get(store._screenSignalsTargets),
     send: (kind, payload, targets) =>
       store.sendModuleData(screenModuleIdFor(kind), payload, targets),
+    // A native share: the session's finished JPEG clips, no sampler.
+    // Null for a browser share, so the carrier samples its track below.
+    acquireClipSource: async () => store.nativeScreenSource,
     acquireVideo: async () => {
       const track = store.screenShareStream?.getVideoTracks()[0];
       return track ? { track, release: () => {} } : null;

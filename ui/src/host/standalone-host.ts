@@ -25,6 +25,7 @@ import { parsePeerProfile, type PeerProfileV1 } from '../peer-profile-policy';
 import type { JoinFailure } from '../share-code';
 import { systemClock, type Clock } from '../clock';
 import type { PresenceHost } from './host';
+import { NativeScreenSource } from './native-screen-source';
 import { standaloneAsr } from './standalone-asr';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
@@ -251,10 +252,23 @@ export async function connectStandaloneHost(args: {
   const peerProfiles = new PeerProfiles(storage, encodeHashToBase64(myPubKey));
   const own = standaloneOwnProfile(storage);
   const ownProfile = () => own.get();
-  // False on Android and iOS: Android passes no raw IPC body and neither
-  // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
-  // Hearth disables Accept and says why.
-  const canSaveFiles = (await bridge.invoke('can_save_files').catch(() => false)) === true;
+  // The two host probes are independent and asked at once.
+  const [nativeScreen, canSaveFiles] = await Promise.all([
+    // Native screen capture (the Rust side): asked once. A rejected call is
+    // treated like 'not-applicable' and falls back to `getDisplayMedia`.
+    Promise.resolve()
+      .then(() => bridge.invoke('screen_capture_available'))
+      .then(v => String(v))
+      .catch(() => 'not-applicable'),
+    // False on Android and iOS: Android passes no raw IPC body and neither
+    // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
+    // Hearth disables Accept and says why.
+    Promise.resolve()
+      .then(() => bridge.invoke('can_save_files'))
+      .catch(() => false)
+      .then(v => v === true),
+  ]);
+  const clock = args.clock ?? systemClock;
 
   return {
     kind: 'standalone',
@@ -310,8 +324,17 @@ export async function connectStandaloneHost(args: {
     // under jsdom), so it is read with `?.`. The browser's own picker offers
     // no area, so the whole source is shared (`area: null`).
     acquireScreen:
-      typeof mediaDevices?.getDisplayMedia === 'function'
-        ? async () => ({ stream: await mediaDevices.getDisplayMedia({ video: true }), area: null })
-        : undefined,
+      nativeScreen === 'native'
+        ? async () => ({
+            kind: 'native' as const,
+            source: await NativeScreenSource.open(bridge, clock),
+          })
+        : nativeScreen !== 'unavailable' && typeof mediaDevices?.getDisplayMedia === 'function'
+          ? async () => ({
+              kind: 'stream' as const,
+              stream: await mediaDevices.getDisplayMedia({ video: true }),
+              area: null,
+            })
+          : undefined,
   };
 }

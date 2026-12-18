@@ -1,5 +1,5 @@
 // Copied from presence ui/src/room/modules/video-filmstrip.ts at dfb7458 (signals-media port). Presence deleted its copy in the adoption round (2026-12-02) and runs this file.
-import { FilmstripSampler } from './filmstrip-sampler.js';
+import { FilmstripSampler, FILMSTRIP_PLAY_TIMEOUT_MS } from './filmstrip-sampler.js';
 import { bytesToBase64, base64ToBytes } from './base64.js';
 import { timersOf } from './timers.js';
 import { SendTimings } from './send-timing.js';
@@ -51,7 +51,7 @@ import {
   validEdges,
   type AssemblyState,
 } from './filmstrip-chunking.js';
-import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js';
+import type { ClipSource, FilmstripHost, MediaClock, PeerId, SourceClip, TrackHandle } from './types.js';
 
 /**
  * Filmstrip carrier — sends low-fps JPEG video frames to a host-supplied set
@@ -85,6 +85,9 @@ import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js'
  * peer is in `host.targets()`. `stopCapture()` releases the camera handle;
  * the device closes via the host's refcount.
  */
+
+/** A clip source's stats window (see `_armStatsTimer`). */
+const SOURCE_STATS_WINDOW_MS = 1000;
 
 /** Default clock when unbound; `bind()` adopts the host's. Its timers are
  *  the platform's (`timersOf`). */
@@ -532,7 +535,7 @@ export class FilmstripCarrier {
     // frame) answers for this call too, instead of this call returning
     // `true` on the half-open handle before the first one has failed.
     if (this._starting) return this._starting;
-    if (this.cameraHandle) return true;
+    if (this.cameraHandle || this._clipSource) return true;
     const p: Promise<boolean> = this._startCapture().finally(() => {
       if (this._starting === p) this._starting = null;
     });
@@ -557,6 +560,15 @@ export class FilmstripCarrier {
     const gen = ++this._captureGen;
 
     this._resetRateForNewCapture();
+    if (this.host.acquireClipSource) {
+      let source: ClipSource | null = null;
+      try {
+        source = await this.host.acquireClipSource();
+      } catch (e) {
+        console.error('filmstrip: acquireClipSource failed', e);
+      }
+      if (source) return this._startFromSource(source, gen);
+    }
     let handle: TrackHandle | null;
     try {
       handle = await this.host.acquireVideo((newTrack: MediaStreamTrack) => {
@@ -618,6 +630,120 @@ export class FilmstripCarrier {
       return false;
     }
     return true;
+  }
+
+  /** The clip source of the running capture, if it has one. */
+  private _clipSource: ClipSource | null = null;
+  private _statsTimer: number | null = null;
+  /** Settles a pending source start as false; set only while one is pending. */
+  private _cancelSourceStart: (() => void) | null = null;
+
+  private async _startFromSource(source: ClipSource, gen: number): Promise<boolean> {
+    if (gen !== this._captureGen) {
+      try { source.stop(); } catch {}
+      return false;
+    }
+    this._clipSource = source;
+    // One settle point for the whole start: the first clip (true), a
+    // source that says false or throws, the play timeout, or a
+    // `stopCapture` through `_cancelSourceStart`. Bounded and cancellable
+    // like `FilmstripSampler.start`'s `pendingCancel`.
+    let settle: (ok: boolean) => void = () => {};
+    const settled = new Promise<boolean>(resolve => {
+      settle = resolve;
+    });
+    const timerId = this._clock.setTimeout(() => settle(false), FILMSTRIP_PLAY_TIMEOUT_MS);
+    const cancel = () => settle(false);
+    this._cancelSourceStart = cancel;
+    const onClip = (clip: SourceClip) => {
+      // Only the latest start of this capture delivers: a superseded start
+      // (a stop and start of the same source object) is told apart by its
+      // generation, not by the source's identity.
+      if (gen !== this._captureGen || this._clipSource !== source) return;
+      settle(true);
+      this._onSourceClip(clip);
+    };
+    // A source whose `start` throws synchronously settles the start as
+    // failed through the same rejection arm, so the timer is cleared and
+    // the capture unwound once.
+    let starting: Promise<boolean>;
+    try {
+      starting = source.start(
+        {
+          periodMs: this._capturePeriodMs,
+          side: this._captureSide,
+          geometry: this.profile.geometry,
+          jpegQuality: this.profile.jpegQuality,
+        },
+        onClip
+      );
+    } catch (e) {
+      starting = Promise.reject(e);
+    }
+    starting
+      .then(
+        started => {
+          if (!started) settle(false);
+        },
+        e => {
+          console.error('filmstrip: clip source failed to start', e);
+          settle(false);
+        }
+      );
+    const ok = await settled;
+    this._clock.clearTimeout(timerId);
+    if (this._cancelSourceStart === cancel) this._cancelSourceStart = null;
+    if (gen !== this._captureGen) return false;
+    if (!ok) {
+      console.error('filmstrip: clip source delivered no clip');
+      await this.stopCapture();
+      return false;
+    }
+    this._armStatsTimer(gen);
+    return true;
+  }
+
+  /**
+   * The stats window a worker would report, run on the host clock.
+   * `SOURCE_STATS_WINDOW_MS` mirrors the worker's 1000 ms window, serves
+   * send pacing and is NOT liveness. Unlike the worker's, it fires with no
+   * clips; the rate policy's `no-sends` hold absorbs an empty window.
+   */
+  private _armStatsTimer(gen: number): void {
+    const windowMs = SOURCE_STATS_WINDOW_MS;
+    this._statsTimer = this._clock.setTimeout(() => {
+      this._statsTimer = null;
+      if (gen !== this._captureGen || !this._clipSource) return;
+      this._lastTxKbps = Math.round((this._sentBytesThisWindow * 8) / windowMs);
+      this._sentBytesThisWindow = 0;
+      this._onStatsWindow(windowMs);
+      this._armStatsTimer(gen);
+    }, windowMs);
+  }
+
+  private _onSourceClip(clip: SourceClip): void {
+    const now = this._clock.now();
+    // A native encoder yields even edges; an odd one is a malformed clip
+    // (the range check shared with the worker path is in `validEdges`).
+    if (clip.w % 2 !== 0 || clip.h % 2 !== 0) {
+      this._totals.skipped++;
+      return;
+    }
+    // A chunked clip's parts still going out: no new clip (D4), as for a
+    // sampled frame.
+    if (this._chunkedFrameBusy(now)) {
+      this._totals.skipped++;
+      return;
+    }
+    this._handleClipFromWorker({
+      bytes: clip.bytes,
+      w: clip.w,
+      h: clip.h,
+      n: 1,
+      p: this._capturePeriodMs,
+      t0: now,
+      capturedAt: now,
+    });
   }
 
   private _postFrameToWorker(bitmap: ImageBitmap, t0: number): void {
@@ -696,6 +822,11 @@ export class FilmstripCarrier {
     capturedAt: number;
   }): void {
     if (!this.host) return;
+    // One geometry check for both producers (worker and clip source).
+    if (!validEdges(msg)) {
+      this._totals.skipped++;
+      return;
+    }
     const targets = this.host.targets();
     if (targets.size === 0) return;
     // Cadence gate (`decideSignalsMediaCadence`, evaluated by the host):
@@ -1013,6 +1144,7 @@ export class FilmstripCarrier {
    */
   private _applyRate(fps: number, side: number): void {
     const periodMs = Math.round(1000 / fps);
+    const changed = periodMs !== this._capturePeriodMs || side !== this._captureSide;
     if (periodMs !== this._capturePeriodMs) {
       this._capturePeriodMs = periodMs;
       this.sampler.setPeriod(periodMs);
@@ -1020,6 +1152,7 @@ export class FilmstripCarrier {
     if (side !== this._captureSide) {
       this._captureSide = side;
     }
+    if (changed && this._clipSource) this._clipSource.setRate(periodMs, side);
     this._sendingFps = fps;
   }
 
@@ -1126,7 +1259,7 @@ export class FilmstripCarrier {
     paced: number;
     skipped: number;
   } | null {
-    if (!this.cameraHandle) return null;
+    if (!this.cameraHandle && !this._clipSource) return null;
     const est = this._rateState.estimate;
     return {
       mode: this._rateMode.mode,
@@ -1191,6 +1324,16 @@ export class FilmstripCarrier {
     // Stop sampling before the worker goes away, so no frame message can
     // be posted at a terminated worker.
     this.sampler.stop();
+    this._cancelSourceStart?.();
+    if (this._statsTimer !== null) {
+      this._clock.clearTimeout(this._statsTimer);
+      this._statsTimer = null;
+    }
+    if (this._clipSource) {
+      const source = this._clipSource;
+      this._clipSource = null;
+      try { source.stop(); } catch {}
+    }
 
     // Tell the worker to stop, then terminate it. terminate() is
     // synchronous and abruptly kills the worker, which is fine — the

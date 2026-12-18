@@ -220,7 +220,7 @@ export async function connectMossHost(
           },
         } as any,
       });
-      return { stream, area };
+      return { kind: 'stream' as const, stream, area };
     },
     captureAudioSources: captureAudioSources
       ? opts => weaveClient.captureAudioSources!(opts)

@@ -43,6 +43,8 @@ import type {
   TransportPurpose,
 } from './store-deps';
 import type { PresenceLogger } from './logging';
+import type { NativeScreenSource } from './host/native-screen-source';
+import type { ClipSourceSpec, SourceClip } from '@lightningrodlabs/signals-media';
 
 /** Map-backed KeyValueStore with the Web Storage API subset. */
 export class FakeKeyValueStore {
@@ -465,4 +467,66 @@ export function makeFakeDeps(
     },
   };
   return { deps, clock, bus, local, session, transports };
+}
+
+/**
+ * The parts of `NativeScreenSource` the store and the screen carrier use,
+ * with no Tauri bridge behind them. `end()` is the Rust side ending the
+ * session (fires `onEnded` once, as the real source's `endSession` does);
+ * `emit()` delivers a clip to the carrier's latest `start`. Counters
+ * record what the store did to it.
+ */
+export class FakeNativeScreenSource
+  implements
+    Pick<
+      NativeScreenSource,
+      'sourceType' | 'width' | 'height' | 'format' | 'onEnded' | 'start' | 'setRate' | 'stop' | 'close'
+    >
+{
+  sourceType: 'monitor' | 'window' = 'monitor';
+  width = 1920;
+  height = 1080;
+  format = 'BGRx';
+  /** Text the real portal can know (a window title); must never be logged. */
+  readonly title = 'Secret Window Title';
+  onEnded: (() => void) | null = null;
+
+  closeCount = 0;
+  stopCount = 0;
+  readonly startCalls: ClipSourceSpec[] = [];
+  private onClip: ((clip: SourceClip) => void) | null = null;
+  private ended = false;
+
+  async start(spec: ClipSourceSpec, onClip: (clip: SourceClip) => void): Promise<boolean> {
+    this.startCalls.push(spec);
+    this.onClip = onClip;
+    return !this.ended && this.closeCount === 0;
+  }
+
+  setRate(_periodMs: number, _side: number): void {}
+
+  stop(): void {
+    this.stopCount += 1;
+    this.onClip = null;
+  }
+
+  close(): void {
+    this.closeCount += 1;
+    this.onClip = null;
+  }
+
+  emit(clip: SourceClip): void {
+    this.onClip?.(clip);
+  }
+
+  end(): void {
+    if (this.ended || this.closeCount > 0) return;
+    this.ended = true;
+    this.onClip = null;
+    this.onEnded?.();
+  }
+
+  asSource(): NativeScreenSource {
+    return this as unknown as NativeScreenSource;
+  }
 }

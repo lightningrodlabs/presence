@@ -2,6 +2,19 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## Unreleased
+
+### Added
+
+- `ClipSource` seam on `FilmstripHost` (`acquireClipSource?()`), for a host
+  that captures and JPEG-encodes natively. When it resolves a source,
+  `startCapture` uses it and runs no `<video>` sampler and no worker: the
+  carrier asks for a rate and size (`setRate`), takes finished clips, and
+  runs the stats window itself on the host clock. A source that delivers no
+  clip within `FILMSTRIP_PLAY_TIMEOUT_MS` makes `startCapture` resolve false.
+  Null falls back to `acquireVideo`. Additive; wire unchanged. Clips with an
+  edge outside 1 to `FILMSTRIP_MAX_EDGE` are now skipped on the send path too.
+
 ## 0.4.0 (prepared 2026-12-15, not published)
 
 Screen share over the message channel: a second `FilmstripCarrier` with a
@@ -64,8 +77,9 @@ writing.
   `chunkBytes` and which of size or frame rate gives way first.
   `CAMERA_FILMSTRIP_PROFILE` holds the 0.3.0 values; `SCREEN_FILMSTRIP_PROFILE`
   is 480 to 1280 px at 0.5 to 5 fps, starting at 800 px and 1 fps.
-  The screen profile's bytes model is an estimate (40 000 bytes at 960 px),
-  not a measurement; a measured value would change no test.
+  The screen profile's bytes model, 78 600 characters at 960 px with
+  exponent 1.6, is measured from JPEGs of text screens at quality 0.6
+  (46 to 94 KB at 960 px).
   Both are frozen (`Readonly<FilmstripProfile>`, with their arrays and
   objects), so a caller cannot change the constants every carrier reads.
   `new FilmstripCarrier(profile?)` takes one (default the camera). The rate

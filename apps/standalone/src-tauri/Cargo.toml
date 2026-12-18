@@ -64,6 +64,25 @@ whisper-rs = { version = "0.16", features = ["metal"] }
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2"
 
+# Native screen capture (src/screen/), Linux desktop only. The frame slot
+# waits on a tokio Notify. The portal flow (ashpd) and the pipeline
+# (GStreamer, held to the 1.20 API that Ubuntu 22.04 ships) are the versions
+# the G6 spike ran on GNOME Wayland and X11 (spikes/screen-capture-g6).
+# GStreamer's glib 0.20 sits beside the glib 0.18 of tauri's gtk; the -sys
+# crates declare no `links`, so both link the one system libglib.
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dependencies]
+tokio = { version = "1", features = ["sync", "rt", "time", "macros"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screencast"] }
+gstreamer = { version = "0.23", features = ["v1_20"] }
+gstreamer-app = { version = "0.23", features = ["v1_20"] }
+# The window crop and row stride of a captured buffer (VideoCropMeta, VideoMeta).
+gstreamer-video = { version = "0.23", features = ["v1_20"] }
+raw-window-handle = "0.6"
+futures-util = { version = "0.3", default-features = false }
+
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
+
 # Not used by this crate: pins Holochain's human-panic. 2.0.5 and later pull
 # sysinfo 0.38, which calls proc_pidinfo, and libc 0.2.190 and later offer
 # that on macOS only, so the iOS build fails. The resolver keeps one version

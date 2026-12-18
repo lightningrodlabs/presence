@@ -98,9 +98,14 @@ export const SCREEN_FILMSTRIP_PROFILE: Readonly<FilmstripProfile> = freezeProfil
   start: { fps: 1, side: 800 },
   maxFps: 5,
   maxSide: 1280,
-  // estimate from spec C2, replaced by the Stage 0 measurement; Stage 0
-  // was not run when this profile landed
-  bytesModel: { side: 960, bytes: 40_000, exponent: 1.32 },
+  // Measured 2026-12-17 (spec Stage 0): 1920x1080 text screens in
+  // Chromium, JPEG quality 0.6 through createImageBitmap and
+  // OffscreenCanvas.convertToBlob, gave 46 to 94 KB at 960 px (a dark code
+  // editor 46,477, a mixed web page 58,934, a light document 93,518) and
+  // grew with the side at exponents 1.53 to 1.64 between 640 and 1280 px.
+  // The model is the web page in wire characters (base64, 4/3 of the
+  // bytes), the unit of every byte quantity of the rate policy.
+  bytesModel: { side: 960, bytes: 78_600, exponent: 1.6 },
   jpegQuality: 0.6,
   contentHint: 'detail',
   chunkBytes: SCREEN_CHUNK_BYTES,
