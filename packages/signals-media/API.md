@@ -924,6 +924,7 @@ batch ([Guide, Batching and the capability gate](GUIDE.md#batching-and-the-capab
 
 ```ts
 interface FilmstripHost extends MediaHost {
+  acquireClipSource?(): Promise<ClipSource | null>;
   acquireVideo(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
   videoExpected?(peer: PeerId): boolean;
@@ -939,6 +940,39 @@ Same acquisition contract as `acquireMic`. `createWorker` overrides the default
 `new URL('./filmstrip-worker.js', import.meta.url)` resolution — pass
 `createInlineFilmstripWorker` where a bundler neither emits nor inlines the
 asset.
+
+### `ClipSource`
+
+```ts
+interface ClipSource {
+  start(spec: ClipSourceSpec, onClip: (clip: SourceClip) => void): Promise<boolean>;
+  setRate(periodMs: number, side: number): void;
+  stop(): void;
+}
+```
+
+A host's own producer of finished JPEG clips, returned by
+`FilmstripHost.acquireClipSource`. The carrier then runs no sampler and no
+worker. `startCapture` resolves true on the first clip and false, after
+`stop()`, if none arrives within `FILMSTRIP_PLAY_TIMEOUT_MS`. Null from
+`acquireClipSource` falls back to `acquireVideo`.
+
+### `ClipSourceSpec`
+
+```ts
+interface ClipSourceSpec { periodMs: number; side: number; geometry: 'square' | 'fit'; jpegQuality: number }
+```
+
+What the source is asked to produce at `start`.
+
+### `SourceClip`
+
+```ts
+interface SourceClip { bytes: ArrayBuffer; w: number; h: number }
+```
+
+One JPEG clip. Edges must be even and within 1 to `FILMSTRIP_MAX_EDGE`; others
+are dropped and counted as skipped.
 
 ### `TrackHandle`
 

@@ -2,6 +2,19 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## Unreleased
+
+### Added
+
+- `ClipSource` seam on `FilmstripHost` (`acquireClipSource?()`), for a host
+  that captures and JPEG-encodes natively. When it resolves a source,
+  `startCapture` uses it and runs no `<video>` sampler and no worker: the
+  carrier asks for a rate and size (`setRate`), takes finished clips, and
+  runs the stats window itself on the host clock. A source that delivers no
+  clip within `FILMSTRIP_PLAY_TIMEOUT_MS` makes `startCapture` resolve false.
+  Null falls back to `acquireVideo`. Additive; wire unchanged. Clips with an
+  edge outside 1 to `FILMSTRIP_MAX_EDGE` are now skipped on the send path too.
+
 ## 0.4.0 (prepared 2026-12-15, not published)
 
 Screen share over the message channel: a second `FilmstripCarrier` with a

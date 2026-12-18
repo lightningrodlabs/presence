@@ -68,7 +68,40 @@ export interface VoiceHost extends MediaHost {
   codec?(): OpusCodec;
 }
 
+/** What a clip source is asked to produce. */
+export interface ClipSourceSpec {
+  periodMs: number;
+  side: number;
+  geometry: 'square' | 'fit';
+  jpegQuality: number;
+}
+
+/** One JPEG clip from a clip source. Edges are checked by the carrier. */
+export interface SourceClip {
+  bytes: ArrayBuffer;
+  w: number;
+  h: number;
+}
+
+/**
+ * A producer of finished JPEG clips (a host that captures and encodes
+ * natively). The carrier then runs no sampler and no worker: it asks for a
+ * rate and size, and sends what arrives.
+ */
+export interface ClipSource {
+  /** Resolves true once the source runs; clips then arrive on `onClip`. */
+  start(spec: ClipSourceSpec, onClip: (clip: SourceClip) => void): Promise<boolean>;
+  setRate(periodMs: number, side: number): void;
+  stop(): void;
+}
+
 export interface FilmstripHost extends MediaHost {
+  /**
+   * Optional. When it resolves a source, `startCapture` uses it and calls
+   * neither `acquireVideo`, the sampler nor the worker. Null falls back to
+   * `acquireVideo`.
+   */
+  acquireClipSource?(): Promise<ClipSource | null>;
   acquireVideo(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
   /**

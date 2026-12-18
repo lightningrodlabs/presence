@@ -223,6 +223,19 @@ probes even when the forward path is fine, and the `acks-delayed` arm cannot be
 reached past 1 s. A target that leaves and returns keeps its send ledger, so it
 comes back probe-only until an ack lands.
 
+### A native clip source
+
+A host that captures and JPEG-encodes outside the page (a Rust screen
+capture, say) can add `acquireClipSource(): Promise<ClipSource | null>` to the
+`FilmstripHost`. `ClipSource.start(spec, onClip)` is told the period, side,
+geometry and JPEG quality, and calls `onClip({ bytes, w, h })` with finished
+clips (even edges, at most `FILMSTRIP_MAX_EDGE`); `setRate(periodMs, side)`
+carries each rate change from the carrier's policy; `stop()` is called once at
+`stopCapture`. The carrier then uses no `<video>`, sampler or worker and stamps
+`t0` and `ts` from the host clock at arrival. `startCapture` resolves true on
+the first clip and false (after stopping the source) if none arrives within
+`FILMSTRIP_PLAY_TIMEOUT_MS`. Resolving null falls back to `acquireVideo`.
+
 ### Wiring the channel
 
 The library never touches your transport. You call `receiveFrame` when a payload
