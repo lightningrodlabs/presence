@@ -3,7 +3,10 @@ import { FILMSTRIP_PLAY_TIMEOUT_MS } from '@lightningrodlabs/signals-media';
 import { ManualClock } from '../../clock.testing';
 import type { StandaloneBridge } from '../standalone-host';
 import {
+  describeNativeCaptureError,
   effectiveSpec,
+  NATIVE_ENDED_BEFORE_FIRST_DETAIL,
+  NATIVE_NO_FRAME_DETAIL,
   NativeScreenSource,
   NATIVE_PREVIEW_SPEC,
   parseFrameHeader,
@@ -313,5 +316,47 @@ describe('NativeScreenSource frames and spec', () => {
     expect(await src.start(spec, c => got.push(c.w))).toBe(true);
     expect(f.serverSpec()).toEqual({ periodMs: 500, maxSide: 1280, jpegQuality: 0.6 });
     src.close();
+  });
+});
+
+describe('describeNativeCaptureError (the copy of a refused native start)', () => {
+  it.each([
+    // The user's own Cancel in the portal dialog: no copy.
+    [{ reason: 'cancelled' }, null],
+    [{ reason: 'cancelled', detail: 'x' }, null],
+    // A start while the previous capture is still closing.
+    [{ reason: 'failed', detail: 'busy' }, 'Screen capture is still closing. Try again in a few seconds.'],
+    [{ reason: 'busy' }, 'Screen capture is still closing. Try again in a few seconds.'],
+    [{ reason: 'unavailable' }, 'Screen capture is not available on this desktop.'],
+    [{ reason: 'unavailable', detail: 'portal text' }, 'Screen capture is not available on this desktop.'],
+    [{ reason: 'failed', detail: NATIVE_NO_FRAME_DETAIL }, 'No picture arrived from the screen. Try sharing again.'],
+    [
+      { reason: 'failed', detail: NATIVE_ENDED_BEFORE_FIRST_DETAIL },
+      'The screen capture stopped before its first picture. Try sharing again.',
+    ],
+    [{ reason: 'ended' }, 'The screen capture stopped before its first picture. Try sharing again.'],
+    // Any other detail is not shown: it is the portal's or GStreamer's text.
+    [{ reason: 'failed' }, 'Screen capture failed. Try sharing again.'],
+    [{ reason: 'failed', detail: 'Window "Secret plans" went away' }, 'Screen capture failed. Try sharing again.'],
+    [{ reason: 'something-new' }, 'Screen capture failed. Try sharing again.'],
+  ])('%j -> %j', (e, want) => {
+    expect(describeNativeCaptureError(e)).toBe(want);
+  });
+
+  it('is undefined for anything that is not a native `{ reason }` rejection', () => {
+    expect(describeNativeCaptureError(new Error('Selection canceled by user'))).toBeUndefined();
+    expect(describeNativeCaptureError(null)).toBeUndefined();
+    expect(describeNativeCaptureError('failed')).toBeUndefined();
+    expect(describeNativeCaptureError({ reason: 3 })).toBeUndefined();
+  });
+
+  it('the start rejections carry the details the copy names', async () => {
+    const clock = new ManualClock();
+    const { bridge } = fake();
+    const opening = NativeScreenSource.open(bridge, clock).catch(e => e);
+    await Promise.resolve();
+    await Promise.resolve();
+    clock.advance(FILMSTRIP_PLAY_TIMEOUT_MS);
+    expect(await opening).toEqual({ reason: 'failed', detail: NATIVE_NO_FRAME_DETAIL });
   });
 });

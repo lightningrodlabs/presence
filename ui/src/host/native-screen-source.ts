@@ -63,6 +63,46 @@ export function parseFrameHeader(
 
 export type NativeFrame = SourceClip & { repeat: boolean };
 
+/** The `detail` of a start that got no first frame within
+ *  `FILMSTRIP_PLAY_TIMEOUT_MS`. */
+export const NATIVE_NO_FRAME_DETAIL = 'no frame arrived';
+/** The `detail` of a start whose session ended before its first frame. */
+export const NATIVE_ENDED_BEFORE_FIRST_DETAIL = 'the capture ended before the first frame';
+
+const BUSY_COPY = 'Screen capture is still closing. Try again in a few seconds.';
+const ENDED_BEFORE_FIRST_COPY = 'The screen capture stopped before its first picture. Try sharing again.';
+
+/**
+ * The one copy of a refused native start (`NativeScreenSource.open`, the
+ * `screen_capture_start` command): null for the user's own Cancel, which
+ * shows nothing; undefined for anything that is not a native `{ reason }`
+ * rejection (the caller keeps its own copy). A detail is named only where
+ * it is one of ours (`busy` from the session table, the two start details
+ * above); any other detail is the portal's or GStreamer's text and is not
+ * shown, so no window title or source name reaches the copy.
+ */
+export function describeNativeCaptureError(e: unknown): string | null | undefined {
+  if (typeof e !== 'object' || e === null) return undefined;
+  const { reason, detail } = e as { reason?: unknown; detail?: unknown };
+  if (typeof reason !== 'string') return undefined;
+  switch (reason) {
+    case 'cancelled':
+      return null;
+    case 'busy':
+      return BUSY_COPY;
+    case 'unavailable':
+      return 'Screen capture is not available on this desktop.';
+    case 'ended':
+      return ENDED_BEFORE_FIRST_COPY;
+    default:
+      if (detail === 'busy') return BUSY_COPY;
+      if (detail === NATIVE_NO_FRAME_DETAIL) return 'No picture arrived from the screen. Try sharing again.';
+      if (detail === NATIVE_ENDED_BEFORE_FIRST_DETAIL) return ENDED_BEFORE_FIRST_COPY;
+      return 'Screen capture failed. Try sharing again.';
+  }
+}
+
+
 interface StartAnswer {
   id: number | string;
   width: number;
@@ -115,7 +155,7 @@ export class NativeScreenSource implements ClipSource {
       const timer = clock.setTimeout(() => {
         source.firstFrame = null;
         source.close();
-        reject({ reason: 'failed', detail: 'no frame arrived' });
+        reject({ reason: 'failed', detail: NATIVE_NO_FRAME_DETAIL });
       }, FILMSTRIP_PLAY_TIMEOUT_MS);
       source.firstFrame = {
         ok: () => {
@@ -124,7 +164,7 @@ export class NativeScreenSource implements ClipSource {
         },
         fail: () => {
           clock.clearTimeout(timer);
-          reject({ reason: 'failed', detail: 'the capture ended before the first frame' });
+          reject({ reason: 'failed', detail: NATIVE_ENDED_BEFORE_FIRST_DETAIL });
         },
       };
       void source.pump();

@@ -98,7 +98,7 @@ import { RoomStore } from './room/room-store';
 import type { StreamsStoreDeps } from './store-deps';
 import { ScreenShareCropper, browserScreenCropDeps } from './screen-share-crop';
 import type { ScreenAcquisition, ShareArea } from './screen-share-crop';
-import type { NativeScreenSource } from './host/native-screen-source';
+import { describeNativeCaptureError, type NativeScreenSource } from './host/native-screen-source';
 import type { PresenceHost } from './host/host';
 import { PresenceLogger } from './logging';
 import { MicSource } from './mic-source';
@@ -2386,16 +2386,17 @@ export class StreamsStore {
         try {
           acquired = await acquireScreen();
         } catch (e: unknown) {
-          // The native source rejects with a plain `{ reason }` object
-          // (`NativeScreenSource.open`). `cancelled` is the user's own
-          // Cancel in the portal dialog, as a canceled browser picker is.
-          const nativeReason = (e as { reason?: unknown } | null)?.reason;
+          // The native source rejects with a plain `{ reason, detail? }`
+          // object (`NativeScreenSource.open`), whose copy is
+          // `describeNativeCaptureError`: null is the user's own Cancel in
+          // the portal dialog, as a canceled browser picker is.
+          const nativeCopy = describeNativeCaptureError(e);
           const cancelled =
-            nativeReason === 'cancelled' || String(e).includes('Selection canceled by user');
+            nativeCopy === null || String(e).includes('Selection canceled by user');
           if (!cancelled) {
             const error =
-              typeof nativeReason === 'string'
-                ? `Failed to capture the screen: ${nativeReason}`
+              typeof nativeCopy === 'string'
+                ? nativeCopy
                 : `Failed to get media devices (screen share): ${String(e)}`;
             console.error(error);
             this.eventCallback({

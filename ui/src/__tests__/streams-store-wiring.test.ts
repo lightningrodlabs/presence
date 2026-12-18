@@ -63,6 +63,7 @@ import type { AudioSourceCapture, LocalModelsApi } from '@theweave/api';
 import type { RoomStore } from '../room/room-store';
 import type { CropFrame, PixelRect, ScreenAcquisition, ScreenCropDeps, ShareArea } from '../screen-share-crop';
 import type { PresenceHost } from '../host/host';
+import { describeNativeCaptureError } from '../host/native-screen-source';
 // Registry side effects: the share-annotations block reads module types from it
 // (reactions is not imported: emoji-picker-element needs requestAnimationFrame).
 import '../room/modules/wal';
@@ -7184,7 +7185,7 @@ describe('a native screen share (spec 2026-12-17)', () => {
     expect(get(store.localIntent).screenShare.wanted).toBe(false);
     const errors = events.filter(e => e.type === 'error');
     expect(errors).toHaveLength(1);
-    expect(JSON.stringify(errors[0])).toContain(reason);
+    expect((errors[0] as { error?: string }).error).toBe(describeNativeCaptureError({ reason }));
   });
 
   it('a start that resolves after disconnect closes its source and shares nothing', async () => {
