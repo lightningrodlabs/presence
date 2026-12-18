@@ -406,6 +406,9 @@ export class PresenceApp extends LitElement {
   private async _enterRzRoom(room: Pick<RzRoom, 'roleName' | 'networkSeed'>): Promise<void> {
     if (this._pageView !== PageView.Home) return;
     const { roleName, dnaHashB64 } = await resolveRzRoom(this.client, this.host, room);
+    // A first join made a cell: reload so the row carries its role name
+    // and a second click does not clone again.
+    void this._loadRzRooms();
     try {
       await this._openRoomWindow({ hrl: [decodeHashFromBase64(dnaHashB64), NULL_HASH] });
     } catch (err) {

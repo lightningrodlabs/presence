@@ -87,6 +87,13 @@ export async function resolveRzRoom(
 ): Promise<{ roleName: RoleName; dnaHashB64: string }> {
   if (room.roleName === undefined) {
     if (!room.networkSeed) throw new Error('A room with no cell needs a network seed.');
+    // The list may predate a first join: a clone with this seed is the room.
+    const appInfo = await client.appInfo();
+    if (!appInfo) throw new Error('AppInfo is null');
+    const existing = getCellTypes(appInfo).cloned.find(
+      c => c.dna_modifiers.network_seed === room.networkSeed
+    );
+    if (existing) return { roleName: existing.clone_id, dnaHashB64: encodeHashToBase64(existing.cell_id[0]) };
     const cell = await host.createCloneCell(
       { role_name: MAIN_ROOM_ROLE, modifiers: { network_seed: room.networkSeed } },
       true
