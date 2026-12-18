@@ -41,6 +41,7 @@ import {
 } from './host/standalone-host';
 import { RoomClient } from './room/room-client';
 import { getCellTypes } from './utils';
+import { readSkin } from './resonance/skin';
 import { getTranscriptStore } from './room/transcripts/store';
 import { transcriptAppletServices } from './room/transcripts/moss-search';
 
@@ -119,6 +120,13 @@ export class PresenceRoot extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    // The skin is read once per page load; with it on, bundle the font (no
+    // network font request).
+    if (readSkin(window.localStorage) === 'resonance') {
+      for (const w of ['400', '500', '600', '700', '800']) {
+        void import(`@fontsource/plus-jakarta-sans/${w}.css`);
+      }
+    }
     window.addEventListener('holochain-rebound', this._onRebound);
     void this._decide();
   }
