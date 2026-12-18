@@ -37,7 +37,7 @@
 import { PresenceApp } from '../src/presence-app';
 import { RoomContainer } from '../src/room/room-container';
 import { RoomView } from '../src/room/room-view';
-import { bestColumns, GRID_TOOLBAR_RESERVE } from '../src/room/layout';
+import { bestColumns, decideTileFill, GRID_TOOLBAR_RESERVE } from '../src/room/layout';
 import { bindVideoStream } from '../src/room/video-bind';
 import { describePeerTile } from '../src/peer-tile-policy';
 import type { PeerTileInputs } from '../src/peer-tile-policy';
@@ -405,7 +405,16 @@ function relayout(): void {
   const H = Math.max(0, doc.clientHeight - headerHeight - GRID_TOOLBAR_RESERVE);
   measuredW = W;
   measuredH = H;
-  const cols = bestColumns(W, H, n, aspect);
+  // Mirror room-view: tiles that fill the room (decideTileFill). The
+  // harness grid holds no own tile (selfInGrid: false), and a filled tile
+  // is drawn as a rectangle (room-view's _tileIsCircle).
+  const fillDecision = decideTileFill({ circle: !isRect, tileCount: n, selfInGrid: false, roomWidth: W, roomHeight: H });
+  const fill = mode === 'grid' && fillDecision.fill;
+  container.classList.toggle('fill-tiles', fill);
+  if (fill) {
+    for (const t of container.querySelectorAll('.video-container')) t.classList.add('square-view');
+  }
+  const cols = fill && fillDecision.fill ? fillDecision.cols : bestColumns(W, H, n, aspect);
   const rows = Math.ceil(n / cols);
   lastCols = cols;
   lastRows = rows;

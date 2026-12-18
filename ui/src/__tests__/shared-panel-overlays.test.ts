@@ -273,7 +273,7 @@ describe('share chrome that is gone (source pins)', () => {
   });
   it('split mode and a maximized share end above the toolbar', () => {
     const css = src.replace(/\s+/g, ' ');
-    expect(css).toMatch(/\.videos-container\.split-mode \{[^}]*padding-bottom: 90px/);
-    expect(css).toMatch(/\.videos-container:not\(\.split-mode\) \.screen-share-panel \{[^}]*padding-bottom: 90px/);
+    expect(css).toMatch(/\.videos-container\.split-mode \{[^}]*padding-bottom: var\(--toolbar-reserve, 90px\)/);
+    expect(css).toMatch(/\.videos-container:not\(\.split-mode\) \.screen-share-panel \{[^}]*padding-bottom: var\(--toolbar-reserve, 90px\)/);
   });
 });
