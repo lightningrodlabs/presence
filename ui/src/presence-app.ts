@@ -866,6 +866,7 @@ export class PresenceApp extends LitElement {
           class="room-container"
           .roleName=${this._callRoleName}
           .wal=${this._callWal}
+          skin=${this._resonanceShell() ? 'resonance' : 'classic'}
           .compact=${minimized}
           .canMinimize=${this._canMinimize}
           @minimize-call=${(e: CustomEvent<{ shape?: MinimizedFrameShape }>) =>

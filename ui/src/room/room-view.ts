@@ -1,5 +1,7 @@
 /* eslint-disable no-console */
 import { LitElement, css, html, nothing } from 'lit';
+import { resonanceTokens } from '../resonance/tokens';
+import type { Skin } from '../resonance/skin';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import {
   encodeHashToBase64,
@@ -190,6 +192,8 @@ export const QUIT_FINALIZE_MAX_MS = 5000;
 
 
 const SIDE_PANEL_WIDTH_KEY = 'sidePanelWidth';
+/** Docked side panel width in the Resonance skin (design: thread and Hearth panels); layout size, NOT liveness. */
+const RESONANCE_SIDE_PANEL_WIDTH = 360;
 
 /** The side panel width this device last dragged to, else the default. */
 function readSidePanelWidth(): number {
@@ -747,8 +751,22 @@ export class RoomView extends LitElement {
   @state()
   _showViewSettings = false;
 
+  /** The stored shape choice; `_circleView` is what renders. */
   @state()
-  _circleView = readLocalStorage<boolean>('presence:circleView', true);
+  _circleViewStored = readLocalStorage<boolean>('presence:circleView', true);
+
+  /** The Resonance call skin (`skin="resonance"`, stand-alone app only). */
+  @property({ reflect: true })
+  skin: Skin = 'classic';
+
+  /** The shape that renders: the skin's tiles are always square and the
+   *  stored choice is left alone (the setters write the stored value). */
+  get _circleView(): boolean {
+    return this.skin === 'resonance' ? false : this._circleViewStored;
+  }
+  set _circleView(v: boolean) {
+    this._circleViewStored = v;
+  }
 
   @state()
   _autoJoinAudio = readLocalStorage<boolean>('presence:autoJoinAudio', false);
@@ -1957,7 +1975,25 @@ export class RoomView extends LitElement {
   /** The maximized id at the last updated(), to see a speaker change. */
   private _lastLayoutMaximized: string | undefined;
 
+  /** Resonance skin: each toolbar button carries its name as `data-label`
+   *  (drawn under it) and as `aria-label`, taken from its tooltip when it
+   *  has none of its own. */
+  _applySkinLabels(root: ParentNode | null | undefined = this.shadowRoot) {
+    if (this.skin !== 'resonance' || !root) return;
+    for (const b of Array.from(root.querySelectorAll<HTMLElement>('.toggles-panel .toggle-btn, .toggles-panel .btn-stop'))) {
+      const label =
+        b.getAttribute('aria-label') ||
+        (b.closest('sl-tooltip') as HTMLElement | null)?.getAttribute('content') ||
+        b.getAttribute('title') ||
+        '';
+      if (!label) continue;
+      if (!b.hasAttribute('aria-label')) b.setAttribute('aria-label', label);
+      if (b.dataset.label !== label) b.dataset.label = label;
+    }
+  }
+
   updated(changedProperties: Map<string, unknown>) {
+    this._applySkinLabels();
     // Re-apply video srcObjects after maximize/minimize, which destroys video
     // rendering context via the display:contents transition.
     // The speaker view changes the maximized tile with no property of its
@@ -2487,7 +2523,9 @@ export class RoomView extends LitElement {
 
   /** Where the panel goes in this window (`placeSidePanel`, the authority). */
   _sidePanelPlacement() {
-    return placeSidePanel(this._sidePanelWidth, document.documentElement.clientWidth);
+    // The Resonance skin's panel is the design's 360px.
+    const wanted = this.skin === 'resonance' ? RESONANCE_SIDE_PANEL_WIDTH : this._sidePanelWidth;
+    return placeSidePanel(wanted, document.documentElement.clientWidth);
   }
 
   /** The width the room gives the panel now: 0 while it is closed and while
@@ -5743,6 +5781,7 @@ export class RoomView extends LitElement {
   }
 
   static styles = [
+    resonanceTokens,
     sharedStyles,
     css`
       /* Fill .room-container (a flex row) and lay our own children out in a
@@ -7975,6 +8014,64 @@ export class RoomView extends LitElement {
       sl-dialog::part(panel) {
         background: white;
         min-width: 600px;
+      }
+
+      /* The Resonance call skin (stand-alone app). resonanceTokens sets the
+         dark token values on this host, and the page's appearance never
+         reaches the call: it stays dark in both. */
+      :host([skin='resonance']) .toggles-panel {
+        background: var(--surface);
+        border-radius: var(--r-xl);
+        box-shadow: none;
+        padding-bottom: 24px;
+        font-family: var(--font);
+      }
+      :host([skin='resonance']) .toggle-btn {
+        width: 48px;
+        border-radius: 16px;
+        background: var(--raised);
+      }
+      :host([skin='resonance']) .toggle-btn:hover:not(.btn-off) {
+        background: var(--line-strong);
+      }
+      :host([skin='resonance']) .toggle-btn::after {
+        content: attr(data-label);
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 50%;
+        transform: translateX(-50%);
+        white-space: nowrap;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-2);
+        pointer-events: none;
+      }
+      :host([skin='resonance']) .btn-stop {
+        width: 48px;
+        border-radius: 16px;
+        background: var(--danger);
+        position: relative;
+      }
+      :host([skin='resonance']) .btn-stop::after {
+        content: attr(data-label);
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 50%;
+        transform: translateX(-50%);
+        white-space: nowrap;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-2);
+        pointer-events: none;
+      }
+      :host([skin='resonance']) .video-container {
+        border-radius: 16px;
+        border: none;
+        background: var(--tile-gradient);
+      }
+      :host([skin='resonance']) .tile-meta.square avatar-with-nickname {
+        background: #000000b3;
+        border-radius: 8px;
       }
     `,
   ];
