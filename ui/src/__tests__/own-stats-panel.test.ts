@@ -99,6 +99,26 @@ describe('own-stats-panel', () => {
     expect(await mountSending(store(), 0)).not.toContain('SND');
   });
 
+  it('sends every other second read as a steady sig, and the line never goes away (2026-12-17)', async () => {
+    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
+    const s = store();
+    const el = document.createElement('own-stats-panel') as any;
+    el.streamsStore = s;
+    document.body.appendChild(el);
+    mounted.push(el);
+    const seen: string[] = [];
+    for (let i = 1; i <= 10; i++) {
+      // 2500 characters every two seconds = 10 kbps.
+      if (i % 2 === 0) s.bytes += 2500;
+      s.nowMs += 1000;
+      el._sample();
+      await el.updateComplete;
+      seen.push(el.shadowRoot!.textContent!.replace(/\s+/g, ' '));
+    }
+    for (const text of seen.slice(1)) expect(text).toMatch(/↑ SND sig \d+kbps/);
+    for (const text of seen.slice(5)) expect(text).toMatch(/↑ SND sig (8|9|10|11|12)kbps/);
+  });
+
   it('a counter that went back (a new store) gives no rate', async () => {
     vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
     expect(await mountSending(store(), -5)).not.toContain('sig');

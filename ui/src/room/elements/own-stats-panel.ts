@@ -2,13 +2,17 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { StreamsStore } from '../../streams-store';
 import { filmstripController } from '../modules/video-filmstrip';
+import { pushRateSample, windowRateKbps } from '../../transport/rate-window';
+import type { RateSample } from '../../transport/rate-window';
 
 /**
  * Our own tile's stats line (2026-11-20): what we send that is the same
  * for everyone, in the style of `peer-stats-panel`:
  *   - `sig`, everything we upload over signals: every kind of message and
  *     every copy (`SignalsTraffic.txBytesTotal`, 2026-11-23). It replaced
- *     a kbps figure that was one copy of the video only.
+ *     a kbps figure that was one copy of the video only. Averaged over
+ *     `RATE_WINDOW_MS` (`transport/rate-window.ts`, 2026-12-17): over one
+ *     second it read 0 every other second, and the line flashed.
  *   - `vid`, the signals video rate we send (fps, size).
  *   - the signals cadence when it is not `full`.
  *   - `rtc`, our total WebRTC upload, with a limit the encoder reports
@@ -25,9 +29,9 @@ export class OwnStatsPanel extends LitElement {
 
   private _intervalId = 0;
 
-  /** The last sample of the cumulative signals upload, and the rate
-   *  between the last two; null before two samples. */
-  private _prev: { bytes: number; atMs: number } | null = null;
+  /** Samples of the cumulative signals upload over the rate window,
+   *  and the rate across them; null before two samples. */
+  private _samples: RateSample[] = [];
   private _sigKbps: number | null = null;
 
   static styles = css`
@@ -76,21 +80,18 @@ export class OwnStatsPanel extends LitElement {
       window.clearInterval(this._intervalId);
       this._intervalId = 0;
     }
-    this._prev = null;
+    this._samples = [];
     this._sigKbps = null;
   }
 
-  /** One poll: the signals upload rate since the previous poll. */
+  /** One poll: the signals upload rate over the rate window. */
   _sample() {
     if (!this.streamsStore) return;
-    const bytes = this.streamsStore.signalsTraffic.txBytesTotal();
-    const atMs = this.streamsStore.clock.now();
-    const prev = this._prev;
-    this._sigKbps =
-      prev && bytes >= prev.bytes && atMs > prev.atMs
-        ? Math.round(((bytes - prev.bytes) * 8) / (atMs - prev.atMs))
-        : null;
-    this._prev = { bytes, atMs };
+    this._samples = pushRateSample(this._samples, {
+      bytes: this.streamsStore.signalsTraffic.txBytesTotal(),
+      atMs: this.streamsStore.clock.now(),
+    });
+    this._sigKbps = windowRateKbps(this._samples);
     this.requestUpdate();
   }
 
