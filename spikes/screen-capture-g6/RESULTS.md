@@ -35,7 +35,7 @@ The capsfilter after `pipewiresrc` pins R3 (system-memory BGRx/BGRA, no
 DMA-BUF), so a stream that only offers DMA-BUF fails to negotiate rather than
 passing. `SRC_DMABUF` must read `no`.
 
-Each run prints `SRC CAPS`, `SRC_DMABUF`, `SRC_BUFFERS`, `FRAMES`, `JPEG_MEDIAN`, `CPU_PERCENT`
+Each run prints `SRC CAPS`, `SRC_DMABUF`, `SRC_FIRST_MS` (first buffer after PLAYING), `SRC_GAP_MS` (p50/p90/max gap between buffers the probe saw), `SRC_BUFFERS`, `FRAMES`, `JPEG_MEDIAN`, `CPU_PERCENT`
 and `MAPS <path>` lines (the pipewire/spa libraries loaded in the process)
 and writes `first.jpg` in the current directory. Rename it per run
 (`mv first.jpg first-<session>-<artifact>-<moving|still>.jpg`) and look at it.
@@ -56,6 +56,8 @@ for `libpipewire`, `libspa` and `libpipewire-module-*`: host paths (for example
 paths under `/tmp/.mount_*` mean the bundle's. The bare binary run uses the
 host's GStreamer as well; neither artifact is a test against a clean 22.04
 runtime. The 22.04 container only proves the build.
+
+Extra `pipewiresrc` properties can be passed verbatim: `--src-props "always-copy=true min-buffers=8"`.
 
 ## Table (fill in)
 
