@@ -1827,13 +1827,19 @@ export class RoomView extends LitElement {
   _applySkinLabels(root: ParentNode | null | undefined = this.shadowRoot) {
     if (this.skin !== 'resonance' || !root) return;
     for (const b of Array.from(root.querySelectorAll<HTMLElement>('.toggles-panel .toggle-btn, .toggles-panel .btn-stop'))) {
+      // An aria-label the template wrote is the source; one this pass
+      // wrote is not, so the tooltip (which toggles) is read again.
+      const own = b.hasAttribute('data-skin-aria') ? null : b.getAttribute('aria-label');
       const label =
-        b.getAttribute('aria-label') ||
+        own ||
         (b.closest('sl-tooltip') as HTMLElement | null)?.getAttribute('content') ||
         b.getAttribute('title') ||
         '';
       if (!label) continue;
-      if (!b.hasAttribute('aria-label')) b.setAttribute('aria-label', label);
+      if (!own) {
+        b.setAttribute('data-skin-aria', '');
+        if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
+      }
       if (b.dataset.label !== label) b.dataset.label = label;
     }
   }
