@@ -242,6 +242,38 @@ describe('connectStandaloneHost', () => {
     expect(host.leaveSpace).toBeUndefined();
   });
 
+  it('spaces.list maps list_spaces to { appId, name }, and current is the bound app', async () => {
+    const { bridge } = fakeBridge({
+      list_spaces: () => [
+        { app_id: 'presence-ffff', name: 'Other', dna_hash: 'uhC0k1', seed: 'a' },
+        { app_id: fakeAppClient.installedAppId, name: 'Team', dna_hash: 'uhC0k2', seed: 'b' },
+      ],
+    });
+    const switchSpace = vi.fn(async (_id: string | null) => {});
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen, switchSpace });
+    expect(await host.spaces!.list()).toEqual([
+      { appId: 'presence-ffff', name: 'Other' },
+      { appId: fakeAppClient.installedAppId, name: 'Team' },
+    ]);
+    expect(host.spaces!.current).toBe(fakeAppClient.installedAppId);
+  });
+
+  it('spaces.open goes through switchSpace (an id, or null for the home screen), never open_space', async () => {
+    const { bridge, calls } = fakeBridge();
+    const switchSpace = vi.fn(async (_id: string | null) => {});
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen, switchSpace });
+    await host.spaces!.open('presence-x');
+    await host.spaces!.open(null);
+    expect(switchSpace.mock.calls).toEqual([['presence-x'], [null]]);
+    expect(calls.filter(c => c.cmd === 'open_space')).toEqual([]);
+  });
+
+  it('without a switchSpace there are no spaces', async () => {
+    const { bridge } = fakeBridge();
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(host.spaces).toBeUndefined();
+  });
+
   it("dispose closes the client's transport (its signal subscription)", async () => {
     const { bridge } = fakeBridge();
     const close = vi.fn();
