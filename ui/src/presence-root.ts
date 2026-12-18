@@ -123,9 +123,7 @@ export class PresenceRoot extends LitElement {
     // The skin is read once per page load; with it on, bundle the font (no
     // network font request).
     if (readSkin(window.localStorage) === 'resonance') {
-      for (const w of ['400', '500', '600', '700', '800']) {
-        void import(`@fontsource/plus-jakarta-sans/${w}.css`);
-      }
+      import('./resonance/fonts').catch((e) => console.warn('Resonance font failed to load', e));
     }
     window.addEventListener('holochain-rebound', this._onRebound);
     void this._decide();
