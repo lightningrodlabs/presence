@@ -20,7 +20,8 @@ import type { SaveFileResult } from '../../host/host.js';
 import { cleanFileName, type FileOffer } from '../hearth-attachment.js';
 import type { DownloadState } from '../hearth-file-downloads.js';
 import { hearthTimeline, type HearthCut } from '../hearth-history.js';
-import type { HearthMessage } from '../hearth-stream.js';
+import { channelOf, type HearthMessage } from '../hearth-stream.js';
+import { avatarColor, initials } from '../../resonance/avatar-color.js';
 import type { RoomHearth } from '../room-hearth.js';
 import './hearth-file-offer.js';
 import { hearthMessageParts, isOpenableLink, type HearthMentionName } from './hearth-text.js';
@@ -42,6 +43,14 @@ export class HearthStreamView extends LitElement {
   /** The host's opener of an http(s) link; without it a link is plain text. */
   @property({ attribute: false })
   openExternal: ((url: string) => void) | undefined;
+
+  /** When set, only the messages whose `channelOf` equals it show (the Resonance channel view). */
+  @property()
+  channel: string | undefined;
+
+  /** `chat` renders the Resonance message layout; the default is the room Hearth's bubbles. */
+  @property({ reflect: true })
+  variant: 'bubble' | 'chat' = 'bubble';
 
   @state() private _downloads: Record<number, DownloadState> = {};
   /** Offers being saved now, and offers whose last save failed (by `created`). */
@@ -292,6 +301,41 @@ export class HearthStreamView extends LitElement {
     `;
   }
 
+  private _renderChatMessage(message: HearthMessage, now: number, names: HearthMentionName[]) {
+    const hearth = this.hearth;
+    const mine = message.from === hearth?.myPubKey;
+    const author = mine ? msg('you') : (hearth?.nicknameOf(message.from) ?? message.from.slice(0, 8));
+    const image = message.attachment?.kind === 'image' ? message.attachment : undefined;
+    return html`
+      <div class="chat-msg ${mine ? 'mine' : ''}">
+        <span class="chat-avatar" style="background: var(--av-${avatarColor(message.from)})" aria-hidden="true"
+          >${initials(author)}</span
+        >
+        <div class="chat-main">
+          <div class="chat-head">
+            <span class="chat-author">${author}</span>
+            <span class="time">${hearthTime(message.created, now)}</span>
+          </div>
+          ${image
+            ? html`<img
+                class="msg-image"
+                src=${image.dataUrl}
+                width=${image.width}
+                height=${image.height}
+                alt=${msg('Image in the message')}
+                @click=${() => this._showImage(image.dataUrl)}
+              />`
+            : ''}
+          ${message.attachment?.kind === 'file' ? this._renderFile(message, message.attachment, mine) : ''}
+          <div class="msg-body">
+            <div class="msg-text">${this._renderText(message.text, names)}</div>
+            ${mine ? this._renderMark(message) : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private _renderCut(cuts: HearthCut[], now: number) {
     const from = hearthTime(cuts[0].from, now);
     const to = hearthTime(cuts[cuts.length - 1].to, now);
@@ -304,7 +348,9 @@ export class HearthStreamView extends LitElement {
     // A wall-clock read for the time labels only (paint, not liveness):
     // message times are wall-clock times, so "today" is decided on the same clock.
     const now = Date.now();
-    const items = hearthTimeline(this._messages, this._cuts);
+    const channel = this.channel;
+    const shown = channel ? this._messages.filter(m => channelOf(m) === channel) : this._messages;
+    const items = hearthTimeline(shown, this._cuts);
     const names = this._mentionNames();
     return html`
       <div class="stream" role="log">
@@ -314,7 +360,9 @@ export class HearthStreamView extends LitElement {
           item =>
             item.type === 'cut'
               ? this._renderCut(item.cuts, now)
-              : this._renderMessage(item.message, item.beforeCut, now, names),
+              : this.variant === 'chat'
+                ? this._renderChatMessage(item.message, now, names)
+                : this._renderMessage(item.message, item.beforeCut, now, names),
         )}
       </div>
     `;
@@ -342,14 +390,14 @@ export class HearthStreamView extends LitElement {
       max-width: calc(100% - 24px);
       padding: 4px 10px;
       border-radius: 10px;
-      background: #0e142cb0;
-      color: #fff;
+      background: var(--raised, #0e142cb0);
+      color: var(--ink, #fff);
       overflow-wrap: anywhere;
       word-break: break-word;
     }
     .msg.mine {
       align-self: flex-end;
-      background: #17529f;
+      background: var(--surface, #17529f);
     }
     .msg-head {
       display: flex;
@@ -359,10 +407,10 @@ export class HearthStreamView extends LitElement {
     }
     .me {
       font-weight: 600;
-      color: #cd9f9f;
+      color: var(--ink-2, #cd9f9f);
     }
     .time {
-      color: #ffffffa0;
+      color: var(--mute, #ffffffa0);
       font-size: 12px;
     }
     .msg-body {
@@ -377,11 +425,11 @@ export class HearthStreamView extends LitElement {
     }
     .mention {
       font-weight: 600;
-      color: #c6d2ff;
+      color: var(--accent, #c6d2ff);
     }
     .mention-me {
-      background: #facece40;
-      color: #facece;
+      background: var(--raised, #facece40);
+      color: var(--accent, #facece);
       border-radius: 4px;
       padding: 0 2px;
     }
@@ -399,13 +447,53 @@ export class HearthStreamView extends LitElement {
     }
     .ack {
       font-size: 12px;
-      color: #c6d2ff;
+      color: var(--accent, #c6d2ff);
       cursor: default;
     }
     .confirmed-by {
       display: flex;
       flex-direction: column;
       gap: 4px;
+    }
+    :host([variant='chat']) .stream {
+      gap: 0;
+      padding: 6px 16px;
+    }
+    .chat-msg {
+      display: flex;
+      gap: 10px;
+      padding: 6px 16px 6px 0;
+      font-family: var(--font, inherit);
+    }
+    .chat-avatar {
+      flex: none;
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .chat-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .chat-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .chat-author {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink, #fff);
+    }
+    :host([variant='chat']) .msg-text {
+      font-size: 14.5px;
+      line-height: 1.45;
+      color: var(--ink-body, #fff);
     }
     .before-cut {
       opacity: 0.6;
@@ -420,9 +508,9 @@ export class HearthStreamView extends LitElement {
       text-align: center;
       font-size: 12px;
       font-weight: 600;
-      color: #0d1543;
-      border-top: 1px dashed #0d154380;
-      border-bottom: 1px dashed #0d154380;
+      color: var(--mute, #0d1543);
+      border-top: 1px dashed var(--line, #0d154380);
+      border-bottom: 1px dashed var(--line, #0d154380);
     }
   `;
 }
