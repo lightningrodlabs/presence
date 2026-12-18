@@ -234,7 +234,14 @@ carries each rate change from the carrier's policy; `stop()` is called once at
 `stopCapture`. The carrier then uses no `<video>`, sampler or worker and stamps
 `t0` and `ts` from the host clock at arrival. `startCapture` resolves true on
 the first clip and false (after stopping the source) if none arrives within
-`FILMSTRIP_PLAY_TIMEOUT_MS`. Resolving null falls back to `acquireVideo`.
+`FILMSTRIP_PLAY_TIMEOUT_MS`. Resolving null, or rejecting, falls back to `acquireVideo`.
+
+One source object may be reused across captures. `start` may be called again
+after `stop`; a conforming source invokes only the `onClip` of its latest
+`start`, and the carrier ignores clips of a superseded start anyway. `setRate`
+may arrive while `start` is pending. A `start` that never settles, or that
+delivers no clip, ends the carrier's `startCapture` with false at
+`FILMSTRIP_PLAY_TIMEOUT_MS`; `stopCapture` ends it at once.
 
 ### Wiring the channel
 

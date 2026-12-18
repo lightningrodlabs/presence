@@ -87,6 +87,11 @@ export interface SourceClip {
  * A producer of finished JPEG clips (a host that captures and encodes
  * natively). The carrier then runs no sampler and no worker: it asks for a
  * rate and size, and sends what arrives.
+ *
+ * One source object may be reused across captures: `start` may be called
+ * again after `stop`, and a conforming source invokes only the `onClip` of
+ * its latest `start` (the carrier also ignores clips of a superseded start,
+ * by generation). `setRate` may be called while `start` is pending.
  */
 export interface ClipSource {
   /** Resolves true once the source runs; clips then arrive on `onClip`. */
@@ -98,8 +103,8 @@ export interface ClipSource {
 export interface FilmstripHost extends MediaHost {
   /**
    * Optional. When it resolves a source, `startCapture` uses it and calls
-   * neither `acquireVideo`, the sampler nor the worker. Null falls back to
-   * `acquireVideo`.
+   * neither `acquireVideo`, the sampler nor the worker. Null, or a
+   * rejection, falls back to `acquireVideo`.
    */
   acquireClipSource?(): Promise<ClipSource | null>;
   acquireVideo(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;

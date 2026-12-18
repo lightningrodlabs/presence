@@ -88,6 +88,9 @@ import type { ClipSource, FilmstripHost, MediaClock, PeerId, SourceClip, TrackHa
 
 /** Default clock when unbound; `bind()` adopts the host's. Its timers are
  *  the platform's (`timersOf`). */
+/** A clip source's stats window (see `_armStatsTimer`). */
+const SOURCE_STATS_WINDOW_MS = 1000;
+
 const systemClock: Required<MediaClock> = timersOf({ now: () => Date.now() });
 
 /**
@@ -632,6 +635,8 @@ export class FilmstripCarrier {
   /** The clip source of the running capture, if it has one. */
   private _clipSource: ClipSource | null = null;
   private _statsTimer: number | null = null;
+  /** Settles a pending source start as false; set only while one is pending. */
+  private _cancelSourceStart: (() => void) | null = null;
 
   private async _startFromSource(source: ClipSource, gen: number): Promise<boolean> {
     if (gen !== this._captureGen) {
@@ -639,23 +644,27 @@ export class FilmstripCarrier {
       return false;
     }
     this._clipSource = source;
-    let firstClip: (() => void) | null = null;
-    const first = new Promise<boolean>(resolve => {
-      firstClip = () => resolve(true);
+    // One settle point for the whole start: the first clip (true), a
+    // source that says false or throws, the play timeout, or a
+    // `stopCapture` through `_cancelSourceStart`. Bounded and cancellable
+    // like `FilmstripSampler.start`'s `pendingCancel`.
+    let settle: (ok: boolean) => void = () => {};
+    const settled = new Promise<boolean>(resolve => {
+      settle = resolve;
     });
+    const timerId = this._clock.setTimeout(() => settle(false), FILMSTRIP_PLAY_TIMEOUT_MS);
+    const cancel = () => settle(false);
+    this._cancelSourceStart = cancel;
     const onClip = (clip: SourceClip) => {
-      // A source that outlives its capture delivers nothing.
-      if (this._clipSource !== source) return;
-      firstClip?.();
+      // Only the latest start of this capture delivers: a superseded start
+      // (a stop and start of the same source object) is told apart by its
+      // generation, not by the source's identity.
+      if (gen !== this._captureGen || this._clipSource !== source) return;
+      settle(true);
       this._onSourceClip(clip);
     };
-    let timeoutId: number | undefined;
-    const timeout = new Promise<boolean>(resolve => {
-      timeoutId = this._clock.setTimeout(() => resolve(false), FILMSTRIP_PLAY_TIMEOUT_MS);
-    });
-    let started = false;
-    try {
-      started = await source.start(
+    source
+      .start(
         {
           periodMs: this._capturePeriodMs,
           side: this._captureSide,
@@ -663,12 +672,19 @@ export class FilmstripCarrier {
           jpegQuality: this.profile.jpegQuality,
         },
         onClip
+      )
+      .then(
+        started => {
+          if (!started) settle(false);
+        },
+        e => {
+          console.error('filmstrip: clip source failed to start', e);
+          settle(false);
+        }
       );
-    } catch (e) {
-      console.error('filmstrip: clip source failed to start', e);
-    }
-    const ok = started && (await Promise.race([first, timeout]));
-    this._clock.clearTimeout(timeoutId);
+    const ok = await settled;
+    this._clock.clearTimeout(timerId);
+    if (this._cancelSourceStart === cancel) this._cancelSourceStart = null;
     if (gen !== this._captureGen) return false;
     if (!ok) {
       console.error('filmstrip: clip source delivered no clip');
@@ -679,9 +695,14 @@ export class FilmstripCarrier {
     return true;
   }
 
-  /** The stats window a worker would report, run on the host clock. */
+  /**
+   * The stats window a worker would report, run on the host clock.
+   * `SOURCE_STATS_WINDOW_MS` mirrors the worker's 1000 ms window, serves
+   * send pacing and is NOT liveness. Unlike the worker's, it fires with no
+   * clips; the rate policy's `no-sends` hold absorbs an empty window.
+   */
   private _armStatsTimer(gen: number): void {
-    const windowMs = 1000;
+    const windowMs = SOURCE_STATS_WINDOW_MS;
     this._statsTimer = this._clock.setTimeout(() => {
       this._statsTimer = null;
       if (gen !== this._captureGen || !this._clipSource) return;
@@ -1295,6 +1316,7 @@ export class FilmstripCarrier {
     // Stop sampling before the worker goes away, so no frame message can
     // be posted at a terminated worker.
     this.sampler.stop();
+    this._cancelSourceStart?.();
     if (this._statsTimer !== null) {
       this._clock.clearTimeout(this._statsTimer);
       this._statsTimer = null;

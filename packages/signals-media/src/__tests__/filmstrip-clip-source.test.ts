@@ -173,9 +173,67 @@ describe('FilmstripCarrier with a clip source', () => {
     carrier = s.carrier;
     const p = s.carrier.startCapture();
     await flush();
+    let done = false;
+    p.then(() => { done = true; });
+    s.clock.advance(FILMSTRIP_PLAY_TIMEOUT_MS - 1);
+    await flush();
+    expect(done).toBe(false);
+    s.clock.advance(1);
+    expect(await p).toBe(false);
+    expect(source.stops).toBe(1);
+  });
+
+  it('a start() that never settles resolves false at the timeout', async () => {
+    const source = new FakeSource();
+    source.start = () => new Promise<boolean>(() => {});
+    const s = setup(source);
+    carrier = s.carrier;
+    const p = s.carrier.startCapture();
+    await flush();
     s.clock.advance(FILMSTRIP_PLAY_TIMEOUT_MS);
     expect(await p).toBe(false);
     expect(source.stops).toBe(1);
+  });
+
+  it('stopCapture before the first clip resolves false at once and clears the timer', async () => {
+    const source = new FakeSource();
+    const s = setup(source);
+    carrier = s.carrier;
+    const before = s.clock.pendingTimers;
+    const p = s.carrier.startCapture();
+    await flush();
+    expect(s.clock.pendingTimers).toBeGreaterThan(before);
+    await s.carrier.stopCapture();
+    expect(await p).toBe(false);
+    expect(s.clock.pendingTimers).toBe(before);
+    expect(source.stops).toBe(1);
+    source.onClip!(clip(100));
+    await flush();
+    expect(clipsSent(s.fake)).toHaveLength(0);
+  });
+
+  it('a late clip of a superseded start is ignored when the same source object restarts', async () => {
+    const source = new FakeSource();
+    const s = setup(source);
+    carrier = s.carrier;
+    const p1 = s.carrier.startCapture();
+    await flush();
+    const firstOnClip = source.onClip!;
+    firstOnClip(clip(100));
+    expect(await p1).toBe(true);
+    await s.carrier.stopCapture();
+    const p2 = s.carrier.startCapture();
+    await flush();
+    const sentBefore = clipsSent(s.fake).length;
+    firstOnClip(clip(100)); // superseded start: ignored
+    await flush();
+    expect(clipsSent(s.fake).length).toBe(sentBefore);
+    let done = false;
+    p2.then(() => { done = true; });
+    await flush();
+    expect(done).toBe(false);
+    source.onClip!(clip(100));
+    expect(await p2).toBe(true);
   });
 
   it('negative control: the same source delivering a clip at 100 ms resolves true', async () => {
