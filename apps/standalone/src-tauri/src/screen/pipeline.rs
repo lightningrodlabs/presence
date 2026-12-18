@@ -147,10 +147,25 @@ pub fn copy_region(data: &[u8], offset: usize, stride: usize, bpp: usize, rect: 
 /// Bytes per pixel of the formats the capsfilter lets through (R3).
 const BYTES_PER_PIXEL: usize = 4;
 
+/// Whether a plane of `bh` rows of `row` bytes, the first at `offset` and
+/// each `stride` bytes after the last, fits in `size` bytes.
+fn plane_fits(size: usize, offset: usize, stride: usize, row: usize, bh: usize) -> bool {
+    if bh == 0 {
+        return true;
+    }
+    (bh - 1)
+        .checked_mul(stride)
+        .and_then(|v| v.checked_add(offset))
+        .and_then(|v| v.checked_add(row))
+        .is_some_and(|end| end <= size)
+}
+
 /// The part `rect` of a captured BGRx/BGRA `buffer` described by `caps`, as
 /// a new buffer and the caps that describe it. `rect` is clamped to the
-/// buffer; `None` when nothing is left. Rows are read at the buffer's
-/// VideoMeta stride and offset when it has one. Where the rect comes from
+/// buffer; `None` when nothing is left, and `None` when the buffer is
+/// shorter than its caps say (no frame, M4: one bad buffer does not end the
+/// share). Rows are read at the buffer's VideoMeta stride and offset when
+/// it has one. Where the rect comes from
 /// is the caller's business: today the compositor's crop ([`crop_rect`]); a
 /// user-chosen area would pass its own rect intersected with that one.
 ///
@@ -164,9 +179,6 @@ pub fn crop_buffer(
 ) -> Result<Option<(gst::Caps, gst::Buffer)>, String> {
     let (bw, bh) = caps_size(caps).ok_or("captured caps have no size")?;
     let Some(rect) = clamp_rect(bw, bh, rect) else { return Ok(None) };
-    if rect == (0, 0, bw, bh) {
-        return Ok(Some((caps.to_owned(), buffer.clone())));
-    }
     let (offset, stride) = match buffer.meta::<gst_video::VideoMeta>() {
         Some(m) => (
             *m.offset().first().ok_or("a video meta with no plane")?,
@@ -178,8 +190,16 @@ pub fn crop_buffer(
             usize::try_from(bw).map_err(|e| e.to_string())?.checked_mul(BYTES_PER_PIXEL).ok_or("width overflow")?,
         ),
     };
+    let row = usize::try_from(bw).map_err(|e| e.to_string())?.checked_mul(BYTES_PER_PIXEL).ok_or("width overflow")?;
+    let rows_n = usize::try_from(bh).map_err(|e| e.to_string())?;
+    if !plane_fits(buffer.size(), offset, stride, row, rows_n) {
+        return Ok(None);
+    }
+    if rect == (0, 0, bw, bh) {
+        return Ok(Some((caps.to_owned(), buffer.clone())));
+    }
     let map = buffer.map_readable().map_err(|e| e.to_string())?;
-    let rows = copy_region(map.as_slice(), offset, stride, BYTES_PER_PIXEL, rect).ok_or("the buffer is shorter than its crop")?;
+    let Some(rows) = copy_region(map.as_slice(), offset, stride, BYTES_PER_PIXEL, rect) else { return Ok(None) };
     let mut out_caps = caps.to_owned();
     {
         let st = out_caps.make_mut().structure_mut(0).ok_or("captured caps have no structure")?;
@@ -288,7 +308,8 @@ impl Encoder {
         self.out = Some((w, h));
     }
 
-    /// The JPEG of `sample`'s crop; `None` when its crop is empty (no frame).
+    /// The JPEG of `sample`'s crop; `None` when its crop is empty or the
+    /// buffer is short or corrupted (no frame).
     fn encode(&mut self, sample: gst::Sample) -> Result<Option<(u16, u16, Vec<u8>)>, String> {
         let caps = sample.caps().ok_or("a captured buffer has no caps")?;
         let format = caps.structure(0).and_then(|s| s.get::<String>("format").ok());
@@ -296,6 +317,11 @@ impl Encoder {
             return Err("a captured buffer is not BGRx or BGRA".into());
         }
         let buffer = sample.buffer_owned().ok_or("a captured sample has no buffer")?;
+        // A buffer the source marked corrupted is no frame (M4): the next
+        // due step repeats the last frame, or waits for a first one (A1).
+        if buffer.flags().contains(gst::BufferFlags::CORRUPTED) {
+            return Ok(None);
+        }
         let (bw, bh) = caps_size(caps).ok_or("captured caps have no size")?;
         // Mutter sends a window as a monitor-size buffer with a crop meta;
         // the crop can change on every buffer (the window moves or resizes).
@@ -475,8 +501,10 @@ fn run(capture: &Capture, mut encoder: Encoder, mut spec: Spec, slot: &FrameSlot
                     slot.put(w, h, jpeg);
                     last_emit = Some(now);
                 }
-                // An empty crop is no frame: the next due step repeats the
-                // last frame, or keeps waiting for a first one.
+                // An empty crop, a short or a corrupted buffer is no frame:
+                // the next due step repeats the last frame, or keeps waiting
+                // for a first one. Errors from the encoder pipeline itself
+                // stay fatal.
                 Ok(None) => {}
                 Err(e) => {
                     log::warn!("screen capture encode failed: {e}");
@@ -663,6 +691,25 @@ mod tests {
     }
 
     #[test]
+    fn plane_fits_table() {
+        // (size, offset, stride, row, rows, fits)
+        let rows = [
+            (12, 0, 4, 4, 3, true),
+            (11, 0, 4, 4, 3, false),
+            // The last row needs only its own bytes, not a full stride.
+            (16, 0, 6, 4, 3, true),
+            (15, 0, 6, 4, 3, false),
+            (18, 2, 6, 4, 3, true),
+            (17, 2, 6, 4, 3, false),
+            (0, 0, 4, 4, 0, true),
+            (8, 0, usize::MAX, 4, 3, false),
+        ];
+        for (size, offset, stride, row, n, want) in rows {
+            assert_eq!(plane_fits(size, offset, stride, row, n), want, "{size} {offset} {stride} {row} {n}");
+        }
+    }
+
+    #[test]
     fn copy_region_reads_rows_at_the_stride_and_offset() {
         // 3x3 pixels of 1 byte, stride 5, offset 2: row r col c = 10*r + c.
         let mut data = vec![0u8; 2 + 5 * 3];
@@ -814,6 +861,53 @@ mod tests {
         assert_eq!(header(&f), (false, 64, 40, 1));
         let (w, h, px) = decode(&f[HEADER_LEN..]);
         assert!(white_share(w, h, &px) > 0.97);
+    }
+
+    /// Pushes a `w` x `h` BGRx buffer of `len` bytes of `fill`, with no
+    /// VideoMeta, `crop` as its VideoCropMeta when given, and the CORRUPTED
+    /// flag when `corrupted`.
+    fn push_raw(src: &gst_app::AppSrc, w: i32, h: i32, len: usize, fill: u8, crop: Option<(u32, u32, u32, u32)>, corrupted: bool) {
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", "BGRx")
+            .field("width", w)
+            .field("height", h)
+            .field("framerate", gst::Fraction::new(0, 1))
+            .build();
+        src.set_caps(Some(&caps));
+        let mut buf = gst::Buffer::from_mut_slice(vec![fill; len]);
+        {
+            let b = buf.get_mut().unwrap();
+            if let Some(c) = crop {
+                gst_video::VideoCropMeta::add(b, c);
+            }
+            if corrupted {
+                b.set_flags(gst::BufferFlags::CORRUPTED);
+            }
+        }
+        src.push_buffer(buf).unwrap();
+    }
+
+    #[test]
+    fn a_short_buffer_is_no_frame_and_the_share_goes_on() {
+        // Shorter than its caps say, cropped and whole: neither ends the
+        // share (M4); the next good buffer is the first frame.
+        let (_s, src, slot) = start_with(spec(150, 64), |s| push_raw(s, 320, 200, 320 * 4 * 100, 128, Some((0, 150, 100, 50)), false));
+        std::thread::sleep(Duration::from_millis(300));
+        push_raw(&src, 320, 200, 320 * 4 * 100, 128, None, false);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!slot.is_ended(), "a short buffer ended the share");
+        push(&src, 100, 50, "BGRx");
+        assert_eq!(header(&next(&slot, 0)), (false, 64, 32, 1));
+    }
+
+    #[test]
+    fn a_corrupted_buffer_is_never_encoded() {
+        let (_s, src, slot) = start_with(spec(150, 64), |s| push_raw(s, 320, 200, 320 * 4 * 200, 128, None, true));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!slot.is_ended());
+        push(&src, 100, 50, "BGRx");
+        // The first frame is the good buffer's, not the corrupted one's.
+        assert_eq!(header(&next(&slot, 0)), (false, 64, 32, 1));
     }
 
     #[test]
