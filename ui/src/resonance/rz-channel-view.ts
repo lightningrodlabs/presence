@@ -13,7 +13,11 @@
 import { LitElement, css, html, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { RoomHearth } from '../hearth/room-hearth';
-import type { HearthDraft } from '../hearth/elements/hearth-draft';
+import { keyed } from 'lit/directives/keyed.js';
+import type {
+  HearthDraft,
+  HearthDraftHolder,
+} from '../hearth/elements/hearth-draft';
 import { channelOf, type HearthMessage } from '../hearth/hearth-stream';
 import { isChannelId } from '../hearth/hearth-payload';
 import type { ChannelStorage } from './channel-storage';
@@ -48,6 +52,22 @@ export class RzChannelView extends LitElement {
   _liveCount = 0;
 
   private _messages: HearthMessage[] = [];
+  /** One unsent draft per channel, in memory for the life of the view. */
+  private _drafts = new Map<string, HearthDraft>();
+  private _holders = new Map<string, HearthDraftHolder>();
+
+  private _draftFor(channel: string): HearthDraftHolder {
+    let holder = this._holders.get(channel);
+    if (!holder) {
+      holder = {
+        get: () => this._drafts.get(channel) ?? { text: '' },
+        set: draft => void this._drafts.set(channel, draft),
+      };
+      this._holders.set(channel, holder);
+    }
+    return holder;
+  }
+
   private _unsubscribe: (() => void) | undefined;
   private _subscribed: RoomHearth | undefined;
 
@@ -89,14 +109,19 @@ export class RzChannelView extends LitElement {
     const id = this.channelId;
     if (!isChannelId(id) || !this.channelStore) return;
     let newest = -1;
-    for (const m of this._messages) if (channelOf(m) === id && m.created > newest) newest = m.created;
+    for (const m of this._messages)
+      if (channelOf(m) === id && m.created > newest) newest = m.created;
     if (newest < 0) return;
     this.channelStore.markRead(id, newest);
     // The space panel's unread count reads the same storage.
-    this.dispatchEvent(new CustomEvent('rz-channel-read', { bubbles: true, composed: true }));
+    this.dispatchEvent(
+      new CustomEvent('rz-channel-read', { bubbles: true, composed: true })
+    );
   }
 
-  private _send = async (draft: HearthDraft): Promise<HearthDraft | undefined> => {
+  private _send = async (
+    draft: HearthDraft
+  ): Promise<HearthDraft | undefined> => {
     // `sendText` does not validate the channel id; a bad one is not sent into a channel.
     if (!isChannelId(this.channelId)) return draft;
     await this.hearth?.sendText(draft.text, draft.image, this.channelId);
@@ -104,11 +129,15 @@ export class RzChannelView extends LitElement {
   };
 
   private _startCall() {
-    this.dispatchEvent(new CustomEvent('rz-start-call', { bubbles: true, composed: true }));
+    this.dispatchEvent(
+      new CustomEvent('rz-start-call', { bubbles: true, composed: true })
+    );
   }
 
   render() {
-    const members = `${this.memberCount} member${this.memberCount === 1 ? '' : 's'}`;
+    const members = `${this.memberCount} member${
+      this.memberCount === 1 ? '' : 's'
+    }`;
     return html`
       <header class="header">
         <div class="heading">
@@ -117,13 +146,18 @@ export class RzChannelView extends LitElement {
         </div>
         <rz-live-badge
           .roleName=${this.mainRoomRole}
-          @rz-live-count=${(e: CustomEvent<{ count: number }>) => (this._liveCount = e.detail.count)}
+          @rz-live-count=${(e: CustomEvent<{ count: number }>) =>
+            (this._liveCount = e.detail.count)}
         ></rz-live-badge>
-        <button class="start-call" @click=${this._startCall}>${rzIcon('phone', 18)}Start call</button>
+        <button class="start-call" @click=${this._startCall}>
+          ${rzIcon('phone', 18)}Start call
+        </button>
       </header>
       ${this._liveCount > 0
         ? html`<div class="banner" role="status">
-            ${rzIcon('phone', 18)}<span class="banner-text">Call in progress</span>
+            ${rzIcon('phone', 18)}<span class="banner-text"
+              >Call in progress</span
+            >
             <button class="join" @click=${this._startCall}>Join</button>
           </div>`
         : ''}
@@ -133,14 +167,19 @@ export class RzChannelView extends LitElement {
         .channel=${this.channelId}
       ></hearth-stream-view>
       <div class="composer">
-        <hearth-input
-          .send=${this._send}
-          .anyTargetOnSignalsMedia=${() => this.hearth?.anyTargetOnSignalsMedia() ?? false}
-          .members=${() => this.hearth?.mentionMembers() ?? []}
-          .offerFile=${(file: File) => this.hearth?.offerFile(file) ?? Promise.resolve()}
-          .dictation=${this.hearth?.dictation}
-          .draft=${this.hearth?.draft}
-        ></hearth-input>
+        ${keyed(
+          this.channelId,
+          html`<hearth-input
+            .send=${this._send}
+            .anyTargetOnSignalsMedia=${() =>
+              this.hearth?.anyTargetOnSignalsMedia() ?? false}
+            .members=${() => this.hearth?.mentionMembers() ?? []}
+            .offerFile=${(file: File) =>
+              this.hearth?.offerFile(file) ?? Promise.resolve()}
+            .dictation=${this.hearth?.dictation}
+            .draft=${this._draftFor(this.channelId)}
+          ></hearth-input>`
+        )}
       </div>
     `;
   }
