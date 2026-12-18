@@ -125,7 +125,10 @@ function evaluate(r: HarnessReport): Check[] {
 
   // 2. Aspect ratio preserved per tile. Only people tiles have a fixed shape;
   //    screen-share tiles letterbox (aspect-ratio:auto) so are excluded.
-  const people = r.tiles.filter((t) => t.role === 'person');
+  //    Rectangle tiles that fill a portrait room (decideTileFill) give up
+  //    16:9 by design; the 'rectangles fill a portrait room' case checks them.
+  const filled = r.mode === 'grid' && (r.n === 1 || (r.shape === 'rect' && r.n === 2));
+  const people = filled ? [] : r.tiles.filter((t) => t.role === 'person');
   const worstAspect = people.reduce((m, t) => {
     const rel = Math.abs(t.aspect - t.expectAspect) / t.expectAspect;
     return Math.max(m, rel);
@@ -625,5 +628,71 @@ test('the panel button shows once and takes clicks in both split directions', as
     expect(b.room, `split=${split}`).toMatchObject({ shown: true, hit: true });
     expect(b.panel.shown, `split=${split}`).toBe(false);
     expect(b.room.right, `split=${split}`).toBeLessThanOrEqual(1000);
+  }
+});
+
+test('tiles fill the room: one tile in either view, two rectangles stacked or side by side (2026-12-17)', async ({ page }) => {
+  const cases = [
+    { vp: { width: 390, height: 844 }, shape: 'rect', n: 1, cols: 1, rows: 1 },
+    { vp: { width: 435, height: 870 }, shape: 'rect', n: 2, cols: 1, rows: 2 },
+    { vp: { width: 1200, height: 700 }, shape: 'rect', n: 1, cols: 1, rows: 1 },
+    { vp: { width: 1200, height: 700 }, shape: 'rect', n: 2, cols: 2, rows: 1 },
+    { vp: { width: 390, height: 844 }, shape: 'circle', n: 1, cols: 1, rows: 1 },
+    { vp: { width: 1200, height: 700 }, shape: 'circle', n: 1, cols: 1, rows: 1 },
+  ];
+  for (const c of cases) {
+    await page.setViewportSize(c.vp);
+    await page.goto(`/harness/layout-harness.html?mode=grid&shape=${c.shape}&n=${c.n}`);
+    await page.waitForFunction(() => !!(window as any).harness);
+    const r = await page.evaluate(() => {
+      const h = (window as any).harness;
+      h.relayout();
+      return h.measure();
+    });
+    const at = `vp=${c.vp.width}x${c.vp.height} ${c.shape} n=${c.n} measured=${Math.round(r.measuredW)}x${Math.round(r.measuredH)}`;
+    expect(r.tiles.length, at).toBe(c.n);
+    for (const t of r.tiles) {
+      expect(t.width, at).toBeGreaterThan(r.measuredW / c.cols - 40);
+      expect(t.height, at).toBeGreaterThan(r.measuredH / c.rows - 40);
+      expect(t.overflow, at).toBeLessThanOrEqual(1);
+      expect(t.windowOverflow, at).toBeLessThanOrEqual(1);
+    }
+  }
+  // Two circles keep their shape.
+  await page.setViewportSize({ width: 1200, height: 700 });
+  await page.goto(`/harness/layout-harness.html?mode=grid&shape=circle&n=2`);
+  await page.waitForFunction(() => !!(window as any).harness);
+  const pair = await page.evaluate(() => {
+    const h = (window as any).harness;
+    h.relayout();
+    return h.measure();
+  });
+  for (const t of pair.tiles) expect(Math.abs(t.aspect - 1)).toBeLessThan(0.05);
+});
+
+test('the people grid has equal left and right margins (2026-12-17: the right was 15px wider)', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 480 });
+  for (const [shape, n] of [['rect', 2], ['circle', 1], ['circle', 3], ['rect', 4], ['circle', 12]] as const) {
+    await page.goto(`/harness/layout-harness.html?mode=grid&shape=${shape}&n=${n}`);
+    await page.waitForFunction(() => !!(window as any).harness);
+    const m = await page.evaluate(() => {
+      (window as any).harness.relayout();
+      const find = (root: ParentNode): Element | null => {
+        const el = root.querySelector('.videos-container');
+        if (el) return el;
+        for (const e of root.querySelectorAll('*')) {
+          if (e.shadowRoot) { const f = find(e.shadowRoot); if (f) return f; }
+        }
+        return null;
+      };
+      const c = find(document)!;
+      const cr = c.getBoundingClientRect();
+      const tiles = [...c.querySelectorAll('.video-container')].map((t) => t.getBoundingClientRect());
+      return {
+        left: Math.min(...tiles.map((t) => t.left)) - cr.left,
+        right: cr.right - Math.max(...tiles.map((t) => t.right)),
+      };
+    });
+    expect(Math.abs(m.left - m.right), `${shape} n=${n} left=${m.left} right=${m.right}`).toBeLessThan(1);
   }
 });

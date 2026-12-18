@@ -31,6 +31,8 @@ import type { CaptureLifecycle } from './mic-source';
 import { isLiveTrack } from './mic-source';
 import { CAMERA_NO_FRAMES_ERROR } from './camera-first-frame';
 import type { FirstFrameOutcome } from './camera-first-frame';
+import { nextCameraFacing } from './camera-facing';
+import type { CameraFacing } from './camera-facing';
 
 export type CameraConsumerId = string;
 
@@ -186,7 +188,50 @@ export class CameraSource {
 
     // A device switch keeps the old track live if the new one fails to
     // open — `markFailed: false` leaves the lifecycle untouched on error.
-    await this._openAndSwap(deviceId, { markFailed: false });
+    this._facing = undefined;
+    await this._openAndSwap(this._videoConstraints(deviceId), { markFailed: false });
+  }
+
+  /** The facing the last flip asked for, for a track whose settings do
+   *  not report `facingMode`. Cleared by `changeDevice`. */
+  private _facing: CameraFacing | undefined = undefined;
+
+  /** The open camera's facing: what the track reports, else what the
+   *  last flip asked for. Undefined on a camera that reports none. */
+  get facing(): string | undefined {
+    const reported = this._track?.getSettings?.().facingMode;
+    return reported || this._facing;
+  }
+
+  /**
+   * Switch between the front and the back camera (the thumbnail's flip
+   * button). Many phones cannot open a second camera while one is open,
+   * so the old track is stopped before the new one opens. If the other
+   * camera does not open, the previous device is opened again; only if
+   * that fails too is the lifecycle `failed`. On success the new track's
+   * device id becomes the selected device, so the device menu and a
+   * later reopen use the same camera. Returns whether the flip worked.
+   * Does nothing while no camera is open.
+   */
+  async flipFacing(): Promise<boolean> {
+    const old = this._track;
+    if (!isLiveTrack(old)) return false;
+    const settings = old.getSettings?.() ?? {};
+    const next = nextCameraFacing(settings.facingMode || this._facing);
+    const previousDeviceId = settings.deviceId || this.bindings.getDeviceId();
+
+    const flipped = await this._openAndSwap(
+      { ...this._videoConstraints(undefined), facingMode: { exact: next } },
+      { markFailed: false, stopOldFirst: true },
+    );
+    if (flipped) {
+      this._facing = next;
+      const id = this._track?.getSettings?.().deviceId;
+      if (id) this.bindings.setDeviceId(id);
+      return true;
+    }
+    await this._openAndSwap(this._videoConstraints(previousDeviceId), { markFailed: true });
+    return false;
   }
 
   /**
@@ -199,27 +244,32 @@ export class CameraSource {
    * `failed`. Returns whether a live track is now installed.
    */
   async reopen(): Promise<boolean> {
-    return this._openAndSwap(this.bindings.getDeviceId(), { markFailed: true });
+    return this._openAndSwap(this._videoConstraints(this.bindings.getDeviceId()), {
+      markFailed: true,
+    });
   }
 
   /**
    * Open a fresh track and swap it in via the device-change fanout. Shared
-   * by `changeDevice` (keeps the old track on failure) and `reopen`
-   * (records `failed` on failure). Returns true iff a new live track is
-   * installed.
+   * by `changeDevice` (keeps the old track on failure), `reopen`
+   * (records `failed` on failure) and `flipFacing`. With `stopOldFirst`
+   * the old track is stopped before the open (a stopped track fires no
+   * `ended`, so the lifecycle stays as it is until the swap). Returns true
+   * iff a new live track is installed.
    */
   private async _openAndSwap(
-    deviceId: string | undefined,
-    opts: { markFailed: boolean },
+    constraints: MediaTrackConstraints,
+    opts: { markFailed: boolean; stopOldFirst?: boolean },
   ): Promise<boolean> {
     const old = this._track;
     const oldStream = this._rawStream;
+    if (opts.stopOldFirst) {
+      try { (oldStream?.getTracks() ?? (old ? [old] : [])).forEach(t => t.stop()); } catch {}
+    }
 
     let newStream: MediaStream;
     try {
-      newStream = await navigator.mediaDevices.getUserMedia({
-        video: this._videoConstraints(deviceId),
-      });
+      newStream = await navigator.mediaDevices.getUserMedia({ video: constraints });
     } catch (e) {
       console.error('CameraSource: _openAndSwap getUserMedia failed', e);
       if (opts.markFailed) {

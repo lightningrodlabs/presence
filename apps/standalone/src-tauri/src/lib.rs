@@ -89,6 +89,14 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        // No injected click handler: it would send every target=_blank link
+        // to `open_url`, where the scope refuses all but the issues URL, so a
+        // later link would do nothing. The About dialog calls `open_url` itself.
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .manage(UserNetworkConfigPath(paths.user_network_config.clone()))
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)

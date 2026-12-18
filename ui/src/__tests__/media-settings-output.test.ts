@@ -17,6 +17,7 @@ function rig() {
     mediaDevices: { enumerateDevices: async () => [] } as unknown as MediaSettingsBindings['mediaDevices'],
     changeMicDevice: vi.fn(async () => {}),
     changeCameraDevice: vi.fn(async () => {}),
+    flipCamera: vi.fn(async () => true),
     setPlayoutSink: id => void sinks.push(id),
     broadcastRtcAction: a => void broadcasts.push(a),
     logAgentEvent: e => void events.push(e.event),

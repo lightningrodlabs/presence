@@ -34,6 +34,9 @@ tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev =
 tauri-plugin-log = "2"
 # The save dialog of a received Hearth file (`files::save_file`), used from Rust only.
 tauri-plugin-dialog = "2"
+# Opens the issue tracker from the About dialog (`openUrl`,
+# ui/src/host/standalone-host.ts); the capability allows that URL only.
+tauri-plugin-opener = "2"
 # default-features = false as in runtime-tauri: the wasm backend is chosen per
 # target by the runtime crate; `encryption` and `schema` are what it re-adds.
 holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holochain-0.7.2-mdns.17", default-features = false, features = ["encryption", "schema"] }

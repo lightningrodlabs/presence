@@ -118,6 +118,20 @@ export type ScanResult =
   | { outcome: 'cancelled' }
   | { outcome: 'failed'; detail: string };
 
+/** The project's issue tracker, linked from the About dialog. The opener
+ *  capability (`apps/standalone/src-tauri/capabilities/default.json`)
+ *  allows this URL and nothing else. */
+export const ISSUES_URL = 'https://github.com/lightningrodlabs/presence/issues';
+
+/**
+ * Opens a URL in the system browser through `tauri-plugin-opener`
+ * (registered in `apps/standalone/src-tauri/src/lib.rs`), invoked by name.
+ * The plugin refuses a URL outside the capability's scope.
+ */
+export function openUrl(bridge: StandaloneBridge, url: string): Promise<void> {
+  return bridge.invoke('plugin:opener|open_url', { url }).then(() => undefined);
+}
+
 /**
  * The QR scanner of the mobile builds (`tauri-plugin-barcode-scanner`,
  * registered under `cfg(mobile)` in `apps/standalone/src-tauri/src/lib.rs`),

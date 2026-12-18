@@ -37,7 +37,9 @@ import {
   mdiVideo,
   mdiVideoOff,
   mdiSwapHorizontal,
+  mdiCameraFlipOutline,
 } from '@mdi/js';
+import { selfViewMirrored, showCameraFlip } from '../camera-facing';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { localized, msg } from '@lit/localize';
 import { consume } from '@lit/context';
@@ -130,6 +132,8 @@ import {
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
   phoneGridShape,
+  decideTileFill,
+  toolbarReserve,
   SIDE_PANEL_DEFAULT_WIDTH,
   placeSidePanel,
 } from './layout';
@@ -671,6 +675,11 @@ export class RoomView extends LitElement {
 
   @state()
   _gridRows = 0;
+
+  /** decideTileFill (layout.ts) over the measured room: the grid's tiles
+   *  fill it as rectangles. Written by _updateGrid only. */
+  @state()
+  _fillTiles = false;
 
   private _onWindowResize = () => {
     // The panel's width is clamped to the window, so it is rendered again.
@@ -1924,8 +1933,11 @@ export class RoomView extends LitElement {
   }
 
   private _updateGrid() {
+    // Every layout (grid, split, a maximized tile) ends above the toolbar.
+    const measuredReserve = this._updateToolbarReserve();
     if (this._maximizedVideo || this._getVisibleShares().length > 0) {
       this._setGrid(0, 0);
+      if (this._fillTiles) this._fillTiles = false;
       return;
     }
     const container = this.shadowRoot?.querySelector(
@@ -1942,11 +1954,27 @@ export class RoomView extends LitElement {
       0,
       container.getBoundingClientRect().top + window.scrollY
     );
-    const H = Math.max(0, doc.clientHeight - headerHeight - GRID_TOOLBAR_RESERVE);
+    const reserve = measuredReserve ?? GRID_TOOLBAR_RESERVE;
+    const H = Math.max(0, doc.clientHeight - headerHeight - reserve);
 
     // Count tiles actually laid out — the one rule is gridTileCount
     // (layout.ts); idToLayout and the CSS-var n read the same authority.
     const n = this._tileCount();
+
+    const fill = decideTileFill({
+      circle: this._circleView,
+      tileCount: n,
+      selfInGrid: this._selfPlacement() === 'grid',
+      roomWidth: W,
+      roomHeight: H,
+    });
+    if (fill.fill !== this._fillTiles) this._fillTiles = fill.fill;
+    if (fill.fill) {
+      // CSS gives each tile 1/cols of the width and 1/rows of the height
+      // (.fill-tiles).
+      this._setGrid(fill.cols, fill.rows);
+      return;
+    }
 
     // A lone tile keeps the existing fill-the-viewport behavior (.single),
     // which sets an explicit height; pinning width too would break it.
@@ -1966,6 +1994,34 @@ export class RoomView extends LitElement {
     const aspect = this._circleView ? 1 : 16 / 9;
     const cols = bestColumns(W, H, n, aspect);
     this._setGrid(cols, Math.ceil(n / cols));
+  }
+
+  private _toolbarReservePx: number | undefined;
+
+  /** Whether a grid tile is drawn as a circle: circle view, unless the
+   *  tiles fill the room (decideTileFill), where every grid tile is a
+   *  rectangle. The own thumbnail keeps the view's shape. */
+  private _tileIsCircle(inGrid = true): boolean {
+    return this._circleView && !(inGrid && this._fillTiles);
+  }
+
+  /** Writes `--toolbar-reserve` on the host from the toolbar's measured
+   *  top (toolbarReserve, layout.ts), only when it changed, and returns it.
+   *  A style write, not reactive state, so it cannot loop renders. */
+  private _updateToolbarReserve(): number | undefined {
+    const bar = this.shadowRoot?.querySelector('.toggles-panel') as HTMLElement | null;
+    // A toolbar that is not laid out (display: none) has no height.
+    const rect = bar?.getBoundingClientRect();
+    const reserve = toolbarReserve(
+      document.documentElement.clientHeight,
+      rect && rect.height > 0 ? rect.top : undefined,
+    );
+    if (reserve !== this._toolbarReservePx) {
+      this._toolbarReservePx = reserve;
+      if (reserve === undefined) this.style.removeProperty('--toolbar-reserve');
+      else this.style.setProperty('--toolbar-reserve', `${reserve}px`);
+    }
+    return reserve;
   }
 
   // Update grid shape state, only writing when changed to avoid re-render loops.
@@ -4460,7 +4516,7 @@ export class RoomView extends LitElement {
     const moduleContext: ModuleRenderContext = {
       isMe: false,
       connected: true,
-      circleView: this._circleView,
+      circleView: this._tileIsCircle(),
       streamsStore: this.streamsStore,
       myPubKeyB64: encodeHashToBase64(this.roomStore.client.client.myPubKey),
       extra: { conn },
@@ -4477,7 +4533,7 @@ export class RoomView extends LitElement {
     const avatarHidden = filmstripActive || tile.background !== 'avatar';
     return html`
     <div
-      class="video-container ${this.idToLayout(pubkeyB64)}${this._circleView ? '' : ' square-view'}"
+      class="video-container ${this.idToLayout(pubkeyB64)}${this._tileIsCircle() ? '' : ' square-view'}"
       @dblclick=${() => this.toggleMaximized(pubkeyB64)}
     >
       <!--
@@ -4553,7 +4609,7 @@ export class RoomView extends LitElement {
       ${this.renderModuleOverlays(pubkeyB64, moduleContext)}
 
       <!-- Pane chrome: icons + avatar + maximize -->
-      ${this._circleView
+      ${this._tileIsCircle()
         ? html`
             <div
               class="tile-meta circle"
@@ -4752,7 +4808,7 @@ export class RoomView extends LitElement {
     const observers = seeing;
     return html`
       <div
-        class="video-container ${this.idToLayout(pk)}${this._circleView ? '' : ' square-view'}"
+        class="video-container ${this.idToLayout(pk)}${this._tileIsCircle() ? '' : ' square-view'}"
         style="opacity: 0.7;"
         title="Reported in room by ${observers.length} peer${observers.length === 1 ? '' : 's'} — not reachable by you"
       >
@@ -5047,6 +5103,52 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** True while a camera flip is opening the other camera. */
+  _cameraFlipping = false;
+
+  /**
+   * The front/back camera button on the self-view thumbnail
+   * (`showCameraFlip`). A press on it starts no thumbnail drag.
+   */
+  _renderCameraFlipButton() {
+    if (
+      !showCameraFlip({
+        phone: this._phone,
+        cameraOn: this._cameraOn,
+        videoInputCount: this._videoInputDevices.value?.length ?? 0,
+      })
+    ) {
+      return html``;
+    }
+    const flip = async () => {
+      if (this._cameraFlipping) return;
+      this._cameraFlipping = true;
+      this.requestUpdate();
+      try {
+        await this.streamsStore.flipCamera();
+      } finally {
+        this._cameraFlipping = false;
+        this.requestUpdate();
+      }
+    };
+    return html`
+      <button
+        class="camera-flip"
+        title=${msg('Switch camera')}
+        aria-label=${msg('Switch camera')}
+        ?disabled=${this._cameraFlipping}
+        @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
+        @dblclick=${(e: Event) => e.stopPropagation()}
+        @click=${(e: Event) => {
+          e.stopPropagation();
+          flip();
+        }}
+      >
+        <sl-icon .src=${wrapPathInSvg(mdiCameraFlipOutline)}></sl-icon>
+      </button>
+    `;
+  }
+
   /**
    * The own tile. In the grid it renders inside .videos-container; as a
    * thumbnail (selfTilePlacement) it renders after it, because the
@@ -5058,7 +5160,7 @@ export class RoomView extends LitElement {
     const myModuleContext: ModuleRenderContext = {
       isMe: true,
       connected: true,
-      circleView: this._circleView,
+      circleView: this._tileIsCircle(this._selfPlacement() !== 'thumbnail'),
       streamsStore: this.streamsStore,
       myPubKeyB64,
     };
@@ -5077,7 +5179,7 @@ export class RoomView extends LitElement {
     style="${selfPlacement === 'hidden' ? 'display: none;' : ''}${thumbPos
       ? `left: ${thumbPos.x}px; top: ${thumbPos.y}px;`
       : ''}"
-    class="video-container ${selfPlacement === 'thumbnail' ? 'self-thumbnail' : this.idToLayout('my-own-stream')}${this._circleView ? '' : ' square-view'}"
+    class="video-container ${selfPlacement === 'thumbnail' ? 'self-thumbnail' : this.idToLayout('my-own-stream')}${this._tileIsCircle(selfPlacement !== 'thumbnail') ? '' : ' square-view'}"
     @pointerdown=${selfPlacement === 'thumbnail'
       ? (e: PointerEvent) => this._startSelfThumbDrag(e)
       : undefined}
@@ -5100,7 +5202,9 @@ export class RoomView extends LitElement {
           muted
           style="${this._cameraOn
             ? ''
-            : 'display: none;'}; transform: scaleX(-1);"
+            : 'display: none;'}${selfViewMirrored(this.streamsStore.cameraSource?.facing)
+            ? '; transform: scaleX(-1);'
+            : ''}"
           id="my-own-stream"
           class="video-el"
         ></video>
@@ -5129,8 +5233,10 @@ export class RoomView extends LitElement {
     <!-- Module overlays (self) -->
     ${this.renderModuleOverlays(myPubKeyB64, myModuleContext)}
 
+    ${selfPlacement === 'thumbnail' ? this._renderCameraFlipButton() : html``}
+
     <!-- Icons and Avatar/nickname for circle view (centered, stacked) -->
-    ${this._circleView
+    ${this._tileIsCircle(selfPlacement !== 'thumbnail')
       ? html`
           <div
             class="tile-meta circle"
@@ -5346,7 +5452,7 @@ export class RoomView extends LitElement {
       <div
         class="videos-container${splitMode ? ' split-mode' : ''}${autoGrid
           ? ' auto-grid'
-          : ''}"
+          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}"
         style="${autoGrid && this._gridCols > 0
           ? (() => {
               // Same tile-count authority as _updateGrid and idToLayout.
@@ -6098,12 +6204,42 @@ export class RoomView extends LitElement {
         -webkit-touch-callout: none;
         top: calc(10px + env(safe-area-inset-top, 0px));
         left: calc(10px + env(safe-area-inset-left, 0px));
-        z-index: 8;
+        /* Above the split line between shares and people (.resize-handle,
+           10), below the sheet and dialogs (20). Field report 2026-12-17. */
+        z-index: 12;
         /* 96px on a phone, larger in a wide window. */
         width: clamp(96px, 15vw, 200px);
         height: auto;
         margin: 0;
         box-shadow: 0 0 6px 2px #050b21;
+      }
+      /* The front/back camera button (_renderCameraFlipButton), top
+         right of the thumbnail, above the video and the tile chrome. */
+      .video-container.self-thumbnail .camera-flip {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        z-index: 11;
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.55);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      .video-container.self-thumbnail .camera-flip sl-icon {
+        width: 20px;
+        height: 20px;
+      }
+      .video-container.self-thumbnail .camera-flip:disabled {
+        opacity: 0.5;
+        cursor: default;
       }
       .video-container.self-thumbnail.square-view {
         width: clamp(81px, 12.5vw, 170px);
@@ -6342,8 +6478,8 @@ export class RoomView extends LitElement {
         padding-top: 5px;
         /* The fixed toolbar's strip: shares, the resize handle and the
            people panel all end above it, so the toolbar covers none of
-           them. Same 90px the auto grid reserves. */
-        padding-bottom: 90px;
+           them. Same reserve as the auto grid. */
+        padding-bottom: var(--toolbar-reserve, 90px);
         box-sizing: border-box;
       }
       @media (min-aspect-ratio: 1/1) {
@@ -6387,7 +6523,7 @@ export class RoomView extends LitElement {
         right: 0;
         bottom: 0;
         /* A maximized share ends above the fixed toolbar. */
-        padding-bottom: 90px;
+        padding-bottom: var(--toolbar-reserve, 90px);
         z-index: 2;
         /* With a PEOPLE tile maximized every share in here is hidden and
            the panel is an empty box over that tile: it must not take the
@@ -6571,10 +6707,14 @@ export class RoomView extends LitElement {
         /* Seen by floating-ui (hoisted tooltips): container-type-containment.test.ts */
         contain: layout;
         box-sizing: border-box;
-        padding-bottom: 90px;
+        /* The fixed toolbar's strip (toolbarReserve, layout.ts). */
+        padding-bottom: var(--toolbar-reserve, 90px);
         overflow-y: auto;
         overflow-x: hidden;
-        scrollbar-gutter: stable;
+        /* both-edges: the strip a classic scrollbar takes (Linux, Windows)
+           is kept on the left too, so the tiles stay centered; with it on
+           the right only, the right margin was 15px wider (2026-12-17). */
+        scrollbar-gutter: stable both-edges;
       }
 
       /* Area-maximizing tile size. JS picks --cols/--rows (from the container
@@ -6597,6 +6737,29 @@ export class RoomView extends LitElement {
         );
         min-width: 0;
         max-width: 100cqw;
+      }
+
+      /* Tiles that fill the room (decideTileFill, layout.ts): 1/cols of
+         the width and 1/rows of the height, the video cropped by
+         object-fit: cover. A filled tile is always a rectangle
+         (_tileIsCircle). aspect-ratio: auto drops 16:9; the selector
+         outranks the auto-grid width rule above and .single. Field reports
+         2026-12-17. */
+      /* Filled tiles fit the room, so nothing scrolls and no scrollbar
+         strip is kept: the margins are equal and the tiles use the full
+         width. */
+      .videos-container.auto-grid.fill-tiles {
+        overflow-y: hidden;
+        scrollbar-gutter: auto;
+      }
+      .videos-container.auto-grid.fill-tiles
+        .video-container.square-view:not(.self-thumbnail):not(.maximized):not(.screen-share) {
+        aspect-ratio: auto;
+        width: calc(100cqw / var(--cols, 1) - 14px);
+        height: calc(100cqh / var(--rows, 1) - 14px);
+        min-width: 0;
+        max-width: none;
+        max-height: none;
       }
 
       /* When the last row has a single item (JS sets --last-spans=cols), have

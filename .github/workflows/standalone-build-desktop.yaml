@@ -26,6 +26,11 @@ on:
         type: boolean
         default: false
 
+env:
+  # Read by ui/vite.config.ts (__APP_BUILD__): the stand-alone About dialog
+  # shows it.
+  PRESENCE_BUILD_NUMBER: ${{ inputs.build_number }}
+
 jobs:
   build:
     strategy:

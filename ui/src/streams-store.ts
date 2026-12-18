@@ -686,6 +686,7 @@ export class StreamsStore {
       mediaDevices: this.deps.mediaDevices,
       changeMicDevice: id => this.micSource.changeDevice(id),
       changeCameraDevice: id => this.cameraSource.changeDevice(id),
+      flipCamera: () => this.cameraSource.flipFacing(),
       setPlayoutSink: id => this.micSource.setOutputDevice(id),
       broadcastRtcAction: a => this._broadcastRtcAction(a),
       logAgentEvent: e => this.logger.logAgentEvent(e),
@@ -2044,6 +2045,11 @@ export class StreamsStore {
 
   async changeVideoInput(deviceId: string) {
     return this.mediaSettings.changeVideoInput(deviceId);
+  }
+
+  /** The other camera of a phone (`MediaSettings.flipCamera`). */
+  async flipCamera(): Promise<boolean> {
+    return this.mediaSettings.flipCamera();
   }
 
   async videoOn() {

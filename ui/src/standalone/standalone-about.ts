@@ -1,0 +1,142 @@
+/**
+ * The stand-alone app's About dialog, opened from the logo and title of the
+ * home screen (`ui/src/standalone/standalone-home.ts`). It names the version
+ * and the build, so a tester can say which build they run, and links to the
+ * issue tracker. The build number is the release workflow's (the Play
+ * versionCode and the TestFlight build, `__APP_BUILD__` in
+ * `ui/vite.config.ts`); a local build has none.
+ */
+import { LitElement, css, html } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import { sharedStyles } from '../sharedStyles';
+
+export const COPYRIGHT_COPY = '© 2023–2026 Lightningrod Labs';
+export const LICENSE_COPY = 'Licensed under the Cryptographic Autonomy License version 1.0 (CAL-1.0).';
+
+/** "Version 0.17.6 (build 110)", or "(local build)" with no build number. */
+export function describeBuild(version: string, build: string): string {
+  return `Version ${version} (${build ? `build ${build}` : 'local build'})`;
+}
+
+@customElement('standalone-about')
+export class StandaloneAbout extends LitElement {
+  @property() version = '';
+  @property() build = '';
+  @property() issuesUrl = '';
+  /** Opens the issue tracker in the system browser. */
+  @property({ attribute: false }) openIssues!: () => Promise<void>;
+
+  private _close() {
+    this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
+  }
+
+  private _onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') this._close();
+  };
+
+  connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener('keydown', this._onKey);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener('keydown', this._onKey);
+    super.disconnectedCallback();
+  }
+
+  firstUpdated() {
+    this.shadowRoot?.querySelector<HTMLButtonElement>('#about-close')?.focus();
+  }
+
+  render() {
+    return html`
+      <div class="backdrop" @click=${(e: Event) => e.target === e.currentTarget && this._close()}>
+        <div class="dialog secondary-font" role="dialog" aria-modal="true" aria-label="About Presence">
+          <div class="head">
+            <img src="icon.png" alt="" class="logo" />
+            <span id="about-title" class="title primary-font">presence</span>
+          </div>
+          <div id="about-version">${describeBuild(this.version, this.build)}</div>
+          <div class="small">${COPYRIGHT_COPY}</div>
+          <div class="small">${LICENSE_COPY}</div>
+          <div class="small">
+            Report a problem or an idea:
+            <a
+              id="about-issues"
+              href=${this.issuesUrl}
+              @click=${(e: Event) => {
+                e.preventDefault();
+                this.openIssues().catch(err => console.warn('Could not open the issue tracker', err));
+              }}
+              >${this.issuesUrl}</a
+            >
+          </div>
+          <div class="small">Include the version and build above in a report.</div>
+          <button id="about-close" @click=${() => this._close()}>Close</button>
+        </div>
+      </div>
+    `;
+  }
+
+  static styles = [
+    sharedStyles,
+    css`
+      .backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        box-sizing: border-box;
+        z-index: 10;
+      }
+      .dialog {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        max-width: 420px;
+        width: 100%;
+        background: #383d5c;
+        color: #c8ddf9;
+        border-radius: 12px;
+        padding: 16px;
+        box-sizing: border-box;
+        font-size: 16px;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .logo {
+        width: 40px;
+        height: 40px;
+      }
+      .title {
+        font-family: 'Pacifico', sans-serif;
+        font-size: 26px;
+      }
+      .small {
+        font-size: 14px;
+        color: #a7b0d6;
+        overflow-wrap: anywhere;
+      }
+      a {
+        color: #c8ddf9;
+      }
+      button {
+        align-self: flex-end;
+        background: linear-gradient(#2a4a8f, #1a3060);
+        color: #ffffff;
+        border: none;
+        border-radius: 20px;
+        padding: 8px 16px;
+        font-size: 16px;
+        font-family: inherit;
+        cursor: pointer;
+      }
+    `,
+  ];
+}

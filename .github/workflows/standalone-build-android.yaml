@@ -10,6 +10,14 @@ name: standalone-build-android
 # Called by standalone-release.yaml, which owns the GitHub release. This
 # workflow only builds and uploads the APK as the workflow artifact
 # presence-standalone-android-<build number>.
+#
+# With `aab`, a second job builds the release AAB for Google Play, with the
+# build number as its versionCode. With `sign` it is signed with the upload
+# key from repository secrets; without it the AAB is unsigned and the job
+# reads no release secret, so a pull request never has the key on disk. It is uploaded as the artifact presence-play-aab-<build
+# number>, a name outside the release workflow's download pattern, so the AAB
+# is not attached to the GitHub release. See apps/standalone/MOBILE.md,
+# "Google Play".
 on:
   workflow_call:
     inputs:
@@ -22,11 +30,24 @@ on:
         required: false
         type: string
         default: ''
+      aab:
+        description: 'Also build the signed release AAB for Google Play'
+        required: false
+        type: boolean
+        default: false
+      sign:
+        description: 'Sign the AAB with the upload key; the job fails when the secrets are missing. Without it the AAB is unsigned'
+        required: false
+        type: boolean
+        default: false
 
 # whisper-rs-sys uses the bindings it ships, so no job needs libclang
 # (apps/standalone/src-tauri/.cargo/config.toml).
 env:
   WHISPER_DONT_GENERATE_BINDINGS: '1'
+  # Read by ui/vite.config.ts (__APP_BUILD__): the stand-alone About dialog
+  # shows it.
+  PRESENCE_BUILD_NUMBER: ${{ inputs.build_number }}
 
 jobs:
   android:
@@ -109,3 +130,184 @@ jobs:
         with:
           name: presence-standalone-android-${{ inputs.build_number }}
           path: out/*
+
+  # The release AAB for Google Play. A separate job, because a release build
+  # compiles the Rust crates again in the release profile.
+  aab:
+    if: inputs.aab
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The SHA-256 fingerprint of the upload key, the certificate registered
+      # for org.lightningrodlabs.presence in Play Console (Android developer
+      # verification, 2026-12-17). Play signs installs with its own app
+      # signing key. A signed AAB must carry this one. If the upload key is
+      # reset, this becomes the new upload key's fingerprint.
+      REGISTERED_SHA256: '7C:82:F3:32:76:DD:E5:8F:EC:48:00:73:5D:E5:49:6B:95:0C:C7:B7:0D:7E:A9:93:24:CE:9F:FC:0A:91:F0:AA'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          large-packages: false
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: cachix/cachix-action@v15
+        with:
+          name: holochain-ci
+          skipPush: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/standalone/src-tauri -> target
+          key: android-release-${{ hashFiles('flake.lock') }}
+          cache-on-failure: true
+
+      - run: nix develop .#tauriAndroid -c npm ci
+
+      - name: The released happ of this version
+        run: nix develop .#tauriAndroid -c npm run fetch:happ
+
+      # Only with `sign`, so a pull request run never reads a release secret.
+      # gen/android/keystore.properties (gitignored) names the keystore and
+      # the alias for app/build.gradle.kts. The passwords stay in the
+      # environment of the steps that need them (ANDROID_RELEASE_KEYSTORE_
+      # PASSWORD and ANDROID_RELEASE_KEY_PASSWORD, read by the Gradle file),
+      # because a properties file treats a backslash as an escape. The
+      # keystore is written outside the checkout.
+      - name: The release key
+        id: key
+        if: inputs.sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::The secrets ANDROID_RELEASE_KEYSTORE_BASE64, ANDROID_RELEASE_KEYSTORE_PASSWORD and ANDROID_RELEASE_KEY_ALIAS are needed for a signed AAB (apps/standalone/MOBILE.md, Google Play)."
+            exit 1
+          fi
+          KEYSTORE="$RUNNER_TEMP/presence-release.jks"
+          (umask 077 && printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE")
+          (umask 077 && {
+            echo "storeFile=$KEYSTORE"
+            echo "keyAlias=$KEY_ALIAS"
+          } > apps/standalone/src-tauri/gen/android/keystore.properties)
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: No release key on this run
+        if: ${{ !inputs.sign }}
+        run: echo "::notice::Not signed (sign is false). Play Console refuses an unsigned AAB."
+
+      # Fails in minutes, not after the Rust build, on a wrong store password,
+      # key password, alias or keystore, and on a keystore whose certificate
+      # is not the registered one. jarsigner opens the key with the key
+      # password the way the Gradle signing does; keytool -list checks only
+      # the store password.
+      - name: The release key opens and is the registered one
+        if: steps.key.outputs.signed == 'true'
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD || secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+        run: |
+          KEYSTORE="$RUNNER_TEMP/presence-release.jks"
+          FINGERPRINT=$(nix develop .#tauriAndroid -c keytool -list -v -keystore "$KEYSTORE" \
+            -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | awk '/SHA256:/ {print $2; exit}') \
+            || FINGERPRINT=""
+          if [ "$FINGERPRINT" != "$REGISTERED_SHA256" ]; then
+            echo "::error::The keystore did not open, or its key '$KEY_ALIAS' is $FINGERPRINT, not the registered key $REGISTERED_SHA256."
+            exit 1
+          fi
+          PROBE="$RUNNER_TEMP/key-probe"
+          rm -rf "$PROBE" && mkdir -p "$PROBE"
+          echo probe > "$PROBE/probe.txt"
+          (cd "$PROBE" && zip -q probe.jar probe.txt)
+          if ! nix develop .#tauriAndroid -c jarsigner -keystore "$KEYSTORE" -storepass:env STORE_PASSWORD \
+              -keypass:env KEY_PASSWORD "$PROBE/probe.jar" "$KEY_ALIAS" > "$PROBE/out.txt" 2>&1; then
+            echo "::error::The key '$KEY_ALIAS' did not open with ANDROID_RELEASE_KEY_PASSWORD (or the keystore password, when that secret is empty)."
+            rm -rf "$PROBE"
+            exit 1
+          fi
+          rm -rf "$PROBE"
+          echo "The release key opens and is the registered one."
+
+      # arm64 only, like the APK. The versionCode is the build number, the
+      # same number TestFlight gets, so every upload of one version is new to
+      # Play.
+      - name: Build
+        env:
+          VERSION_CODE: ${{ inputs.build_number }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ inputs.sign && secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD || '' }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ inputs.sign && (secrets.ANDROID_RELEASE_KEY_PASSWORD || secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD) || '' }}
+        run: |
+          nix develop .#tauriAndroid -c npm run tauri -w apps/standalone -- android build --aab --target aarch64 \
+            --config "{\"bundle\":{\"android\":{\"versionCode\":${VERSION_CODE}}}}"
+
+      - name: Collect the AAB
+        env:
+          SUFFIX: ${{ inputs.file_suffix }}
+        run: |
+          mkdir -p out
+          VERSION=$(node -p "require('./ui/package.json').version")
+          AAB=$(find apps/standalone/src-tauri/gen/android/app/build/outputs/bundle -name '*.aab' | head -n 1)
+          test -n "$AAB"
+          cp "$AAB" "out/Presence_${VERSION}_android${SUFFIX}.aab"
+          ls -l out
+
+      # Play requires native libraries aligned to 16 KB pages for apps that
+      # target SDK 35 or later. Every LOAD segment must be aligned to at least
+      # 0x4000.
+      - name: Native libraries are aligned to 16 KB
+        run: |
+          rm -rf "$RUNNER_TEMP/aab" && mkdir -p "$RUNNER_TEMP/aab"
+          unzip -q out/*.aab 'base/lib/*' -d "$RUNNER_TEMP/aab"
+          nix develop .#tauriAndroid -c bash -c '
+            # ANDROID_NDK_HOME is a symlink in the nix store, which find
+            # does not follow, so name the tool by its path.
+            READELF=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf 2>/dev/null | head -n 1)
+            test -x "$READELF" || { echo "::error::llvm-readelf not found under ANDROID_NDK_HOME=$ANDROID_NDK_HOME"; exit 1; }
+            test -n "$(find "$RUNNER_TEMP/aab" -name "*.so")" || { echo "::error::no native libraries in the AAB"; exit 1; }
+            bad=0
+            for so in $(find "$RUNNER_TEMP/aab" -name "*.so"); do
+              ok=1
+              for align in $("$READELF" -lW "$so" | awk "\$1==\"LOAD\" {print \$NF}"); do
+                if [ $((align)) -lt $((0x4000)) ]; then
+                  echo "::error::$(basename "$so"): a LOAD segment is aligned to $align"
+                  bad=1
+                  ok=0
+                fi
+              done
+              [ $ok = 1 ] && echo "$(basename "$so"): ok"
+            done
+            exit $bad'
+
+      - name: The AAB carries the registered key
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          FINGERPRINT=$(nix develop .#tauriAndroid -c keytool -printcert -jarfile out/*.aab | awk '/SHA256:/ {print $2; exit}')
+          echo "Signed with $FINGERPRINT"
+          if [ "$FINGERPRINT" != "$REGISTERED_SHA256" ]; then
+            echo "::error::The AAB is signed with $FINGERPRINT, not the registered key $REGISTERED_SHA256."
+            exit 1
+          fi
+
+      - name: Remove the key from the runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/presence-release.jks" apps/standalone/src-tauri/gen/android/keystore.properties
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: presence-play-aab-${{ inputs.build_number }}
+          path: out/*.aab
