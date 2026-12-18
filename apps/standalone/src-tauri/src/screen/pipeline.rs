@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_app as gst_app;
+use gstreamer_video as gst_video;
 
 use super::frame::FrameSlot;
 use super::policy::{capped_spec, decide_step, quality_percent, Spec, Step};
@@ -66,7 +67,11 @@ fn source_caps() -> gst::Caps {
     gst::Caps::builder("video/x-raw").field("format", gst::List::new(["BGRx", "BGRA"])).build()
 }
 
-/// The source format the start negotiated.
+/// The source format the start negotiated: the PipeWire stream's size,
+/// which for a window share on Mutter is the monitor's. The window's size is
+/// a per-buffer crop, not known when the start answers; each frame carries
+/// its own size in its header. The page uses these fields only for its
+/// `ScreenCapture` log line (`ui/src/streams-store.ts`, `_logScreenCapture`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Negotiated {
     pub width: u32,
@@ -98,6 +103,90 @@ fn bus_end(pipeline: &gst::Pipeline) -> Option<String> {
 
 fn make(name: &str) -> Result<gst::Element, String> {
     gst::ElementFactory::make(name).build().map_err(|e| format!("{name}: {e}"))
+}
+
+/// The region of a `bw` x `bh` buffer to send: the buffer's crop meta
+/// (Mutter marks a window inside a monitor-size buffer with one), clamped to
+/// the buffer, or the whole buffer when it has none. `None` for an empty
+/// region, which is not encoded.
+pub fn crop_rect(bw: u32, bh: u32, crop: Option<(u32, u32, u32, u32)>) -> Option<(u32, u32, u32, u32)> {
+    clamp_rect(bw, bh, crop.unwrap_or((0, 0, bw, bh)))
+}
+
+/// `rect` clamped to a `bw` x `bh` buffer; `None` when nothing is left.
+pub fn clamp_rect(bw: u32, bh: u32, rect: (u32, u32, u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (x, y, w, h) = rect;
+    if x >= bw || y >= bh {
+        return None;
+    }
+    let w = w.min(bw - x);
+    let h = h.min(bh - y);
+    (w > 0 && h > 0).then_some((x, y, w, h))
+}
+
+/// The rows of `rect` copied out of plane data whose first row starts at
+/// `offset` and whose rows are `stride` bytes apart, `bpp` bytes a pixel.
+/// `None` when the data is too short for the rect.
+pub fn copy_region(data: &[u8], offset: usize, stride: usize, bpp: usize, rect: (u32, u32, u32, u32)) -> Option<Vec<u8>> {
+    let (x, y, w, h) = rect;
+    let (x, y, w, h) = (
+        usize::try_from(x).ok()?,
+        usize::try_from(y).ok()?,
+        usize::try_from(w).ok()?,
+        usize::try_from(h).ok()?,
+    );
+    let row = w.checked_mul(bpp)?;
+    let mut out = Vec::with_capacity(row.checked_mul(h)?);
+    for r in y..y.checked_add(h)? {
+        let start = offset.checked_add(r.checked_mul(stride)?)?.checked_add(x.checked_mul(bpp)?)?;
+        out.extend_from_slice(data.get(start..start.checked_add(row)?)?);
+    }
+    Some(out)
+}
+
+/// Bytes per pixel of the formats the capsfilter lets through (R3).
+const BYTES_PER_PIXEL: usize = 4;
+
+/// The part `rect` of a captured BGRx/BGRA `buffer` described by `caps`, as
+/// a new buffer and the caps that describe it. `rect` is clamped to the
+/// buffer; `None` when nothing is left. Rows are read at the buffer's
+/// VideoMeta stride and offset when it has one. Where the rect comes from
+/// is the caller's business: today the compositor's crop ([`crop_rect`]); a
+/// user-chosen area would pass its own rect intersected with that one.
+///
+/// A rect that covers the whole buffer passes the buffer through uncopied
+/// (videoconvert reads its VideoMeta); any other rect copies its rows, at
+/// most one frame of bytes, once per sent frame.
+pub fn crop_buffer(
+    caps: &gst::CapsRef,
+    buffer: &gst::Buffer,
+    rect: (u32, u32, u32, u32),
+) -> Result<Option<(gst::Caps, gst::Buffer)>, String> {
+    let (bw, bh) = caps_size(caps).ok_or("captured caps have no size")?;
+    let Some(rect) = clamp_rect(bw, bh, rect) else { return Ok(None) };
+    if rect == (0, 0, bw, bh) {
+        return Ok(Some((caps.to_owned(), buffer.clone())));
+    }
+    let (offset, stride) = match buffer.meta::<gst_video::VideoMeta>() {
+        Some(m) => (
+            *m.offset().first().ok_or("a video meta with no plane")?,
+            usize::try_from(*m.stride().first().ok_or("a video meta with no plane")?)
+                .map_err(|_| "a negative stride")?,
+        ),
+        None => (
+            0,
+            usize::try_from(bw).map_err(|e| e.to_string())?.checked_mul(BYTES_PER_PIXEL).ok_or("width overflow")?,
+        ),
+    };
+    let map = buffer.map_readable().map_err(|e| e.to_string())?;
+    let rows = copy_region(map.as_slice(), offset, stride, BYTES_PER_PIXEL, rect).ok_or("the buffer is shorter than its crop")?;
+    let mut out_caps = caps.to_owned();
+    {
+        let st = out_caps.make_mut().structure_mut(0).ok_or("captured caps have no structure")?;
+        st.set("width", i32::try_from(rect.2).map_err(|e| e.to_string())?);
+        st.set("height", i32::try_from(rect.3).map_err(|e| e.to_string())?);
+    }
+    Ok(Some((out_caps, gst::Buffer::from_mut_slice(rows))))
 }
 
 struct Capture {
@@ -199,16 +288,28 @@ impl Encoder {
         self.out = Some((w, h));
     }
 
-    fn encode(&mut self, sample: gst::Sample) -> Result<(u16, u16, Vec<u8>), String> {
-        let caps = sample.caps_owned().ok_or("a captured buffer has no caps")?;
+    /// The JPEG of `sample`'s crop; `None` when its crop is empty (no frame).
+    fn encode(&mut self, sample: gst::Sample) -> Result<Option<(u16, u16, Vec<u8>)>, String> {
+        let caps = sample.caps().ok_or("a captured buffer has no caps")?;
+        let format = caps.structure(0).and_then(|s| s.get::<String>("format").ok());
+        if !matches!(format.as_deref(), Some("BGRx" | "BGRA")) {
+            return Err("a captured buffer is not BGRx or BGRA".into());
+        }
+        let buffer = sample.buffer_owned().ok_or("a captured sample has no buffer")?;
+        let (bw, bh) = caps_size(caps).ok_or("captured caps have no size")?;
+        // Mutter sends a window as a monitor-size buffer with a crop meta;
+        // the crop can change on every buffer (the window moves or resizes).
+        let crop = buffer.meta::<gst_video::VideoCropMeta>().map(|m| m.rect());
+        let Some(rect) = crop_rect(bw, bh, crop) else { return Ok(None) };
+        let Some((caps, buffer)) = crop_buffer(caps, &buffer, rect)? else { return Ok(None) };
         if self.src_caps.as_ref() != Some(&caps) {
-            // R4: the source changed size (a resized window), or this is the first.
-            self.src_size = caps_size(&caps).ok_or("captured caps have no size")?;
+            // R4: the cropped size changed (a resized or moved window, a
+            // resized stream), or this is the first.
+            self.src_size = caps_size(&caps).ok_or("cropped caps have no size")?;
             self.src.set_caps(Some(&caps));
             self.src_caps = Some(caps);
             self.set_out();
         }
-        let buffer = sample.buffer_owned().ok_or("a captured sample has no buffer")?;
         // A JPEG of an earlier encode that timed out must not answer this one.
         while self.sink.try_pull_sample(gst::ClockTime::ZERO).is_some() {}
         self.src.push_buffer(buffer).map_err(|e| format!("push: {e}"))?;
@@ -220,7 +321,7 @@ impl Encoder {
         let w = u16::try_from(w).map_err(|_| "JPEG width out of range")?;
         let h = u16::try_from(h).map_err(|_| "JPEG height out of range")?;
         let map = out.buffer().ok_or("the JPEG sample has no buffer")?.map_readable().map_err(|e| e.to_string())?;
-        Ok((w, h, map.as_slice().to_vec()))
+        Ok(Some((w, h, map.as_slice().to_vec())))
     }
 }
 
@@ -370,10 +471,13 @@ fn run(capture: &Capture, mut encoder: Encoder, mut spec: Spec, slot: &FrameSlot
         let now = now_ms();
         match (decide_step(now, last_emit, period, pending.is_some()), pending) {
             (Step::Encode, Some(sample)) => match encoder.encode(sample) {
-                Ok((w, h, jpeg)) => {
+                Ok(Some((w, h, jpeg))) => {
                     slot.put(w, h, jpeg);
                     last_emit = Some(now);
                 }
+                // An empty crop is no frame: the next due step repeats the
+                // last frame, or keeps waiting for a first one.
+                Ok(None) => {}
                 Err(e) => {
                     log::warn!("screen capture encode failed: {e}");
                     slot.end();
@@ -533,5 +637,192 @@ mod tests {
         let src = fake_source();
         let r = FrameStream::start(src.upcast(), None, spec(100, 64), Arc::new(FrameSlot::new()));
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn crop_rect_table() {
+        let rows = [
+            // No meta: the whole buffer.
+            (2560, 1600, None, Some((0, 0, 2560, 1600))),
+            // The field case: a window in the corner, odd width.
+            (2560, 1600, Some((0, 0, 1159, 872)), Some((0, 0, 1159, 872))),
+            (320, 200, Some((13, 7, 115, 87)), Some((13, 7, 115, 87))),
+            // Clamped to the buffer.
+            (320, 200, Some((300, 190, 100, 100)), Some((300, 190, 20, 10))),
+            (320, 200, Some((0, 0, u32::MAX, u32::MAX)), Some((0, 0, 320, 200))),
+            // Empty: not encoded.
+            (320, 200, Some((10, 10, 0, 5)), None),
+            (320, 200, Some((10, 10, 5, 0)), None),
+            (320, 200, Some((320, 0, 10, 10)), None),
+            (320, 200, Some((0, 200, 10, 10)), None),
+            (0, 0, None, None),
+        ];
+        for (bw, bh, crop, want) in rows {
+            assert_eq!(crop_rect(bw, bh, crop), want, "{bw}x{bh} {crop:?}");
+        }
+    }
+
+    #[test]
+    fn copy_region_reads_rows_at_the_stride_and_offset() {
+        // 3x3 pixels of 1 byte, stride 5, offset 2: row r col c = 10*r + c.
+        let mut data = vec![0u8; 2 + 5 * 3];
+        for r in 0..3 {
+            for c in 0..3 {
+                data[2 + 5 * r + c] = u8::try_from(10 * r + c).unwrap();
+            }
+        }
+        assert_eq!(copy_region(&data, 2, 5, 1, (1, 1, 2, 2)), Some(vec![11, 12, 21, 22]));
+        assert_eq!(copy_region(&data, 2, 5, 1, (0, 0, 3, 1)), Some(vec![0, 1, 2]));
+        assert_eq!(copy_region(&data, 2, 5, 1, (0, 2, 3, 2)), None, "past the end");
+        assert_eq!(copy_region(&data[..9], 2, 5, 1, (0, 1, 3, 1)), None, "short data");
+    }
+
+    /// Pushes a `w` x `h` BGRx buffer whose rows are `stride` bytes apart
+    /// (declared in a VideoMeta), white inside `region` and black outside,
+    /// with `crop` as its VideoCropMeta when given.
+    fn push_marked(
+        src: &gst_app::AppSrc,
+        w: u32,
+        h: u32,
+        stride: usize,
+        region: (u32, u32, u32, u32),
+        crop: Option<(u32, u32, u32, u32)>,
+    ) {
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", "BGRx")
+            .field("width", i32::try_from(w).unwrap())
+            .field("height", i32::try_from(h).unwrap())
+            .field("framerate", gst::Fraction::new(0, 1))
+            .build();
+        src.set_caps(Some(&caps));
+        let (wu, hu) = (usize::try_from(w).unwrap(), usize::try_from(h).unwrap());
+        let mut data = vec![0u8; stride * hu];
+        let (rx, ry, rw, rh) = region;
+        for y in ry..ry + rh {
+            for x in rx..rx + rw {
+                let i = usize::try_from(y).unwrap() * stride + usize::try_from(x).unwrap() * 4;
+                data[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        assert!(wu * 4 <= stride);
+        let mut buf = gst::Buffer::from_mut_slice(data);
+        {
+            let b = buf.get_mut().unwrap();
+            gst_video::VideoMeta::add_full(
+                b,
+                gst_video::VideoFrameFlags::empty(),
+                gst_video::VideoFormat::Bgrx,
+                w,
+                h,
+                &[0],
+                &[i32::try_from(stride).unwrap()],
+            )
+            .unwrap();
+            if let Some(c) = crop {
+                gst_video::VideoCropMeta::add(b, c);
+            }
+        }
+        src.push_buffer(buf).unwrap();
+    }
+
+    /// Decodes a JPEG to BGRx through jpegdec: (w, h, pixels).
+    fn decode(jpeg: &[u8]) -> (usize, usize, Vec<u8>) {
+        let p = gst::parse::launch(
+            "appsrc name=in caps=image/jpeg ! jpegdec ! videoconvert ! video/x-raw,format=BGRx ! appsink name=out sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let src = p.by_name("in").unwrap().downcast::<gst_app::AppSrc>().unwrap();
+        let sink = p.by_name("out").unwrap().downcast::<gst_app::AppSink>().unwrap();
+        p.set_state(gst::State::Playing).unwrap();
+        src.push_buffer(gst::Buffer::from_slice(jpeg.to_vec())).unwrap();
+        src.end_of_stream().unwrap();
+        let sample = sink.try_pull_sample(gst::ClockTime::from_seconds(5)).expect("decoded");
+        let (w, h) = caps_size(sample.caps().unwrap()).unwrap();
+        let px = sample.buffer().unwrap().map_readable().unwrap().as_slice().to_vec();
+        p.set_state(gst::State::Null).unwrap();
+        (usize::try_from(w).unwrap(), usize::try_from(h).unwrap(), px)
+    }
+
+    /// The share of pixels whose green is above 200 (white), over a decoded frame.
+    fn white_share(w: usize, h: usize, px: &[u8]) -> f64 {
+        let stride = px.len() / h;
+        let mut white = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                if px[y * stride + x * 4 + 1] > 200 {
+                    white += 1;
+                }
+            }
+        }
+        white as f64 / (w * h) as f64
+    }
+
+    /// Like `start`, with the first buffer from `first`.
+    fn start_with(spec: Spec, first: impl FnOnce(&gst_app::AppSrc) + Send + 'static) -> (FrameStream, gst_app::AppSrc, Arc<FrameSlot>) {
+        let src = fake_source();
+        let slot = Arc::new(FrameSlot::new());
+        let pusher = src.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            first(&pusher);
+        });
+        let (stream, _n) = FrameStream::start(src.clone().upcast(), None, spec, slot.clone()).unwrap();
+        t.join().unwrap();
+        (stream, src, slot)
+    }
+
+    #[test]
+    fn a_window_crop_sends_only_the_window() {
+        // A monitor-size buffer with padded rows and a window at (13, 7),
+        // 115 x 87 (odd width), as Mutter sends a window stream.
+        let crop = (13, 7, 115, 87);
+        let (_s, _src, slot) = start_with(spec(200, 64), move |s| push_marked(s, 320, 200, 320 * 4 + 64, crop, Some(crop)));
+        let f = next(&slot, 0);
+        assert_eq!(header(&f), (false, 64, 48, 1), "the window's fitted size");
+        let (w, h, px) = decode(&f[HEADER_LEN..]);
+        assert_eq!((w, h), (64, 48));
+        assert!(white_share(w, h, &px) > 0.97, "pixels from the window region only");
+    }
+
+    #[test]
+    fn a_crop_that_changes_changes_the_output_size() {
+        let (_s, src, slot) =
+            start_with(spec(150, 64), |s| push_marked(s, 320, 200, 1280, (0, 0, 100, 50), Some((0, 0, 100, 50))));
+        assert_eq!(header(&next(&slot, 0)), (false, 64, 32, 1));
+        // The window moved and became tall.
+        push_marked(&src, 320, 200, 1280, (10, 10, 40, 60), Some((10, 10, 40, 60)));
+        let mut after = 1;
+        let f = loop {
+            let f = next(&slot, after);
+            after = header(&f).3;
+            if !header(&f).0 {
+                break f;
+            }
+            assert!(after < 20, "the moved window never arrived");
+        };
+        assert_eq!(header(&f).1..=header(&f).2, 40..=60);
+        let (w, h, px) = decode(&f[HEADER_LEN..]);
+        assert!(white_share(w, h, &px) > 0.97);
+    }
+
+    #[test]
+    fn a_buffer_without_crop_meta_sends_the_whole_frame() {
+        let (_s, _src, slot) = start_with(spec(200, 64), |s| push_marked(s, 320, 200, 320 * 4 + 64, (0, 0, 320, 200), None));
+        let f = next(&slot, 0);
+        assert_eq!(header(&f), (false, 64, 40, 1));
+        let (w, h, px) = decode(&f[HEADER_LEN..]);
+        assert!(white_share(w, h, &px) > 0.97);
+    }
+
+    #[test]
+    fn an_empty_crop_is_not_a_frame() {
+        let (_s, src, slot) =
+            start_with(spec(150, 64), |s| push_marked(s, 320, 200, 1280, (0, 0, 0, 0), Some((5, 5, 0, 0))));
+        std::thread::sleep(Duration::from_millis(400));
+        push_marked(&src, 320, 200, 1280, (0, 0, 100, 50), Some((0, 0, 100, 50)));
+        // The first frame is the window that had a size.
+        assert_eq!(header(&next(&slot, 0)), (false, 64, 32, 1));
     }
 }
