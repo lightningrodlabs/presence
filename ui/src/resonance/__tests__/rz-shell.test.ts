@@ -174,9 +174,40 @@ describe('rz-shell', () => {
     ).toBe('true');
   });
 
-  it('the main pane shows the placeholder', async () => {
+  it('with the channels Hearth and no selection, the main pane opens general', async () => {
     const { el } = await mountShell();
+    await update(el);
+    const view = el.shadowRoot.querySelector('rz-channel-view') as any;
+    expect(view.channelId).toBe('general');
+    expect(
+      panel(el).shadowRoot.querySelector('.channel-row[data-id="general"]').getAttribute('aria-current')
+    ).toBe('true');
+  });
+
+  it('without the channels Hearth the main pane shows the placeholder', async () => {
+    const { el } = await mountShell();
+    el.channels = undefined;
+    await update(el);
+    expect(el.shadowRoot.querySelector('rz-channel-view')).toBeNull();
     expect(el.shadowRoot.querySelector('.main')!.textContent).toContain('Pick a channel or a room.');
+  });
+
+  it("the space panel's back button opens the home screen (open(null))", async () => {
+    const { el, host } = await mountShell();
+    await update(el);
+    (panel(el).shadowRoot.querySelector('.back') as HTMLElement).click();
+    expect(host.spaces.open.mock.calls).toEqual([[null]]);
+  });
+
+  it('connects where matchMedia is absent', async () => {
+    const saved = window.matchMedia;
+    (window as any).matchMedia = undefined;
+    try {
+      const { el } = await mountShell();
+      expect(el.getAttribute('data-theme')).toBeTruthy();
+    } finally {
+      window.matchMedia = saved;
+    }
   });
 
   it('the Rooms segment lists the main room first, then shared, then private rooms with a lock', async () => {
@@ -278,7 +309,6 @@ describe('presence-app Home arm', () => {
   it('mounts the channel view for the selected channel; its Start call enters the main room', async () => {
     const { el } = await mountShell();
     await update(el);
-    expect(el.shadowRoot.querySelector('rz-channel-view')).toBeNull();
     el.selectedChannel = 'general';
     await update(el);
     const view = el.shadowRoot.querySelector('rz-channel-view') as any;
