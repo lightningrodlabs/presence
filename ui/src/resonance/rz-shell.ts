@@ -15,6 +15,7 @@
 import { LitElement, css, html, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { PresenceHost, SpaceSummary } from '../host/host';
+import { DEFAULT_CHANNEL_ID } from '../hearth/hearth-payload';
 import type { RoomHearth } from '../hearth/room-hearth';
 import type { HearthMessage } from '../hearth/hearth-stream';
 import { summarizeChannels, type ChannelSummary } from './channel-policy';
@@ -66,7 +67,7 @@ export class RzShell extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true;
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
     this.setAttribute('data-theme', decideTheme(readAppearance(window.localStorage), prefersDark));
     void this._loadSpaces();
     if (this.hasUpdated) this._subscribeMessages();
@@ -108,6 +109,11 @@ export class RzShell extends LitElement {
     });
   }
 
+  /** The open channel: the selection, else `general` while the channels Hearth exists. */
+  private _effectiveChannel(): string | undefined {
+    return this.selectedChannel ?? (this.channels ? DEFAULT_CHANNEL_ID : undefined);
+  }
+
   private _openChannel(id: string) {
     this.selectedChannel = id;
     this.dispatchEvent(new CustomEvent('rz-open-channel', { detail: { id }, bubbles: true, composed: true }));
@@ -134,6 +140,7 @@ export class RzShell extends LitElement {
 
   render() {
     const current = this.host?.spaces?.current ?? '';
+    const open = this._effectiveChannel();
     const spaceName = this._spaces.find(s => s.appId === current)?.name ?? '';
     return html`
       <rz-space-list
@@ -150,9 +157,13 @@ export class RzShell extends LitElement {
         .memberCount=${this.memberCount}
         .channels=${this._summaries()}
         .rooms=${this.rooms}
-        .selectedChannel=${this.selectedChannel}
+        .selectedChannel=${open}
         .myPubKey=${this.channels?.myPubKey}
         .nicknameOf=${(agent: string) => this.channels?.nicknameOf(agent)}
+        @rz-open-space=${(e: CustomEvent<{ appId: string | null }>) => {
+          e.stopPropagation();
+          this._openSpace(e.detail.appId);
+        }}
         @rz-open-channel=${(e: CustomEvent<{ id: string }>) => {
           e.stopPropagation();
           this._openChannel(e.detail.id);
@@ -163,10 +174,10 @@ export class RzShell extends LitElement {
         }}
       ></rz-space-panel>
       <main class="main">
-        ${this.selectedChannel && this.channels
+        ${open && this.channels
           ? html`<rz-channel-view
               .hearth=${this.channels}
-              .channelId=${this.selectedChannel}
+              .channelId=${open}
               .spaceName=${spaceName}
               .memberCount=${this.memberCount}
               .mainRoomRole=${MAIN_ROOM_ROLE}
