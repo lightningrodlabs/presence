@@ -6,8 +6,9 @@
 //! - capture: `pipewiresrc ! capsfilter (system-memory BGRx/BGRA) ! appsink
 //!   (max-buffers=1, drop=true)`. The appsink holds only the newest buffer;
 //!   every older one is dropped there, before any conversion (R1, R5).
-//! - encode: `appsrc ! videoconvert ! videoscale ! capsfilter ! jpegenc !
-//!   appsink`, fed one buffer at a time by the thread.
+//! - encode: `appsrc ! videoscale ! capsfilter ! videoconvert ! jpegenc !
+//!   appsink`, fed one buffer at a time by the thread. Scaling comes first,
+//!   so conversion runs at the output size.
 //!
 //! The thread follows [`decide_step`]: the first buffer is encoded when it
 //! arrives; after that a frame is due once per period, and at the due time
@@ -287,7 +288,11 @@ impl Encoder {
             .map_err(|e| e.to_string())?;
         let sink = gst_app::AppSink::builder().sync(false).build();
         sink.set_property("async", false);
-        let chain = [src.upcast_ref(), &convert, &scale, &scaled, &jpeg, sink.upcast_ref()];
+        // Scale first, in the source's own BGRx/BGRA (videoscale keeps the
+        // format; the capsfilter names only the size), then convert the
+        // scaled frame for jpegenc, so a 2560x1600 frame is converted at the
+        // output size, not its own.
+        let chain = [src.upcast_ref(), &scale, &scaled, &convert, &jpeg, sink.upcast_ref()];
         pipeline.add_many(chain).map_err(|e| e.to_string())?;
         gst::Element::link_many(chain).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -723,6 +728,29 @@ mod tests {
         for (size, row, n, want) in rows {
             assert_eq!(derived_stride(size, row, n), want, "{size} {row} {n}");
         }
+    }
+
+    #[test]
+    fn the_encoder_scales_before_it_converts() {
+        // M6: a 2560x1600 frame is scaled in its own BGRx/BGRA before any
+        // conversion, so videoconvert works on the output size.
+        gst::init().unwrap();
+        let e = Encoder::build(&spec(200, 64)).unwrap();
+        let upstream_of = |factory: &str| -> String {
+            let el = e
+                .pipeline
+                .iterate_elements()
+                .into_iter()
+                .filter_map(Result::ok)
+                .find(|el| el.factory().is_some_and(|f| f.name() == factory))
+                .unwrap();
+            let peer = el.static_pad("sink").unwrap().peer().unwrap();
+            // The type, not the factory: the appsrc is built with no factory.
+            peer.parent_element().unwrap().type_().name().to_string()
+        };
+        assert_eq!(upstream_of("videoscale"), "GstAppSrc");
+        assert_eq!(upstream_of("videoconvert"), "GstCapsFilter");
+        assert_eq!(upstream_of("jpegenc"), "GstVideoConvert");
     }
 
     #[test]
