@@ -160,18 +160,33 @@ fn plane_fits(size: usize, offset: usize, stride: usize, row: usize, bh: usize) 
         .is_some_and(|end| end <= size)
 }
 
+/// The row stride of a `size`-byte plane of `rows` rows of `row` bytes with
+/// no VideoMeta: `row` when the size is exactly `row * rows`, else the size
+/// over the rows when that divides evenly and is at least `row` (shared
+/// memory with padded rows). `None` when it fits neither, which is no frame.
+pub fn derived_stride(size: usize, row: usize, rows: usize) -> Option<usize> {
+    if rows == 0 {
+        return None;
+    }
+    if row.checked_mul(rows) == Some(size) {
+        return Some(row);
+    }
+    (size % rows == 0 && size / rows >= row).then_some(size / rows)
+}
+
 /// The part `rect` of a captured BGRx/BGRA `buffer` described by `caps`, as
 /// a new buffer and the caps that describe it. `rect` is clamped to the
 /// buffer; `None` when nothing is left, and `None` when the buffer is
 /// shorter than its caps say (no frame, M4: one bad buffer does not end the
 /// share). Rows are read at the buffer's VideoMeta stride and offset when
-/// it has one. Where the rect comes from
+/// it has one, else at [`derived_stride`] (M7). Where the rect comes from
 /// is the caller's business: today the compositor's crop ([`crop_rect`]); a
 /// user-chosen area would pass its own rect intersected with that one.
 ///
 /// A rect that covers the whole buffer passes the buffer through uncopied
-/// (videoconvert reads its VideoMeta); any other rect copies its rows, at
-/// most one frame of bytes, once per sent frame.
+/// when videoconvert can read it (a VideoMeta, or tight rows); any other
+/// rect, or padded rows with no VideoMeta, copies its rows, at most one
+/// frame of bytes, once per sent frame.
 pub fn crop_buffer(
     caps: &gst::CapsRef,
     buffer: &gst::Buffer,
@@ -179,23 +194,26 @@ pub fn crop_buffer(
 ) -> Result<Option<(gst::Caps, gst::Buffer)>, String> {
     let (bw, bh) = caps_size(caps).ok_or("captured caps have no size")?;
     let Some(rect) = clamp_rect(bw, bh, rect) else { return Ok(None) };
+    let row = usize::try_from(bw).map_err(|e| e.to_string())?.checked_mul(BYTES_PER_PIXEL).ok_or("width overflow")?;
+    let rows_n = usize::try_from(bh).map_err(|e| e.to_string())?;
     let (offset, stride) = match buffer.meta::<gst_video::VideoMeta>() {
         Some(m) => (
             *m.offset().first().ok_or("a video meta with no plane")?,
             usize::try_from(*m.stride().first().ok_or("a video meta with no plane")?)
                 .map_err(|_| "a negative stride")?,
         ),
-        None => (
-            0,
-            usize::try_from(bw).map_err(|e| e.to_string())?.checked_mul(BYTES_PER_PIXEL).ok_or("width overflow")?,
-        ),
+        None => match derived_stride(buffer.size(), row, rows_n) {
+            Some(stride) => (0, stride),
+            None => return Ok(None),
+        },
     };
-    let row = usize::try_from(bw).map_err(|e| e.to_string())?.checked_mul(BYTES_PER_PIXEL).ok_or("width overflow")?;
-    let rows_n = usize::try_from(bh).map_err(|e| e.to_string())?;
     if !plane_fits(buffer.size(), offset, stride, row, rows_n) {
         return Ok(None);
     }
-    if rect == (0, 0, bw, bh) {
+    // A buffer with no VideoMeta and padded rows is copied, because
+    // videoconvert would read it at the tight stride.
+    let readable_whole = buffer.meta::<gst_video::VideoMeta>().is_some() || stride == row;
+    if rect == (0, 0, bw, bh) && readable_whole {
         return Ok(Some((caps.to_owned(), buffer.clone())));
     }
     let map = buffer.map_readable().map_err(|e| e.to_string())?;
@@ -691,6 +709,23 @@ mod tests {
     }
 
     #[test]
+    fn derived_stride_table() {
+        // (size, row, rows, stride)
+        let rows = [
+            (1280 * 200, 1280, 200, Some(1280)),
+            (1344 * 200, 1280, 200, Some(1344)),
+            (1280 * 200 + 7, 1280, 200, None),
+            // Divides evenly but shorter than a row.
+            (1200 * 200, 1280, 200, None),
+            (0, 1280, 0, None),
+            (0, 0, 1, Some(0)),
+        ];
+        for (size, row, n, want) in rows {
+            assert_eq!(derived_stride(size, row, n), want, "{size} {row} {n}");
+        }
+    }
+
+    #[test]
     fn plane_fits_table() {
         // (size, offset, stride, row, rows, fits)
         let rows = [
@@ -735,6 +770,19 @@ mod tests {
         region: (u32, u32, u32, u32),
         crop: Option<(u32, u32, u32, u32)>,
     ) {
+        push_marked_meta(src, w, h, stride, region, crop, true);
+    }
+
+    /// `push_marked`, with the VideoMeta only when `meta`.
+    fn push_marked_meta(
+        src: &gst_app::AppSrc,
+        w: u32,
+        h: u32,
+        stride: usize,
+        region: (u32, u32, u32, u32),
+        crop: Option<(u32, u32, u32, u32)>,
+        meta: bool,
+    ) {
         let caps = gst::Caps::builder("video/x-raw")
             .field("format", "BGRx")
             .field("width", i32::try_from(w).unwrap())
@@ -755,16 +803,18 @@ mod tests {
         let mut buf = gst::Buffer::from_mut_slice(data);
         {
             let b = buf.get_mut().unwrap();
-            gst_video::VideoMeta::add_full(
-                b,
-                gst_video::VideoFrameFlags::empty(),
-                gst_video::VideoFormat::Bgrx,
-                w,
-                h,
-                &[0],
-                &[i32::try_from(stride).unwrap()],
-            )
-            .unwrap();
+            if meta {
+                gst_video::VideoMeta::add_full(
+                    b,
+                    gst_video::VideoFrameFlags::empty(),
+                    gst_video::VideoFormat::Bgrx,
+                    w,
+                    h,
+                    &[0],
+                    &[i32::try_from(stride).unwrap()],
+                )
+                .unwrap();
+            }
             if let Some(c) = crop {
                 gst_video::VideoCropMeta::add(b, c);
             }
@@ -907,6 +957,57 @@ mod tests {
         assert!(!slot.is_ended());
         push(&src, 100, 50, "BGRx");
         // The first frame is the good buffer's, not the corrupted one's.
+        assert_eq!(header(&next(&slot, 0)), (false, 64, 32, 1));
+    }
+
+    /// The share of white pixels in columns `x0..x1` of a decoded frame.
+    fn white_share_cols(w: usize, h: usize, px: &[u8], x0: usize, x1: usize) -> f64 {
+        let stride = px.len() / h;
+        let mut white = 0usize;
+        for y in 0..h {
+            for x in x0..x1.min(w) {
+                if px[y * stride + x * 4 + 1] > 200 {
+                    white += 1;
+                }
+            }
+        }
+        white as f64 / ((x1.min(w) - x0) * h) as f64
+    }
+
+    #[test]
+    fn padded_rows_without_video_meta_are_read_at_the_derived_stride() {
+        // Shared memory with rows padded to 1344 bytes and no VideoMeta:
+        // the stride is the buffer's size over its height (M7).
+        let crop = (13, 7, 115, 87);
+        let (_s, src, slot) =
+            start_with(spec(150, 64), move |s| push_marked_meta(s, 320, 200, 320 * 4 + 64, crop, Some(crop), false));
+        let f = next(&slot, 0);
+        assert_eq!(header(&f), (false, 64, 48, 1));
+        let (w, h, px) = decode(&f[HEADER_LEN..]);
+        assert!(white_share(w, h, &px) > 0.97, "the window's rows, not sheared ones");
+        // The whole buffer, left half white.
+        push_marked_meta(&src, 320, 200, 320 * 4 + 64, (0, 0, 160, 200), None, false);
+        let mut after = 1;
+        let f = loop {
+            let f = next(&slot, after);
+            after = header(&f).3;
+            if !header(&f).0 {
+                break f;
+            }
+            assert!(after < 20, "the whole buffer never arrived");
+        };
+        assert_eq!(header(&f), (false, 64, 40, after));
+        let (w, h, px) = decode(&f[HEADER_LEN..]);
+        assert!(white_share_cols(w, h, &px, 0, w / 2 - 2) > 0.95, "left half white");
+        assert!(white_share_cols(w, h, &px, w / 2 + 2, w) < 0.05, "right half black");
+    }
+
+    #[test]
+    fn a_buffer_whose_size_fits_no_stride_is_no_frame() {
+        let (_s, src, slot) = start_with(spec(150, 64), |s| push_raw(s, 320, 200, 320 * 4 * 200 + 7, 128, None, false));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!slot.is_ended());
+        push(&src, 100, 50, "BGRx");
         assert_eq!(header(&next(&slot, 0)), (false, 64, 32, 1));
     }
 
