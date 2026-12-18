@@ -189,7 +189,7 @@ jobs:
       build_number: ${{ needs.prepare.outputs.build }}
       file_suffix: ${{ needs.prepare.outputs.suffix }}
       aab: true
-      require_signed: ${{ github.event_name == 'workflow_dispatch' }}
+      sign: ${{ github.event_name == 'workflow_dispatch' }}
 
   ios:
     needs: [prepare]

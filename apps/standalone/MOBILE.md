@@ -89,20 +89,20 @@ The `aab` job of `.github/workflows/standalone-build-android.yaml` reads four se
 | `ANDROID_RELEASE_KEY_ALIAS` | `presence` |
 | `ANDROID_RELEASE_KEY_PASSWORD` | the key password; leave it out if it equals the keystore password |
 
-A run by hand of the release workflow fails the AAB job without them. A pull request builds an unsigned AAB, which Play refuses.
+Only a run by hand of the release workflow reads them (the `sign` input of the Android build), and it fails the AAB job without them. A pull request run reads none of them and builds an unsigned AAB, which Play refuses. The job checks the store password, the key password and the fingerprint before the Rust build.
 
 ### The AAB
 
-The release workflow builds the AAB whenever it builds Android. The AAB is a release build for arm64 only. Its `versionCode` is the run's build number, the number TestFlight gets. The job checks that every native library is aligned to 16 KB pages, which Play requires for apps that target SDK 35 or later, and that the AAB is signed with the registered key. The AAB is the workflow artifact `presence-play-aab-<build>`. It is not attached to the GitHub release.
+The release workflow builds the AAB whenever it builds Android. The AAB is a release build for arm64 only. Its `versionCode` is the run's build number, the number TestFlight gets. The job checks that every native library is aligned to 16 KB pages, which Play requires for apps that target SDK 35 or later, and, on a signed run, that the AAB is signed with the registered key. The AAB is the workflow artifact `presence-play-aab-<build>`. It is not attached to the GitHub release.
 
-To build it locally, write `src-tauri/gen/android/keystore.properties` (gitignored) with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`, then run:
+Do not upload a local build to Play. Every upload uses up its `versionCode`, and the next CI upload must be higher. To build one locally, for a test on a phone, write `src-tauri/gen/android/keystore.properties` (gitignored) with `storeFile` and `keyAlias`, put the passwords in `ANDROID_RELEASE_KEYSTORE_PASSWORD` and `ANDROID_RELEASE_KEY_PASSWORD` (or as `storePassword` and `keyPassword` in the file), then run:
 
 ```
 nix develop .#tauriAndroid
-npm run tauri -w apps/standalone -- android build --aab --target aarch64
+npm run tauri -w apps/standalone -- android build --aab --target aarch64 --config '{"bundle":{"android":{"versionCode":N}}}'
 ```
 
-Without `keystore.properties` the release build is unsigned.
+Without `--config`, Tauri derives the code from the version (17006 for 0.17.6). One upload of that code would make Play refuse every CI build, whose numbers are far lower, so `app/build.gradle.kts` refuses a signed release build with a `versionCode` of 10000 or more. Without `keystore.properties` the release build is unsigned.
 
 ### The first upload
 
