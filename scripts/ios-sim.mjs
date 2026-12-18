@@ -119,11 +119,22 @@ if (!device) {
   die(wanted ? `no available simulator is named "${wanted}".` : 'no iPhone simulator is installed. Add one in Xcode, Settings, Components.');
 }
 if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
-// By path, not `open -a Simulator`: after an Xcode update LaunchServices may
-// not know the new Simulator.app yet ("Unable to find application named").
-const simulatorApp = `${out('xcode-select', ['-p']).trim()}/Applications/Simulator.app`;
-if (!existsSync(simulatorApp)) die(`no Simulator app at ${simulatorApp}. Open Xcode once so it installs its components.`);
-run('open', [simulatorApp]);
+// The window that shows the simulator, opened by path, not `open -a`: after
+// an Xcode update LaunchServices may not know the new app yet ("Unable to
+// find application named"). Xcode 26 and earlier ship Simulator.app under
+// Contents/Developer/Applications; Xcode 27 has none and shows simulators in
+// DeviceHub.app under Contents/Applications (observed with Xcode 27.3).
+// Without either the app still installs and runs, with no window.
+const developerDir = out('xcode-select', ['-p']);
+const simulatorApp = [
+  `${developerDir}/Applications/Simulator.app`,
+  `${dirname(developerDir)}/Applications/DeviceHub.app`,
+].find((p) => existsSync(p));
+if (simulatorApp) {
+  run('open', [simulatorApp]);
+} else {
+  console.log(`ios-sim: no Simulator.app or DeviceHub.app in ${dirname(developerDir)}; running with no simulator window.`);
+}
 run('xcrun', ['simctl', 'install', device.udid, APP]);
 console.log(`ios-sim: launching on ${device.name}. The app's output follows.`);
 run('xcrun', ['simctl', 'launch', '--console-pty', '--terminate-running-process', device.udid, BUNDLE_ID]);
