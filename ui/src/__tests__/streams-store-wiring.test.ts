@@ -713,6 +713,7 @@ describe('screen-share track-ended watch (Task 2): the display-capture gesture-e
     const track = new FakeScreenTrack();
     const { store, events } = makeStarted(fakes => {
       fakes.deps.acquireScreen = async () => ({
+        kind: 'stream' as const,
         stream: new FakeScreenStream([track]) as unknown as MediaStream,
         area: null,
       });
@@ -776,7 +777,7 @@ describe('screen acquisition through deps.acquireScreen (the host seam)', () => 
     expect(get(store.localIntent).screenShare.wanted).toBe(false);
     expect(transports['screen-share-out']!.addTrackCalls).toHaveLength(0);
 
-    resolveAcquire!({ stream, area: null });
+    resolveAcquire!({ kind: 'stream', stream, area: null });
     await on;
 
     expect(store.screenShareStream).toBe(stream);
@@ -4131,7 +4132,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const store = await StreamsStore.connect(
       fakeRoomStore(),
       new FakeLogger().asPresenceLogger(),
-      { acquireScreen: async () => ({ stream: {} as MediaStream, area: null }) },
+      { acquireScreen: async () => ({ kind: 'stream' as const, stream: {} as MediaStream, area: null }) },
       'room-key'
     );
     try {
@@ -4146,7 +4147,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
 
   it('connect(roomStore, logger, host, roomKey) exposes every host seam on the store', async () => {
     const fakeCaptureAudioSources = async () => null;
-    const fakeAcquireScreen = async () => ({ stream: {} as MediaStream, area: null });
+    const fakeAcquireScreen = async () => ({ kind: 'stream' as const, stream: {} as MediaStream, area: null });
     const fakeLocalModels = {
       asr: { warmUp: async () => {} },
     } as unknown as LocalModelsApi;
@@ -6038,6 +6039,7 @@ describe('screen share area (the crop seam, spec "Design")', () => {
   function sharing(raw: FakeScreenTrack, area: ShareArea | null, crop?: ScreenCropDeps) {
     return makeStarted(f => {
       f.deps.acquireScreen = async () => ({
+        kind: 'stream' as const,
         stream: new FakeScreenStream([raw]) as unknown as MediaStream,
         area,
       });
@@ -6713,7 +6715,7 @@ describe('screen share over signals (spec 2026-12-14)', () => {
   /** A started store whose host picker returns a whole-screen share. */
   function sharingStore() {
     return makeStarted(f => {
-      f.deps.acquireScreen = async () => ({ stream: fakeStream() as never, area: null });
+      f.deps.acquireScreen = async () => ({ kind: 'stream' as const, stream: fakeStream() as never, area: null });
     });
   }
 

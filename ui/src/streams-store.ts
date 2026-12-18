@@ -2372,7 +2372,14 @@ export class StreamsStore {
       let raw: MediaStream | null = null;
       let area: ShareArea | null = null;
       try {
-        ({ stream: raw, area } = await acquireScreen());
+        const acquired = await acquireScreen();
+        if (acquired.kind === 'native') {
+          // Placeholder: Task 6 of docs/superpowers/plans/2026-12-17-native-screen-capture.md replaces this.
+          acquired.source.close();
+          this.eventCallback({ type: 'error', error: 'native-screen-not-wired' });
+          return;
+        }
+        ({ stream: raw, area } = acquired);
       } catch (e: any) {
         if (!e.toString().includes('Selection canceled by user')) {
           const error = `Failed to get media devices (screen share): ${e.toString()}`;

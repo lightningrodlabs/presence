@@ -104,6 +104,7 @@ const PINNED_FILES: Array<{
   { relPath: '../host/standalone-host.ts', patterns: FULL_PATTERNS },
   // The stand-alone app's speech-to-text: the idle unload runs on the
   // injected clock; the session and the resample read no time at all.
+  { relPath: '../host/native-screen-source.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/standalone-asr.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/standalone-asr-session.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/pcm-resample.ts', patterns: FULL_PATTERNS },

@@ -427,7 +427,7 @@ describe('connectMossHost over the real WeaveClient', () => {
         return stream;
       });
       const { host } = await connect(undefined, api);
-      await expect(host.acquireScreen!()).resolves.toEqual({ stream, area: null });
+      await expect(host.acquireScreen!()).resolves.toEqual({ kind: 'stream', stream, area: null });
       expect(order).toEqual(['select', 'getUserMedia']);
       expect(getUserMedia.mock.calls).toEqual([[EXPECTED_CONSTRAINTS]]);
     });
@@ -473,7 +473,7 @@ describe('connectMossHost over the real WeaveClient', () => {
       const getUserMedia = stubGetUserMedia(async () => stream);
       const { api, userSelectScreenArea } = withAreaPicker();
       const { host } = await connect(undefined, api);
-      await expect(host.acquireScreen!()).resolves.toEqual({ stream, area: AREA });
+      await expect(host.acquireScreen!()).resolves.toEqual({ kind: 'stream', stream, area: AREA });
       expect(userSelectScreenArea).toHaveBeenCalledTimes(1);
       expect(api.userSelectScreen).not.toHaveBeenCalled();
       expect((getUserMedia.mock.calls[0][0] as any).video.mandatory.chromeMediaSourceId).toBe('screen:7');
@@ -484,7 +484,7 @@ describe('connectMossHost over the real WeaveClient', () => {
       stubGetUserMedia(async () => stream);
       const { api, userSelectScreenArea } = withAreaPicker();
       const { host } = await connect(undefined, api);
-      await expect(host.acquireScreen!()).resolves.toEqual({ stream, area: null });
+      await expect(host.acquireScreen!()).resolves.toEqual({ kind: 'stream', stream, area: null });
       expect(userSelectScreenArea).not.toHaveBeenCalled();
       expect(api.userSelectScreen).toHaveBeenCalledTimes(1);
     });

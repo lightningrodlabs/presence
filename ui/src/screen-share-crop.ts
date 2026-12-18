@@ -1,3 +1,5 @@
+import type { NativeScreenSource } from './host/native-screen-source';
+
 /** A shared area, as fractions of the video frame, each 0 to 1. */
 export interface ShareArea {
   x: number;
@@ -8,10 +10,9 @@ export interface ShareArea {
 
 /** What the host's screen acquisition returns (`PresenceHost.acquireScreen`):
  *  the capture, and the part of it to share (null = all of it). */
-export interface ScreenAcquisition {
-  stream: MediaStream;
-  area: ShareArea | null;
-}
+export type ScreenAcquisition =
+  | { kind: 'stream'; stream: MediaStream; area: ShareArea | null }
+  | { kind: 'native'; source: NativeScreenSource };
 
 /** A rectangle in frame pixels. */
 export interface PixelRect {

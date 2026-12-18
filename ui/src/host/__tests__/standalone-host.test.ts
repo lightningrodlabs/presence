@@ -159,8 +159,28 @@ describe('connectStandaloneHost', () => {
       mediaDevices: { getDisplayMedia } as unknown as MediaDevices,
     });
     // No area picker here: the whole source is shared (`ScreenAcquisition`).
-    expect(await withScreen.acquireScreen!()).toEqual({ stream, area: null });
+    expect(await withScreen.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
     expect(getDisplayMedia).toHaveBeenCalledWith({ video: true });
+  });
+
+  it('screen_capture_available picks native, none or getDisplayMedia', async () => {
+    const stream = { id: 'screen' } as unknown as MediaStream;
+    const getDisplayMedia = vi.fn(async (_c: unknown) => stream);
+    const md = { getDisplayMedia } as unknown as MediaDevices;
+    const connect = async (answer?: () => unknown) => {
+      const { bridge } = fakeBridge(answer ? { screen_capture_available: answer } : {});
+      const b: StandaloneBridge = {
+        invoke: (c, a, o) => (c === 'screen_capture_available' && answer ? Promise.resolve().then(answer) : bridge.invoke(c, a, o)),
+      };
+      return connectStandaloneHost({ bridge: b, storage: storageWithProfile(), mediaDevices: md });
+    };
+    expect((await connect(() => 'native')).acquireScreen).toBeTypeOf('function');
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect((await connect(() => 'unavailable')).acquireScreen).toBeUndefined();
+    const na = await connect(() => 'not-applicable');
+    expect(await na.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
+    const rej = await connect(() => { throw new Error('no such command'); });
+    expect(await rej.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
   });
 
   it('profiles.myProfile yields the stored own profile', async () => {
@@ -212,7 +232,7 @@ describe('connectStandaloneHost', () => {
     });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     expect(await host.bootstrapUrl()).toBe('http://192.168.1.5:8888');
-    expect(calls.map(c => c.cmd).filter(c => c !== 'can_save_files')).toEqual(['network_in_use']);
+    expect(calls.map(c => c.cmd).filter(c => c !== 'can_save_files' && c !== 'screen_capture_available')).toEqual(['network_in_use']);
   });
 
   it.each([
