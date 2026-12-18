@@ -11,6 +11,7 @@ import {
   type SendSample,
   type TargetDemand,
   followDemand,
+  updateEstimate,
   FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS,
   FILMSTRIP_PROBE_BACKOFF_MAX,
 } from '../filmstrip-rate-policy.js';
@@ -285,5 +286,29 @@ describe('followDemand', () => {
   test('no demand keeps the level', () => {
     const state = at(8, 256);
     expect(follow(state, null).state).toMatchObject({ fps: 8, side: 256 });
+  });
+});
+
+describe('updateEstimate: a chunked clip is one clip (2026-12-17 Moss run)', () => {
+  const empty = { recentAwaits: [], perSendMs: null, capacityBytesPerSec: null, clipBytes: null };
+
+  test('the clip size is the whole clip, read once from its last part', () => {
+    const est = updateEstimate(
+      empty,
+      [
+        { bytes: 8_000, awaitMs: 30, part: { clipBytes: 20_000, last: false } },
+        { bytes: 8_000, awaitMs: 30, part: { clipBytes: 20_000, last: false } },
+        { bytes: 4_000, awaitMs: 20, part: { clipBytes: 20_000, last: true } },
+      ],
+      1280,
+    );
+    expect(est.clipBytes).toEqual({ side: 1280, bytes: 20_000 });
+    // Each part is still one send for the per-send cost.
+    expect(est.recentAwaits).toEqual([30, 30, 20]);
+  });
+
+  test('negative control: a sample with no part info is a whole clip, as for the camera', () => {
+    const est = updateEstimate(empty, [{ bytes: 8_000, awaitMs: 30 }], 1280);
+    expect(est.clipBytes).toEqual({ side: 1280, bytes: 8_000 });
   });
 });

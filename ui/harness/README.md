@@ -30,6 +30,23 @@ reproduce. The rigs living here:
   (`decideScreenSignalRoute`, executed not mirrored), and slot + the peer
   record's `screenShareStream` teardown on a silent peer drop through the
   production recovery phases. Also in the nightly gate.
+- **Screen share over signals** (`screen-share-signals-harness.*`,
+  `screen-share-signals.spec.ts`) — two pages, each a real `StreamsStore`
+  over a `BroadcastChannel` bus. The sharer page is built with no WebRTC
+  (`?role=sharer`, `deps.webrtcSupported = false`) and shares through the
+  real `screenShareOn()` over a `canvas.captureStream` source standing in
+  for the host's `acquireScreen`; the viewer paints the clips on the real
+  `<peer-screen-filmstrip>` under `RoomView`'s styles. Asserts clips cross
+  as `ModuleData` with no `SdpFsmScreen`, the canvas paints and fits its
+  400 by 300 frame, in a 1600 by 800 frame of the real share-frame classes
+  (larger than the clip) the picture is scaled up to where the annotations
+  overlay's `surfaceBox('contained-video', ...)` puts it, the camera
+  ceiling while the screen carrier runs, and the clear on
+  `screenShareOff()`. Negative control: with WebRTC on both pages the
+  share crosses as `SdpFsmScreen` and no clip arrives once the screen slot
+  is connected. In the harness gate (`test:harness`). Listing its name
+  there is a no-op: Playwright filters are substrings of the path, and
+  `screen-share` already matches it.
 - **System-audio mix** (`system-audio-mix-harness.*`, `system-audio-mix.spec.ts`)
   — the real-Web-Audio tier of the system-audio mixin (spec Section 4).
   Runs the production `MicSource` against Chromium's fake microphone

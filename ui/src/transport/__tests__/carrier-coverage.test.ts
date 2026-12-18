@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   carrierFor,
+  computeScreenSignalsTargets,
   computeSignalsTargets,
   decideWebrtcEligibility,
 } from '../carrier-coverage';
+import { CAP_SCREEN_FILMSTRIP } from '../wire-contract';
 import type {
   WebrtcEligibilityInputs,
   WebrtcSlot,
@@ -121,6 +123,63 @@ describe('computeSignalsTargets — the carrier-coverage invariant', () => {
     });
 
     expect(targets.size).toBe(0);
+  });
+});
+
+describe('computeScreenSignalsTargets — screen share over signals (spec D5/D6)', () => {
+  const capable = (): ReadonlySet<string> => new Set([CAP_SCREEN_FILMSTRIP]);
+  const table: Array<
+    [string, Parameters<typeof computeScreenSignalsTargets>[0], string[]]
+  > = [
+    [
+      'a present capable peer with no screen slot is a target',
+      { presentPeers: ['a'], screenOutgoingConnections: {}, peerCaps: capable },
+      ['a'],
+    ],
+    [
+      'a connected outgoing screen slot means WebRTC carries the share',
+      {
+        presentPeers: ['a'],
+        screenOutgoingConnections: { a: { connected: true } },
+        peerCaps: capable,
+      },
+      [],
+    ],
+    [
+      'a screen slot that is not connected yet leaves the peer on signals',
+      {
+        presentPeers: ['a'],
+        screenOutgoingConnections: { a: { connected: false } },
+        peerCaps: capable,
+      },
+      ['a'],
+    ],
+    [
+      'a present peer without the capability is not a target',
+      {
+        presentPeers: ['a'],
+        screenOutgoingConnections: {},
+        peerCaps: () => new Set<string>(),
+      },
+      [],
+    ],
+    [
+      'a capable peer that is not present is not a target',
+      { presentPeers: [], screenOutgoingConnections: {}, peerCaps: capable },
+      [],
+    ],
+    [
+      'empty inputs give an empty set',
+      {
+        presentPeers: [],
+        screenOutgoingConnections: {},
+        peerCaps: () => new Set<string>(),
+      },
+      [],
+    ],
+  ];
+  it.each(table)('%s', (_name, input, expected) => {
+    expect([...computeScreenSignalsTargets(input)]).toEqual(expected);
   });
 });
 

@@ -20,7 +20,11 @@ import { initialPeerRecord, nextConnectionEpoch, prunePendingInits, type PeerRec
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
-import { computeSignalsTargets, decideWebrtcEligibility } from './transport/carrier-coverage';
+import {
+  computeScreenSignalsTargets,
+  computeSignalsTargets,
+  decideWebrtcEligibility,
+} from './transport/carrier-coverage';
 import { describePeerTile, decideSilenceStamps, expectedPeerCamera, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
@@ -116,6 +120,8 @@ import { MediaLinks } from './media-links';
 import { PresenceLoop } from './presence-loop';
 import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
+import { decideSignalsVideoPriority } from './transport/signals-video-priority';
+import { screenFilmstripController, screenFilmstripHostFor } from './room/modules/screen-filmstrip';
 import { transcriptionController } from './room/modules/transcription';
 import type { TranscriptEntry } from './room/modules/transcription';
 import { getTranscriptStore } from './room/transcripts/store';
@@ -348,16 +354,18 @@ export class StreamsStore {
   }
 
   /** True iff the host offered `acquireScreen` — the screen-share button
-   *  renders only then. */
+   *  renders only then. A seat without WebRTC shares too: its share goes
+   *  over signals (spec D9). */
   get canShareScreen(): boolean {
-    return this.deps.acquireScreen !== undefined && this.webrtcSupported;
+    return this.deps.acquireScreen !== undefined;
   }
 
   /** Whether this browser can do WebRTC at all (`deps.webrtcSupported`,
    *  absent = true). Without it the store acts as if the kill switch were
-   *  on (`webrtcGloballyDisabled`), declares no `sdp-fsm` capabilities
-   *  (`_initialConversationPayload`) and offers no screen share, which
-   *  only WebRTC carries. */
+   *  on (`webrtcGloballyDisabled`) and declares no `sdp-fsm` capabilities
+   *  (`_initialConversationPayload`). It still offers screen share when
+   *  the host has `acquireScreen` (`canShareScreen`): the share goes over
+   *  signals (spec 2026-12-14-screen-share-over-signals-design.md, D9). */
   get webrtcSupported(): boolean {
     return this.deps.webrtcSupported !== false;
   }
@@ -525,6 +533,12 @@ export class StreamsStore {
    * `_signalsTargets`; stops when either drops.
    */
   private _filmstripEncoderRunning = false;
+
+  /**
+   * Whether the screen filmstrip capture is running (sending our screen
+   * share to peers via signals). Driven by `_reconcileSignalsScreen`.
+   */
+  private _screenFilmstripRunning = false;
 
   /** Unsubscribe from the _signalsTargets subscription. */
   private _signalsTargetsUnsub: (() => void) | null = null;
@@ -821,6 +835,7 @@ export class StreamsStore {
           openConnections: connections,
           lastVoiceMs: voiceController.peerLastRecvMs,
           lastFilmstripMs: filmstripController.peerLastRecvMs,
+          lastScreenMs: screenFilmstripController.peerLastRecvMs,
           blocked: get(this.blockedAgents),
           myPubKey: this.myPubKeyB64,
           now: this.clock.now(),
@@ -875,6 +890,8 @@ export class StreamsStore {
       now: () => this.clock.now(),
       myPubKeyB64: () => this.myPubKeyB64,
       peers: () => get(this._presentPeers),
+      screenOverSignals: () =>
+        this._screenFilmstripRunning || screenFilmstripController.signalsVideoStats.size > 0,
       peerRecord: peer => this._carrierStatsPeerRecord(peer),
       seatRecord: () => this._carrierStatsSeatRecord(),
       logger: this.logger,
@@ -938,7 +955,21 @@ export class StreamsStore {
       logger: this.logger,
       now: () => this.clock.now(),
       screenShareStream: () => this.screenShareStream,
+      webrtcGloballyDisabled: () => this.webrtcGloballyDisabled,
+      webrtcDisabled: peerB64 => this.webrtcDisabled(peerB64),
     });
+    // After `screenShareLinks`: `_screenShareConnectionsOutgoing` is a
+    // getter onto it. `_peerModuleStates` is an input because the cap
+    // read (`_peerCaps`) is a read of it.
+    this._screenSignalsTargets = derived(
+      [this._presentPeers, this._screenShareConnectionsOutgoing, this._peerModuleStates],
+      ([present, outgoing]) =>
+        computeScreenSignalsTargets({
+          presentPeers: present,
+          screenOutgoingConnections: outgoing,
+          peerCaps: p => this._peerCaps(p),
+        }),
+    );
 
     // Construction ends here: fields and derived stores only, no
     // subscriptions, no transports, no browser APIs. Everything that
@@ -1160,6 +1191,7 @@ export class StreamsStore {
     // disconnect().
     voiceController.bind(voiceHostFor(this));
     filmstripController.bind(filmstripHostFor(this));
+    screenFilmstripController.bind(screenFilmstripHostFor(this));
     transcriptionController.bind(this);
   }
 
@@ -1200,6 +1232,9 @@ export class StreamsStore {
       this.captureReconciler.tick().catch(() => {});
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
+      this.screenShareLinks.closeRefusedLinks();
+      this.screenShareLinks.pollIncomingStats();
+      this._reconcileSignalsScreen();
       this._reconcileVideoSending();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
       // the reconcilers act on, so a surfaced diff always tracks a
@@ -1416,6 +1451,58 @@ export class StreamsStore {
       filmstripController.stopCapture().catch(() => {});
       this._filmstripEncoderRunning = false;
     }
+  }
+
+  /**
+   * Start or stop the screen filmstrip capture: runs while our screen
+   * share is wanted, the share stream exists, and at least one peer needs
+   * it over signals (`_screenSignalsTargets`). Mirrors
+   * `_reconcileSignalsVideo`, including its retry contract: both failure
+   * shapes reset the flag, and the presence-tick-driven `_signalsTargets`
+   * subscription re-invokes this within PING_INTERVAL (pinned in the
+   * "screen share over signals" block of `streams-store-wiring.test.ts`).
+   * A capability arriving for an already-present peer changes
+   * `_screenSignalsTargets` without a `_signalsTargets` notification; the
+   * same per-tick firing picks it up within PING_INTERVAL. Also called
+   * from `screenShareOn`/`screenShareOff`.
+   */
+  private _reconcileSignalsScreen(): void {
+    const shouldRun =
+      get(this._localIntent).screenShare.wanted &&
+      !!this.screenShareStream &&
+      get(this._screenSignalsTargets).size > 0;
+
+    if (shouldRun && !this._screenFilmstripRunning) {
+      screenFilmstripController.startCapture().then(
+        ok => {
+          if (!ok) {
+            this._screenFilmstripRunning = false;
+            this._applyCameraCeiling();
+            console.warn('Screen filmstrip capture failed to start');
+          }
+        },
+        e => {
+          this._screenFilmstripRunning = false;
+          this._applyCameraCeiling();
+          console.warn('Screen filmstrip capture failed to start', e);
+        }
+      );
+      this._screenFilmstripRunning = true;
+    } else if (!shouldRun && this._screenFilmstripRunning) {
+      screenFilmstripController.stopCapture().catch(() => {});
+      this._screenFilmstripRunning = false;
+    }
+    // After the running flag has settled for start and stop alike, so a
+    // failed start (flag reset) frees the camera.
+    this._applyCameraCeiling();
+  }
+
+  /** The one write of the camera filmstrip's ceiling, from the screen
+   *  carrier's running flag. */
+  private _applyCameraCeiling(): void {
+    filmstripController.setLevelCeiling(
+      decideSignalsVideoPriority({ screenCapturing: this._screenFilmstripRunning }).cameraCeiling
+    );
   }
 
   /**
@@ -1783,6 +1870,11 @@ export class StreamsStore {
       this._filmstripEncoderRunning = false;
     }
     filmstripController.unbind();
+    if (this._screenFilmstripRunning) {
+      screenFilmstripController.stopCapture().catch(() => {});
+      this._screenFilmstripRunning = false;
+    }
+    screenFilmstripController.unbind();
     transcriptionController.unbind();
   }
 
@@ -2343,6 +2435,7 @@ export class StreamsStore {
     // canceled picker expressed no intent (brief, Task 1).
     this._applyIntent({ type: 'screen-share-on' });
     await this.activateModule('screen-share');
+    this._reconcileSignalsScreen();
     this.eventCallback({
       type: 'my-screen-share-on',
     });
@@ -2376,6 +2469,7 @@ export class StreamsStore {
       this.eventCallback({
         type: 'my-screen-share-off',
       });
+      this._reconcileSignalsScreen();
     }
   }
 
@@ -2803,6 +2897,14 @@ export class StreamsStore {
    * includes connect, close, give-up, and the disableWebrtcWith teardown.
    */
   _signalsTargets!: Readable<Set<AgentPubKeyB64>>;
+
+  /**
+   * The present peers our screen share goes to over signals
+   * (`computeScreenSignalsTargets`, `transport/carrier-coverage.ts`): no
+   * connected outgoing screen slot, and the `screen-filmstrip-v1` cap.
+   * The screen filmstrip host's `targets`.
+   */
+  _screenSignalsTargets!: Readable<Set<AgentPubKeyB64>>;
 
   /**
    * Our own screen share stream
@@ -3233,6 +3335,20 @@ export class StreamsStore {
     return !get(this._openConnections)[peerB64]?.connected;
   }
 
+  /**
+   * The screen filmstrip carrier's `FilmstripHost.videoExpected` answer:
+   * keep the last screen frame from this peer up when clips stop? True
+   * while the peer is present, its screen-share module is active, and no
+   * incoming screen slot from it is connected (the share then comes over
+   * WebRTC). Paint, NOT liveness. Reads no receive timer: a chunked frame
+   * stamps arrival only when it completes.
+   */
+  screenFilmstripVideoExpected(peerB64: AgentPubKeyB64): boolean {
+    if (!get(this._presentPeers).includes(peerB64)) return false;
+    if (get(this._peerModuleStates)[peerB64]?.['screen-share']?.active !== true) return false;
+    return !get(this._screenShareConnectionsIncoming)[peerB64]?.connected;
+  }
+
   /** Filmstrip frames from this peer within `MEDIA_LIVE_WINDOW_MS`. The
    *  silence stamps read it; the tile reads the held frame instead. */
   private _filmstripLiveFor(peerB64: AgentPubKeyB64, now: number): boolean {
@@ -3365,6 +3481,7 @@ export class StreamsStore {
       webrtcConnected: !!get(this._openConnections)[peerB64]?.connected,
       lastVoiceMs: voiceController.peerLastRecvMs.get(peerB64),
       lastFilmstripMs: filmstripController.peerLastRecvMs.get(peerB64),
+      lastScreenMs: screenFilmstripController.peerLastRecvMs.get(peerB64),
       now: this.clock.now(),
       windowMs: MEDIA_LIVE_WINDOW_MS,
     });
@@ -3650,6 +3767,9 @@ export class StreamsStore {
       for (const pubKeyB64 of Object.keys(get(this._openConnections))) {
         this.disconnectFromPeerVideo(pubKeyB64, 'carrier-mode-signals');
       }
+      // And the WebRTC screen links, both directions: the share goes on
+      // over signals (ScreenShareLinks.closeRefusedLinks).
+      this.screenShareLinks.closeRefusedLinks();
       this._clearPendingWebrtcStatus();
       await this._syncConversationPayload({ webrtcDisabled: true });
       return;
@@ -3858,6 +3978,10 @@ export class StreamsStore {
     const rxPeaks = signals ? voiceController.takeReceivePeaks(peer) : null;
     const txCounters = signals ? voiceController.getSendCounters(peer) : null;
     const vrx = signals ? filmstripController.signalsVideoStats.get(peer) : undefined;
+    // Not gated on the media carrier, like `screenTx` below: a viewer
+    // whose media is on WebRTC can still get the peer's screen over
+    // signals (no connected incoming screen slot).
+    const srx = screenFilmstripController.signalsVideoStats.get(peer);
     const rtc = this.webrtcSendFor(peer);
     return {
       carrier: stats.carrier,
@@ -3883,6 +4007,19 @@ export class StreamsStore {
             }
           : null,
       videoTx: signals ? filmstripController.getAckState(peer) : null,
+      screenRx:
+        srx && srx.fpsActual !== null
+          ? {
+              fps: srx.fpsActual,
+              kbps: srx.kbps ?? 0,
+              transitMs: srx.transitMs ?? 0,
+              lateClips: screenFilmstripController.getLateClips(peer) ?? 0,
+              bufferDepth: srx.bufferDepth,
+            }
+          : null,
+      // Not gated on the media carrier: a peer whose media link is on
+      // WebRTC can still get our screen over signals (its screen slot).
+      screenTx: this._screenFilmstripRunning ? screenFilmstripController.getAckState(peer) : null,
       rtc: rtc
         ? {
             kbps: rtc.kbps,
@@ -3972,6 +4109,12 @@ export class StreamsStore {
 
   /** What we send this person over WebRTC, while WebRTC carries the link
    *  (statsFor's carrier); undefined otherwise. */
+  /** What this peer's WebRTC screen link delivers to us, for the share
+   *  frame's stats panel (`ScreenShareLinks.pollIncomingStats`). */
+  screenRecvStatsFor(pubKeyB64: AgentPubKeyB64): import('./transport/webrtc-recv-video-stats').RecvVideoStats | undefined {
+    return this.screenShareLinks.incomingStats.get(pubKeyB64);
+  }
+
   webrtcSendFor(pubKeyB64: AgentPubKeyB64): WebrtcSendStats | undefined {
     if (this.statsFor(pubKeyB64).carrier !== 'webrtc') return undefined;
     return this.webrtcSendStats.get(pubKeyB64);

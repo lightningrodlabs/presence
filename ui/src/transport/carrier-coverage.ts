@@ -53,6 +53,7 @@
  */
 
 import type { AgentPubKeyB64 } from '@holochain/client';
+import { CAP_SCREEN_FILMSTRIP } from './wire-contract';
 
 /** The `_openConnections` fields this decision reads. Deliberately narrow. */
 export type WebrtcSlot = {
@@ -220,6 +221,39 @@ export function computeSignalsTargets(
   const targets = new Set<AgentPubKeyB64>();
   for (const pubkey of input.presentPeers) {
     if (carrierFor(input.openConnections[pubkey]).carrier === 'signals') {
+      targets.add(pubkey);
+    }
+  }
+  return targets;
+}
+
+export type ScreenSignalsTargetsInputs = {
+  /** The present set, as for `computeSignalsTargets`. */
+  presentPeers: readonly AgentPubKeyB64[];
+  /** `_screenShareConnectionsOutgoing`. Only `connected` is read. */
+  screenOutgoingConnections: Readonly<Record<AgentPubKeyB64, WebrtcSlot>>;
+  /** The peer's declared capabilities (`StreamsStore._peerCaps`). */
+  peerCaps: (peer: AgentPubKeyB64) => ReadonlySet<string>;
+};
+
+/**
+ * The present peers our screen share goes to over signals: those with no
+ * `connected` outgoing screen slot (the same `carrierFor` rule as
+ * `computeSignalsTargets`, applied to the screen transport) that declare
+ * `CAP_SCREEN_FILMSTRIP`. Spec:
+ * `docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`,
+ * D5 and D6. Pinned in `__tests__/carrier-coverage.test.ts`.
+ */
+export function computeScreenSignalsTargets(
+  input: ScreenSignalsTargetsInputs,
+): Set<AgentPubKeyB64> {
+  const targets = new Set<AgentPubKeyB64>();
+  for (const pubkey of input.presentPeers) {
+    if (
+      carrierFor(input.screenOutgoingConnections[pubkey]).carrier ===
+        'signals' &&
+      input.peerCaps(pubkey).has(CAP_SCREEN_FILMSTRIP)
+    ) {
       targets.add(pubkey);
     }
   }

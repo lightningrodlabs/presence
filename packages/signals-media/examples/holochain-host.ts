@@ -228,7 +228,7 @@ const host: VoiceHost & FilmstripHost = {
     return codec;
   },
   acquireMic: () => acquireShared('mic', { audio: true }),
-  acquireCamera: () => acquireShared('camera', { video: { width: 320, height: 240 } }),
+  acquireVideo: () => acquireShared('camera', { video: { width: 320, height: 240 } }),
 };
 
 const voice = new VoiceCarrier();

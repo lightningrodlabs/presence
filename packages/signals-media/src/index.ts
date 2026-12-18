@@ -148,7 +148,28 @@ export type {
   FilmstripRateMode,
   FilmstripFrame,
   VideoSignalsStats,
+  FilmstripClipPayload,
+  FilmstripStopPayload,
 } from './filmstrip-carrier.js';
+
+export {
+  FILMSTRIP_MAX_PARTS,
+  FILMSTRIP_MAX_EDGE,
+  FILMSTRIP_ASSEMBLY_TTL_MS,
+  FILMSTRIP_ASSEMBLY_MAX_CLIPS,
+  chunkClip,
+  assembleChunks,
+  emptyAssembly,
+  isChunkPayload,
+  validChunkFields,
+  validEdges,
+} from './filmstrip-chunking.js';
+export type {
+  ChunkPayload,
+  ClipHeader,
+  AssemblyEntry,
+  AssemblyState,
+} from './filmstrip-chunking.js';
 
 export { FilmstripSampler, FILMSTRIP_PLAY_TIMEOUT_MS } from './filmstrip-sampler.js';
 
@@ -163,6 +184,19 @@ export {
   createInlineFilmstripWorker,
   voiceWorkletModuleUrl,
 } from './inline-sources.js';
+
+export {
+  CAMERA_FILMSTRIP_PROFILE,
+  SCREEN_CHUNK_BYTES,
+  SCREEN_FILMSTRIP_PROFILE,
+  budgetUnitBytes,
+} from './filmstrip-profile.js';
+export type {
+  FilmstripGeometry,
+  FilmstripLevel,
+  FilmstripBytesModel,
+  FilmstripProfile,
+} from './filmstrip-profile.js';
 
 export {
   FILMSTRIP_FPS_STEPS,
@@ -267,6 +301,7 @@ export {
   FILMSTRIP_MIN_TARGET_BPS,
   FILMSTRIP_START_BPS,
   DEFAULT_TARGET_LINK_PARAMS,
+  targetLinkParamsFor,
   initialTargetLink,
   decideTargetLink,
 } from './filmstrip-target-link.js';
@@ -298,6 +333,7 @@ export type {
 export {
   SEND_TIMINGS_MAX_SAMPLES,
   SendTimings,
+  teeSendTimings,
 } from './send-timing.js';
 export type {
   SendKind,

@@ -7,6 +7,7 @@ import {
   WIRE_CAPS,
   CAP_SDP_FSM,
   CAP_SDP_FSM_SCREEN,
+  CAP_SCREEN_FILMSTRIP,
   isSignalMsgType,
   emittableSignalTypes,
   wireContractSnapshot,
@@ -89,6 +90,11 @@ describe('emittableSignalTypes — the emission rule', () => {
       'SdpFsmScreen',
     ]);
   });
+
+  it('declaring screen-filmstrip-v1 gates no signal type', () =>
+    expect(emittableSignalTypes(new Set([CAP_SCREEN_FILMSTRIP]))).toEqual(
+      emittableSignalTypes(new Set()),
+    ));
 
   it('declaring sdp-fsm adds exactly SdpFsm', () => {
     const withFsm = emittableSignalTypes(new Set([CAP_SDP_FSM]));

@@ -42,7 +42,7 @@ resolves `false` after logging:
    send gate. See [Guide, Carrier switching](GUIDE.md#carrier-switching).
 
 Neither carrier owns its device or its `AudioContext`: `acquireMic` /
-`acquireCamera` hand back a `TrackHandle` the carrier releases on
+`acquireVideo` hand back a `TrackHandle` the carrier releases on
 `stopCapture`, and the `AudioContext` reference is dropped on `unbind`, never
 closed.
 
@@ -321,12 +321,19 @@ timebase as `peerLastSentMs`, so a consumer never compares two clocks.
 ### `FilmstripCarrier`
 
 ```ts
-class FilmstripCarrier
+class FilmstripCarrier {
+  constructor(profile?: FilmstripProfile)
+  readonly profile: FilmstripProfile
+}
 ```
 
 Low-fps JPEG video: camera track → `<video>` → `createImageBitmap` → worker →
 `OffscreenCanvas.convertToBlob` → `host.send('filmstrip', …)` → decode to an
-object URL → subscribers. Construct with no arguments.
+object URL → subscribers. `profile` (default
+[`CAMERA_FILMSTRIP_PROFILE`](#camera_filmstrip_profile)) sets the frame
+geometry, the ladders, the start level, the JPEG quality, the track's
+`contentHint` and the targets' start rate; a carrier for screen share is
+built with [`SCREEN_FILMSTRIP_PROFILE`](#screen_filmstrip_profile).
 
 **Send gate, per clip**: no host → drop; `host.targets()` empty → drop;
 `host.cadence() !== 'full'` → drop; a send already in flight → drop
@@ -378,7 +385,7 @@ and starts the sampler. The rate is reset for the new capture: Auto restarts at
 and receiver feedback from an earlier capture are cleared.
 
 Returns `true` if already capturing. Resolves `false` — never rejects — when
-unbound, when `acquireCamera` resolves `null` **or rejects**, when the worker
+unbound, when `acquireVideo` resolves `null` **or rejects**, when the worker
 cannot be spawned, or when the sampler cannot start (no `document`, no
 `createImageBitmap`, `video.play()` refused, or no first frame within
 `FILMSTRIP_PLAY_TIMEOUT_MS`); the camera handle is released on every one of
@@ -428,6 +435,13 @@ from an honest sender — `n` not an integer in `1..MAX_CLIP_FRAMES`, or `p` not
 finite and positive — **before any per-peer state is touched**, warning once per
 peer per bind. This is the one declared divergence from Presence's receive path
 and the check that keeps a remote sender from wedging `FilmstripPlayback`.
+The same check drops, with the same once-per-peer warning, a clip whose `w` or
+`h` fails `validEdges` and a part that fails `validChunkFields`. A valid part of
+a chunked clip waits in the peer's assembly (`assembleChunks`); each part's
+bytes reach the report as it arrives, but the report acknowledges the clip's
+seq only once its last part arrived, when the complete clip is handled as a
+whole clip. A whole clip with no part fields (the 0.3.0 wire) is handled as
+before.
 
 #### `FilmstripCarrier.receiveFeedback(peer, payload)`
 
@@ -447,15 +461,38 @@ feed the rate policy and the acknowledgement window.
 setRateMode(m: FilmstripRateMode): void
 ```
 
-`{ mode: 'auto', maxFps, maxSide }` (the default is 15 fps and 384 px) lets the
-rate policy choose fps and size, starting each capture at 6 fps and 192 px.
-`{ mode: 'fixed', fps, side }` pins both. Both keep the in-flight cap. A lowered
-maximum applies at once. See [`FilmstripRateMode`](#filmstripratemode).
+`{ mode: 'auto', maxFps, maxSide }` (the default is the profile's `maxFps` and
+`maxSide`, 15 fps and 384 px for the camera) lets the rate policy choose fps and
+size from the profile's ladders, starting each capture at the profile's start
+level (6 fps and 192 px for the camera). A maximum below the lowest step
+falls back to the lowest step. `{ mode: 'fixed', fps, side }` pins both. Both
+keep the in-flight cap. A lowered maximum applies at once. See
+[`FilmstripRateMode`](#filmstripratemode).
 
 #### `FilmstripCarrier.getRateMode()`
 
 ```ts
 getRateMode(): FilmstripRateMode
+```
+
+#### `FilmstripCarrier.setLevelCeiling(level)`
+
+```ts
+setLevelCeiling(level: FilmstripLevel | null): void
+```
+
+Caps the sent level at `level` (see [`FilmstripLevel`](#filmstriplevel)), whatever
+the rate mode: the effective maximums are the smaller of the mode's (Auto's
+maximums, or Fixed's level) and the ceiling's. A lower ceiling applies at once.
+`null` removes it: a Fixed level is restored at once, and Auto steps up again
+by its policy. `getRateMode()` still reads the mode the user set, and a
+`setRateMode` during a ceiling stays under it. `unbind()` clears the ceiling. A
+host running two carriers on one upload uses it to hold one of them low.
+
+#### `FilmstripCarrier.getLevelCeiling()`
+
+```ts
+getLevelCeiling(): FilmstripLevel | null
 ```
 
 #### `FilmstripCarrier.getSendingRate()`
@@ -483,11 +520,14 @@ getSendLogState(): {
   capacityBps: number | null; perSendMs: number | null;
   encodedClipsPerSec: number | null; maxGapMs: number | null;
   clipsSent: number; dropped: number; heldBack: number; paced: number;
+  skipped: number;
 } | null
 ```
 
 For a stats log: the rate policy's state and what it did since the capture
-started. `null` while the camera is not sending.
+started. `null` while the camera is not sending. `skipped` counts samples a
+chunked profile did not send because its previous clip's parts were still
+going out; they are not drops and do not read as congestion.
 
 #### `FilmstripCarrier.getAckState(peer)`
 
@@ -884,7 +924,7 @@ batch ([Guide, Batching and the capability gate](GUIDE.md#batching-and-the-capab
 
 ```ts
 interface FilmstripHost extends MediaHost {
-  acquireCamera(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
+  acquireVideo(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   createWorker?(): Worker;
   videoExpected?(peer: PeerId): boolean;
 }
@@ -1807,7 +1847,7 @@ standing backlog is permanent added latency and A/V skew.
 
 ## Wire helpers
 
-The four payload shapes are recorded in `src/__tests__/fixtures/wire.json` and
+The payload shapes are recorded in `src/__tests__/fixtures/wire.json` and
 described in [Guide, Wire format](GUIDE.md#wire-format).
 
 ### `packVoiceFrames`
@@ -1882,13 +1922,161 @@ Upper bound on a clip's declared frame count `n` that the receive path will act
 on. Far above any honest value — this package sends `n: 1` — and far below one
 that could wedge the playback loop.
 
+### `FilmstripClipPayload`
+
+```ts
+interface FilmstripClipPayload {
+  kind?: 'clip';
+  seq: number; ts: number; w: number; h: number; n: number; p: number;
+  t0?: number;
+  part?: number;
+  parts?: number;
+  data: string;
+}
+```
+
+A clip on the wire. The sender omits `kind`. `part` (0-based) and `parts` are
+present together on a part of a chunked clip and absent on a whole clip; a part
+repeats the header and holds its slice of the base64 in `data`. Key order on a
+part: `seq, ts, w, h, n, p, t0, part, parts, data` (the `filmstripChunk` case of
+`src/__tests__/fixtures/wire.json`).
+
+### `FilmstripStopPayload`
+
+```ts
+interface FilmstripStopPayload { kind: 'stop'; seq: number; ts: number }
+```
+
+Sent when the sender stops its video, so the receiver clears its display.
+
+### `FILMSTRIP_MAX_PARTS`
+
+```ts
+const FILMSTRIP_MAX_PARTS = 64
+```
+
+Most parts a receiver accepts for one clip. Bounds remote input; NOT liveness.
+
+### `FILMSTRIP_MAX_EDGE`
+
+```ts
+const FILMSTRIP_MAX_EDGE = 2048
+```
+
+Largest `w` or `h`, in pixels, a receiver accepts on any clip. Bounds remote
+input; NOT liveness.
+
+### `FILMSTRIP_ASSEMBLY_TTL_MS`
+
+```ts
+const FILMSTRIP_ASSEMBLY_TTL_MS = 10_000
+```
+
+How long an incomplete chunked clip is held for its missing parts. Bounds
+memory, serves display; NOT liveness.
+
+### `FILMSTRIP_ASSEMBLY_MAX_CLIPS`
+
+```ts
+const FILMSTRIP_ASSEMBLY_MAX_CLIPS = 4
+```
+
+Most incomplete clips held per sender, the oldest dropped first. NOT liveness.
+
+### `ClipHeader`
+
+```ts
+type ClipHeader = Omit<FilmstripClipPayload, 'data' | 'part' | 'parts' | 'kind'>
+```
+
+What every part of a clip repeats.
+
+### `ChunkPayload`
+
+```ts
+type ChunkPayload = FilmstripClipPayload & { part: number; parts: number }
+```
+
+### `isChunkPayload`
+
+```ts
+function isChunkPayload(p: FilmstripClipPayload): p is ChunkPayload
+```
+
+True when either part field is present. A payload with only one of them is a
+chunk that fails `validChunkFields`.
+
+### `validChunkFields`
+
+```ts
+function validChunkFields(p: ChunkPayload): boolean
+```
+
+`parts` an integer in `1..FILMSTRIP_MAX_PARTS`, `part` an integer in
+`0..parts-1`, `data` a string.
+
+### `validEdges`
+
+```ts
+function validEdges(p: { w: unknown; h: unknown }): boolean
+```
+
+`w` and `h` integers in `1..FILMSTRIP_MAX_EDGE`. Checked on every clip.
+
+### `chunkClip`
+
+```ts
+function chunkClip(header: ClipHeader, data: string, chunkBytes: number): FilmstripClipPayload[]
+```
+
+One whole payload with no part fields when `data.length <= chunkBytes`, else
+`ceil(data.length / chunkBytes)` parts in order. A clip of exactly `chunkBytes`
+characters is whole; one more character makes two parts.
+
+### `AssemblyState`
+
+```ts
+type AssemblyState = ReadonlyMap<number, AssemblyEntry>  // keyed by seq
+type AssemblyEntry = { header: ClipHeader; parts: Array<string | undefined>; received: number; firstAtMs: number }
+```
+
+A sender's incomplete chunked clips.
+
+### `AssemblyEntry`
+
+```ts
+type AssemblyEntry = { header: ClipHeader; parts: Array<string | undefined>; received: number; firstAtMs: number }
+```
+
+One incomplete clip in an `AssemblyState`: its header, the parts received so far by index, how many, and when its first part arrived (host clock).
+
+### `emptyAssembly`
+
+```ts
+function emptyAssembly(): AssemblyState
+```
+
+### `assembleChunks`
+
+```ts
+function assembleChunks(state: AssemblyState, chunk: ChunkPayload, nowMs: number):
+  { state: AssemblyState; complete: FilmstripClipPayload | null }
+```
+
+Pure. Drops entries older than `FILMSTRIP_ASSEMBLY_TTL_MS`, holds at most
+`FILMSTRIP_ASSEMBLY_MAX_CLIPS` (the oldest first seen is dropped), ignores a
+part whose `parts` differs from its entry's (the entry neither grows nor
+shrinks) and a repeated part. When a clip completes it returns the whole clip
+(the parts joined in order, no part fields) and removes that entry and every
+entry of a lower seq.
+
 ### `FILMSTRIP_FPS_OPTIONS`
 
 ```ts
 const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
 ```
 
-Sender frame rates: the Fixed rate mode's choices and the Auto policy's steps.
+The camera's sender frame rates: the Fixed rate mode's choices and the Auto policy's steps.
 
 ### `FilmstripFps`
 
@@ -1903,7 +2091,8 @@ const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as co
 ```
 
 Sender capture resolutions in px per (square) frame for the Fixed rate mode.
-Auto uses `FILMSTRIP_AUTO_SIDES`.
+Auto uses the carrier profile's `sides` (`FILMSTRIP_AUTO_SIDES` for the
+camera profile).
 
 ### `FilmstripCaptureSize`
 
@@ -1915,12 +2104,14 @@ type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number]
 
 ```ts
 type FilmstripRateMode =
-  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
-  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize }
+  | { mode: 'auto'; maxFps: number; maxSide: number }
+  | { mode: 'fixed'; fps: number; side: number }
 ```
 
-The sender's quality setting (`FilmstripCarrier.setRateMode`). Auto, max 15
-fps and 384 px, is the default.
+The sender's quality setting (`FilmstripCarrier.setRateMode`). Auto, with the
+carrier profile's maximums (15 fps and 384 px for the camera), is the default.
+The fields are numbers so a profile's own ladders fit; `FilmstripFps` and
+`FilmstripCaptureSize` values are assignable to them.
 
 ### `FILMSTRIP_MAX_SENDS_IN_FLIGHT`
 
@@ -2012,10 +2203,90 @@ Since 0.3.0 the rate control is per target. Four authorities, each a pure functi
 - `chooseEncodeLevel` (`src/filmstrip-rate-policy.ts`): the one fps and size, from the highest allowed rate. `decideFilmstripRate` adds the sender's own upload limits.
 - The composition (`src/filmstrip-targets.ts`): `syncTargets`, `admitClip`, `recordClipSent`, `applyReport`, `tickTargets`, `targetDemand`. `FilmstripCarrier` runs these, and so do the link simulations in `src/__tests__/link-sim.ts`.
 
+The ladders, the start level and the clip bytes model come from a `FilmstripProfile` (`src/filmstrip-profile.ts`). `initialRateState`, `chooseByEstimate`, `levelBps`, `maxLevelBps`, `decideFilmstripRate`, `chooseEncodeLevel` and `followDemand` take it as a trailing optional argument (an input field for the last three), and `clipBytesModel` takes its `bytesModel`; each defaults to `CAMERA_FILMSTRIP_PROFILE`, which holds the 0.3.0 values.
+
+### `FilmstripProfile`
+
+```ts
+interface FilmstripProfile {
+  geometry: FilmstripGeometry;
+  sides: readonly number[];
+  fpsSteps: readonly number[];
+  start: FilmstripLevel;
+  maxFps: number;
+  maxSide: number;
+  bytesModel: FilmstripBytesModel;
+  jpegQuality: number;
+  contentHint: 'motion' | 'detail';
+  chunkBytes: number | null;
+  prefer: 'fps' | 'size';
+}
+```
+
+What one filmstrip carrier sends. `sides` and `fpsSteps` are the Auto-mode ladders, ascending; `start` is the level every capture starts at; `bytesModel` estimates a clip's wire bytes at a side; `chunkBytes` is the base64 characters per message part, or `null` for a clip in one message; `prefer: 'fps'` keeps the size and lets the frame rate follow the rate (the camera), `prefer: 'size'` keeps the picture as large as the lowest frame-rate step allows and fills in frame rate at that size (the screen). See the source docblock in `src/filmstrip-profile.ts`.
+
+### `FilmstripGeometry`
+
+```ts
+type FilmstripGeometry = 'square' | 'fit'
+```
+
+`square`: a centre-cropped square of the side. `fit`: the frame keeps its aspect, its longer edge the side.
+
+### `FilmstripLevel`
+
+```ts
+type FilmstripLevel = { fps: number; side: number }
+```
+
+One encode level.
+
+### `FilmstripBytesModel`
+
+```ts
+type FilmstripBytesModel = { side: number; bytes: number; exponent: number }
+```
+
+Wire bytes of one clip at the reference side; at side `s` a clip is `bytes * (s / side) ^ exponent`.
+
+### `CAMERA_FILMSTRIP_PROFILE`
+
+```ts
+const CAMERA_FILMSTRIP_PROFILE: Readonly<FilmstripProfile>
+```
+
+The camera: `square`, sides 128 to 384, frame rates 1 to 15, start 6 fps at 192 px, bytes model `{ side: 192, bytes: 6400, exponent: 1.32 }`, quality 0.6, `motion`, one message per clip, `prefer: 'fps'`. The 0.3.0 values.
+
+### `SCREEN_FILMSTRIP_PROFILE`
+
+```ts
+const SCREEN_FILMSTRIP_PROFILE: Readonly<FilmstripProfile>
+```
+
+The screen: `fit`, sides `[480, 640, 800, 960, 1280]`, frame rates `[0.5, 1, 2, 3, 5]`, start 1 fps at 800 px, quality 0.6, `detail`, parts of `SCREEN_CHUNK_BYTES`, `prefer: 'size'`. Its bytes model is an estimate until it is measured.
+
+Both profiles are frozen, with the objects and arrays they hold: spread one into a new object to change a field (`{ ...SCREEN_FILMSTRIP_PROFILE, chunkBytes: 4096 }`).
+
+### `SCREEN_CHUNK_BYTES`
+
+```ts
+const SCREEN_CHUNK_BYTES = 8192
+```
+
+Base64 characters per message part of a screen clip. Send pacing, NOT liveness.
+
+### `budgetUnitBytes`
+
+```ts
+function budgetUnitBytes(profile: FilmstripProfile, clipBytes: number): number
+```
+
+The bytes the transmit-time budgets measure, in wire characters like every byte quantity of the rate policy: `chunkBytes` when the profile sends in parts and the clip is larger than one part, else the whole clip.
+
 ### `FILMSTRIP_FPS_STEPS`
 
 ```ts
-const FILMSTRIP_FPS_STEPS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const
+const FILMSTRIP_FPS_STEPS: readonly number[] // CAMERA_FILMSTRIP_PROFILE.fpsSteps
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2023,7 +2294,7 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 ### `FILMSTRIP_AUTO_SIDES`
 
 ```ts
-const FILMSTRIP_AUTO_SIDES = [128, 160, 192, 256, 320, 384] as const
+const FILMSTRIP_AUTO_SIDES: readonly number[] // CAMERA_FILMSTRIP_PROFILE.sides
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2031,7 +2302,7 @@ See the source docblock in `src/filmstrip-rate-policy.ts`.
 ### `FILMSTRIP_START`
 
 ```ts
-const FILMSTRIP_START = { fps: 6, side: 192 } as const
+const FILMSTRIP_START: FilmstripLevel // CAMERA_FILMSTRIP_PROFILE.start
 ```
 
 See the source docblock in `src/filmstrip-rate-policy.ts`.
@@ -2343,8 +2614,10 @@ See the source docblock in `src/filmstrip-feedback-policy.ts`.
 ### `feedbackStaleMs`
 
 ```ts
-function feedbackStaleMs(…)
+function feedbackStaleMs(sendFps: number, minFps = 1): number
 ```
+
+The send rate is clamped at `minFps`, the lowest frame-rate step of the sender's profile.
 
 See the source docblock in `src/filmstrip-feedback-policy.ts`.
 
@@ -2532,6 +2805,14 @@ const DEFAULT_TARGET_LINK_PARAMS
 ```
 
 See the source docblock in `src/filmstrip-target-link.ts`.
+
+### `targetLinkParamsFor`
+
+```ts
+function targetLinkParamsFor(profile: FilmstripProfile): TargetLinkParams
+```
+
+`DEFAULT_TARGET_LINK_PARAMS` for `CAMERA_FILMSTRIP_PROFILE`. For any other profile, `startBps` is the rate of its start level and `minBps` the rate of its lowest frame-rate step at its smallest side, both from its bytes model; the other fields are the default's.
 
 ### `TargetLinkPhase`
 
@@ -2909,3 +3190,15 @@ class SendTimings
 ```
 
 See the source docblock in `src/send-timing.ts`.
+
+### `teeSendTimings`
+
+```ts
+function teeSendTimings(...records: SendTimings[]): SendTimings
+```
+
+A write-only fan-out: `timeSend` records each send into every record and
+returns the first record's promise; `drain()` throws. For a host whose voice
+carrier's send timings must reach two filmstrip carriers: give the voice
+carrier the tee and each filmstrip carrier its own record, since one shared
+record is emptied by whichever carrier drains first.

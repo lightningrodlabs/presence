@@ -37,7 +37,7 @@ const receiveOnlyHost: FilmstripHost = {
   send: async () => {},
   clock: { now: () => Date.now() },
   log: () => {},
-  acquireCamera: async () => null,
+  acquireVideo: async () => null,
 };
 
 let decodeResolvers: Array<() => void> = [];

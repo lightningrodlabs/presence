@@ -49,6 +49,8 @@ import type {
   StoreEventPayload,
 } from './types';
 import type { PresenceLogger } from './logging';
+import { summarizeRecvVideo, nextRecvVideoStats } from './transport/webrtc-recv-video-stats';
+import type { RecvVideoStats } from './transport/webrtc-recv-video-stats';
 
 export type ScreenShareLinksBindings = {
   /** this.screenShareOutTransport, late-bound (constructed in start(),
@@ -83,9 +85,87 @@ export type ScreenShareLinksBindings = {
   /** StreamsStore.screenShareStream, late-bound (reassigned outside the
    *  constructor by the gesture methods, which stay on the store). */
   screenShareStream: () => MediaStream | undefined | null;
+  /** StreamsStore.webrtcGloballyDisabled, late-bound: the store's one read
+   *  of whether this seat does WebRTC at all (kill switch or no
+   *  RTCPeerConnection). */
+  webrtcGloballyDisabled: () => boolean;
+  /** StreamsStore.webrtcDisabled: WebRTC with this peer is off by our
+   *  per-peer choice or by the peer's broadcast `webrtcDisabled`. */
+  webrtcDisabled: (pubKeyB64: AgentPubKeyB64) => boolean;
 };
 
 export class ScreenShareLinks {
+  /**
+   * WebRTC screen links with this peer are refused: our own switch is off,
+   * or WebRTC with this peer is off by either side's choice. These are the
+   * two declared "no" conjuncts of `decideWebrtcEligibility`
+   * (transport/carrier-coverage.ts), which camera and audio apply at both
+   * handshake ends; screen share applies them at both ends too (2026-12-17:
+   * before, only the sharer's own switch was read, and only when a link
+   * was opened). Unknowns (caps not yet received) refuse nothing here: the
+   * sharer already needs `sdp-fsm-screen` to offer, and a viewer must not
+   * drop an offer that races the peer's payload.
+   */
+  webrtcRefused(pubKeyB64: AgentPubKeyB64): boolean {
+    return this.bindings.webrtcGloballyDisabled() || this.bindings.webrtcDisabled(pubKeyB64);
+  }
+
+  /**
+   * Closes every screen link, in either direction, that `webrtcRefused`
+   * no longer allows: a switch to Signals at either end during a share.
+   * Run on every presence tick and at once by `setCarrierMode('signals')`.
+   * The share itself goes on, over signals, through the screen carrier.
+   */
+  closeRefusedLinks(): void {
+    for (const peer of Object.keys(get(this._screenShareConnectionsOutgoing))) {
+      if (this.webrtcRefused(peer)) this.closeOutgoingScreenShare(peer, 'webrtc-refused');
+    }
+    for (const peer of Object.keys(get(this._screenShareConnectionsIncoming))) {
+      if (this.webrtcRefused(peer)) {
+        this.bindings.inTransport().closeConnection(peer, 'webrtc-refused');
+      }
+    }
+  }
+
+  /**
+   * What each connected incoming screen link delivers, for the share
+   * frame's "webrtc ↓ screen" row (`peer-stats-panel.ts`). Display only.
+   * Written by `pollIncomingStats`; an entry goes when its link is no
+   * longer connected.
+   */
+  readonly incomingStats = new Map<AgentPubKeyB64, RecvVideoStats>();
+  private _statsPolling = new Set<AgentPubKeyB64>();
+
+  /**
+   * One `getStats()` read per connected incoming screen link, at most one
+   * in flight per peer, so a read that never returns holds only its own
+   * peer. Run on the presence tick, the cadence of the camera link's poll.
+   */
+  pollIncomingStats(): void {
+    const incoming = get(this._screenShareConnectionsIncoming);
+    for (const peer of this.incomingStats.keys()) {
+      if (!incoming[peer]?.connected) this.incomingStats.delete(peer);
+    }
+    for (const [peer, info] of Object.entries(incoming)) {
+      if (!info.connected || this._statsPolling.has(peer)) continue;
+      this._statsPolling.add(peer);
+      this.bindings.inTransport().getStats(peer)
+        .then(stats => {
+          if (!stats || !get(this._screenShareConnectionsIncoming)[peer]?.connected) return;
+          const reports: any[] = [];
+          stats.raw.forEach((r: any) => reports.push(r));
+          const sample = summarizeRecvVideo(reports);
+          if (!sample) return;
+          this.incomingStats.set(
+            peer,
+            nextRecvVideoStats(this.incomingStats.get(peer), sample, this.bindings.now()),
+          );
+        })
+        .catch(() => {})
+        .finally(() => this._statsPolling.delete(peer));
+    }
+  }
+
   constructor(private readonly bindings: ScreenShareLinksBindings) {}
 
   /**
@@ -410,6 +490,12 @@ export class ScreenShareLinks {
   ensureOutgoingScreenShare(pubkeyB64: AgentPubKeyB64): void {
     const screenShareStream = this.bindings.screenShareStream();
     if (!screenShareStream) return;
+    // A sharer without WebRTC never offers a WebRTC screen link, even toward
+    // a viewer that holds `sdp-fsm-screen`, and no sharer offers one toward
+    // a viewer that chose Signals: the share goes over signals (spec D5,
+    // docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md;
+    // the viewer's half since 2026-12-17).
+    if (this.webrtcRefused(pubkeyB64)) return;
     if (get(this._screenShareConnectionsOutgoing)[pubkeyB64]) return;
     if (!this.bindings.peerCaps(pubkeyB64).has(CAP_SDP_FSM_SCREEN)) return;
 
@@ -531,6 +617,16 @@ export class ScreenShareLinks {
     if (routed.route === 'drop') {
       this.bindings.logger.logCustomMessage(
         `Dropped SdpFsmScreen from ${pubkeyB64.slice(0, 8)}: ${routed.reason} dir=${String(parsed.dir)}`
+      );
+      return;
+    }
+    // Either end refuses a WebRTC screen link the other should not have
+    // opened (an older sharer, or a switch to Signals that crossed the
+    // offer); the close reconcile on the presence tick ends any that slipped
+    // through. Logged like the malformed drop above.
+    if (this.webrtcRefused(pubkeyB64)) {
+      this.bindings.logger.logCustomMessage(
+        `Dropped SdpFsmScreen from ${pubkeyB64.slice(0, 8)}: webrtc-refused dir=${String(parsed.dir)}`
       );
       return;
     }

@@ -105,10 +105,22 @@ export const CAP_SDP_FSM_SCREEN = 'sdp-fsm-screen';
  *  (`unpackVoicePayload`). */
 export const CAP_VOICE_BATCH = 'voice-batch-v1';
 
+/** The peer's build receives screen share as filmstrip clips over signals
+ *  (`ModuleData`, through a second `FilmstripCarrier`). NOT a signal-type
+ *  gate: no `requiresCap` entry names it. It selects the screen-share
+ *  signals targets (`computeScreenSignalsTargets` in
+ *  `transport/carrier-coverage.ts`); a peer without it gets no screen share
+ *  over signals. Declared by every build of this line, including one
+ *  without RTCPeerConnection. Spec:
+ *  `docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`,
+ *  D5. */
+export const CAP_SCREEN_FILMSTRIP = 'screen-filmstrip-v1';
+
 export type WireCap =
   | typeof CAP_SDP_FSM
   | typeof CAP_SDP_FSM_SCREEN
-  | typeof CAP_VOICE_BATCH;
+  | typeof CAP_VOICE_BATCH
+  | typeof CAP_SCREEN_FILMSTRIP;
 
 /** The capabilities this build declares in its conversation payload
  *  (`ConversationPayload.caps`). A future wire feature adds a string here —
@@ -117,6 +129,7 @@ export const WIRE_CAPS = [
   CAP_SDP_FSM,
   CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
+  CAP_SCREEN_FILMSTRIP,
 ] as const satisfies readonly WireCap[];
 
 // ---------------------------------------------------------------------------

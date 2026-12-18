@@ -263,6 +263,17 @@ export type SimpleEventType =
   // `noack` = the target sent no report yet. `vrx` has no `loss=`
   // (deleted 2026-12-03): the sender skips clips for a slow target by
   // design, so a seq gap is not a loss; `late=` stays.
+  // `srx fps= kbps= transit= late= buf=` and
+  // `stx unacked=<bytes>/<window> allow= ceil= ph=<search|track>` follow
+  // `vtx`, in the same form, for the screen filmstrip: `srx` while the
+  // peer's screen reaches us over signals, `stx` while our own screen goes
+  // to them over signals, whatever the media carrier. Both are absent
+  // otherwise. While a screen goes over signals in the room (we share
+  // over signals, or a screen reaches us over signals), the interval
+  // counts each present peer as two (`carrierStatsLogIntervalMs`, a
+  // reporting cadence, NOT liveness), so the export stays inside its
+  // budget with both parts on every record (pinned in
+  // carrier-stats-log.test.ts).
   | 'CarrierStats'
   // The conductor's connection to this peer (network-stats.ts,
   // 2026-12-07), logged when it changes and every

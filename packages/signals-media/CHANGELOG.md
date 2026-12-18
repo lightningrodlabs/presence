@@ -2,10 +2,33 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
-## Unreleased
+## 0.4.0 (prepared 2026-12-15, not published)
+
+Screen share over the message channel: a second `FilmstripCarrier` with a
+screen profile. Design: Presence
+`docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`.
+The camera profile keeps the 0.3.0 behavior and wire. Not field-tested at this
+writing.
+
+### Changed
+
+- Breaking: `FilmstripHost.acquireCamera` is renamed `acquireVideo`. The member
+  hands the carrier a video track, and a host may now return a screen share
+  track through it. Rename the member in your host. Same signature and
+  behavior. The carrier's error log reads `filmstrip: acquireVideo failed`.
+- `FilmstripRateMode` is typed on `number`: `{ mode: 'auto'; maxFps: number;
+  maxSide: number }` and `{ mode: 'fixed'; fps: number; side: number }`, so a
+  profile's own ladders fit (the screen's 0.5 fps, its 1280 px side). The
+  camera's `FilmstripFps`/`FilmstripCaptureSize` literals are still assignable.
 
 ### Fixed
 
+- A chunked clip counts as one clip in the send timings. `SendSample` gains an
+  optional `part` (`{ clipBytes, last }`), which `SendTimings.timeSend` takes as
+  a fifth argument, and `updateEstimate` reads the clip size from a clip's last
+  part. Before, every part counted as a clip, so the measured clip size was
+  about one part. The targets' maximum rate then held a 1280 px screen share
+  at about one frame per second (seen in a Moss run on 2026-12-17).
 - On WebKitGTK, filmstrip capture no longer fails on a working camera.
   `FilmstripSampler` put the camera track in a muted `<video>` outside the
   page. WebKitGTK 2.52 suspends a muted video that is not in the viewport.
@@ -15,6 +38,15 @@ All notable changes to `@lightningrodlabs/signals-media`.
   events. When the sampler stops, it removes the element. The Presence stand-alone
   app showed the defect on 2026-12-11. Why the testbed page did not get the
   suspension is not known.
+- A chunked frame whose parts take longer than the receive inactivity TTL
+  (5 s) to cross now completes and is shown. Before, the TTL fired mid-frame
+  and its reset threw the half-assembled frame away, and a frame whose parts
+  took over `FILMSTRIP_STALE_DISPLAY_MS` (2 s) was judged stale against its
+  own first part: on a link where one frame takes that long, no frame was
+  shown after the first. Now each part the assembly takes re-arms the TTL,
+  the held-frame reset keeps the assembly (its own TTL and cap bound it), and
+  an assembled frame is judged stale by when its first part arrived. Pinned
+  in `__tests__/filmstrip-chunk-carrier.test.ts`.
 
 ### Added
 
@@ -27,6 +59,75 @@ All notable changes to `@lightningrodlabs/signals-media`.
   playing one peer's voice on this device. Receive, counters,
   acknowledgements and `peerAudioLevels` are unchanged. Cleared by `unbind()`.
   No wire change.
+- `FilmstripProfile` (`filmstrip-profile.ts`): geometry, size and frame-rate
+  ladders, start level, maximums, bytes model, JPEG quality, `contentHint`,
+  `chunkBytes` and which of size or frame rate gives way first.
+  `CAMERA_FILMSTRIP_PROFILE` holds the 0.3.0 values; `SCREEN_FILMSTRIP_PROFILE`
+  is 480 to 1280 px at 0.5 to 5 fps, starting at 800 px and 1 fps.
+  The screen profile's bytes model is an estimate (40 000 bytes at 960 px),
+  not a measurement; a measured value would change no test.
+  Both are frozen (`Readonly<FilmstripProfile>`, with their arrays and
+  objects), so a caller cannot change the constants every carrier reads.
+  `new FilmstripCarrier(profile?)` takes one (default the camera). The rate
+  policy and `targetLinkParamsFor(profile)` read it. Pinned in
+  `__tests__/filmstrip-profile.test.ts` and
+  `__tests__/filmstrip-profile-carrier.test.ts`.
+- `fit` geometry: the worker keeps the frame's aspect and puts its longer edge
+  at the capture side (`fitDimensions`), and the clip's `w`/`h` report the real
+  size. `square` is the camera's centre crop, as before. Pinned in
+  `__tests__/filmstrip-worker-geometry.test.ts`.
+  `fit` never scales a source up: a source smaller than the side keeps its
+  own size (a 640 by 360 source had gone out as 1280 by 720 in the Presence
+  harness), and when it scales down the long edge is exactly the side, not
+  the product's floor (which gave 798 for 800). The rate policy learns the
+  real clip sizes (`updateEstimate`), so it needs no change for a source
+  smaller than the level's side.
+- Chunked clips (`filmstrip-chunking.ts`): a profile with `chunkBytes` sends a
+  clip larger than one part as parts of at most that many base64 characters
+  (`SCREEN_CHUNK_BYTES`, 8192), one in flight, so voice can go out between two
+  parts. Wire: each part carries `part` (0-based) and `parts` (count), repeats
+  the header and holds its slice of `data`; a payload with neither is a whole
+  clip, the 0.3.0 wire. The receiver assembles the parts
+  (`FILMSTRIP_MAX_PARTS`, `FILMSTRIP_ASSEMBLY_TTL_MS`,
+  `FILMSTRIP_ASSEMBLY_MAX_CLIPS` bound what it holds) and acknowledges a seq
+  only when its last part arrives. The transmit-time budgets measure one part
+  (`budgetUnitBytes`). Pinned in `__tests__/filmstrip-chunking.test.ts`,
+  `__tests__/filmstrip-chunk-carrier.test.ts` and the `filmstripChunk` case of
+  `__tests__/fixtures/wire.json`.
+- While a chunked clip's parts are still going out, the carrier encodes no
+  new sample, and a sample that meets them is skipped, not dropped: a drop
+  counts as congestion, and at 1 fps a frame of several parts fills most of
+  the period. `getSendLogState()` gains a `skipped` count beside `dropped`.
+  A camera profile never skips. Pinned in
+  `__tests__/filmstrip-chunk-carrier.test.ts`.
+- The wire payload types `FilmstripClipPayload` and `FilmstripStopPayload` are
+  exported from the package root.
+- `FilmstripCarrier.setLevelCeiling(level | null)` and `getLevelCeiling()`: a
+  host cap on the level, whatever the rate mode; `getRateMode()` still reads
+  the user's mode, and `unbind()` clears it. Pinned in
+  `__tests__/filmstrip-level-ceiling.test.ts`.
+- `teeSendTimings(...records)` (`send-timing.ts`): one writer (the voice
+  carrier) times its sends into several `SendTimings`, and each filmstrip
+  carrier drains its own, so a camera and a screen carrier on one upload both
+  see voice sends. Pinned in `__tests__/send-timing-tee.test.ts`.
+- Declared receive change: every clip, chunked or whole, must have `w` and `h`
+  integers in 1 to `FILMSTRIP_MAX_EDGE` (2048) (`validEdges`), or it is dropped
+  with one warning per peer. An honest camera clip is never over 384.
+- A link simulation of the screen profile
+  (`__tests__/filmstrip-screen-link-sim.test.ts`; `__tests__/link-sim.ts`
+  takes a `profile`). Its measured results are recorded in the Presence
+  design spec (section 8, Stage 1).
+
+### Interop
+
+A 0.3.0 receiver knows no `part`/`parts`, and reads a chunked part as a whole
+clip. Read against the `signals-media-v0.3.0` tag: every part repeats the
+clip's `n` and `p`, so its geometry test passes; the first part of a seq to
+arrive is painted as a broken image (it holds only a slice of the JPEG), and
+the other parts of that seq are dropped as not newer. A camera carrier never sends parts, so camera video between
+0.3.0 and 0.4.0 is unchanged. Presence keeps parts off such a peer with a
+capability gate: a screen target must declare the screen-filmstrip capability
+(spec D5).
 
 ## 0.3.0 — prepared 2026-12-03, not published
 

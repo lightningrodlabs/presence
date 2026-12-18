@@ -29,7 +29,7 @@ export function filmstripHostFor(store: StreamsStore): FilmstripHost {
   return {
     ...mediaHostFor(store),
     targets: () => store.signalsVideoTargets(),
-    acquireCamera: onTrackChanged =>
+    acquireVideo: onTrackChanged =>
       store.cameraSource.acquire({ id: 'video-filmstrip', onTrackChanged }),
     videoExpected: peer => store.filmstripVideoExpected(peer),
   };

@@ -21,11 +21,30 @@
  * send-await clock, declared NOT liveness (working agreement 2). They
  * decide what to send, never whether a peer is present. The policy takes
  * no time input: the window carries durations already measured.
+ *
+ * The ladders, the start level and the clip bytes model come from a
+ * `FilmstripProfile` (`filmstrip-profile.ts`, spec
+ * `docs/superpowers/specs/2026-12-14-screen-share-over-signals-design.md`
+ * D1). Every function takes it as a trailing optional argument that
+ * defaults to the camera profile, which holds the 0.3.0 values. A profile
+ * with `prefer: 'size'` keeps the picture large and gives way in frame
+ * rate (`chooseEncodeLevel`); a profile whose clips go out in parts has
+ * its transmit-time budgets measured per part (`budgetUnitBytes`).
  */
 
-export const FILMSTRIP_FPS_STEPS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const;
-export const FILMSTRIP_AUTO_SIDES = [128, 160, 192, 256, 320, 384] as const;
-export const FILMSTRIP_START = { fps: 6, side: 192 } as const;
+import {
+  CAMERA_FILMSTRIP_PROFILE,
+  budgetUnitBytes,
+  type FilmstripBytesModel,
+  type FilmstripProfile,
+} from './filmstrip-profile.js';
+
+/** The camera's frame-rate ladder (`CAMERA_FILMSTRIP_PROFILE.fpsSteps`). */
+export const FILMSTRIP_FPS_STEPS = CAMERA_FILMSTRIP_PROFILE.fpsSteps;
+/** The camera's side ladder (`CAMERA_FILMSTRIP_PROFILE.sides`). */
+export const FILMSTRIP_AUTO_SIDES = CAMERA_FILMSTRIP_PROFILE.sides;
+/** The camera's start level (`CAMERA_FILMSTRIP_PROFILE.start`). */
+export const FILMSTRIP_START = CAMERA_FILMSTRIP_PROFILE.start;
 
 /** Clip awaits kept for the per-send cost estimate (their minimum). */
 export const FILMSTRIP_AWAIT_HISTORY = 20;
@@ -63,10 +82,6 @@ export const FILMSTRIP_CLEAN_WINDOWS_TO_PROBE = 3;
 /** Most doublings of the probe wait (16 times the base). */
 export const FILMSTRIP_PROBE_BACKOFF_MAX = 4;
 
-/** Wire bytes of one clip at 192 px, measured 2026-11-19. */
-const MODEL_BYTES_AT_192 = 6400;
-/** Bytes grow as side^1.32 (192 → 384 px gave 2.5 times the bytes). */
-const MODEL_EXPONENT = 1.32;
 /** A receiver-reported delay rise at or above this is congestion (D6). */
 export const FILMSTRIP_DELAY_RISE_CONGESTED_MS = 400;
 /** A step up needs the reported delay rise under this (D6). */
@@ -82,7 +97,20 @@ export const FILMSTRIP_CAPACITY_MAX_AGE_WINDOWS = 30;
 /** Weight of the old value in the running averages. */
 const AVERAGE_KEEP = 0.7;
 
-export type SendSample = { bytes: number; awaitMs: number };
+export type SendSample = {
+  bytes: number;
+  awaitMs: number;
+  /**
+   * Set on each part of a chunked clip: the whole clip's size and whether
+   * this is its last part. Absent on a clip sent whole. Each part is one
+   * send for the per-send cost and the capacity sample, and the clip is
+   * one clip for the clip size, read from its last part. Until 2026-12-17
+   * every part counted as a clip, the clip size came out near one part,
+   * and the targets' maximum rate (`FilmstripCarrier._maxBps`) held a
+   * 1280 px screen at about one frame per second.
+   */
+  part?: { clipBytes: number; last: boolean };
+};
 
 export type RateWindow = {
   /** Filmstrip sends that settled in the window. */
@@ -152,10 +180,14 @@ function stepUp<T extends number>(steps: readonly T[], value: number, max: numbe
   return next !== undefined && next <= max ? next : value;
 }
 
-export function initialRateState(maxFps: number, maxSide: number): RateState {
+export function initialRateState(
+  maxFps: number,
+  maxSide: number,
+  profile: FilmstripProfile = CAMERA_FILMSTRIP_PROFILE,
+): RateState {
   return {
-    fps: largestAtMost(FILMSTRIP_FPS_STEPS, Math.min(FILMSTRIP_START.fps, maxFps)),
-    side: largestAtMost(FILMSTRIP_AUTO_SIDES, Math.min(FILMSTRIP_START.side, maxSide)),
+    fps: largestAtMost(profile.fpsSteps, Math.min(profile.start.fps, maxFps)),
+    side: largestAtMost(profile.sides, Math.min(profile.start.side, maxSide)),
     estimate: { recentAwaits: [], perSendMs: null, capacityBytesPerSec: null, clipBytes: null },
     capacityAgeWindows: 0,
     uploadCap: null,
@@ -165,12 +197,18 @@ export function initialRateState(maxFps: number, maxSide: number): RateState {
   };
 }
 
+/**
+ * Wire bytes of one clip at `side`: from the measured `ref` when there is
+ * one, else from the model's reference. The growth exponent is the
+ * model's either way.
+ */
 export function clipBytesModel(
   side: number,
   ref: { side: number; bytes: number } | null,
+  model: FilmstripBytesModel = CAMERA_FILMSTRIP_PROFILE.bytesModel,
 ): number {
-  const base = ref ?? { side: 192, bytes: MODEL_BYTES_AT_192 };
-  return base.bytes * Math.pow(side / base.side, MODEL_EXPONENT);
+  const base = ref ?? { side: model.side, bytes: model.bytes };
+  return base.bytes * Math.pow(side / base.side, model.exponent);
 }
 
 export function chooseByEstimate(
@@ -178,6 +216,7 @@ export function chooseByEstimate(
   voiceSending: boolean,
   maxFps: number,
   maxSide: number,
+  profile: FilmstripProfile = CAMERA_FILMSTRIP_PROFILE,
 ): { fps: number; side: number } | null {
   const cap = estimate.capacityBytesPerSec;
   if (cap === null) return null;
@@ -189,20 +228,24 @@ export function chooseByEstimate(
     1,
     voiceSending ? cap - FILMSTRIP_VOICE_RESERVE_BPS / 8 : cap,
   );
-  const bytes = (s: number) => clipBytesModel(s, estimate.clipBytes);
-  const sides = FILMSTRIP_AUTO_SIDES.filter(s => s <= maxSide);
-  let side: number = FILMSTRIP_AUTO_SIDES[0];
-  for (const s of sides) if ((bytes(s) / cap) * 1000 <= budgetMs) side = s;
+  const bytes = (s: number) => clipBytesModel(s, estimate.clipBytes, profile.bytesModel);
+  // A clip of several parts pays the per-send cost once per part.
+  const partsOf = (b: number) => Math.ceil(b / budgetUnitBytes(profile, b));
+  const sides = profile.sides.filter(s => s <= maxSide);
+  let side: number = profile.sides[0];
+  for (const s of sides) if ((budgetUnitBytes(profile, bytes(s)) / cap) * 1000 <= budgetMs) side = s;
   const fpsAt = (s: number) => {
-    const awaitMs = perSend + (bytes(s) / videoCap) * 1000;
-    let f: number = FILMSTRIP_FPS_STEPS[0];
-    for (const step of FILMSTRIP_FPS_STEPS) {
+    const awaitMs = perSend * partsOf(bytes(s)) + (bytes(s) / videoCap) * 1000;
+    let f: number = profile.fpsSteps[0];
+    for (const step of profile.fpsSteps) {
       if (step <= maxFps && step * awaitMs <= FILMSTRIP_BUSY_TARGET * 1000) f = step;
     }
     return f;
   };
-  while (fpsAt(side) < FILMSTRIP_PREFERRED_MIN_FPS && side > FILMSTRIP_AUTO_SIDES[0]) {
-    side = stepDown(FILMSTRIP_AUTO_SIDES, side);
+  if (profile.prefer === 'fps') {
+    while (fpsAt(side) < FILMSTRIP_PREFERRED_MIN_FPS && side > profile.sides[0]) {
+      side = stepDown(profile.sides, side);
+    }
   }
   return { fps: fpsAt(side), side };
 }
@@ -229,12 +272,14 @@ export function updateEstimate(est: LinkEstimate, clips: SendSample[], side: num
       const sample = c.bytes / (transmitMs / 1000);
       cap = cap === null ? sample : AVERAGE_KEEP * cap + (1 - AVERAGE_KEEP) * sample;
     }
+    if (c.part && !c.part.last) continue;
+    const bytes = c.part ? c.part.clipBytes : c.bytes;
     clipBytes = {
       side,
       bytes:
         clipBytes === null
-          ? c.bytes
-          : AVERAGE_KEEP * clipBytes.bytes + (1 - AVERAGE_KEEP) * c.bytes,
+          ? bytes
+          : AVERAGE_KEEP * clipBytes.bytes + (1 - AVERAGE_KEEP) * bytes,
     };
   }
   return { recentAwaits, perSendMs, capacityBytesPerSec: cap, clipBytes };
@@ -255,12 +300,13 @@ function levelForDemand(
   nowMs: number,
   maxFps: number,
   maxSide: number,
+  profile: FilmstripProfile,
 ): { state: RateState; reason: EncodeLevelReason } {
   const capFps = Math.min(maxFps, state.uploadCap?.fps ?? maxFps);
   const capSide = Math.min(maxSide, state.uploadCap?.side ?? maxSide);
   if (demand === null) {
-    const fps = largestAtMost(FILMSTRIP_FPS_STEPS, Math.min(state.fps, capFps));
-    const side = largestAtMost(FILMSTRIP_AUTO_SIDES, Math.min(state.side, capSide));
+    const fps = largestAtMost(profile.fpsSteps, Math.min(state.fps, capFps));
+    const side = largestAtMost(profile.sides, Math.min(state.side, capSide));
     return {
       reason: 'steady',
       state: {
@@ -279,6 +325,7 @@ function levelForDemand(
     maxFps: capFps,
     maxSide: capSide,
     clipBytes: state.estimate.clipBytes,
+    profile,
   });
   return {
     reason: next.reason,
@@ -291,8 +338,8 @@ function levelForDemand(
   };
 }
 
-function actionOf(prev: RateState, next: RateState): RateDecision['action'] {
-  const rate = (s: RateState) => s.fps * clipBytesModel(s.side, null);
+function actionOf(prev: RateState, next: RateState, profile: FilmstripProfile): RateDecision['action'] {
+  const rate = (s: RateState) => s.fps * clipBytesModel(s.side, null, profile.bytesModel);
   return rate(next) > rate(prev) ? 'up' : rate(next) < rate(prev) ? 'down' : 'hold';
 }
 
@@ -303,9 +350,11 @@ export function followDemand(input: {
   nowMs: number;
   maxFps: number;
   maxSide: number;
+  profile?: FilmstripProfile;
 }): RateDecision {
-  const d = levelForDemand(input.state, input.demand, input.nowMs, input.maxFps, input.maxSide);
-  return { action: actionOf(input.state, d.state), reason: d.reason, state: d.state };
+  const profile = input.profile ?? CAMERA_FILMSTRIP_PROFILE;
+  const d = levelForDemand(input.state, input.demand, input.nowMs, input.maxFps, input.maxSide, profile);
+  return { action: actionOf(input.state, d.state, profile), reason: d.reason, state: d.state };
 }
 
 /**
@@ -325,8 +374,10 @@ export function decideFilmstripRate(input: {
   nowMs: number;
   maxFps: number;
   maxSide: number;
+  profile?: FilmstripProfile;
 }): RateDecision {
   const { window: w, demand, nowMs, maxFps, maxSide } = input;
+  const profile = input.profile ?? CAMERA_FILMSTRIP_PROFILE;
   const prev = input.state;
 
   if (prev.fps > maxFps || prev.side > maxSide) {
@@ -335,8 +386,8 @@ export function decideFilmstripRate(input: {
       reason: 'max-lowered',
       state: {
         ...prev,
-        fps: largestAtMost(FILMSTRIP_FPS_STEPS, Math.min(prev.fps, maxFps)),
-        side: largestAtMost(FILMSTRIP_AUTO_SIDES, Math.min(prev.side, maxSide)),
+        fps: largestAtMost(profile.fpsSteps, Math.min(prev.fps, maxFps)),
+        side: largestAtMost(profile.sides, Math.min(prev.side, maxSide)),
         cleanWindows: 0,
       },
     };
@@ -358,8 +409,9 @@ export function decideFilmstripRate(input: {
   const voiceSending = w.voice.length > 0;
   const busy = windowBusyFraction(w);
   const slowVoice = w.voice.some(v => v.awaitMs > FILMSTRIP_VOICE_SLOW_MS);
-  const rate = (fps: number, side: number) => fps * clipBytesModel(side, estimate.clipBytes);
-  const budgetTarget = chooseByEstimate(estimate, voiceSending, maxFps, maxSide);
+  const rate = (fps: number, side: number) =>
+    fps * clipBytesModel(side, estimate.clipBytes, profile.bytesModel);
+  const budgetTarget = chooseByEstimate(estimate, voiceSending, maxFps, maxSide, profile);
 
   const congestedReason: RateDecision['reason'] | null =
     w.dropped > 0
@@ -375,8 +427,8 @@ export function decideFilmstripRate(input: {
       budgetTarget !== null && rate(budgetTarget.fps, budgetTarget.side) < rate(prev.fps, prev.side)
         ? budgetTarget
         : {
-            fps: stepDown(FILMSTRIP_FPS_STEPS, prev.fps),
-            side: stepDown(FILMSTRIP_AUTO_SIDES, prev.side),
+            fps: stepDown(profile.fpsSteps, prev.fps),
+            side: stepDown(profile.sides, prev.side),
           };
     const capped: RateState = {
       ...prev,
@@ -389,7 +441,7 @@ export function decideFilmstripRate(input: {
     return {
       action: 'down',
       reason: congestedReason,
-      state: levelForDemand(capped, demand, nowMs, maxFps, maxSide).state,
+      state: levelForDemand(capped, demand, nowMs, maxFps, maxSide, profile).state,
     };
   }
 
@@ -409,7 +461,7 @@ export function decideFilmstripRate(input: {
     return {
       action: 'down',
       reason: 'over-budget',
-      state: levelForDemand(capped, demand, nowMs, maxFps, maxSide).state,
+      state: levelForDemand(capped, demand, nowMs, maxFps, maxSide, profile).state,
     };
   }
 
@@ -428,14 +480,14 @@ export function decideFilmstripRate(input: {
     // A step the estimate already rules out is not made: it would come
     // straight back as `over-budget`.
     const sideLimit = Math.min(maxSide, budgetTarget?.side ?? maxSide);
-    const side = stepUp(FILMSTRIP_AUTO_SIDES, cap.side, sideLimit);
+    const side = stepUp(profile.sides, cap.side, sideLimit);
     const fpsLimit = budgetTarget !== null && side >= budgetTarget.side ? Math.min(maxFps, budgetTarget.fps) : maxFps;
-    const fps = side > cap.side ? cap.fps : stepUp(FILMSTRIP_FPS_STEPS, cap.fps, fpsLimit);
+    const fps = side > cap.side ? cap.fps : stepUp(profile.fpsSteps, cap.fps, fpsLimit);
     if (side > cap.side || fps > cap.fps) {
       released = true;
       const atMax =
-        fps >= largestAtMost(FILMSTRIP_FPS_STEPS, maxFps) &&
-        side >= largestAtMost(FILMSTRIP_AUTO_SIDES, maxSide);
+        fps >= largestAtMost(profile.fpsSteps, maxFps) &&
+        side >= largestAtMost(profile.sides, maxSide);
       next = {
         ...next,
         cleanWindows: 0,
@@ -445,9 +497,9 @@ export function decideFilmstripRate(input: {
     }
   }
 
-  const leveled = levelForDemand(next, demand, nowMs, maxFps, maxSide);
+  const leveled = levelForDemand(next, demand, nowMs, maxFps, maxSide, profile);
   return {
-    action: actionOf(prev, leveled.state),
+    action: actionOf(prev, leveled.state, profile),
     reason: released ? 'upload-release' : leveled.reason,
     state: leveled.state,
   };
@@ -500,8 +552,9 @@ export function levelBps(
   fps: number,
   side: number,
   ref: { side: number; bytes: number } | null,
+  profile: FilmstripProfile = CAMERA_FILMSTRIP_PROFILE,
 ): number {
-  return fps * clipBytesModel(side, ref) * 8;
+  return fps * clipBytesModel(side, ref, profile.bytesModel) * 8;
 }
 
 /** The rate of the highest level under the maximums. */
@@ -509,11 +562,13 @@ export function maxLevelBps(
   maxFps: number,
   maxSide: number,
   ref: { side: number; bytes: number } | null,
+  profile: FilmstripProfile = CAMERA_FILMSTRIP_PROFILE,
 ): number {
   return levelBps(
-    largestAtMost(FILMSTRIP_FPS_STEPS, maxFps),
-    largestAtMost(FILMSTRIP_AUTO_SIDES, maxSide),
+    largestAtMost(profile.fpsSteps, maxFps),
+    largestAtMost(profile.sides, maxSide),
     ref,
+    profile,
   );
 }
 
@@ -541,30 +596,37 @@ export function chooseEncodeLevel(input: {
   maxSide: number;
   /** Measured reference for `clipBytesModel`. */
   clipBytes: { side: number; bytes: number } | null;
+  /** The ladders, the bytes model and the preference. Defaults to the camera. */
+  profile?: FilmstripProfile;
 }): { fps: number; side: number; reason: EncodeLevelReason } {
   const { demand, current, maxFps, maxSide } = input;
-  const bytes = (side: number) => clipBytesModel(side, input.clipBytes);
+  const profile = input.profile ?? CAMERA_FILMSTRIP_PROFILE;
+  const sides = profile.sides;
+  const fpsSteps = profile.fpsSteps;
+  const bytes = (side: number) => clipBytesModel(side, input.clipBytes, profile.bytesModel);
   const need = (side: number) => demand.bps / (bytes(side) * 8);
-  const topFps = largestAtMost(FILMSTRIP_FPS_STEPS, maxFps);
-  const topSide = largestAtMost(FILMSTRIP_AUTO_SIDES, maxSide);
+  const topFps = largestAtMost(fpsSteps, maxFps);
+  const topSide = largestAtMost(sides, maxSide);
 
   // Rule 1, clip block: no clip may take FILMSTRIP_CLIP_BLOCK_MAX_MS or
-  // more at any target's ceiling.
+  // more at any target's ceiling. For a clip sent in parts, what blocks
+  // voice is one part (`budgetUnitBytes`).
   // A size above the current one must fit with a margin
   // (`FILMSTRIP_CLIP_BLOCK_UP_FRACTION`): a slow target's known rate
   // moves by a few percent from report to report, and without the
   // margin a rate near a size's limit moved the size for the whole room
   // every 10 to 20 s (review of 2026-12-07).
-  let blockSide: number = FILMSTRIP_AUTO_SIDES[0];
-  for (const s of FILMSTRIP_AUTO_SIDES) {
+  let blockSide: number = sides[0];
+  for (const s of sides) {
     const limitMs =
       s > current.side ? FILMSTRIP_CLIP_BLOCK_MAX_MS * FILMSTRIP_CLIP_BLOCK_UP_FRACTION : FILMSTRIP_CLIP_BLOCK_MAX_MS;
-    const fits = demand.ceilingsBps.every(c => ((bytes(s) * 8) / c) * 1000 < limitMs);
+    const unitBits = budgetUnitBytes(profile, bytes(s)) * 8;
+    const fits = demand.ceilingsBps.every(c => (unitBits / c) * 1000 < limitMs);
     if (s <= topSide && fits) blockSide = s;
     else if (!fits) break;
   }
 
-  let side: number = largestAtMost(FILMSTRIP_AUTO_SIDES, Math.min(current.side, topSide));
+  let side: number = largestAtMost(sides, Math.min(current.side, topSide));
   let reason: EncodeLevelReason | null = null;
   if (side > blockSide) {
     side = blockSide;
@@ -578,37 +640,59 @@ export function chooseEncodeLevel(input: {
   // maximum rate and never leaves `search`, and the size would step up
   // with no hold each time the rule relaxed.
   const searching =
-    demand.searching && blockSide >= topSide && demand.bps < levelBps(topFps, topSide, input.clipBytes);
+    demand.searching && blockSide >= topSide && demand.bps < levelBps(topFps, topSide, input.clipBytes, profile);
   const holdOver =
     input.lastSizeChangeAtMs === null ||
     input.nowMs - input.lastSizeChangeAtMs >= FILMSTRIP_SIZE_CHANGE_MIN_MS;
-  // Rules 2 and 3: one size step per decision, or as many as apply in search.
-  for (let i = 0; i < FILMSTRIP_AUTO_SIDES.length; i++) {
-    const down = stepDown(FILMSTRIP_AUTO_SIDES, side);
-    const up = stepUp(FILMSTRIP_AUTO_SIDES, side, blockSide);
-    if (need(side) < FILMSTRIP_SIZE_DOWN_FPS && down < side) {
-      side = down;
-      reason = reason ?? 'demand-size-down';
-    } else if (up > side && need(up) >= FILMSTRIP_SIZE_UP_FPS) {
-      if (!searching && !holdOver) {
-        reason = reason ?? 'size-hold';
+
+  let fps: number;
+  if (profile.prefer === 'size') {
+    // Size first (spec D1): the largest side whose lowest frame-rate step
+    // the demand covers, then the highest step at that side. A step up in
+    // side waits for the size hold unless a target searches.
+    let wantedSide: number = sides[0];
+    for (const s of sides) {
+      if (s <= blockSide && s <= topSide && fpsSteps[0] * bytes(s) * 8 <= demand.bps) wantedSide = s;
+    }
+    if (wantedSide > side && !searching && !holdOver) {
+      reason = reason ?? 'size-hold';
+    } else if (wantedSide !== side) {
+      reason = reason ?? (wantedSide > side ? 'demand-size-up' : 'demand-size-down');
+      side = wantedSide;
+    }
+    fps = fpsSteps[0];
+    for (const step of fpsSteps) {
+      if (step <= topFps && step * bytes(side) * 8 <= demand.bps) fps = step;
+    }
+  } else {
+    // Rules 2 and 3: one size step per decision, or as many as apply in search.
+    for (let i = 0; i < sides.length; i++) {
+      const down = stepDown(sides, side);
+      const up = stepUp(sides, side, blockSide);
+      if (need(side) < FILMSTRIP_SIZE_DOWN_FPS && down < side) {
+        side = down;
+        reason = reason ?? 'demand-size-down';
+      } else if (up > side && need(up) >= FILMSTRIP_SIZE_UP_FPS) {
+        if (!searching && !holdOver) {
+          reason = reason ?? 'size-hold';
+          break;
+        }
+        side = up;
+        reason = reason ?? 'demand-size-up';
+      } else {
         break;
       }
-      side = up;
-      reason = reason ?? 'demand-size-up';
-    } else {
-      break;
+      if (!searching) break;
     }
-    if (!searching) break;
-  }
 
-  // Rule 4: the lowest frame-rate step that covers the demand.
-  const wanted = need(side);
-  let fps: number = topFps;
-  for (const step of FILMSTRIP_FPS_STEPS) {
-    if (step <= topFps && step >= wanted) {
-      fps = step;
-      break;
+    // Rule 4: the lowest frame-rate step that covers the demand.
+    const wanted = need(side);
+    fps = topFps;
+    for (const step of fpsSteps) {
+      if (step <= topFps && step >= wanted) {
+        fps = step;
+        break;
+      }
     }
   }
 

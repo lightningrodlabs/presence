@@ -109,7 +109,7 @@ const host: VoiceHost & FilmstripHost = {
 
   audioContext: () => audioCtx,
   acquireMic: () => acquire({ audio: true }),
-  acquireCamera: () => acquire({ video: { width: 320, height: 240 } }),
+  acquireVideo: () => acquire({ video: { width: 320, height: 240 } }),
 };
 
 const sendTimings = new SendTimings();

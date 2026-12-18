@@ -36,7 +36,7 @@ class FakeWorker {
 function makeHost(): FilmstripHost {
   return {
     ...fake.host,
-    acquireCamera: async () =>
+    acquireVideo: async () =>
       ({ track: { getSettings: () => ({}) } as unknown as MediaStreamTrack, release: () => {} }),
     createWorker: () => new FakeWorker() as unknown as Worker,
     send: () => new Promise<void>(r => pending.push(r)),

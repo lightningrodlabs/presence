@@ -344,7 +344,7 @@ const host = {
     return { track, release: () => track.stop() };
   },
 
-  async acquireCamera() {
+  async acquireVideo() {
     const s = await getUserMedia({ video: { width: 640, height: 480 } });
     const track = s.getVideoTracks()[0];
     return { track, release: () => track.stop() };

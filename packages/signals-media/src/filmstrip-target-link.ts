@@ -46,6 +46,7 @@
  * file reads no clock: every time is an argument.
  */
 
+import { CAMERA_FILMSTRIP_PROFILE, type FilmstripProfile } from './filmstrip-profile.js';
 import {
   FILMSTRIP_DELAY_RISE_CLEAN_MS,
   FILMSTRIP_DELAY_RISE_CONGESTED_MS,
@@ -104,6 +105,23 @@ export const DEFAULT_TARGET_LINK_PARAMS: TargetLinkParams = {
   nearHighFraction: FILMSTRIP_NEAR_HIGH_FRACTION,
   easeFraction: FILMSTRIP_EASE_FRACTION,
 };
+
+/**
+ * The link parameters of a profile. The camera's are
+ * `DEFAULT_TARGET_LINK_PARAMS`, unchanged. Any other profile starts at
+ * the rate of its start level and floors at its lowest level (lowest
+ * frame-rate step at the smallest side), from its own bytes model; the
+ * rest is the default. Serves filmstrip send pacing; NOT liveness.
+ */
+export function targetLinkParamsFor(profile: FilmstripProfile): TargetLinkParams {
+  if (profile === CAMERA_FILMSTRIP_PROFILE) return DEFAULT_TARGET_LINK_PARAMS;
+  const model = profile.bytesModel;
+  return {
+    ...DEFAULT_TARGET_LINK_PARAMS,
+    startBps: profile.start.fps * clipBytesModel(profile.start.side, null, model) * 8,
+    minBps: profile.fpsSteps[0] * clipBytesModel(profile.sides[0], null, model) * 8,
+  };
+}
 
 /** `search`: no cut yet, a clean report doubles the rate. `track`: after the first cut. */
 export type TargetLinkPhase = 'search' | 'track';

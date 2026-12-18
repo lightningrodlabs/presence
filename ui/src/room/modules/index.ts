@@ -11,6 +11,7 @@ import './timer';
 import './screen-share';
 import './voice';
 import './video-filmstrip';
+import './screen-filmstrip';
 import './transcription';
 import './annotations';
 import './profile';

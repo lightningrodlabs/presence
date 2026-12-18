@@ -6,6 +6,8 @@ import { decideFlowGlyph } from '../../transport/carrier-stats-policy';
 import { filmstripController } from '../modules/video-filmstrip';
 import { voiceController } from '../modules/voice';
 import type { WebrtcSendSample } from '../../transport/webrtc-send-stats';
+import type { FilmstripCarrier } from '@lightningrodlabs/signals-media';
+import type { RecvVideoStats } from '../../transport/webrtc-recv-video-stats';
 
 /** The WebRTC ↑ SND row's numbers (`StreamsStore.webrtcSendFor`). */
 type RtcSnd = Omit<WebrtcSendSample, 'bytesSent'> & { kbps: number | null };
@@ -31,6 +33,22 @@ export class PeerStatsPanel extends LitElement {
 
   @property({ type: String })
   agentPubKeyB64 = '';
+
+  /** The carrier the video row reads: the camera's on a tile, the
+   *  screen's on a share frame (room-view.ts, renderSharedPanel). */
+  @property({ attribute: false })
+  filmstrip: FilmstripCarrier = filmstripController;
+
+  /** A share frame's panel: the video row from `filmstrip`, and the
+   *  "webrtc ↓ screen" row from the WebRTC screen link
+   *  (`StreamsStore.screenRecvStatsFor`). The link and voice rows belong
+   *  to the person's tile. */
+  @property({ type: Boolean })
+  videoOnly = false;
+
+  /** The video row's label. */
+  @property({ type: String })
+  videoLabel = '↓ VID';
 
   private _intervalId = 0;
 
@@ -62,6 +80,8 @@ export class PeerStatsPanel extends LitElement {
   private _lastVidBuf: number | null = null;
   /** A/V skew (ms, sender timebase): positive = video lags audio. */
   private _lastVidSkew: number | null = null;
+  /** Share frame only: the WebRTC screen link's row. */
+  private _lastScreenRtc: Pick<RecvVideoStats, 'width' | 'height' | 'fps' | 'kbps' | 'lossPercent' | 'jitterMs'> | null = null;
 
   static styles = css`
     :host {
@@ -112,6 +132,9 @@ export class PeerStatsPanel extends LitElement {
       : this._lastFlow === 'muted' ? '#c3c9eb'
       : '#7adc7a';
     const hasVid = this._lastVidFps !== null;
+    if (this.videoOnly) {
+      return html`${this._lastScreenRtc ? this._renderScreenRtc(this._lastScreenRtc, fmt) : html``}${hasVid ? this._renderVid(fmt) : html``}`;
+    }
     return html`
       <div class="panel">
         <span class="carrier">${carrierLabel}</span>
@@ -143,16 +166,36 @@ export class PeerStatsPanel extends LitElement {
         </div>
       ` : html``}
       ${this._lastRtcSnd ? this._renderRtcSnd(this._lastRtcSnd, fmt) : html``}
-      ${hasVid ? html`
+      ${hasVid ? this._renderVid(fmt) : html``}
+    `;
+  }
+
+  private _renderVid(fmt: (v: number | null, unit: string) => string) {
+    return html`
         <div class="panel" title="video filmstrip stats">
-          <span class="carrier">↓ VID</span>
+          <span class="carrier">${this.videoLabel}</span>
           <span><span class="label">fps</span> <span class="value">${fmt(this._lastVidFps, '')}</span></span>
           <span><span class="label">jit</span> <span class="value">${fmt(this._lastVidJitter, 'ms')}</span></span>
           <span><span class="label">tr</span> <span class="value">${fmt(this._lastVidTransit, 'ms')}</span></span>
           <span><span class="label">buf</span> <span class="value">${fmt(this._lastVidBuf, '')}</span></span>
           <span title="A/V skew: positive = video lags audio"><span class="label">skew</span> <span class="value">${fmt(this._lastVidSkew, 'ms')}</span></span>
         </div>
-      ` : html``}
+    `;
+  }
+
+  private _renderScreenRtc(
+    s: NonNullable<PeerStatsPanel['_lastScreenRtc']>,
+    fmt: (v: number | null, unit: string) => string,
+  ) {
+    return html`
+      <div class="panel">
+        <span class="carrier">webrtc ↓ screen</span>
+        ${s.width && s.height ? html`<span class="value">${s.width}x${s.height}</span>` : html``}
+        <span><span class="label">fps</span> <span class="value">${fmt(s.fps, '')}</span></span>
+        <span class="value">${fmt(s.kbps, '')}kbps</span>
+        <span title="packets lost on the way, over the last few seconds"><span class="label">loss</span> <span class="value">${fmt(s.lossPercent, '%')}</span></span>
+        <span><span class="label">jit</span> <span class="value">${fmt(s.jitterMs, 'ms')}</span></span>
+      </div>
     `;
   }
 
@@ -184,7 +227,7 @@ export class PeerStatsPanel extends LitElement {
    * same update cycle.
    */
   willUpdate(changed: PropertyValues) {
-    if (changed.has('agentPubKeyB64')) {
+    if (changed.has('agentPubKeyB64') || changed.has('filmstrip')) {
       this._lastCarrier = 'none';
       this._lastRtt = null;
       this._lastRttAtLeast = false;
@@ -200,6 +243,7 @@ export class PeerStatsPanel extends LitElement {
       this._lastVidTransit = null;
       this._lastVidBuf = null;
       this._lastVidSkew = null;
+      this._lastScreenRtc = null;
       this._tick();
     }
   }
@@ -288,12 +332,18 @@ export class PeerStatsPanel extends LitElement {
     // Video filmstrip stats (only for peers actively sending us video).
     // We pull from the controller's map; the controller clears the map
     // on _clearPeerDisplay so when video stops the row disappears.
-    const vid = filmstripController.signalsVideoStats.get(this.agentPubKeyB64);
+    const vid = this.filmstrip.signalsVideoStats.get(this.agentPubKeyB64);
     const vidFps = vid?.fpsActual ?? null;
     const vidJitter = vid?.jitterMs ?? null;
     const vidTransit = vid?.transitMs ?? null;
     const vidBuf = vid?.bufferDepth ?? null;
     const vidSkew = vid?.avSkewMs ?? null;
+
+    const rtcIn = this.videoOnly ? this.streamsStore.screenRecvStatsFor(this.agentPubKeyB64) : undefined;
+    const screenRtc = rtcIn
+      ? { width: rtcIn.width, height: rtcIn.height, fps: rtcIn.fps, kbps: rtcIn.kbps, lossPercent: rtcIn.lossPercent, jitterMs: rtcIn.jitterMs }
+      : null;
+    const screenRtcChanged = JSON.stringify(screenRtc) !== JSON.stringify(this._lastScreenRtc);
 
     if (
       carrier !== this._lastCarrier ||
@@ -306,6 +356,7 @@ export class PeerStatsPanel extends LitElement {
       gaps !== this._lastGaps ||
       sndChanged ||
       rtcSndChanged ||
+      screenRtcChanged ||
       vidFps !== this._lastVidFps ||
       vidJitter !== this._lastVidJitter ||
       vidTransit !== this._lastVidTransit ||
@@ -322,6 +373,7 @@ export class PeerStatsPanel extends LitElement {
       this._lastGaps = gaps;
       this._lastSnd = snd;
       this._lastRtcSnd = rtcSnd;
+      this._lastScreenRtc = screenRtc;
       this._lastVidFps = vidFps;
       this._lastVidJitter = vidJitter;
       this._lastVidTransit = vidTransit;

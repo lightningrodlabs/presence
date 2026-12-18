@@ -18,19 +18,25 @@
  * it on the presence tick (`StreamsStore._reconcileSignalsAudio`).
  */
 import { mdiBroadcast } from '@mdi/js';
-import { VoiceCarrier, type VoiceHost } from '@lightningrodlabs/signals-media';
+import { VoiceCarrier, teeSendTimings, type VoiceHost } from '@lightningrodlabs/signals-media';
 import { registerModule } from './registry';
 import type { ModuleDefinition } from './types';
 import type { StreamsStore } from '../../streams-store';
-import { MODULE_ID_BY_KIND, mediaHostFor } from './signals-media-host';
+import { MODULE_ID_BY_KIND, mediaHostFor, signalsSendTimings } from './signals-media-host';
+import { screenSendTimings } from './screen-filmstrip';
 
 /** The one voice carrier. The store binds it in `_startMediaControllers`
  *  and drives its capture from `_reconcileSignalsAudio`. */
 export const voiceController = new VoiceCarrier();
 
+/** Voice is the one writer of voice send timings; each filmstrip carrier
+ *  drains its own record, so the voice sends are teed into both. */
+const voiceTimings = teeSendTimings(signalsSendTimings, screenSendTimings);
+
 export function voiceHostFor(store: StreamsStore): VoiceHost {
   return {
     ...mediaHostFor(store),
+    sendTimings: () => voiceTimings,
     acquireMic: onTrackChanged =>
       store.micSource.acquire({ id: 'voice', outputOnly: true, onTrackChanged }),
     audioContext: () => {

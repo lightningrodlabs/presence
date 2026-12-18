@@ -308,8 +308,11 @@ export class FakeTransport implements PeerTransport {
     this.sentData.push({ peer, data });
   }
 
-  async getStats(_peer: AgentPubKeyB64): Promise<TransportStats | null> {
-    return null;
+  /** What `getStats` answers per peer; absent answers null. */
+  readonly statsByPeer = new Map<AgentPubKeyB64, TransportStats>();
+
+  async getStats(peer: AgentPubKeyB64): Promise<TransportStats | null> {
+    return this.statsByPeer.get(peer) ?? null;
   }
 
   getIceConnectionState(peer: AgentPubKeyB64): RTCIceConnectionState | undefined {

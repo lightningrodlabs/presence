@@ -73,8 +73,10 @@ import './elements/audio-level-meter';
 import './elements/peer-stats-panel';
 import './elements/own-stats-panel';
 import './elements/peer-filmstrip';
+import './elements/peer-screen-filmstrip';
 import './elements/toggle-switch';
 import { filmstripController } from './modules/video-filmstrip';
+import { screenFilmstripController } from './modules/screen-filmstrip';
 import {
   FILMSTRIP_FPS_OPTIONS,
   FILMSTRIP_CAPTURE_SIZES,
@@ -4222,7 +4224,11 @@ export class RoomView extends LitElement {
         };
         const content = this._renderShareForModule(mod, agentPubKeyB64, state, context);
         // Screen-share diagnostic overlay: legacy behavior gated by
-        // _showConnectionDetails. Kept as an inline special-case rather than
+        // _showConnectionDetails. A viewer's also holds the tile's stats
+        // panel in share mode: the "signals ↓ screen" row while the screen
+        // comes over signals, the "webrtc ↓ screen" row while it comes over
+        // the WebRTC screen link (pinned in peer-stats-panel-screen.test.ts).
+        // Kept as an inline special-case rather than
         // a ModuleRenderContext extension because only screen-share needs
         // per-tile connection statuses today.
         const diagnosticsOverlay =
@@ -4234,6 +4240,15 @@ export class RoomView extends LitElement {
                   isMe ? 'my-screen-share' : 'their-screen-share',
                   isMe ? undefined : agentPubKeyB64,
                 )}
+                ${isMe
+                  ? html``
+                  : html`<peer-stats-panel
+                      .streamsStore=${this.streamsStore}
+                      .agentPubKeyB64=${agentPubKeyB64}
+                      .filmstrip=${screenFilmstripController}
+                      .videoOnly=${true}
+                      videoLabel="signals ↓ screen"
+                    ></peer-stats-panel>`}
               </div>`
             : html``;
         const maximized = this._maximizedVideo === shareKey;
@@ -6276,6 +6291,48 @@ export class RoomView extends LitElement {
 
       .video-container.screen-share .video-el {
         object-fit: contain;
+      }
+
+      /* A screen share received over signals (peer-screen-filmstrip,
+         light DOM). The element is a bounded flex box filling the column
+         flex .share-body, and the canvas fills it under object-fit:
+         contain, as .video-el does: the picture is scaled up or down to
+         the frame, so it is where the annotations overlay's
+         surfaceBox('contained-video', ...) puts it (annotations.ts
+         _measure; pinned in harness/screen-share-signals.spec.ts with a
+         frame larger than the clip). The
+         canvas is hidden until a frame painted (and again after a stop),
+         so the annotations overlay finds the shown surface by computed
+         display; the hide rule carries the three-class prefix so it
+         outranks the display: block rule (source-pinned in
+         screen-share-render.test.ts). A held frame is dimmed. */
+      .video-container.screen-share peer-screen-filmstrip {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      .video-container.screen-share .share-canvas {
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        object-fit: contain;
+        display: block;
+      }
+      .video-container.screen-share peer-screen-filmstrip:not([painted]) .share-canvas {
+        display: none;
+      }
+      peer-screen-filmstrip[held] .share-canvas {
+        filter: brightness(0.6);
+      }
+      peer-screen-filmstrip[painted] .share-establishing {
+        display: none;
+      }
+      peer-screen-filmstrip .share-establishing {
+        color: #b98484;
       }
 
       /* Split-mode layout for screen shares */

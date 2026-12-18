@@ -11,7 +11,6 @@ import {
   updateEstimate,
   maxLevelBps,
   windowBusyFraction,
-  FILMSTRIP_AUTO_SIDES,
   type RateDecision,
   type RateState,
   type RateWindow,
@@ -28,7 +27,8 @@ import {
   type TargetChange,
   type TargetsState,
 } from './filmstrip-targets.js';
-import type { TargetLinkPhase } from './filmstrip-target-link.js';
+import { targetLinkParamsFor, type TargetLinkParams, type TargetLinkPhase } from './filmstrip-target-link.js';
+import { CAMERA_FILMSTRIP_PROFILE, type FilmstripLevel, type FilmstripProfile } from './filmstrip-profile.js';
 import {
   feedbackStaleMs,
   clipStaleMs,
@@ -42,6 +42,15 @@ import {
   type RxWindowState,
 } from './filmstrip-feedback-policy.js';
 import { ackLagMs, outstandingBytes, targetWindowBytes } from './filmstrip-ack-window.js';
+import {
+  assembleChunks,
+  chunkClip,
+  emptyAssembly,
+  isChunkPayload,
+  validChunkFields,
+  validEdges,
+  type AssemblyState,
+} from './filmstrip-chunking.js';
 import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js';
 
 /**
@@ -58,7 +67,7 @@ import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js'
  * ≤7/sec next to voice's 50/sec. The receive path still handles any N
  * for compatibility with older batching senders.
  *
- * Capture: `host.acquireCamera()` track -> `FilmstripSampler` (`<video>` +
+ * Capture: `host.acquireVideo()` track -> `FilmstripSampler` (`<video>` +
  *          createImageBitmap at the sample period) -> the JPEG worker
  *          (`filmstrip-worker.ts`, OffscreenCanvas drawImage +
  *          convertToBlob('image/jpeg') per frame).
@@ -76,8 +85,6 @@ import type { FilmstripHost, MediaClock, PeerId, TrackHandle } from './types.js'
  * peer is in `host.targets()`. `stopCapture()` releases the camera handle;
  * the device closes via the host's refcount.
  */
-
-const DEFAULT_CAPTURE_PERIOD_MS = 167; // 6 fps
 
 /** Default clock when unbound; `bind()` adopts the host's. Its timers are
  *  the platform's (`timersOf`). */
@@ -100,29 +107,33 @@ export const FILMSTRIP_MAX_SENDS_IN_FLIGHT = 1;
 export const FILMSTRIP_SEND_STALL_MS = 5000;
 
 /**
- * Sender frame rates: the Fixed menu's choices and the Auto policy's
- * steps (`FILMSTRIP_FPS_STEPS` in `filmstrip-rate-policy.ts`).
+ * The camera's sender frame rates: the Fixed menu's choices and the Auto
+ * policy's steps (`CAMERA_FILMSTRIP_PROFILE.fpsSteps`,
+ * `filmstrip-profile.ts`).
  */
 export const FILMSTRIP_FPS_OPTIONS = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15] as const;
 export type FilmstripFps = typeof FILMSTRIP_FPS_OPTIONS[number];
 
 /**
  * Sender capture resolutions (square, in pixels per frame) for the
- * Fixed menu. Auto uses `FILMSTRIP_AUTO_SIDES`, from 128 px up. The
+ * Fixed menu. Auto uses the carrier profile's `sides`
+ * (`FILMSTRIP_AUTO_SIDES`, from 128 px up, for the camera profile). The
  * receiver's size slider interpolates display size between the capture
  * size and the full pane, so larger captures stay crisp when scaled up.
  */
 export const FILMSTRIP_CAPTURE_SIZES = [48, 64, 96, 128, 160, 192, 256, 320, 384] as const;
 export type FilmstripCaptureSize = typeof FILMSTRIP_CAPTURE_SIZES[number];
 
-/** The sender's quality setting (spec 2026-11-19, D4). Auto is the default. */
+/**
+ * The sender's quality setting (spec 2026-11-19, D4). Auto is the
+ * default, with the carrier profile's maximums. The fields are numbers so
+ * a profile's own ladders fit (the screen's 0.5 fps, its 1280 px side);
+ * the camera's `FilmstripFps`/`FilmstripCaptureSize` literals are
+ * assignable to them.
+ */
 export type FilmstripRateMode =
-  | { mode: 'auto'; maxFps: FilmstripFps; maxSide: FilmstripCaptureSize }
-  | { mode: 'fixed'; fps: FilmstripFps; side: FilmstripCaptureSize };
-
-const DEFAULT_RATE_MODE: FilmstripRateMode = { mode: 'auto', maxFps: 15, maxSide: 384 };
-
-const DEFAULT_CAPTURE_SIDE = 192;
+  | { mode: 'auto'; maxFps: number; maxSide: number }
+  | { mode: 'fixed'; fps: number; side: number };
 
 /** Where the worker lives when the host does not override `createWorker`. */
 const defaultWorker = (): Worker =>
@@ -147,8 +158,13 @@ const URL_REVOKE_DELAY_MS = 10000;
  * receiver the sender has turned video off and the receiver should
  * clear its display immediately. Older peers without `kind` are
  * treated as 'clip' for backwards compat.
+ *
+ * A profile with `chunkBytes` sends a large clip as parts
+ * (`filmstrip-chunking.ts`, spec 2026-12-14 D4): each part carries
+ * `part` (0-based) and `parts` (count), repeats the header and holds its
+ * slice of `data`. Both absent is a whole clip.
  */
-interface FilmstripClipPayload {
+export interface FilmstripClipPayload {
   kind?: 'clip';
   seq: number;
   ts: number; // wall-clock ms when sent
@@ -164,9 +180,13 @@ interface FilmstripClipPayload {
    * to deriving it from `ts`).
    */
   t0?: number;
-  data: string; // base64-encoded JPEG filmstrip
+  /** This part's index, 0-based; present only on a part of a chunked clip. */
+  part?: number;
+  /** The clip's part count; present only on a part of a chunked clip. */
+  parts?: number;
+  data: string; // base64-encoded JPEG filmstrip, or this part's slice of it
 }
-interface FilmstripStopPayload {
+export interface FilmstripStopPayload {
   kind: 'stop';
   seq: number;
   ts: number;
@@ -243,6 +263,8 @@ interface PeerFilmstripState {
   clipsLate: number;
   /** Wall-clock ms of the rolling window start. */
   windowStartMs: number;
+  /** Incomplete chunked clips from this sender, by seq (`assembleChunks`). */
+  assembly: AssemblyState;
   /**
    * Inactivity TTL timer — clears the display if no clip arrives in time.
    * Typed off `setTimeout` itself rather than as `number` because the
@@ -285,6 +307,25 @@ export interface VideoSignalsStats {
 }
 
 export class FilmstripCarrier {
+  /**
+   * @param profile What kind of picture this carrier sends: geometry,
+   *   ladders, start level, bytes model, JPEG quality and `contentHint`
+   *   (`filmstrip-profile.ts`). The default is the camera, whose values
+   *   are the 0.3.0 behavior (pinned in
+   *   `__tests__/filmstrip-profile-carrier.test.ts`).
+   */
+  constructor(readonly profile: FilmstripProfile = CAMERA_FILMSTRIP_PROFILE) {
+    this._linkParams = targetLinkParamsFor(profile);
+    this._capturePeriodMs = Math.round(1000 / profile.start.fps);
+    this._captureSide = profile.start.side;
+    this._rateMode = { mode: 'auto', maxFps: profile.maxFps, maxSide: profile.maxSide };
+    this._rateState = initialRateState(profile.maxFps, profile.maxSide, profile);
+    this._sendingFps = profile.start.fps;
+  }
+
+  /** The profile's target link parameters (`targetLinkParamsFor`). */
+  private readonly _linkParams: TargetLinkParams;
+
   private host: FilmstripHost | null = null;
 
   /** Host clock while bound (see bind()), with its timers or the
@@ -331,9 +372,10 @@ export class FilmstripCarrier {
   private _lastLoggedBps = new Map<PeerId, number>();
   /** Cumulative since the capture started, for the stats log
    *  (`getSendLogState`): clips sent, dropped by the cap, held back
-   *  because no target admitted them, and suppressed by the signals
-   *  cadence. */
-  private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+   *  because no target admitted them, suppressed by the signals
+   *  cadence, and samples skipped while a chunked clip's parts were
+   *  still being sent (not drops: spec 2026-12-14, D4). */
+  private _totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0, skipped: 0 };
   /** The worker's last stats window, for the stats log. */
   private _lastWorker: { clipsPerSec: number; maxGapMs: number | null } | null = null;
   /** The last stats window's bitrate on the wire, for display; null when not capturing. */
@@ -348,19 +390,23 @@ export class FilmstripCarrier {
    * (`_applyRate`). The sampler runs at it, and the receiver echoes the
    * same period on each frame so playback animates at the original rate.
    */
-  private _capturePeriodMs = DEFAULT_CAPTURE_PERIOD_MS;
+  private _capturePeriodMs: number;
 
   /**
-   * Square edge length (px) of each captured frame, set by the rate mode
-   * (`_applyRate`). It rides every frame message to the worker. Larger =
+   * Capture side (px) of each frame, set by the rate mode (`_applyRate`):
+   * the square's edge, or the long edge under the profile's `fit`
+   * geometry. It rides every frame message to the worker. Larger =
    * crisper picture but more bytes per clip.
    */
-  private _captureSide: number = DEFAULT_CAPTURE_SIDE;
+  private _captureSide: number;
 
-  private _rateMode: FilmstripRateMode = DEFAULT_RATE_MODE;
+  private _rateMode: FilmstripRateMode;
+  /** A level the effective maximums may not pass, set by the host
+   *  (`setLevelCeiling`); null for none. */
+  private _levelCeiling: FilmstripLevel | null = null;
   /** Auto-mode policy state; reset to the start point on each capture start. */
-  private _rateState: RateState = initialRateState(15, 384);
-  private _sendingFps = Math.round(1000 / DEFAULT_CAPTURE_PERIOD_MS);
+  private _rateState: RateState;
+  private _sendingFps: number;
 
   // ----- receive side -----
   private peers = new Map<PeerId, PeerFilmstripState>();
@@ -464,6 +510,9 @@ export class FilmstripCarrier {
     this._rxWindows.clear();
     this._targets = emptyTargets();
     this._lastLoggedBps.clear();
+    // Cleared without re-applying the rate: `getSendingRate()` reads the
+    // capped level while unbound, and the next `startCapture` re-applies.
+    this._levelCeiling = null;
     this._resetLogState();
     for (const id of this._rxIdleTimers.values()) this._clock.clearTimeout(id);
     this._rxIdleTimers.clear();
@@ -510,7 +559,7 @@ export class FilmstripCarrier {
     this._resetRateForNewCapture();
     let handle: TrackHandle | null;
     try {
-      handle = await this.host.acquireCamera((newTrack: MediaStreamTrack) => {
+      handle = await this.host.acquireVideo((newTrack: MediaStreamTrack) => {
         this.sampler.replaceTrack(newTrack);
       });
     } catch (e) {
@@ -520,11 +569,11 @@ export class FilmstripCarrier {
       // rejection would skip every caller's own unwind. Nothing is held
       // at this point — no handle, no worker, no sampler — so the null
       // arm's bare `return false` is the whole unwind.
-      console.error('filmstrip: acquireCamera failed', e);
+      console.error('filmstrip: acquireVideo failed', e);
       return false;
     }
     if (!handle) {
-      console.error('filmstrip: acquireCamera failed');
+      console.error('filmstrip: acquireVideo failed');
       return false;
     }
     if (gen !== this._captureGen) {
@@ -534,10 +583,12 @@ export class FilmstripCarrier {
     }
     this.cameraHandle = handle;
 
-    // Hint to Chrome that this is real-time motion video. Default is
-    // unset; setting 'motion' biases the pipeline toward smooth frame
-    // rate over per-frame quality.
-    try { (handle.track as any).contentHint = 'motion'; } catch {}
+    // The profile's hint: the camera's 'motion' biases the pipeline toward
+    // smooth frame rate over per-frame quality; the screen's 'detail'
+    // toward sharp text. Default is unset. Declared: the track is the
+    // host's, so a host that also sends it over WebRTC (Presence's screen
+    // share) gets the hint on that sender too.
+    try { (handle.track as any).contentHint = this.profile.contentHint; } catch {}
 
     // Diagnostic — what did the camera negotiate?
     try {
@@ -574,6 +625,14 @@ export class FilmstripCarrier {
       try { bitmap.close(); } catch {}
       return;
     }
+    // A chunked clip's parts still going out: no new sample is encoded
+    // (spec 2026-12-14, D4). A stalled part does not hold the sampler; the
+    // clip it yields abandons the stalled frame (`_handleClipFromWorker`).
+    if (this._chunkedFrameBusy(this._clock.now())) {
+      try { bitmap.close(); } catch {}
+      this._totals.skipped++;
+      return;
+    }
     this.worker.postMessage(
       {
         type: 'frame',
@@ -581,6 +640,8 @@ export class FilmstripCarrier {
         t0,
         capturePeriodMs: this._capturePeriodMs,
         captureSide: this._captureSide,
+        geometry: this.profile.geometry,
+        jpegQuality: this.profile.jpegQuality,
       },
       [bitmap]
     );
@@ -647,15 +708,24 @@ export class FilmstripCarrier {
     }
 
     // One-in-flight cap (D1). Checked before `seq` is consumed, so a
-    // deliberate drop leaves no seq gap at the receiver.
+    // deliberate drop leaves no seq gap at the receiver. A chunked
+    // profile's sample that meets its own clip's parts still going out is
+    // skipped, not dropped: a drop reads as congestion, and at 1 fps a
+    // frame of several parts fills most of the period (spec 2026-12-14, D4).
     const now = this._clock.now();
     if (this._sendsInFlight.size >= this._maxSendsInFlight) {
       const oldest = Math.min(...this._sendsInFlight.values());
       if (now - oldest < FILMSTRIP_SEND_STALL_MS) {
+        if (this.profile.chunkBytes !== null) {
+          this._totals.skipped++;
+          return;
+        }
         this._droppedThisWindow++;
         this._totals.dropped++;
         return;
       }
+      // Clearing the tokens abandons the stalled frame's remaining parts
+      // (`_sendParts` checks its token before each part).
       this._sendsInFlight.clear();
       this._droppedThisWindow++;
       this._totals.dropped++;
@@ -665,42 +735,92 @@ export class FilmstripCarrier {
     // on unacknowledged bytes, then its allowance. The clip goes to the
     // targets that admit it, in one send. Checked before `seq` is
     // consumed: with no admitting target the clip is held back, which
-    // is not a policy drop.
+    // is not a policy drop. A chunked clip is admitted once, by the sum
+    // of its parts' bodies.
     const buf = new Uint8Array(msg.bytes);
-    this._targets = syncTargets(this._targets, targets);
-    const admission = admitClip(this._targets, Math.ceil(buf.byteLength / 3) * 4 + 120, now);
+    const header = {
+      seq: this.seq,
+      ts: msg.capturedAt,
+      w: msg.w, h: msg.h, n: msg.n, p: msg.p,
+      t0: msg.t0,
+    };
+    const chunkBytes = this.profile.chunkBytes;
+    let bodies: string[] | null = null;
+    let admitBytes: number;
+    if (chunkBytes === null) {
+      admitBytes = Math.ceil(buf.byteLength / 3) * 4 + 120;
+    } else {
+      bodies = chunkClip(header, bytesToBase64(buf), chunkBytes).map(part => JSON.stringify(part));
+      admitBytes = bodies.reduce((sum, b) => sum + b.length, 0);
+    }
+    this._targets = syncTargets(this._targets, targets, this._linkParams);
+    const admission = admitClip(this._targets, admitBytes, now);
     this._targets = admission.state;
     if (admission.admitted.length === 0) {
       this._totals.heldBack++;
       return;
     }
     const admitted = new Set(admission.admitted);
-    const payload: FilmstripClipPayload = {
-      seq: this.seq++,
-      ts: msg.capturedAt,
-      w: msg.w, h: msg.h, n: msg.n, p: msg.p,
-      t0: msg.t0,
-      data: bytesToBase64(buf),
-    };
+    if (bodies === null) {
+      const payload: FilmstripClipPayload = { ...header, data: bytesToBase64(buf) };
+      bodies = [JSON.stringify(payload)];
+    }
+    const seq = this.seq++;
     // Local send stamp on the host's timebase, matching peerLastRecvMs
     // so consumers never compare two clocks (PR #4 F2).
     for (const peer of admitted) {
       this.peerLastSentMs.set(peer, now);
     }
-    const body = JSON.stringify(payload);
-    this._targets = recordClipSent(this._targets, admission.admitted, payload.seq, body.length, now);
-    this._sentBytesThisWindow += body.length;
+    const totalBytes = bodies.reduce((sum, b) => sum + b.length, 0);
+    this._targets = recordClipSent(this._targets, admission.admitted, seq, totalBytes, now);
+    this._sentBytesThisWindow += totalBytes;
     this._totals.clipsSent++;
     const token = this._nextSendToken++;
     this._sendsInFlight.set(token, now);
+    if (chunkBytes !== null) this._chunkedToken = token;
+    void this._sendParts(bodies, admitted, token);
+  }
+
+  /**
+   * Token of the chunked clip whose parts are going out, if any. Read by
+   * `_chunkedFrameBusy`; cleared when the clip's last part settles.
+   */
+  private _chunkedToken: number | null = null;
+
+  /** A chunked clip's parts are still going out, and none has stalled. */
+  private _chunkedFrameBusy(now: number): boolean {
+    const t = this._chunkedToken;
+    if (t === null) return false;
+    const start = this._sendsInFlight.get(t);
+    return start !== undefined && now - start < FILMSTRIP_SEND_STALL_MS;
+  }
+
+  /**
+   * Sends a clip's bodies in order, one in flight, each timed on its own.
+   * The clip holds its in-flight token until its last part settles, and
+   * each part restarts the token's stall clock. A token gone from
+   * `_sendsInFlight` (an abandoned stall, `stopCapture`) or a changed host
+   * (`unbind`) ends the clip: its remaining parts are not sent. A whole
+   * clip is one body, so the camera's send is the 0.3.0 send.
+   */
+  private async _sendParts(bodies: string[], targets: Set<PeerId>, token: number): Promise<void> {
+    const host = this.host;
     // Held for the settle callback: a send that settles after `unbind` is
     // measured on the clock it was sent on.
     const clock = this._clock;
-    void this._timings()
-      .timeSend('filmstrip', body.length, () => clock.now(), this.host.send('filmstrip', body, admitted))
-      .then(() => {
-        this._sendsInFlight.delete(token);
-      });
+    if (!host) return;
+    const clipBytes = bodies.reduce((sum, b) => sum + b.length, 0);
+    for (let i = 0; i < bodies.length; i++) {
+      if (i > 0) {
+        if (this.host !== host || !this._sendsInFlight.has(token)) break;
+        this._sendsInFlight.set(token, clock.now());
+      }
+      const body = bodies[i];
+      const part = bodies.length > 1 ? { clipBytes, last: i === bodies.length - 1 } : undefined;
+      await this._timings().timeSend('filmstrip', body.length, () => clock.now(), host.send('filmstrip', body, targets), part);
+    }
+    this._sendsInFlight.delete(token);
+    if (this._chunkedToken === token) this._chunkedToken = null;
   }
 
   /** The host's shared send timings, else this carrier's own. */
@@ -710,9 +830,24 @@ export class FilmstripCarrier {
 
   /** The rate of the highest level the mode allows: the link policy's `maxBps`. */
   private _maxBps(): number {
-    const m = this._rateMode;
     const ref = this._rateState.estimate.clipBytes;
-    return m.mode === 'auto' ? maxLevelBps(m.maxFps, m.maxSide, ref) : levelBps(m.fps, m.side, ref);
+    return this._rateMode.mode === 'auto'
+      ? maxLevelBps(this._effectiveMaxFps(), this._effectiveMaxSide(), ref, this.profile)
+      : levelBps(this._effectiveMaxFps(), this._effectiveMaxSide(), ref, this.profile);
+  }
+
+  /** The mode's fps (Auto's maximum, or Fixed's level), under the ceiling. */
+  private _effectiveMaxFps(): number {
+    const m = this._rateMode;
+    const fps = m.mode === 'auto' ? m.maxFps : m.fps;
+    return this._levelCeiling === null ? fps : Math.min(fps, this._levelCeiling.fps);
+  }
+
+  /** The mode's side (Auto's maximum, or Fixed's level), under the ceiling. */
+  private _effectiveMaxSide(): number {
+    const m = this._rateMode;
+    const side = m.mode === 'auto' ? m.maxSide : m.side;
+    return this._levelCeiling === null ? side : Math.min(side, this._levelCeiling.side);
   }
 
   /** Logs the changes the log rule passes (`shouldLogTargetChange`). */
@@ -759,11 +894,17 @@ export class FilmstripCarrier {
     };
     this._droppedThisWindow = 0;
     const now = this._clock.now();
-    this._targets = syncTargets(this._targets, this.host ? this.host.targets() : []);
+    this._targets = syncTargets(this._targets, this.host ? this.host.targets() : [], this._linkParams);
     for (const peer of [...this._lastLoggedBps.keys()]) {
       if (!this._targets.has(peer)) this._lastLoggedBps.delete(peer);
     }
-    const ticked = tickTargets(this._targets, now, feedbackStaleMs(this._sendingFps), this._maxBps());
+    const ticked = tickTargets(
+      this._targets,
+      now,
+      feedbackStaleMs(this._sendingFps, this.profile.fpsSteps[0]),
+      this._maxBps(),
+      this._linkParams,
+    );
     this._targets = ticked.state;
     this._logTargetChanges(ticked.changes);
     if (this._rateMode.mode !== 'auto') {
@@ -773,7 +914,7 @@ export class FilmstripCarrier {
       // fixed frame rate.
       this._rateState = {
         ...this._rateState,
-        estimate: updateEstimate(this._rateState.estimate, window.clips, this._rateMode.side),
+        estimate: updateEstimate(this._rateState.estimate, window.clips, this._effectiveMaxSide()),
       };
       return;
     }
@@ -783,8 +924,9 @@ export class FilmstripCarrier {
       state: from,
       demand: targetDemand(this._targets),
       nowMs: now,
-      maxFps: this._rateMode.maxFps,
-      maxSide: this._rateMode.maxSide,
+      maxFps: this._effectiveMaxFps(),
+      maxSide: this._effectiveMaxSide(),
+      profile: this.profile,
     });
     this._applyDecision(from, decision, window);
   }
@@ -800,26 +942,29 @@ export class FilmstripCarrier {
     const report = parseRxReport(payload);
     if (!report) return;
     const now = this._clock.now();
-    this._targets = syncTargets(this._targets, targets);
-    const applied = applyReport(this._targets, peer, report, now, this._maxBps());
+    this._targets = syncTargets(this._targets, targets, this._linkParams);
+    const applied = applyReport(this._targets, peer, report, now, this._maxBps(), this._linkParams);
     this._targets = applied.state;
     if (!applied.change) return;
     this._logTargetChanges([applied.change]);
-    const m = this._rateMode;
-    if (m.mode !== 'auto') return;
+    if (this._rateMode.mode !== 'auto') return;
     const from = this._rateState;
     const decision = followDemand({
       state: from,
       demand: targetDemand(this._targets),
       nowMs: now,
-      maxFps: m.maxFps,
-      maxSide: m.maxSide,
+      maxFps: this._effectiveMaxFps(),
+      maxSide: this._effectiveMaxSide(),
+      profile: this.profile,
     });
     this._applyDecision(from, decision, null);
   }
 
-  /** Records one received clip and, once per window, reports back to its sender. */
-  private _recordArrival(peer: PeerId, bytes: number, transitMs: number, seq: number): void {
+  /** Records one received clip and, once per window, reports back to its
+   *  sender. `seq` is absent for a part of an incomplete chunked clip: its
+   *  bytes count, but the report acknowledges no seq until the clip's last
+   *  part arrived (spec 2026-12-14, D4). */
+  private _recordArrival(peer: PeerId, bytes: number, transitMs: number, seq?: number): void {
     const { state, report } = recordClipArrival(
       this._rxWindows.get(peer) ?? initialRxWindow(),
       { nowMs: this._clock.now(), bytes, transitMs, seq },
@@ -886,15 +1031,15 @@ export class FilmstripCarrier {
     // Reports of the previous capture can arrive after its stop
     // (`receiveFeedback` takes them whenever the peer is a target): the
     // new capture starts every target in search at the start rate, with
-    // no acks and no ceiling.
+    // no acks and no known rate (`ceilingBps`, the rate a target is known
+    // to take; not the host's level cap, `_levelCeiling`, which stays).
     this._targets = emptyTargets();
     this._lastLoggedBps.clear();
-    const m = this._rateMode;
-    if (m.mode === 'auto') {
-      this._rateState = initialRateState(m.maxFps, m.maxSide);
+    if (this._rateMode.mode === 'auto') {
+      this._rateState = initialRateState(this._effectiveMaxFps(), this._effectiveMaxSide(), this.profile);
       this._applyRate(this._rateState.fps, this._rateState.side);
     } else {
-      this._applyRate(m.fps, m.side);
+      this._applyRate(this._effectiveMaxFps(), this._effectiveMaxSide());
     }
   }
 
@@ -902,17 +1047,44 @@ export class FilmstripCarrier {
   setRateMode(m: FilmstripRateMode): void {
     const prev = this._rateMode;
     this._rateMode = m;
-    if (m.mode === 'fixed') {
-      this._applyRate(m.fps, m.side);
+    this._applyLevelLimits(prev.mode);
+  }
+
+  /**
+   * Caps the level at `level` until it is set to null, whatever the rate
+   * mode; `getRateMode()` still reads the user's mode. This level cap
+   * (`_levelCeiling`) is the host's; it is not a target's `ceilingBps`
+   * (the rate that target is known to take). A lower ceiling
+   * applies at once; null restores a Fixed level at once and lets Auto
+   * step up again. `unbind()` clears it. Pinned in
+   * `__tests__/filmstrip-level-ceiling.test.ts`.
+   */
+  setLevelCeiling(level: FilmstripLevel | null): void {
+    this._levelCeiling = level;
+    this._applyLevelLimits(this._rateMode.mode);
+  }
+
+  getLevelCeiling(): FilmstripLevel | null {
+    return this._levelCeiling;
+  }
+
+  /** Applies the effective maximums: Fixed's level at once; Auto from the
+   *  start point when it was Fixed, else the current level lowered to them. */
+  private _applyLevelLimits(prevMode: FilmstripRateMode['mode']): void {
+    const maxFps = this._effectiveMaxFps();
+    const maxSide = this._effectiveMaxSide();
+    if (this._rateMode.mode === 'fixed') {
+      this._applyRate(maxFps, maxSide);
       return;
     }
-    if (prev.mode !== 'auto') {
-      this._rateState = initialRateState(m.maxFps, m.maxSide);
+    if (prevMode !== 'auto') {
+      this._rateState = initialRateState(maxFps, maxSide, this.profile);
     } else {
-      const fps = Math.min(this._rateState.fps, m.maxFps);
-      const side = Math.min(this._rateState.side, m.maxSide);
-      const autoSide = [...FILMSTRIP_AUTO_SIDES].reverse().find(s => s <= side) ?? FILMSTRIP_AUTO_SIDES[0];
-      const autoFps = [...FILMSTRIP_FPS_OPTIONS].reverse().find(f => f <= fps) ?? 1;
+      const fps = Math.min(this._rateState.fps, maxFps);
+      const side = Math.min(this._rateState.side, maxSide);
+      const { sides, fpsSteps } = this.profile;
+      const autoSide = [...sides].reverse().find(s => s <= side) ?? sides[0];
+      const autoFps = [...fpsSteps].reverse().find(f => f <= fps) ?? fpsSteps[0];
       this._rateState = { ...this._rateState, fps: autoFps, side: autoSide };
     }
     this._applyRate(this._rateState.fps, this._rateState.side);
@@ -934,7 +1106,7 @@ export class FilmstripCarrier {
   }
 
   private _resetLogState(): void {
-    this._totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0 };
+    this._totals = { clipsSent: 0, dropped: 0, heldBack: 0, paced: 0, skipped: 0 };
     this._lastWorker = null;
   }
 
@@ -952,6 +1124,7 @@ export class FilmstripCarrier {
     dropped: number;
     heldBack: number;
     paced: number;
+    skipped: number;
   } | null {
     if (!this.cameraHandle) return null;
     const est = this._rateState.estimate;
@@ -1036,6 +1209,7 @@ export class FilmstripCarrier {
     // cannot acknowledge the new capture's clips (review wave
     // 2026-11-26). `bind` resets it.
     this._sendsInFlight.clear();
+    this._chunkedToken = null;
     this._droppedThisWindow = 0;
     this._resetLogState();
     this._lastTxKbps = null;
@@ -1075,6 +1249,25 @@ export class FilmstripCarrier {
     // dropped; this is where that promise is kept. Geometry is checked
     // before ANY state mutation, so a malformed clip leaves no per-peer
     // record and does not stamp `peerLastRecvMs`.
+    // Edges and part fields (spec 2026-12-14, D4): remote input too, and
+    // checked before any state like the geometry below, sharing its
+    // once-per-peer warning.
+    if (payload.kind !== 'stop') {
+      const clip = payload as FilmstripClipPayload;
+      const badEdges = !validEdges(clip);
+      if (badEdges || (isChunkPayload(clip) && !validChunkFields(clip))) {
+        if (!this._badGeometryLogged.has(peer)) {
+          this._badGeometryLogged.add(peer);
+          console.warn(
+            `filmstrip: dropping clip with invalid ${badEdges ? 'edges' : 'part fields'} from ${peer.slice(0, 8)} ` +
+            (badEdges
+              ? `(w=${String(clip.w)}, h=${String(clip.h)})`
+              : `(part=${String(clip.part)}, parts=${String(clip.parts)})`)
+          );
+        }
+        return;
+      }
+    }
     if (payload.kind !== 'stop') {
       const { n, p } = payload as FilmstripClipPayload;
       if (
@@ -1109,9 +1302,41 @@ export class FilmstripCarrier {
         clipsLate: 0,
         stop: null,
         windowStartMs: Date.now(),
+        assembly: emptyAssembly(),
         inactivityTimer: null,
       };
       this.peers.set(peer, state);
+    }
+    // A part of a chunked clip waits for the rest. Each part's bytes reach
+    // the report as they arrive, with no seq, so the report acknowledges
+    // nothing of an incomplete clip; the complete clip goes on down the
+    // path below as a whole clip, where the final part's bytes are
+    // recorded with its seq.
+    // How long an assembled frame took to arrive, first part to last, on
+    // the host clock. 0 for a whole clip.
+    let assemblySpanMs = 0;
+    if (payload.kind !== 'stop' && isChunkPayload(payload)) {
+      const before = state.assembly.get(payload.seq);
+      const assembled = assembleChunks(state.assembly, payload, this._clock.now());
+      state.assembly = assembled.state;
+      if (assembled.complete === null) {
+        this._recordArrival(peer, chunk.length, Date.now() - payload.ts);
+        // A part the assembly took, of a frame newer than the one shown,
+        // is the sender still sending: it re-arms the inactivity TTL, or
+        // on a link where one frame takes longer than the TTL to cross
+        // the TTL fires mid-frame and no frame completes again (pinned in
+        // filmstrip-chunk-carrier.test.ts, "a frame whose parts span the
+        // inactivity TTL"). Only a running timer is re-armed: before the
+        // first frame there is nothing to clear.
+        const took = assembled.state.get(payload.seq) !== before;
+        if (took && payload.seq > state.lastSeq && state.inactivityTimer !== null) {
+          globalThis.clearTimeout(state.inactivityTimer);
+          this._armInactivityTimer(peer, state);
+        }
+        return;
+      }
+      if (before !== undefined) assemblySpanMs = Math.max(0, this._clock.now() - before.firstAtMs);
+      payload = assembled.complete;
     }
     // A stop can overtake the clips sent before it. For a short while
     // after one, a clip numbered at or below it is one of those: not
@@ -1189,8 +1414,16 @@ export class FilmstripCarrier {
     this._recordArrival(peer, chunk.length, transit, payload.seq);
     // A clip that waited in a queue is counted and acknowledged but not
     // shown (D7): showing it puts the picture seconds behind the voice.
+    // An assembled frame is judged by when its FIRST part arrived: its own
+    // parts' transits are in the window, so its last part, compared with
+    // them, would make any frame whose parts take over
+    // FILMSTRIP_STALE_DISPLAY_MS to cross stale (pinned in
+    // filmstrip-chunk-carrier.test.ts, "a frame whose parts span the
+    // inactivity TTL").
     const rxWindow = this._rxWindows.get(peer);
-    const stale = rxWindow !== undefined && clipStaleMs(rxWindow, transit) > FILMSTRIP_STALE_DISPLAY_MS;
+    const stale =
+      rxWindow !== undefined &&
+      clipStaleMs(rxWindow, transit - assemblySpanMs) > FILMSTRIP_STALE_DISPLAY_MS;
 
     // Publish stats on a ~1 s cadence (one window per ~fps clip
     // arrivals with per-frame clips).
@@ -1307,9 +1540,12 @@ export class FilmstripCarrier {
 
   /**
    * Everything `_clearPeerDisplay` resets except the frame on screen, its
-   * age and the subscriber notification: the feedback window, the seq and
-   * stop tracking, the jitter and transit averages, the stats window and
-   * the published stats row.
+   * age, the chunk assembly and the subscriber notification: the feedback
+   * window, the seq and stop tracking, the jitter and transit averages,
+   * the stats window and the published stats row. The assembly is kept so
+   * a frame still crossing when the hold fires can complete; its own TTL
+   * and cap (`FILMSTRIP_ASSEMBLY_TTL_MS`, `FILMSTRIP_ASSEMBLY_MAX_CLIPS`)
+   * bound it.
    */
   private _resetPeerReceiveState(peer: PeerId): void {
     // A gap ends the feedback window too (second review F6).
@@ -1355,6 +1591,7 @@ export class FilmstripCarrier {
     this._resetPeerReceiveState(peer);
     const state = this.peers.get(peer);
     if (!state) return;
+    state.assembly = emptyAssembly();
     if (state.inactivityTimer !== null) {
       globalThis.clearTimeout(state.inactivityTimer);
       state.inactivityTimer = null;

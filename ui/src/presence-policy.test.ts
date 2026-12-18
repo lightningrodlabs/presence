@@ -137,6 +137,7 @@ describe('isMediaLive', () => {
     webrtcConnected: boolean;
     lastVoiceMs?: number;
     lastFilmstripMs?: number;
+    lastScreenMs?: number;
     expected: boolean;
   }> = [
     { name: 'webrtc connected alone is live', webrtcConnected: true, expected: true },
@@ -166,6 +167,18 @@ describe('isMediaLive', () => {
       lastFilmstripMs: NOW - 100,
       expected: true,
     },
+    {
+      name: 'screen frames inside the window are live',
+      webrtcConnected: false,
+      lastScreenMs: NOW - 100,
+      expected: true,
+    },
+    {
+      name: 'screen frames past the window are not live',
+      webrtcConnected: false,
+      lastScreenMs: NOW - MEDIA_LIVE_WINDOW_MS,
+      expected: false,
+    },
   ];
 
   for (const row of table) {
@@ -175,6 +188,7 @@ describe('isMediaLive', () => {
           webrtcConnected: row.webrtcConnected,
           lastVoiceMs: row.lastVoiceMs,
           lastFilmstripMs: row.lastFilmstripMs,
+          lastScreenMs: row.lastScreenMs,
           ...base,
         })
       ).toBe(row.expected);
@@ -202,6 +216,32 @@ describe('computePresentPeers', () => {
         lastFilmstripMs: noFilmstrip,
       })
     ).toEqual(['b', 'a']);
+  });
+
+  it('a peer known only by screen frames inside the window is present', () => {
+    expect(
+      computePresentPeers({
+        ...base,
+        activeAgents: [],
+        openConnections: {},
+        lastVoiceMs: noVoice,
+        lastFilmstripMs: noFilmstrip,
+        lastScreenMs: new Map([['a', NOW - 100]]),
+      })
+    ).toEqual(['a']);
+  });
+
+  it('a peer known only by screen frames past the window is not present', () => {
+    expect(
+      computePresentPeers({
+        ...base,
+        activeAgents: [],
+        openConnections: {},
+        lastVoiceMs: noVoice,
+        lastFilmstripMs: noFilmstrip,
+        lastScreenMs: new Map([['a', NOW - MEDIA_LIVE_WINDOW_MS]]),
+      })
+    ).toEqual([]);
   });
 
   it('a connected WebRTC peer with stale pongs is still present', () => {

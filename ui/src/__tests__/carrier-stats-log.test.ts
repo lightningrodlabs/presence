@@ -38,6 +38,14 @@ const signalsFull: PeerStatsRecord = {
   videoTx: { unackedBytes: 12_000, windowBytes: 64_000, acking: true, allowedBps: 812_345, ceilingBps: 900_000, phase: 'search' },
 };
 
+/** A signals record with both screen parts, as long as they get: what a
+ *  peer's record carries while a screen goes over signals both ways. */
+const signalsWithScreen: PeerStatsRecord = {
+  ...signalsFull,
+  screenRx: { fps: 4.5, kbps: 1234.5, transitMs: 12345, lateClips: 1234, bufferDepth: 12 },
+  screenTx: { unackedBytes: 1_234_567, windowBytes: 1_234_567, acking: false, allowedBps: 12_345_678, ceilingBps: 12_345_678, phase: 'search' },
+};
+
 describe('formatPeerStats', () => {
   it('a signals peer: the link, then each direction of audio and video, then the bytes', () => {
     expect(formatPeerStats(signalsFull)).toBe(
@@ -48,6 +56,24 @@ describe('formatPeerStats', () => {
       ' | vtx unacked=12000/64000 allow=812345 ceil=900000 ph=search' +
       ' | bytes tx=1000 rx=2000',
     );
+  });
+
+  it('a record with both screen parts formats srx and stx after vtx', () => {
+    expect(
+      formatPeerStats({
+        ...signalsFull,
+        screenRx: { fps: 1, kbps: 180, transitMs: 400, lateClips: 0, bufferDepth: 1 },
+        screenTx: { unackedBytes: 12_000, windowBytes: 40_000, acking: true, allowedBps: 250_000, ceilingBps: null, phase: 'search' },
+      }),
+    ).toContain(
+      ' | vtx unacked=12000/64000 allow=812345 ceil=900000 ph=search | srx fps=1 kbps=180 transit=400 late=0 buf=1 | stx unacked=12000/40000 allow=250000 ceil=- ph=search | bytes',
+    );
+  });
+
+  it('a record without screen parts has no srx or stx text', () => {
+    const text = formatPeerStats(signalsFull);
+    expect(text).not.toContain('srx');
+    expect(text).not.toContain('stx');
   });
 
   it('a round trip that is an unanswered ping\'s age is marked +', () => {
@@ -187,7 +213,7 @@ describe('formatSeatStats', () => {
 });
 
 describe('CarrierStatsLog', () => {
-  function make(peers: string[]) {
+  function make(peers: string[], screen = false) {
     let now = 1_000_000;
     const events: Array<{ agent: string; event: string; detail?: string; timestamp: number }> = [];
     const peerRecord = vi.fn((_peer: string) => base);
@@ -195,6 +221,7 @@ describe('CarrierStatsLog', () => {
       now: () => now,
       myPubKeyB64: () => 'me',
       peers: () => peers,
+      screenOverSignals: () => screen,
       peerRecord,
       seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, net: null }),
       logger: { logAgentEvent: e => { events.push(e); } },
@@ -254,6 +281,39 @@ describe('CarrierStatsLog', () => {
       const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers);
       expect(perInterval * intervals, `${peers} peers`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
     }
+  });
+
+  it('while a screen goes over signals each peer counts as two, so the budget holds with both screen parts', () => {
+    expect(carrierStatsLogIntervalMs(2, true)).toBe(CARRIER_STATS_LOG_INTERVAL_MS);
+    expect(carrierStatsLogIntervalMs(3, true)).toBe(2 * CARRIER_STATS_LOG_INTERVAL_MS);
+    expect(carrierStatsLogIntervalMs(0, true)).toBe(CARRIER_STATS_LOG_INTERVAL_MS);
+    // The same budget rule as above, with both screen parts on every peer.
+    for (let peers = 1; peers <= 16; peers++) {
+      const perInterval = peers * (formatPeerStats(signalsWithScreen).length + 120) + 500;
+      const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers, true);
+      expect(perInterval * intervals, `${peers} peers`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
+    }
+  });
+
+  it('negative control: with both screen parts and the camera-only interval, a room breaks the budget', () => {
+    const over = [];
+    for (let peers = 1; peers <= 16; peers++) {
+      const perInterval = peers * (formatPeerStats(signalsWithScreen).length + 120) + 500;
+      const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers);
+      if (perInterval * intervals >= DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75) over.push(peers);
+    }
+    expect(over.length).toBeGreaterThan(0);
+  });
+
+  it('a room of three with a screen over signals waits the two-interval wait', () => {
+    const { log, events, advance } = make(['a', 'b', 'c'], true);
+    log.tick();
+    advance(CARRIER_STATS_LOG_INTERVAL_MS);
+    log.tick();
+    expect(events).toHaveLength(0);
+    advance(CARRIER_STATS_LOG_INTERVAL_MS);
+    log.tick();
+    expect(events).toHaveLength(4);
   });
 
   it('a bigger room waits its longer interval', () => {
