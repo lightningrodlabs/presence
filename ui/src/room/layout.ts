@@ -130,6 +130,63 @@ export function phoneGridShape(n: number): { cols: number; rows: number } {
   return { cols: 1, rows: Math.min(Math.max(n, 1), 2) };
 }
 
+/** Space between the room's content and the top of the fixed toolbar. */
+export const TOOLBAR_GUTTER = 8;
+
+/**
+ * Height the room keeps free at its bottom for the fixed toolbar: from the
+ * toolbar's top edge to the bottom of the viewport, plus TOOLBAR_GUTTER. The
+ * ONE source of `--toolbar-reserve` (room-view.ts). The toolbar's height
+ * changes with the window's width (its buttons shrink), so a fixed 90px left
+ * a gap that grew as the buttons shrank (field report 2026-12-17).
+ * Undefined when there is nothing to measure: CSS then keeps its 90px.
+ */
+export function toolbarReserve(viewportHeight: number, toolbarTop: number | undefined): number | undefined {
+  if (toolbarTop === undefined || !Number.isFinite(toolbarTop) || !Number.isFinite(viewportHeight)) {
+    return undefined;
+  }
+  const below = viewportHeight - toolbarTop;
+  if (below <= 0 || below > viewportHeight) return undefined;
+  return Math.ceil(below) + TOOLBAR_GUTTER;
+}
+
+export type TileFill =
+  | { fill: true; cols: number; rows: number; reason: 'one-tile' | 'two-rectangles' }
+  | { fill: false; reason: 'count' | 'circle-pair' | 'circle-self-alone' };
+
+/**
+ * Whether the room's tiles fill it instead of keeping their shape: the ONE
+ * authority (field reports 2026-12-17). One or two 16:9 tiles, or one
+ * circle, leave most of the room empty, so:
+ * - One tile fills the whole room as a rectangle, in either view, except
+ *   our own circle when we are alone in the room.
+ * - Two rectangle tiles each take an equal share: stacked in a portrait
+ *   room, side by side in a landscape one.
+ * The video is cropped to the tile (object-fit: cover). Two circles keep
+ * their shape. `tileCount` is the grid's count (gridTileCount), so the own
+ * thumbnail does not count. `cols`/`rows` are the grid's shape.
+ */
+export function decideTileFill(input: {
+  circle: boolean;
+  tileCount: number;
+  selfInGrid: boolean;
+  roomWidth: number;
+  roomHeight: number;
+}): TileFill {
+  if (input.tileCount === 1) {
+    if (input.circle && input.selfInGrid) return { fill: false, reason: 'circle-self-alone' };
+    return { fill: true, cols: 1, rows: 1, reason: 'one-tile' };
+  }
+  if (input.tileCount === 2) {
+    if (input.circle) return { fill: false, reason: 'circle-pair' };
+    const portrait = input.roomHeight > input.roomWidth;
+    return portrait
+      ? { fill: true, cols: 1, rows: 2, reason: 'two-rectangles' }
+      : { fill: true, cols: 2, rows: 1, reason: 'two-rectangles' };
+  }
+  return { fill: false, reason: 'count' };
+}
+
 /** The side panel (people, attachments, Hearth): its width in px. */
 export const SIDE_PANEL_DEFAULT_WIDTH = 400;
 export const SIDE_PANEL_MIN_WIDTH = 280;
