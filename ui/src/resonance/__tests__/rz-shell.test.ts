@@ -17,6 +17,7 @@ import { APPEARANCE_KEY, SKIN_KEY } from '../skin';
 import type { RzRoom } from '../space-rooms';
 import '../rz-shell';
 import { PageView } from '../../presence-app';
+import { CellType, encodeHashToBase64 } from '@holochain/client';
 
 const A = 'uhCAkA';
 const B = 'uhCAkB';
@@ -239,6 +240,32 @@ describe('presence-app Home arm', () => {
     const el = await mountLobby({ kind: 'moss' });
     expect(el.shadowRoot.querySelector('rz-shell')).toBeNull();
     expect(el.shadowRoot.querySelector('.top-bar')).not.toBeNull();
+  });
+
+  it('rz-enter-room runs the room cards\' path: no asset window, so it enters the resolved cell, and reloads the rooms', async () => {
+    window.localStorage.setItem(SKIN_KEY, 'resonance');
+    const appInfo = {
+      cell_info: {
+        presence: [
+          { type: CellType.Provisioned, value: { cell_id: [new Uint8Array(39).fill(1), new Uint8Array(39)], dna_modifiers: { network_seed: 's' } } },
+        ],
+      },
+    };
+    const createCloneCell = vi.fn(async () => ({
+      clone_id: 'presence.7',
+      cell_id: [new Uint8Array(39).fill(7), new Uint8Array(39)],
+    }));
+    const spaceName = vi.fn(async () => 'Riverside');
+    const el = await mountLobby({ spaces: fakeHost().spaces, createCloneCell, spaceName });
+    el.client = { appInfo: vi.fn(async () => appInfo) };
+    el._enterRoom = vi.fn(async () => {});
+    const shell = el.shadowRoot.querySelector('rz-shell');
+    shell.dispatchEvent(new CustomEvent('rz-enter-room', { detail: { roleName: undefined, networkSeed: 'seed-x' }, bubbles: true, composed: true }));
+    await vi.waitFor(() => expect(el._enterRoom).toHaveBeenCalledTimes(1));
+    expect(createCloneCell).toHaveBeenCalledTimes(1);
+    expect(el._enterRoom).toHaveBeenCalledWith(encodeHashToBase64(new Uint8Array(39).fill(7)));
+    expect(el._selectedRoleName).toBe('presence.7');
+    await vi.waitFor(() => expect(spaceName).toHaveBeenCalled());
   });
 
   it("with 'resonance' and host.spaces renders rz-shell in place of the current view", async () => {
