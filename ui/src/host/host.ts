@@ -56,11 +56,20 @@ export type SaveFileResult =
   | { result: 'handed-off' }
   | { result: 'cancelled' };
 
+/** One space of the stand-alone app (Resonance skin). */
+export type SpaceSummary = { appId: string; name: string };
+
 export interface PresenceHost {
   kind: 'moss' | 'standalone';
   appClient: AppClient;
   view: HostView;
   profiles: ProfilesView;
+  /** The stand-alone app's spaces; absent in Moss. Filled by the stand-alone host. */
+  spaces?: {
+    list(): Promise<SpaceSummary[]>;
+    current: string;
+    open(appId: string | null): Promise<void>;
+  };
   createCloneCell(
     req: CreateCloneCellRequest,
     publicToGroup: boolean
