@@ -34,7 +34,8 @@
       # the Android SDK/NDK, JDK and cargo-ndk.
       devShells.tauri = pkgs.mkShell {
         inputsFrom = [ inputs'.runtime-tauri.devShells.tauriDev self'.devShells.default ];
-        # GStreamer headers for crates that link it (spikes/screen-capture-g6).
+        # GStreamer headers for crates that link it (native screen capture,
+        # apps/standalone/src-tauri/src/screen/, and spikes/screen-capture-g6).
         packages = [ rpkgs.gst_all_1.gstreamer.dev rpkgs.gst_all_1.gst-plugins-base.dev rpkgs.pkg-config ];
         shellHook = ''
           export PKG_CONFIG_PATH=${rpkgs.gst_all_1.gstreamer.dev}/lib/pkgconfig:${rpkgs.gst_all_1.gst-plugins-base.dev}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}

@@ -20,6 +20,11 @@ fn main() {
             "asr_transcribe",
             "save_file",
             "can_save_files",
+            "screen_capture_available",
+            "screen_capture_start",
+            "screen_capture_next_frame",
+            "screen_capture_set_spec",
+            "screen_capture_stop",
         ]),
     ))
     .expect("failed to run tauri-build");

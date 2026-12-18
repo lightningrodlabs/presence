@@ -6,7 +6,6 @@
 mod asr;
 mod files;
 mod network;
-#[cfg(all(target_os = "linux", not(target_os = "android")))]
 mod screen;
 mod spaces;
 
@@ -77,6 +76,11 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
 
+    // Native screen capture (src/screen/): one session at a time, Linux
+    // desktop only; the stub commands on other targets need no state.
+    #[cfg(all(target_os = "linux", not(target_os = "android")))]
+    let builder = builder.manage(screen::commands::ScreenState::default());
+
     builder
         .plugin(
             tauri_plugin_log::Builder::default()
@@ -110,6 +114,11 @@ pub fn run() {
             asr::asr_transcribe,
             files::save_file,
             files::can_save_files,
+            screen::commands::screen_capture_available,
+            screen::commands::screen_capture_start,
+            screen::commands::screen_capture_next_frame,
+            screen::commands::screen_capture_set_spec,
+            screen::commands::screen_capture_stop,
         ])
         .setup(|app| {
             app.listen(EVENT_SETUP_FAILED, |event| {

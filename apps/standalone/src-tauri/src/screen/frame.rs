@@ -103,6 +103,11 @@ impl FrameSlot {
         }
     }
 
+    /// Whether `end` was called.
+    pub fn is_ended(&self) -> bool {
+        self.with(|s| s.ended)
+    }
+
     /// Ends the slot: every waiter and later call gets `Ended`.
     pub fn end(&self) {
         self.with(|s| s.ended = true);
@@ -173,5 +178,6 @@ mod tests {
         s.end();
         assert_eq!(t.await.unwrap(), Err(Ended));
         assert_eq!(s.next(0).await, Err(Ended));
+        assert!(s.is_ended());
     }
 }
