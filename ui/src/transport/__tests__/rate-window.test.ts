@@ -38,6 +38,16 @@ describe('a rate over a sliding window', () => {
     expect(s.map(x => x.atMs)).toEqual([2000, 6000, 7000]);
   });
 
+  it('a second sample at the same time replaces the newest and keeps the window (review 2026-12-17)', () => {
+    const s = run([[0, 0], [1000, 1000], [1000, 1500]]);
+    expect(s).toEqual([{ atMs: 0, bytes: 0 }, { atMs: 1000, bytes: 1500 }]);
+    expect(windowRateKbps(s)).toBe(12);
+  });
+
+  it('a clock that went back starts over', () => {
+    expect(run([[1000, 0], [2000, 100], [1500, 200]])).toEqual([{ atMs: 1500, bytes: 200 }]);
+  });
+
   it('a counter that went back starts over', () => {
     const s = run([[0, 1000], [1000, 2000], [2000, 5]]);
     expect(s).toEqual([{ atMs: 2000, bytes: 5 }]);

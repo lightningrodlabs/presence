@@ -159,7 +159,7 @@ describe('screen-share header actions: reconnect only with a WebRTC link (2026-1
     expect(setupHeaderActions({ connected: false }).querySelector('.phone-refresh')).not.toBeNull();
   });
 
-  it('negative control: a connected WebRTC slot has one', () => {
+  it('control: a connected WebRTC slot has one', () => {
     expect(setupHeaderActions({ connected: true }).querySelector('.phone-refresh')).not.toBeNull();
   });
 });

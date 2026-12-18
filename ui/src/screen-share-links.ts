@@ -134,6 +134,12 @@ export class ScreenShareLinks {
    * longer connected.
    */
   readonly incomingStats = new Map<AgentPubKeyB64, RecvVideoStats>();
+  /** The connection each `incomingStats` entry was read from, so a link
+   *  that replaced it starts its rate over. */
+  private _incomingStatsConnection = new Map<AgentPubKeyB64, string>();
+  /** The connection whose refused screen signals were last logged, per
+   *  peer (`handleSdpFsmScreen`): one log line per refused connection. */
+  private _lastRefusedConnection = new Map<AgentPubKeyB64, string>();
   private _statsPolling = new Set<AgentPubKeyB64>();
 
   /**
@@ -144,21 +150,27 @@ export class ScreenShareLinks {
   pollIncomingStats(): void {
     const incoming = get(this._screenShareConnectionsIncoming);
     for (const peer of this.incomingStats.keys()) {
-      if (!incoming[peer]?.connected) this.incomingStats.delete(peer);
+      if (!incoming[peer]?.connected) {
+        this.incomingStats.delete(peer);
+        this._incomingStatsConnection.delete(peer);
+      }
     }
     for (const [peer, info] of Object.entries(incoming)) {
       if (!info.connected || this._statsPolling.has(peer)) continue;
       this._statsPolling.add(peer);
       this.bindings.inTransport().getStats(peer)
         .then(stats => {
-          if (!stats || !get(this._screenShareConnectionsIncoming)[peer]?.connected) return;
+          const now = get(this._screenShareConnectionsIncoming)[peer];
+          if (!stats || !now?.connected || now.connectionId !== info.connectionId) return;
           const reports: any[] = [];
           stats.raw.forEach((r: any) => reports.push(r));
           const sample = summarizeRecvVideo(reports);
           if (!sample) return;
+          const sameLink = this._incomingStatsConnection.get(peer) === info.connectionId;
+          this._incomingStatsConnection.set(peer, info.connectionId);
           this.incomingStats.set(
             peer,
-            nextRecvVideoStats(this.incomingStats.get(peer), sample, this.bindings.now()),
+            nextRecvVideoStats(sameLink ? this.incomingStats.get(peer) : undefined, sample, this.bindings.now()),
           );
         })
         .catch(() => {})
@@ -623,11 +635,17 @@ export class ScreenShareLinks {
     // Either end refuses a WebRTC screen link the other should not have
     // opened (an older sharer, or a switch to Signals that crossed the
     // offer); the close reconcile on the presence tick ends any that slipped
-    // through. Logged like the malformed drop above.
+    // through. Logged like the malformed drop above, but once per refused
+    // connection: a sharer that ignores our choice (0.17.6 and earlier, which
+    // have no signals screen carrier) retries its offer and trickles
+    // candidates, and custom logs reach peers in diagnostic exports.
     if (this.webrtcRefused(pubkeyB64)) {
-      this.bindings.logger.logCustomMessage(
-        `Dropped SdpFsmScreen from ${pubkeyB64.slice(0, 8)}: webrtc-refused dir=${String(parsed.dir)}`
-      );
+      if (this._lastRefusedConnection.get(pubkeyB64) !== parsed.connection_id) {
+        this._lastRefusedConnection.set(pubkeyB64, parsed.connection_id);
+        this.bindings.logger.logCustomMessage(
+          `Dropped SdpFsmScreen from ${pubkeyB64.slice(0, 8)}: webrtc-refused dir=${String(parsed.dir)}`
+        );
+      }
       return;
     }
     const transport =
