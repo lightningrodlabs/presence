@@ -45,6 +45,7 @@ async function sentShapes(): Promise<Record<string, HearthChunk>> {
   b.start();
   await flush();
   await a.sendText('hello');
+  await a.sendText('in a channel', undefined, 'events');
   await a.sendText('look', { kind: 'image', dataUrl: webp('VP8X', 4, 3), width: 4, height: 3 });
   await a.offerFile(new File([new Uint8Array([1, 2, 3, 4, 5])], 'a.pdf'), 'here');
   await flush();
@@ -58,7 +59,8 @@ async function sentShapes(): Promise<Record<string, HearthChunk>> {
   a.stop();
   b.stop();
   return {
-    msg: find(c => c.t === 'Msg' && !c.attachment),
+    msg: find(c => c.t === 'Msg' && !c.attachment && !c.ch),
+    msgWithChannel: find(c => c.t === 'Msg' && c.ch !== undefined),
     msgWithImage: find(c => c.t === 'Msg' && c.attachment?.kind === 'image'),
     msgWithFile: find(c => c.t === 'Msg' && c.attachment?.kind === 'file'),
     ack: find(c => c.t === 'Ack'),
@@ -72,7 +74,7 @@ async function sentShapes(): Promise<Record<string, HearthChunk>> {
 describe('hearth wire fixture', () => {
   it('has the shapes the sender test below makes', () => {
     expect(Object.keys(fixture).sort()).toEqual(
-      ['ack', 'fileChunk', 'fileGone', 'fileReq', 'msg', 'msgWithFile', 'msgWithImage', 'ping'].sort(),
+      ['ack', 'fileChunk', 'fileGone', 'fileReq', 'msg', 'msgWithChannel', 'msgWithFile', 'msgWithImage', 'ping'].sort(),
     );
   });
 
