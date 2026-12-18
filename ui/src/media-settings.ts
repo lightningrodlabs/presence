@@ -19,6 +19,8 @@ export type MediaSettingsBindings = {
   /** micSource.changeDevice / cameraSource.changeDevice, late-bound. */
   changeMicDevice: (deviceId: string) => Promise<void>;
   changeCameraDevice: (deviceId: string) => Promise<void>;
+  /** Switch between the front and the back camera (`CameraSource.flipFacing`). */
+  flipCamera: () => Promise<boolean>;
   /** micSource.setOutputDevice, late-bound — applies the chosen sink to
    *  the shared AudioContext (signals voice playout). The view applies
    *  it to its own media elements by subscribing to `audioOutputId()`. */
@@ -124,6 +126,21 @@ export class MediaSettings {
     // mainStream and on every transport. Mirrors changeAudioInput.
     await this.bindings.changeCameraDevice(deviceId);
     this.bindings.broadcastRtcAction('change-video-input');
+  }
+
+  /**
+   * The thumbnail's flip button: the other camera of a phone. Logged and
+   * announced as a video input change, which is what it is.
+   */
+  async flipCamera(): Promise<boolean> {
+    this.bindings.logAgentEvent({
+      agent: this.bindings.myPubKeyB64(),
+      timestamp: this.bindings.now(),
+      event: 'ChangeMyVideoInput',
+    });
+    const flipped = await this.bindings.flipCamera();
+    if (flipped) this.bindings.broadcastRtcAction('change-video-input');
+    return flipped;
   }
 
   async changeAudioInput(deviceId: string) {

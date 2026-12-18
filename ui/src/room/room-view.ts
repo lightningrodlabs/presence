@@ -37,7 +37,9 @@ import {
   mdiVideo,
   mdiVideoOff,
   mdiSwapHorizontal,
+  mdiCameraFlipOutline,
 } from '@mdi/js';
+import { selfViewMirrored, showCameraFlip } from '../camera-facing';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import { localized, msg } from '@lit/localize';
 import { consume } from '@lit/context';
@@ -5032,6 +5034,52 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** True while a camera flip is opening the other camera. */
+  _cameraFlipping = false;
+
+  /**
+   * The front/back camera button on the self-view thumbnail
+   * (`showCameraFlip`). A press on it starts no thumbnail drag.
+   */
+  _renderCameraFlipButton() {
+    if (
+      !showCameraFlip({
+        phone: this._phone,
+        cameraOn: this._cameraOn,
+        videoInputCount: this._videoInputDevices.value?.length ?? 0,
+      })
+    ) {
+      return html``;
+    }
+    const flip = async () => {
+      if (this._cameraFlipping) return;
+      this._cameraFlipping = true;
+      this.requestUpdate();
+      try {
+        await this.streamsStore.flipCamera();
+      } finally {
+        this._cameraFlipping = false;
+        this.requestUpdate();
+      }
+    };
+    return html`
+      <button
+        class="camera-flip"
+        title=${msg('Switch camera')}
+        aria-label=${msg('Switch camera')}
+        ?disabled=${this._cameraFlipping}
+        @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
+        @dblclick=${(e: Event) => e.stopPropagation()}
+        @click=${(e: Event) => {
+          e.stopPropagation();
+          flip();
+        }}
+      >
+        <sl-icon .src=${wrapPathInSvg(mdiCameraFlipOutline)}></sl-icon>
+      </button>
+    `;
+  }
+
   /**
    * The own tile. In the grid it renders inside .videos-container; as a
    * thumbnail (selfTilePlacement) it renders after it, because the
@@ -5085,7 +5133,9 @@ export class RoomView extends LitElement {
           muted
           style="${this._cameraOn
             ? ''
-            : 'display: none;'}; transform: scaleX(-1);"
+            : 'display: none;'}${selfViewMirrored(this.streamsStore.cameraSource?.facing)
+            ? '; transform: scaleX(-1);'
+            : ''}"
           id="my-own-stream"
           class="video-el"
         ></video>
@@ -5113,6 +5163,8 @@ export class RoomView extends LitElement {
 
     <!-- Module overlays (self) -->
     ${this.renderModuleOverlays(myPubKeyB64, myModuleContext)}
+
+    ${selfPlacement === 'thumbnail' ? this._renderCameraFlipButton() : html``}
 
     <!-- Icons and Avatar/nickname for circle view (centered, stacked) -->
     ${this._circleView
@@ -6089,6 +6141,34 @@ export class RoomView extends LitElement {
         height: auto;
         margin: 0;
         box-shadow: 0 0 6px 2px #050b21;
+      }
+      /* The front/back camera button (_renderCameraFlipButton), top
+         right of the thumbnail, above the video and the tile chrome. */
+      .video-container.self-thumbnail .camera-flip {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        z-index: 11;
+        width: 30px;
+        height: 30px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.55);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      .video-container.self-thumbnail .camera-flip sl-icon {
+        width: 20px;
+        height: 20px;
+      }
+      .video-container.self-thumbnail .camera-flip:disabled {
+        opacity: 0.5;
+        cursor: default;
       }
       .video-container.self-thumbnail.square-view {
         width: clamp(81px, 12.5vw, 170px);
