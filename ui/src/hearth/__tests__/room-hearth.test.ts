@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { get } from '@holochain-open-dev/stores';
-import { makeFakeHearthHost, type FakeHearthHost } from '../hearth-host.testing.js';
+import { makeFakeHearthHost, wirePair, type FakeHearthHost } from '../hearth-host.testing.js';
 import { MAX_MESSAGE_CHARACTERS } from '../hearth-payload.js';
 import { HEARTH_PING_INTERVAL_MS, HEARTH_REACHABLE_MS } from '../hearth-reach-policy.js';
 import { RESEND_AFTER_MS } from '../hearth-unconfirmed.js';
@@ -254,6 +254,56 @@ describe('RoomHearth mentions', () => {
     const { host, hearth, clock } = setup();
     host.deliver(ANA, { t: 'Msg', created: clock.now(), text: '@undefined @' });
     expect(get(hearth.unread).mentioned).toBe(false);
+  });
+});
+
+describe('RoomHearth channel', () => {
+  it('a message sent with a channel arrives with it, and a resend carries ch', async () => {
+    const hostA = makeFakeHearthHost({ myPubKey: ANA, agents: [ANA, BEN] });
+    const hostB = makeFakeHearthHost({ myPubKey: BEN, clock: hostA.clock, agents: [ANA, BEN] });
+    wirePair(hostA, hostB);
+    const a = new RoomHearth(hostA);
+    const b = new RoomHearth(hostB);
+    a.start();
+    b.start();
+    await flush();
+    await a.sendText('hi', undefined, 'events');
+    await flush();
+    const got = get(b.stream.messages);
+    expect(got.map(m => m.channel)).toEqual(['events']);
+    const first = hostA.sent.filter(s => s.chunk.t === 'Msg');
+    expect(first.length).toBeGreaterThan(0);
+    expect((first[0].chunk as { ch?: string }).ch).toBe('events');
+    a.stop();
+    b.stop();
+  });
+
+  it('a resend of a channel message carries ch', () => {
+    const { host, hearth, clock } = setup([ME, ANA]);
+    host.deliver(ANA, { t: 'Ping', created: clock.now() });
+    void hearth.sendText('hi', undefined, 'events');
+    const before = sendsOf(host, 'Msg').length;
+    clock.advance(RESEND_AFTER_MS + 1);
+    host.deliver(ANA, { t: 'Ping', created: clock.now() });
+    clock.advance(RESEND_AFTER_MS * 2);
+    const msgs = sendsOf(host, 'Msg');
+    expect(msgs.length).toBeGreaterThan(before);
+    for (const s of msgs) expect((s.chunk as { ch?: string }).ch).toBe('events');
+  });
+
+  it('no channel: no ch on the wire and no channel key on the message', () => {
+    const { host, hearth, clock } = setup([ME, ANA]);
+    host.deliver(ANA, { t: 'Ping', created: clock.now() });
+    void hearth.sendText('hi');
+    expect('ch' in sendsOf(host, 'Msg')[0].chunk).toBe(false);
+    expect('channel' in get(hearth.stream.messages)[0]).toBe(false);
+  });
+
+  it('a received ch becomes the message channel; an invalid ch is refused', () => {
+    const { host, hearth, clock } = setup();
+    host.deliver(ANA, { t: 'Msg', created: clock.now() - 2, text: 'a', ch: 'events' });
+    host.deliver(ANA, { t: 'Msg', created: clock.now() - 1, text: 'b', ch: 'Bad' });
+    expect(get(hearth.stream.messages).map(m => [m.text, m.channel])).toEqual([['a', 'events']]);
   });
 });
 

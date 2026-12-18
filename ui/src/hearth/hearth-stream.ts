@@ -7,14 +7,22 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
 import { derived, get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import type { Attachment } from './hearth-attachment.js';
+import { DEFAULT_CHANNEL_ID } from './hearth-payload.js';
 
 export type HearthMessage = {
   created: number;
   text: string;
   attachment?: Attachment;
+  /** Absent means the default channel (`channelOf`). */
+  channel?: string;
   from: AgentPubKeyB64;
   received: number;
 };
+
+/** The channel a message belongs to. */
+export function channelOf(m: HearthMessage): string {
+  return m.channel ?? DEFAULT_CHANNEL_ID;
+}
 
 export class HearthStream {
   private byCreated = new Map<number, HearthMessage>();
