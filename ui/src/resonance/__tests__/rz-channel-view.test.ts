@@ -36,8 +36,9 @@ afterEach(() => {
   for (const h of hearths.splice(0)) h.stop();
 });
 
-async function mountView(channelId = 'events') {
+async function mountView(channelId = 'events', myNickname?: string) {
   const ha = makeFakeHearthHost({ myPubKey: A, agents: [B] });
+  if (myNickname) ha.myNickname = () => myNickname;
   const hb = makeFakeHearthHost({ myPubKey: B, agents: [A] });
   wirePair(ha, hb);
   const mine = new RoomHearth(ha);
@@ -176,5 +177,46 @@ describe('rz-channel-view', () => {
     const kept = await (el.shadowRoot.querySelector('hearth-input') as any).send({ text: 'x' });
     expect(calls).toEqual([]);
     expect(kept).toEqual({ text: 'x' });
+  });
+
+  describe('chat messages (review fixes)', () => {
+    async function chatMessages(el: any) {
+      const sv = el.shadowRoot.querySelector('hearth-stream-view');
+      await sv.updateComplete;
+      return [...sv.shadowRoot.querySelectorAll('.chat-msg')] as HTMLElement[];
+    }
+
+    it('the avatar takes its colour from a defined token', async () => {
+      const { el, theirs } = await mountView('events');
+      await theirs.sendText('hello', undefined, 'events');
+      await settle();
+      await el.updateComplete;
+      const [row] = await chatMessages(el);
+      const style = row.querySelector('.chat-avatar')!.getAttribute('style')!;
+      expect(style).toMatch(/background:\s*var\(--av-(sage|blue|amber|plum|rust|teal|slate)\)/);
+      expect(style).not.toContain('--av---');
+    });
+
+    it('own messages show the own nickname and initials, and still differ from others', async () => {
+      const { el, mine, theirs } = await mountView('events', 'Cameron Lee');
+      await mine.sendText('mine', undefined, 'events');
+      await theirs.sendText('theirs', undefined, 'events');
+      await settle();
+      await el.updateComplete;
+      const rows = await chatMessages(el);
+      const own = rows.find(r => r.classList.contains('mine'))!;
+      expect(own.querySelector('.chat-author')!.textContent!.trim()).toBe('Cameron Lee');
+      expect(own.querySelector('.chat-avatar')!.textContent!.trim()).toBe('CL');
+      expect(rows.some(r => !r.classList.contains('mine'))).toBe(true);
+    });
+
+    it('own messages fall back to "you" with no profile', async () => {
+      const { el, mine } = await mountView('events');
+      await mine.sendText('mine', undefined, 'events');
+      await settle();
+      await el.updateComplete;
+      const own = (await chatMessages(el)).find(r => r.classList.contains('mine'))!;
+      expect(own.querySelector('.chat-author')!.textContent!.trim()).toBe('you');
+    });
   });
 });
