@@ -144,7 +144,25 @@ impl<C: Capture> Sessions<C> {
             e.capture.clone()
         };
         let _pull = Pull { inner: self.inner.clone(), id };
-        capture.slot().next(after_seq).await.map_err(|_| ended())
+        let r = capture.slot().next(after_seq).await;
+        if r.is_err() {
+            // The capture ended inside Rust (pipeline Eos/Error, the portal
+            // closed) or was stopped. The page reads `ended` and sends no
+            // stop, so the session is removed here: the portal closes when
+            // the page learns of the end, not at the watchdog.
+            let taken = {
+                let mut g = lock(&self.inner);
+                match &g.entry {
+                    Some(e) if e.id == id => g.entry.take(),
+                    _ => None,
+                }
+            };
+            if let Some(e) = taken {
+                log::info!("screen capture {id} ended");
+                retire(e);
+            }
+        }
+        r.map_err(|_| ended())
     }
 
     pub fn set_spec(&self, id: u32, spec: Spec) -> Result<(), CaptureError> {
@@ -433,6 +451,28 @@ mod tests {
         s.stop(id);
         assert_eq!(open.await.unwrap(), Err(ended()));
         assert!(dropped.load(Ordering::SeqCst), "the capture is released once its pull returned");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_slots_session_is_gone_right_after_its_pull_returns() {
+        // A capture that ended inside Rust (pipeline Eos or Error): the page
+        // reads `ended` and sends no stop, so the pull itself must release
+        // the capture (and with it the portal), not the watchdog.
+        let s = Arc::new(Sessions::default());
+        let (id, dropped) = start(&s).await;
+        let s2 = s.clone();
+        let open = tokio::spawn(async move { s2.next_frame(id, u32::MAX).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        lock(&s.inner).entry.as_ref().unwrap().capture.slot.end();
+        assert_eq!(open.await.unwrap(), Err(ended()));
+        assert_eq!(s.current(), None);
+        assert!(dropped.load(Ordering::SeqCst), "released with the pull, not after the watchdog");
+        // A pull on an already-ended slot does the same.
+        let (id, dropped) = start(&s).await;
+        lock(&s.inner).entry.as_ref().unwrap().capture.slot.end();
+        assert_eq!(s.next_frame(id, 0).await, Err(ended()));
+        assert_eq!(s.current(), None);
+        assert!(dropped.load(Ordering::SeqCst));
     }
 
     /// Needs a desktop session with a ScreenCast portal and a person to pick
