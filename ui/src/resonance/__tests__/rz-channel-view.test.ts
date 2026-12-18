@@ -138,4 +138,43 @@ describe('rz-channel-view', () => {
     (banner.querySelector('.join') as HTMLElement).click();
     expect(fired).toBe(1);
   });
+
+  it('keeps one draft per channel: switching clears the box, a send goes to that channel, switching back restores', async () => {
+    const { el, theirs } = await mountView('general');
+    const seen: Array<{ text: string; channel?: string }> = [];
+    theirs.stream.messages.subscribe(m => {
+      seen.length = 0;
+      seen.push(...m.map(x => ({ text: x.text, channel: x.channel })));
+    });
+    const box = () => el.shadowRoot.querySelector('hearth-input') as any;
+    const type = async (text: string) => {
+      box()._text = text;
+      await box().updateComplete;
+    };
+    await type('for general');
+    el.channelId = 'events';
+    await el.updateComplete;
+    await box().updateComplete;
+    expect(box()._text).toBe('');
+    await type('only events');
+    await box()._send();
+    await settle();
+    expect(seen).toEqual([{ text: 'only events', channel: 'events' }]);
+    el.channelId = 'general';
+    await el.updateComplete;
+    await box().updateComplete;
+    expect(box()._text).toBe('for general');
+  });
+
+  it.each(['Bad Id!', ''])('a send with the invalid channel id %j is not sent', async bad => {
+    const { el, mine } = await mountView('events');
+    const calls: unknown[] = [];
+    const real = mine.sendText.bind(mine);
+    mine.sendText = ((...a: Parameters<typeof real>) => (calls.push(a), real(...a))) as typeof real;
+    el.channelId = bad;
+    await el.updateComplete;
+    const kept = await (el.shadowRoot.querySelector('hearth-input') as any).send({ text: 'x' });
+    expect(calls).toEqual([]);
+    expect(kept).toEqual({ text: 'x' });
+  });
 });
