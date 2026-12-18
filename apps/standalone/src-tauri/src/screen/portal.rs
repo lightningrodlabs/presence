@@ -90,11 +90,43 @@ fn at(stage: OpenStage) -> impl Fn(ashpd::Error) -> OpenError {
 }
 
 /// Whether the portal answers for ScreenCast (the frontend has the interface).
+/// Asked once per space visit, at host connect, which is when the backend is
+/// most likely idle, so it takes the open's retry ([`probe_screencast`]).
+/// Waits at most `2 * PROBE_TIMEOUT_MS` (6 s).
 pub async fn has_screencast() -> bool {
-    matches!(
-        tokio::time::timeout(Duration::from_millis(PROBE_TIMEOUT_MS), Screencast::new()).await,
-        Ok(Ok(_))
-    )
+    probe_screencast(|| async {
+        match tokio::time::timeout(Duration::from_millis(PROBE_TIMEOUT_MS), Screencast::new()).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(at(OpenStage::Connect)(e)),
+            Err(_) => Err(OpenError {
+                kind: OpenErrorKind::Failed,
+                stage: OpenStage::Connect,
+                detail: "the portal did not answer".into(),
+            }),
+        }
+    })
+    .await
+}
+
+/// Runs `attempt` until it succeeds or [`should_retry_open`] says stop:
+/// the same once-more rule as the portal flow, so an idle backend's first
+/// failure does not read as `unavailable`.
+pub async fn probe_screencast<F, Fut>(mut attempt: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), OpenError>>,
+{
+    let mut n = 0;
+    loop {
+        match attempt().await {
+            Ok(()) => return true,
+            Err(e) if should_retry_open(n, &e) => {
+                log::info!("screen capture: portal probe attempt {n} failed, retrying");
+                n += 1;
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 /// Runs the portal flow, once more if the first attempt failed the way an
@@ -192,5 +224,40 @@ mod tests {
         for (e, want) in rows {
             assert_eq!(open_error_from_portal(&e), want, "{e}");
         }
+    }
+
+    fn probe_err() -> OpenError {
+        OpenError { kind: OpenErrorKind::Failed, stage: OpenStage::Connect, detail: String::new() }
+    }
+
+    #[tokio::test]
+    async fn the_probe_retries_an_idle_backends_first_failure_once() {
+        let calls = std::cell::Cell::new(0);
+        let ok_second = probe_screencast(|| {
+            calls.set(calls.get() + 1);
+            let n = calls.get();
+            async move { if n == 1 { Err(probe_err()) } else { Ok(()) } }
+        })
+        .await;
+        assert!(ok_second, "a first failure is retried");
+        assert_eq!(calls.get(), 2);
+
+        calls.set(0);
+        let never = probe_screencast(|| {
+            calls.set(calls.get() + 1);
+            async { Err(probe_err()) }
+        })
+        .await;
+        assert!(!never);
+        assert_eq!(calls.get(), 2, "once more, not more");
+
+        calls.set(0);
+        let first = probe_screencast(|| {
+            calls.set(calls.get() + 1);
+            async { Ok(()) }
+        })
+        .await;
+        assert!(first);
+        assert_eq!(calls.get(), 1);
     }
 }
