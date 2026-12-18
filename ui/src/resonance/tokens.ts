@@ -34,3 +34,29 @@ export const resonanceTokens = css`
     --shadow-sheet: 0 -20px 60px #1d211b2e;  --shadow-modal: 0 24px 64px #1d211b2e;
   }
 `;
+
+/**
+ * The dark tokens only, set under `:host([skin='resonance'])`. For a host
+ * that renders both skins (`<room-view>`): custom properties inherit through
+ * shadow roots, so unscoped tokens would recolour the room Hearth elements
+ * (which read `var(--token, old colour)`) in Moss and the classic app. The
+ * call stays dark in both appearances, so there is no light block.
+ */
+export const resonanceSkinTokens = css`
+  :host([skin='resonance']) {
+    --bg: #11141f;  --bg-chrome: #0e111b;  --surface: #191d2c;  --raised: #20253a;
+    --line: #21263a;  --line-strong: #2b3149;  --muted-control: #4a5272;  --scrim: #00000099;
+    --ink: #eceef5;  --ink-body: #dfe3ee;  --ink-2: #c0c6d8;  --ink-3: #a9b0c6;  --mute: #858ca6;
+    --accent: #a8c69a;  --accent-hover: #c6dcbb;  --on-accent: #0d1019;
+    --live: #3dd68c;  --live-bg: #123524;  --live-ink: #d8f5e5;
+    --danger: #c8423a;  --danger-ink: #ff9a9e;  --danger-bg: #43202a;  --danger-bg-ink: #ffb3b7;
+    --warn-ink: #e7b47b;  --warn-bg: #30261a;
+    --av-sage: #4e6b3a;  --av-blue: #2f6aa3;  --av-amber: #94621a;  --av-plum: #7a4fa3;
+    --av-rust: #a4461f;  --av-teal: #22796f;  --av-slate: #4a5272;
+    --tile-gradient: linear-gradient(160deg, #2a3150, #161a2a);
+    --font: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --r-pill: 999px;  --r-sheet: 22px;  --r-modal: 20px;  --r-xl: 16px;  --r-lg: 14px;
+    --r-md: 12px;  --r-sm: 10px;  --r-xs: 8px;  --r-check: 6px;
+    --shadow-sheet: 0 -20px 60px #000000aa;  --shadow-modal: 0 24px 64px #000000aa;
+  }
+`;
