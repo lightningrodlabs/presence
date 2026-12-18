@@ -40,5 +40,9 @@ export default defineConfig({
   },
   define: {
     '__APP_VERSION__': JSON.stringify(process.env.npm_package_version),
+    // The stand-alone release workflow's build number (the Play versionCode
+    // and the TestFlight build), set by the three build workflows; empty in
+    // a local build. Shown in the stand-alone About dialog.
+    '__APP_BUILD__': JSON.stringify(process.env.PRESENCE_BUILD_NUMBER ?? ''),
 }
 });

@@ -12,7 +12,8 @@ import { describe, expect, it, vi } from 'vitest';
 import '../standalone/standalone-home';
 import { SCAN_CAMERA_REFUSED_COPY, type StandaloneHome } from '../standalone/standalone-home';
 import type { StandaloneBridge } from '../host/standalone-host';
-import { OWN_PROFILE_KEY } from '../host/standalone-host';
+import { ISSUES_URL, OWN_PROFILE_KEY } from '../host/standalone-host';
+import { COPYRIGHT_COPY, describeBuild } from '../standalone/standalone-about';
 import { FakeKeyValueStore } from '../store-deps.testing';
 import {
   decodeShareCode,
@@ -415,5 +416,78 @@ describe('standalone-home', () => {
       expect(document.body.style.background).toBe('');
       el.remove();
     });
+  });
+});
+
+describe('About (logo and title)', () => {
+  const about = (el: Element) => $(el, 'standalone-about') as (HTMLElement & { updateComplete: Promise<unknown> }) | null;
+  const inAbout = (el: Element, sel: string) => about(el)!.shadowRoot!.querySelector(sel) as HTMLElement | null;
+
+  it('opens a dialog with the version and build, and closes on Close and Escape', async () => {
+    const { bridge } = fakeBridge();
+    const el = await mount(bridge, storage());
+    expect(about(el)).toBeNull();
+    $(el, '#about-btn')!.click();
+    await el.updateComplete;
+    await about(el)!.updateComplete;
+    expect(inAbout(el, '[role="dialog"]')).not.toBeNull();
+    // vitest.config.ts defines __APP_VERSION__ 'test' and __APP_BUILD__ ''.
+    expect(inAbout(el, '#about-version')!.textContent!.trim()).toBe(describeBuild('test', ''));
+    expect(inAbout(el, '[role="dialog"]')!.textContent).toContain(COPYRIGHT_COPY);
+    inAbout(el, '#about-close')!.click();
+    await el.updateComplete;
+    expect(about(el)).toBeNull();
+
+    $(el, '#about-btn')!.click();
+    await el.updateComplete;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await el.updateComplete;
+    expect(about(el)).toBeNull();
+    el.remove();
+  });
+
+  it('makes the home content inert while open, and gives focus back to the button on close', async () => {
+    const { bridge } = fakeBridge();
+    const el = await mount(bridge, storage());
+    const home = () => $(el, '.home')!;
+    expect(home().hasAttribute('inert')).toBe(false);
+    $(el, '#about-btn')!.click();
+    await el.updateComplete;
+    await about(el)!.updateComplete;
+    // The dialog is outside the inert content, so it stays usable.
+    expect(home().hasAttribute('inert')).toBe(true);
+    expect(home().contains(about(el))).toBe(false);
+    expect(inAbout(el, '[role="dialog"]')!.getAttribute('aria-label')).toBe('About Presence');
+    inAbout(el, '#about-close')!.click();
+    await vi.waitFor(() => expect(el.shadowRoot!.activeElement).toBe($(el, '#about-btn')));
+    expect(home().hasAttribute('inert')).toBe(false);
+    el.remove();
+  });
+
+  it('the issues link opens the tracker through the opener plugin and does not navigate the page', async () => {
+    const { bridge, calls } = fakeBridge();
+    const el = await mount(bridge, storage());
+    $(el, '#about-btn')!.click();
+    await el.updateComplete;
+    await about(el)!.updateComplete;
+    const link = inAbout(el, '#about-issues') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe(ISSUES_URL);
+    // The click must not also navigate the app's own webview to GitHub: on a
+    // phone there is no way back into Presence from there.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true });
+    expect(link.dispatchEvent(click)).toBe(false);
+    await vi.waitFor(() =>
+      expect(calls.filter(c => c.cmd === 'plugin:opener|open_url')).toEqual([
+        { cmd: 'plugin:opener|open_url', args: { url: ISSUES_URL } },
+      ])
+    );
+    el.remove();
+  });
+});
+
+describe('describeBuild', () => {
+  it('names the CI build number, or a local build', () => {
+    expect(describeBuild('0.17.6', '110')).toBe('Version 0.17.6 (build 110)');
+    expect(describeBuild('0.17.6', '')).toBe('Version 0.17.6 (local build)');
   });
 });

@@ -21,7 +21,10 @@ name: standalone-release
 #
 # <build> is the run number plus 100. It names the test files and is the iOS
 # build number on TestFlight, which must be new for each upload of one
-# version. The offset keeps both above the numbers the two workflows this one
+# version, and the versionCode of the Android AAB for Google Play. The AAB is
+# a workflow artifact (presence-play-aab-<build>), not a release file, and is
+# uploaded to Play Console by hand (apps/standalone/MOBILE.md, Google Play).
+# The offset keeps the numbers above those the two workflows this one
 # replaced used (standalone-desktop-build, up to test.34, and
 # standalone-mobile-build, up to TestFlight build 21, on 2026-12-16).
 #
@@ -46,7 +49,7 @@ on:
         type: boolean
         default: true
       android:
-        description: 'Android APK'
+        description: 'Android APK, and the signed AAB for Google Play'
         type: boolean
         default: true
       ios:
@@ -185,6 +188,8 @@ jobs:
     with:
       build_number: ${{ needs.prepare.outputs.build }}
       file_suffix: ${{ needs.prepare.outputs.suffix }}
+      aab: true
+      sign: ${{ github.event_name == 'workflow_dispatch' }}
 
   ios:
     needs: [prepare]
