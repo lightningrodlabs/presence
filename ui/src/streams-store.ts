@@ -4107,14 +4107,14 @@ export class StreamsStore {
    */
   webrtcSendStats = new Map<string, WebrtcSendStats>();
 
-  /** What we send this person over WebRTC, while WebRTC carries the link
-   *  (statsFor's carrier); undefined otherwise. */
   /** What this peer's WebRTC screen link delivers to us, for the share
    *  frame's stats panel (`ScreenShareLinks.pollIncomingStats`). */
   screenRecvStatsFor(pubKeyB64: AgentPubKeyB64): import('./transport/webrtc-recv-video-stats').RecvVideoStats | undefined {
     return this.screenShareLinks.incomingStats.get(pubKeyB64);
   }
 
+  /** What we send this person over WebRTC, while WebRTC carries the link
+   *  (statsFor's carrier); undefined otherwise. */
   webrtcSendFor(pubKeyB64: AgentPubKeyB64): WebrtcSendStats | undefined {
     if (this.statsFor(pubKeyB64).carrier !== 'webrtc') return undefined;
     return this.webrtcSendStats.get(pubKeyB64);

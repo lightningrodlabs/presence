@@ -307,6 +307,34 @@ describe('updateEstimate: a chunked clip is one clip (2026-12-17 Moss run)', () 
     expect(est.recentAwaits).toEqual([30, 30, 20]);
   });
 
+  test('a clip whose last part was never sent leaves the clip size alone (review 2026-12-17)', () => {
+    const start = { ...empty, clipBytes: { side: 1280, bytes: 10_000 } };
+    const est = updateEstimate(
+      start,
+      [
+        { bytes: 8_000, awaitMs: 30, part: { clipBytes: 40_000, last: false } },
+        { bytes: 8_000, awaitMs: 30, part: { clipBytes: 40_000, last: false } },
+      ],
+      1280,
+    );
+    expect(est.clipBytes).toEqual({ side: 1280, bytes: 10_000 });
+  });
+
+  test('a clip of several parts weighs as one clip in the average', () => {
+    const start = { ...empty, clipBytes: { side: 1280, bytes: 10_000 } };
+    const threeParts = updateEstimate(
+      start,
+      [
+        { bytes: 8_000, awaitMs: 30, part: { clipBytes: 20_000, last: false } },
+        { bytes: 8_000, awaitMs: 30, part: { clipBytes: 20_000, last: false } },
+        { bytes: 4_000, awaitMs: 20, part: { clipBytes: 20_000, last: true } },
+      ],
+      1280,
+    );
+    const whole = updateEstimate(start, [{ bytes: 20_000, awaitMs: 80 }], 1280);
+    expect(threeParts.clipBytes).toEqual(whole.clipBytes);
+  });
+
   test('negative control: a sample with no part info is a whole clip, as for the camera', () => {
     const est = updateEstimate(empty, [{ bytes: 8_000, awaitMs: 30 }], 1280);
     expect(est.clipBytes).toEqual({ side: 1280, bytes: 8_000 });

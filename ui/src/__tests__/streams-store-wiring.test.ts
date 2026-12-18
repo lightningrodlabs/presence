@@ -5279,6 +5279,25 @@ describe('screen share honors both seats\' WebRTC choice', () => {
     expect(logger.customMessages.some(m => m.startsWith('Dropped SdpFsmScreen'))).toBe(true);
   });
 
+  it('a refused connection is logged once, not once per signal (2026-12-17 review)', async () => {
+    const { bus, logger } = makeStarted(f => {
+      f.local.setItem('disableAllWebrtc', 'true');
+    });
+    const sig = (connectionId: string) =>
+      message(
+        peerAKey,
+        'SdpFsmScreen',
+        JSON.stringify({ connection_id: connectionId, dir: 'sharer', data: { type: 'candidate', payload: {} } }),
+      );
+    await bus.deliver(offer());
+    await bus.deliver(sig('sc-1'));
+    await bus.deliver(sig('sc-1'));
+    const refused = () => logger.customMessages.filter(m => m.includes('webrtc-refused'));
+    expect(refused()).toHaveLength(1);
+    await bus.deliver(sig('sc-2'));
+    expect(refused()).toHaveLength(2);
+  });
+
   it('negative control: a viewer with WebRTC on takes the same offer', async () => {
     const { bus, transports } = makeStarted();
     await bus.deliver(offer());
@@ -5371,6 +5390,26 @@ describe('the incoming WebRTC screen link\'s stats', () => {
     clock.advance(PING_INTERVAL);
     await flush();
     expect(store.screenRecvStatsFor(peerA)).toBeUndefined();
+  });
+
+  it('a link that replaced the previous one starts its rate over (review 2026-12-17)', async () => {
+    const { store, clock, transports } = makeStarted();
+    const inc = transports['screen-share-in']!;
+    inc.ensureConnection(peerA, { connectionId: 'sv-1' });
+    inc.emitPhase(peerA, 'sv-1', 'signaling');
+    inc.emitPhase(peerA, 'sv-1', 'connected', 'connecting');
+    inc.statsByPeer.set(peerA, statsOf(0, 100));
+    clock.advance(PING_INTERVAL);
+    await flush();
+    // A new FSM takes the slot within the same tick; its counters are
+    // larger than the old link's, so a rate across the two would be wrong.
+    inc.ensureConnection(peerA, { connectionId: 'sv-2' });
+    inc.emitPhase(peerA, 'sv-2', 'signaling');
+    inc.emitPhase(peerA, 'sv-2', 'connected', 'connecting');
+    inc.statsByPeer.set(peerA, statsOf(900_000, 900));
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(store.screenRecvStatsFor(peerA)?.kbps).toBeNull();
   });
 
   it('negative control: a link that is not connected is not read', async () => {

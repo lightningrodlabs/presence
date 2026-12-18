@@ -17,8 +17,9 @@ export type RateSample = { bytes: number; atMs: number };
 /**
  * Adds `sample` and drops what the window no longer needs: every sample
  * older than `windowMs` except the newest of those, which is the
- * window's starting point. A counter that went back (a new store or a
- * new connection) starts the list over.
+ * window's starting point. A counter or a clock that went back (a new
+ * store, a new connection) starts the list over; a second sample at the
+ * same time replaces the newest one.
  */
 export function pushRateSample(
   samples: readonly RateSample[],
@@ -26,8 +27,8 @@ export function pushRateSample(
   windowMs: number = RATE_WINDOW_MS,
 ): RateSample[] {
   const last = samples[samples.length - 1];
-  if (last && (sample.bytes < last.bytes || sample.atMs <= last.atMs)) return [sample];
-  const all = [...samples, sample];
+  if (last && (sample.bytes < last.bytes || sample.atMs < last.atMs)) return [sample];
+  const all = last && sample.atMs === last.atMs ? [...samples.slice(0, -1), sample] : [...samples, sample];
   let start = 0;
   while (start + 1 < all.length && sample.atMs - all[start + 1].atMs >= windowMs) start++;
   return all.slice(start);
