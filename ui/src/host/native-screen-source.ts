@@ -91,7 +91,8 @@ export class NativeScreenSource implements ClipSource {
   private ended = false;
   private last: NativeFrame | null = null;
   private readonly subs = new Set<(clip: NativeFrame) => void>();
-  private firstFrame: (() => void) | null = null;
+  private firstFrame: { ok: () => void; fail: () => void } | null = null;
+  private specChain: Promise<void> = Promise.resolve();
 
   private constructor(
     private readonly bridge: StandaloneBridge,
@@ -116,9 +117,15 @@ export class NativeScreenSource implements ClipSource {
         source.close();
         reject({ reason: 'failed', detail: 'no frame arrived' });
       }, FILMSTRIP_PLAY_TIMEOUT_MS);
-      source.firstFrame = () => {
-        clock.clearTimeout(timer);
-        resolve();
+      source.firstFrame = {
+        ok: () => {
+          clock.clearTimeout(timer);
+          resolve();
+        },
+        fail: () => {
+          clock.clearTimeout(timer);
+          reject({ reason: 'failed', detail: 'the capture ended before the first frame' });
+        },
       };
       void source.pump();
     });
@@ -148,6 +155,8 @@ export class NativeScreenSource implements ClipSource {
     try {
       await this.apply();
     } catch {
+      this.carrierCb = null;
+      this.carrierSpec = null;
       return false;
     }
     return !this.closed && !this.ended;
@@ -175,12 +184,35 @@ export class NativeScreenSource implements ClipSource {
     void this.bridge.invoke('screen_capture_stop', { id: this.id }).catch(() => {});
   }
 
-  private async apply(): Promise<void> {
+  /** `set_spec` invokes run one at a time (Tauri async commands are not
+   *  ordered); the spec is read when its turn comes, and `applied` moves
+   *  only after the invoke succeeded, so a failed spec is retried. */
+  private apply(): Promise<void> {
+    const run = async () => {
+      if (this.closed || this.ended) return;
+      const next = effectiveSpec(NATIVE_PREVIEW_SPEC, this.carrierSpec);
+      if (sameSpec(next, this.applied)) return;
+      await this.bridge.invoke('screen_capture_set_spec', { id: this.id, spec: next });
+      this.applied = next;
+    };
+    const p = this.specChain.then(run);
+    this.specChain = p.catch(() => {});
+    return p;
+  }
+
+  /** The loop ended without `close()`. `ended` means the Rust side already
+   *  ended the session; any other reason leaves it running, so stop it. */
+  private endSession(reason: 'ended' | 'error' | 'bad-header'): void {
     if (this.closed || this.ended) return;
-    const next = effectiveSpec(NATIVE_PREVIEW_SPEC, this.carrierSpec);
-    if (sameSpec(next, this.applied)) return;
-    this.applied = next;
-    await this.bridge.invoke('screen_capture_set_spec', { id: this.id, spec: next });
+    this.ended = true;
+    this.carrierCb = null;
+    if (reason !== 'ended') {
+      void this.bridge.invoke('screen_capture_stop', { id: this.id }).catch(() => {});
+    }
+    const pending = this.firstFrame;
+    this.firstFrame = null;
+    pending?.fail();
+    this.onEnded?.();
   }
 
   /** One `next_frame` call open at a time, until close or the end. */
@@ -192,16 +224,18 @@ export class NativeScreenSource implements ClipSource {
           id: this.id,
           afterSeq: this.lastSeq,
         })) as ArrayBuffer;
-      } catch {
-        if (this.closed || this.ended) return;
-        this.ended = true;
-        this.carrierCb = null;
-        this.onEnded?.();
+      } catch (e) {
+        const reason = (e as { reason?: string } | null)?.reason === 'ended' ? 'ended' : 'error';
+        this.endSession(reason);
         return;
       }
       if (this.closed) return;
       const f = parseFrameHeader(raw);
-      if (!f) continue;
+      if (!f) {
+        // Page and app ship together, so an unparseable header is a bug.
+        this.endSession('bad-header');
+        return;
+      }
       this.lastSeq = f.seq;
       const frame: NativeFrame = { bytes: f.jpeg, w: f.w, h: f.h, repeat: f.repeat };
       this.last = frame;
@@ -209,7 +243,7 @@ export class NativeScreenSource implements ClipSource {
       for (const fn of [...this.subs]) fn(frame);
       const first = this.firstFrame;
       this.firstFrame = null;
-      first?.();
+      first?.ok();
     }
   }
 }

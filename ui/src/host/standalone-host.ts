@@ -243,7 +243,8 @@ export async function connectStandaloneHost(args: {
   // Hearth disables Accept and says why.
   // Native screen capture (the Rust side): asked once. A rejected call is
   // treated like 'not-applicable' and falls back to `getDisplayMedia`.
-  const nativeScreen: string = await Promise.resolve(bridge.invoke('screen_capture_available'))
+  const nativeScreen: string = await Promise.resolve()
+    .then(() => bridge.invoke('screen_capture_available'))
     .then(v => String(v))
     .catch(() => 'not-applicable');
   const clock = args.clock ?? systemClock;

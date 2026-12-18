@@ -24,7 +24,13 @@ function frame(seq: number, repeat = false, w = 1280, h = 800): ArrayBuffer {
 }
 
 /** A bridge whose `next_frame` calls wait until the test pushes a frame or an end. */
-function fake(startReject?: unknown) {
+function fake(startReject?: unknown, opts: { bad?: boolean; gateFirstSpec?: boolean; specFails?: number } = {}) {
+  let specCalls = 0;
+  let specFails = opts.specFails ?? 0;
+  let serverSpec: unknown = null;
+  let releaseGate: () => void = () => {};
+  const gate = new Promise<void>(r => { releaseGate = r; });
+  let badCalls = 0;
   const calls: { cmd: string; args: any }[] = [];
   let open = 0;
   let maxOpen = 0;
@@ -44,6 +50,20 @@ function fake(startReject?: unknown) {
       if (cmd === 'screen_capture_start') {
         if (startReject) throw startReject;
         return { id: 5, width: 1920, height: 1080, format: 'BGRx', sourceType: 'monitor' };
+      }
+      if (cmd === 'screen_capture_set_spec') {
+        const n = specCalls;
+        specCalls += 1;
+        if (specFails > 0) { specFails -= 1; throw { reason: 'failed' }; }
+        if (opts.gateFirstSpec && n === 0) await gate;
+        serverSpec = (args as any).spec;
+        return undefined;
+      }
+      if (cmd === 'screen_capture_next_frame' && opts.bad) {
+        // The Rust slot answers at once while it holds a seq above afterSeq.
+        badCalls += 1;
+        if (badCalls > 50) throw { reason: 'ended' };
+        return new ArrayBuffer(4);
       }
       if (cmd === 'screen_capture_next_frame') {
         open += 1;
@@ -65,6 +85,10 @@ function fake(startReject?: unknown) {
     calls,
     maxOpen: () => maxOpen,
     push: (b: ArrayBuffer) => { queue.push(b); pump(); },
+    serverSpec: () => serverSpec,
+    releaseGate: () => releaseGate(),
+    badCalls: () => badCalls,
+    fail: (err: unknown) => { queue.push({ err }); pump(); },
     end: () => { queue.push({ err: { reason: 'ended' } }); pump(); },
     count: (cmd: string) => calls.filter(c => c.cmd === cmd).length,
   };
@@ -118,6 +142,16 @@ describe('NativeScreenSource.open', () => {
     const assertion = expect(p).rejects.toMatchObject({ reason: 'failed' });
     await tick();
     clock.advance(FILMSTRIP_PLAY_TIMEOUT_MS);
+    await assertion;
+    expect(f.count('screen_capture_stop')).toBe(1);
+  });
+
+  it('a rejection during open fails at once and stops once', async () => {
+    const f = fake();
+    const p = NativeScreenSource.open(f.bridge, new ManualClock());
+    const assertion = expect(p).rejects.toMatchObject({ reason: 'failed' });
+    await tick();
+    f.fail({ reason: 'failed' });
     await assertion;
     expect(f.count('screen_capture_stop')).toBe(1);
   });
@@ -210,15 +244,74 @@ describe('NativeScreenSource frames and spec', () => {
     expect(f.count('screen_capture_stop')).toBe(0);
   });
 
-  it('skips a frame with a bad header', async () => {
+  it('a rejection other than ended stops the session once and fires onEnded once', async () => {
     const { f, src } = await opened();
-    const got: number[] = [];
-    src.subscribe(c => got.push(c.w));
+    let ended = 0;
+    src.onEnded = () => { ended += 1; };
+    f.fail({ reason: 'failed' });
+    await tick();
+    await tick();
+    expect(ended).toBe(1);
+    expect(f.count('screen_capture_stop')).toBe(1);
+    src.close();
+    expect(f.count('screen_capture_stop')).toBe(1);
+    expect(ended).toBe(1);
+  });
+
+  it('a bad header ends the session without spinning', async () => {
+    const f = fake(undefined, { bad: true });
+    const p = NativeScreenSource.open(f.bridge, new ManualClock());
+    await expect(p).rejects.toMatchObject({ reason: 'failed' });
+    expect(f.badCalls()).toBeLessThan(5);
+    expect(f.count('screen_capture_stop')).toBe(1);
+  });
+
+  it('a bad header after the first frame ends the session once', async () => {
+    const { f, src } = await opened();
+    let ended = 0;
+    src.onEnded = () => { ended += 1; };
     f.push(new ArrayBuffer(4));
     await tick();
+    await tick();
+    expect(ended).toBe(1);
+    expect(f.count('screen_capture_stop')).toBe(1);
+    src.close();
+    expect(f.count('screen_capture_stop')).toBe(1);
+  });
+
+  it('set_spec invokes are ordered: the fake ends on the later spec', async () => {
+    const f = fake(undefined, { gateFirstSpec: true });
+    const p = NativeScreenSource.open(f.bridge, new ManualClock());
+    await tick();
+    f.push(frame(1));
+    const src = await p;
+    const specA = { periodMs: 250, side: 1280, geometry: 'fit' as const, jpegQuality: 0.6 };
+    const specB = { periodMs: 500, side: 960, geometry: 'fit' as const, jpegQuality: 0.6 };
+    const s1 = src.start(specA, () => {});
+    src.stop();
+    const s2 = src.start(specB, () => {});
+    await tick();
+    f.releaseGate();
+    await Promise.all([s1, s2]);
+    expect(f.serverSpec()).toEqual({ periodMs: 500, maxSide: 960, jpegQuality: 0.6 });
+    src.close();
+  });
+
+  it('a failed start clears the carrier, and the spec is retried on the next start', async () => {
+    const f = fake(undefined, { specFails: 1 });
+    const p = NativeScreenSource.open(f.bridge, new ManualClock());
+    await tick();
+    f.push(frame(1));
+    const src = await p;
+    await tick();
+    const got: number[] = [];
+    const spec = { periodMs: 500, side: 1280, geometry: 'fit' as const, jpegQuality: 0.6 };
+    expect(await src.start(spec, c => got.push(c.w))).toBe(false);
     f.push(frame(2));
     await tick();
-    expect(got).toEqual([1280]);
+    expect(got).toEqual([]);
+    expect(await src.start(spec, c => got.push(c.w))).toBe(true);
+    expect(f.serverSpec()).toEqual({ periodMs: 500, maxSide: 1280, jpegQuality: 0.6 });
     src.close();
   });
 });

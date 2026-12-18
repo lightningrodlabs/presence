@@ -167,14 +167,30 @@ describe('connectStandaloneHost', () => {
     const stream = { id: 'screen' } as unknown as MediaStream;
     const getDisplayMedia = vi.fn(async (_c: unknown) => stream);
     const md = { getDisplayMedia } as unknown as MediaDevices;
+    let frames = 0;
     const connect = async (answer?: () => unknown) => {
-      const { bridge } = fakeBridge(answer ? { screen_capture_available: answer } : {});
+      const { bridge } = fakeBridge({
+        ...(answer ? { screen_capture_available: answer } : {}),
+        screen_capture_start: () => ({ id: 1, width: 10, height: 10, format: 'BGRx', sourceType: 'monitor' }),
+        screen_capture_next_frame: () => {
+          frames += 1;
+          if (frames > 1) return new Promise(() => {});
+          const b = new Uint8Array([1, 0, 10, 0, 10, 0, 1, 0, 0, 0, 0x78]);
+          return b.buffer;
+        },
+      });
       const b: StandaloneBridge = {
         invoke: (c, a, o) => (c === 'screen_capture_available' && answer ? Promise.resolve().then(answer) : bridge.invoke(c, a, o)),
       };
       return connectStandaloneHost({ bridge: b, storage: storageWithProfile(), mediaDevices: md });
     };
-    expect((await connect(() => 'native')).acquireScreen).toBeTypeOf('function');
+    const nat = await connect(() => 'native');
+    expect(nat.acquireScreen).toBeTypeOf('function');
+    // acquireScreen opens the native session through the bridge.
+    const got = await nat.acquireScreen!();
+    expect(got.kind).toBe('native');
+    if (got.kind === 'native') got.source.close();
+
     expect(getDisplayMedia).not.toHaveBeenCalled();
     expect((await connect(() => 'unavailable')).acquireScreen).toBeUndefined();
     const na = await connect(() => 'not-applicable');
