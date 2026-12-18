@@ -21,6 +21,7 @@ import {
   ClonedCell,
   RoleName,
   encodeHashToBase64,
+  decodeHashFromBase64,
   AgentPubKey,
   ProvisionedCell,
   ActionHash,
@@ -91,6 +92,9 @@ import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
 import { readDiagnosticSharing, writeDiagnosticSharing } from './diagnostic-sharing';
 import { readSkin } from './resonance/skin';
 import { startSpaceChannels } from './resonance/space-channels';
+import { channelStorage, type ChannelStorage } from './resonance/channel-storage';
+import { loadSpaceRooms, resolveRzRoom, type RzRoom } from './resonance/space-rooms';
+import './resonance/rz-shell';
 import type { RoomHearth } from './hearth/room-hearth';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
@@ -242,6 +246,25 @@ export class PresenceApp extends LitElement {
   _spaceChannels: RoomHearth | undefined;
   private _stopSpaceChannels: (() => void) | undefined;
 
+  /** Read once per page load (the element lives for the page). */
+  private readonly _skin = readSkin(window.localStorage);
+
+  /** Resonance shell state: this device's channel storage for the space,
+   *  the space's rooms and its member count (main cell agents plus us). */
+  @state()
+  _channelStore: ChannelStorage | undefined;
+
+  @state()
+  _rzRooms: RzRoom[] = [];
+
+  @state()
+  _rzMemberCount = 1;
+
+  /** The skin renders only in the stand-alone app (the host has spaces). */
+  private _resonanceShell(): boolean {
+    return this._skin === 'resonance' && !!this.host.spaces;
+  }
+
   @state()
   _activeMainRoomParticipants: PassiveParticipant[] = [];
 
@@ -335,12 +358,19 @@ export class PresenceApp extends LitElement {
    *  the space's channels. Start failures leave the app without channels. */
   private _startSpaceChannels(cell: ProvisionedCell): void {
     if (this._stopSpaceChannels) return;
-    if (readSkin(window.localStorage) !== 'resonance' || !this.host.spaces) return;
+    if (!this._resonanceShell()) return;
     if (!this._mainRoomStore) return;
+    const spaceKey = roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), 'presence');
+    this._channelStore = channelStorage(window.localStorage, spaceKey);
+    const unsubscribeMembers = this._mainRoomStore.allAgents.subscribe(status => {
+      if (status.status === 'complete') this._rzMemberCount = status.value.length + 1;
+    });
+    this._stopSpaceChannels = unsubscribeMembers;
+    void this._loadRzRooms();
     try {
       const started = startSpaceChannels({
         roomClient: this._mainRoomStore.client,
-        spaceKey: roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), 'presence'),
+        spaceKey,
         profiles: this.host.profiles,
         allAgents: this._mainRoomStore.allAgents,
         local: window.localStorage,
@@ -350,9 +380,39 @@ export class PresenceApp extends LitElement {
         log: line => console.debug(line),
       });
       this._spaceChannels = started.hearth;
-      this._stopSpaceChannels = started.stop;
+      this._stopSpaceChannels = () => {
+        started.stop();
+        unsubscribeMembers();
+      };
     } catch (e) {
       console.warn('Space channels start failed', e instanceof Error ? e.name : '');
+    }
+  }
+
+  private async _loadRzRooms(): Promise<void> {
+    try {
+      const rooms = await loadSpaceRooms({
+        client: this.client,
+        spaceName: await this.host.spaceName(),
+        groupRooms: this._groupRooms,
+      });
+      if (this.isConnected) this._rzRooms = rooms;
+    } catch (e) {
+      console.warn('Space rooms load failed', e instanceof Error ? e.name : '');
+    }
+  }
+
+  /** A room picked in the shell: the same open-or-enter path as the
+   *  lobby's room cards, after resolving (or joining) its cell. */
+  private async _enterRzRoom(room: Pick<RzRoom, 'roleName' | 'networkSeed'>): Promise<void> {
+    if (this._pageView !== PageView.Home) return;
+    const { roleName, dnaHashB64 } = await resolveRzRoom(this.client, this.host, room);
+    try {
+      await this._openRoomWindow({ hrl: [decodeHashFromBase64(dnaHashB64), NULL_HASH] });
+    } catch (err) {
+      console.warn('Failed to open room in external window: ', err);
+      this._selectedRoleName = roleName;
+      await this._enterRoom(dnaHashB64);
     }
   }
 
@@ -1706,6 +1766,16 @@ export class PresenceApp extends LitElement {
           <div style="position: absolute; bottom: 20px;">loading...</div>
         </div>`;
       case PageView.Home:
+        if (this._resonanceShell())
+          return html`<rz-shell
+            .host=${this.host}
+            .channels=${this._spaceChannels}
+            .channelStore=${this._channelStore}
+            .rooms=${this._rzRooms}
+            .memberCount=${this._rzMemberCount}
+            @rz-enter-room=${(e: CustomEvent<Pick<RzRoom, 'roleName' | 'networkSeed'>>) =>
+              this._enterRzRoom(e.detail).catch(err => console.warn('Enter room failed', err))}
+          ></rz-shell>`;
         return html`
           <div
             class="error-message secondary-font"

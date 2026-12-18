@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+/**
+ * The Resonance shell (`rz-shell.ts`, with `rz-space-list.ts` and
+ * `rz-space-panel.ts`) over a fake host with two spaces and a `RoomHearth`
+ * over `wirePair`; and the `<presence-app>` Home arm, which renders the
+ * shell only with the skin on and a host that has `spaces`.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../room/logs-graph', () => ({}));
+
+import { makeFakeHearthHost, wirePair } from '../../hearth/hearth-host.testing';
+import { RoomHearth } from '../../hearth/room-hearth';
+import { FakeKeyValueStore } from '../../store-deps.testing';
+import { channelStorage } from '../channel-storage';
+import { APPEARANCE_KEY, SKIN_KEY } from '../skin';
+import type { RzRoom } from '../space-rooms';
+import '../rz-shell';
+import { PageView } from '../../presence-app';
+
+const A = 'uhCAkA';
+const B = 'uhCAkB';
+
+const settle = () => new Promise(r => setTimeout(r, 0));
+
+function fakeHost() {
+  return {
+    kind: 'standalone',
+    view: { type: 'main' },
+    appClient: {},
+    profiles: {},
+    ownProfile: () => ({ nickname: 'Cameron' }),
+    spaces: {
+      list: vi.fn(async () => [
+        { appId: 'presence-a', name: 'Riverside Co-op' },
+        { appId: 'presence-b', name: 'Garden allotment' },
+      ]),
+      current: 'presence-a',
+      open: vi.fn(async (_id: string | null) => {}),
+    },
+  };
+}
+
+const rooms: RzRoom[] = [
+  { roleName: 'presence.2', name: 'Book club', private: true },
+  { roleName: 'presence.1', name: 'Marketing weekly', private: false },
+  { roleName: 'presence', name: 'Riverside Co-op', private: false },
+  { roleName: undefined, networkSeed: 'seed-x', name: 'Drop-in', private: false },
+];
+
+const mounted: HTMLElement[] = [];
+const hearths: RoomHearth[] = [];
+
+async function mountShell() {
+  const ha = makeFakeHearthHost({ myPubKey: A, agents: [B] });
+  const hb = makeFakeHearthHost({ myPubKey: B, agents: [A] });
+  wirePair(ha, hb);
+  const mine = new RoomHearth(ha);
+  const theirs = new RoomHearth(hb);
+  mine.start();
+  theirs.start();
+  hearths.push(mine, theirs);
+  const channelStore = channelStorage(new FakeKeyValueStore(), 'space-1');
+  const host = fakeHost();
+  const el = document.createElement('rz-shell') as any;
+  el.host = host;
+  el.channels = mine;
+  el.channelStore = channelStore;
+  el.rooms = rooms;
+  el.memberCount = 3;
+  document.body.appendChild(el);
+  mounted.push(el);
+  await el.updateComplete;
+  await settle();
+  await el.updateComplete;
+  return { el, host, mine, theirs, channelStore };
+}
+
+const list = (el: any) => el.shadowRoot.querySelector('rz-space-list') as any;
+const panel = (el: any) => el.shadowRoot.querySelector('rz-space-panel') as any;
+
+async function update(el: any) {
+  await el.updateComplete;
+  await list(el)?.updateComplete;
+  await panel(el)?.updateComplete;
+}
+
+afterEach(() => {
+  for (const el of mounted.splice(0)) el.remove();
+  for (const h of hearths.splice(0)) h.stop();
+  window.localStorage.clear();
+});
+
+describe('rz-shell', () => {
+  it('lists both spaces in the sidebar with the current one selected', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    const rows = [...list(el).shadowRoot.querySelectorAll('.space-row')] as HTMLElement[];
+    expect(rows.map(r => r.querySelector('.name')!.textContent!.trim())).toEqual([
+      'Riverside Co-op',
+      'Garden allotment',
+    ]);
+    expect(rows.map(r => r.getAttribute('aria-current'))).toEqual(['true', 'false']);
+    expect(rows[0].querySelector('.avatar')!.textContent!.trim()).toBe('RC');
+  });
+
+  it('a click on the other space opens it; a click on the current one does not', async () => {
+    const { el, host } = await mountShell();
+    await update(el);
+    const rows = [...list(el).shadowRoot.querySelectorAll('.space-row')] as HTMLElement[];
+    rows[0].click();
+    rows[1].click();
+    expect(host.spaces.open.mock.calls).toEqual([['presence-b']]);
+  });
+
+  it('the + button opens the home screen (open(null))', async () => {
+    const { el, host } = await mountShell();
+    await update(el);
+    (list(el).shadowRoot.querySelector('.new-space') as HTMLElement).click();
+    expect(host.spaces.open.mock.calls).toEqual([[null]]);
+  });
+
+  it('the space panel shows the space name, the member count and general', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    const root = panel(el).shadowRoot;
+    expect(root.querySelector('.title')!.textContent!.trim()).toBe('Riverside Co-op');
+    expect(root.querySelector('.subtitle')!.textContent!.trim()).toBe('3 members');
+    const ids = [...root.querySelectorAll('.channel-row')].map((r: any) => r.dataset.id);
+    expect(ids).toEqual(['general']);
+  });
+
+  it('a channel seen in a message shows, and is not stored as created', async () => {
+    const { el, theirs, channelStore } = await mountShell();
+    await theirs.sendText('Garden day on the 3rd', undefined, 'events');
+    await settle();
+    await update(el);
+    const ids = [...panel(el).shadowRoot.querySelectorAll('.channel-row')].map((r: any) => r.dataset.id);
+    expect(ids).toEqual(['general', 'events']);
+    expect(channelStore.created()).toEqual([]);
+  });
+
+  it('"New channel" adds a channel, stores it as created and opens it', async () => {
+    const { el, channelStore } = await mountShell();
+    await update(el);
+    const opened: string[] = [];
+    el.addEventListener('rz-open-channel', (e: CustomEvent) => opened.push(e.detail.id));
+    const root = panel(el).shadowRoot;
+    (root.querySelector('.new-channel') as HTMLElement).click();
+    await update(el);
+    const input = panel(el).shadowRoot.querySelector('.new-channel-input') as HTMLInputElement;
+    input.value = 'Launch Plans';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await update(el);
+    const ids = [...panel(el).shadowRoot.querySelectorAll('.channel-row')].map((r: any) => r.dataset.id);
+    expect(ids).toEqual(['general', 'launch-plans']);
+    expect(channelStore.created()).toEqual(['launch-plans']);
+    expect(opened).toEqual(['launch-plans']);
+    expect(el.selectedChannel).toBe('launch-plans');
+  });
+
+  it('a click on a channel fires rz-open-channel and selects it', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    const opened: string[] = [];
+    el.addEventListener('rz-open-channel', (e: CustomEvent) => opened.push(e.detail.id));
+    (panel(el).shadowRoot.querySelector('.channel-row[data-id="general"]') as HTMLElement).click();
+    await update(el);
+    expect(opened).toEqual(['general']);
+    expect(el.selectedChannel).toBe('general');
+    expect(
+      panel(el).shadowRoot.querySelector('.channel-row[data-id="general"]').getAttribute('aria-current')
+    ).toBe('true');
+  });
+
+  it('the main pane shows the placeholder', async () => {
+    const { el } = await mountShell();
+    expect(el.shadowRoot.querySelector('.main')!.textContent).toContain('Pick a channel or a room.');
+  });
+
+  it('the Rooms segment lists the main room first, then shared, then private rooms with a lock', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    (panel(el).shadowRoot.querySelector('[data-segment="rooms"]') as HTMLElement).click();
+    await update(el);
+    const rows = [...panel(el).shadowRoot.querySelectorAll('.room-row')] as HTMLElement[];
+    expect(rows.map(r => r.querySelector('.name')!.textContent!.trim())).toEqual([
+      'Riverside Co-op',
+      'Drop-in',
+      'Marketing weekly',
+      'Book club',
+    ]);
+    expect(rows.map(r => !!r.querySelector('.lock'))).toEqual([false, false, false, true]);
+  });
+
+  it('a click on a room fires rz-enter-room with its role name (or the seed of a room not joined yet)', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    const entered: unknown[] = [];
+    el.addEventListener('rz-enter-room', (e: CustomEvent) => entered.push(e.detail));
+    (panel(el).shadowRoot.querySelector('[data-segment="rooms"]') as HTMLElement).click();
+    await update(el);
+    const rows = [...panel(el).shadowRoot.querySelectorAll('.room-row')] as HTMLElement[];
+    rows[0].click();
+    rows[1].click();
+    expect(entered).toEqual([
+      { roleName: 'presence', networkSeed: undefined },
+      { roleName: undefined, networkSeed: 'seed-x' },
+    ]);
+  });
+
+  it('sets data-theme from the stored appearance', async () => {
+    window.localStorage.setItem(APPEARANCE_KEY, 'light');
+    const { el } = await mountShell();
+    expect(el.getAttribute('data-theme')).toBe('light');
+  });
+});
+
+describe('presence-app Home arm', () => {
+  async function mountLobby(host: Record<string, unknown>) {
+    const el = document.createElement('presence-app') as any;
+    el.host = { kind: 'standalone', view: { type: 'main' }, appClient: {}, profiles: {}, ...host };
+    el.firstUpdated = () => {};
+    el._pageView = PageView.Home;
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+    return el;
+  }
+
+  it('with the skin unset renders the current Home view and no rz-shell', async () => {
+    const el = await mountLobby({ spaces: fakeHost().spaces });
+    expect(el.shadowRoot.querySelector('rz-shell')).toBeNull();
+    expect(el.shadowRoot.querySelector('.top-bar')).not.toBeNull();
+  });
+
+  it("with 'resonance' and no host.spaces (Moss) renders no rz-shell", async () => {
+    window.localStorage.setItem(SKIN_KEY, 'resonance');
+    const el = await mountLobby({ kind: 'moss' });
+    expect(el.shadowRoot.querySelector('rz-shell')).toBeNull();
+    expect(el.shadowRoot.querySelector('.top-bar')).not.toBeNull();
+  });
+
+  it("with 'resonance' and host.spaces renders rz-shell in place of the current view", async () => {
+    window.localStorage.setItem(SKIN_KEY, 'resonance');
+    const el = await mountLobby({ spaces: fakeHost().spaces });
+    expect(el.shadowRoot.querySelector('rz-shell')).not.toBeNull();
+    expect(el.shadowRoot.querySelector('.top-bar')).toBeNull();
+  });
+});
