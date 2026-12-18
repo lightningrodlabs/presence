@@ -49,6 +49,8 @@ import type {
   StoreEventPayload,
 } from './types';
 import type { PresenceLogger } from './logging';
+import { summarizeRecvVideo, nextRecvVideoStats } from './transport/webrtc-recv-video-stats';
+import type { RecvVideoStats } from './transport/webrtc-recv-video-stats';
 
 export type ScreenShareLinksBindings = {
   /** this.screenShareOutTransport, late-bound (constructed in start(),
@@ -122,6 +124,45 @@ export class ScreenShareLinks {
       if (this.webrtcRefused(peer)) {
         this.bindings.inTransport().closeConnection(peer, 'webrtc-refused');
       }
+    }
+  }
+
+  /**
+   * What each connected incoming screen link delivers, for the share
+   * frame's "webrtc ↓ screen" row (`peer-stats-panel.ts`). Display only.
+   * Written by `pollIncomingStats`; an entry goes when its link is no
+   * longer connected.
+   */
+  readonly incomingStats = new Map<AgentPubKeyB64, RecvVideoStats>();
+  private _statsPolling = new Set<AgentPubKeyB64>();
+
+  /**
+   * One `getStats()` read per connected incoming screen link, at most one
+   * in flight per peer, so a read that never returns holds only its own
+   * peer. Run on the presence tick, the cadence of the camera link's poll.
+   */
+  pollIncomingStats(): void {
+    const incoming = get(this._screenShareConnectionsIncoming);
+    for (const peer of this.incomingStats.keys()) {
+      if (!incoming[peer]?.connected) this.incomingStats.delete(peer);
+    }
+    for (const [peer, info] of Object.entries(incoming)) {
+      if (!info.connected || this._statsPolling.has(peer)) continue;
+      this._statsPolling.add(peer);
+      this.bindings.inTransport().getStats(peer)
+        .then(stats => {
+          if (!stats || !get(this._screenShareConnectionsIncoming)[peer]?.connected) return;
+          const reports: any[] = [];
+          stats.raw.forEach((r: any) => reports.push(r));
+          const sample = summarizeRecvVideo(reports);
+          if (!sample) return;
+          this.incomingStats.set(
+            peer,
+            nextRecvVideoStats(this.incomingStats.get(peer), sample, this.bindings.now()),
+          );
+        })
+        .catch(() => {})
+        .finally(() => this._statsPolling.delete(peer));
     }
   }
 

@@ -3,8 +3,8 @@
  * The share's status (2026-12-17): the share frame's details overlay
  * mounts the tile's `<peer-stats-panel>` on the screen carrier, video row
  * only. While the screen comes over signals the row shows the screen's
- * receive stats; over WebRTC the screen carrier has none and the row is
- * absent (the overlay's WebRTC screen status icons show instead).
+ * receive stats; over WebRTC the "webrtc ↓ screen" row shows what the
+ * incoming screen link delivers (`StreamsStore.screenRecvStatsFor`).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -15,8 +15,11 @@ import { screenFilmstripController } from '../room/modules/screen-filmstrip';
 
 const PEER = 'peerA';
 
+let screenRtc: any = undefined;
+
 function fakeStore() {
   return {
+    screenRecvStatsFor: () => screenRtc,
     webrtcSendFor: () => undefined,
     signalsRttFor: () => ({ rttMs: 9, atLeast: false }),
     clock: { now: () => 1_000 },
@@ -39,6 +42,7 @@ const screenStats = {
 
 const mounted: HTMLElement[] = [];
 afterEach(() => {
+  screenRtc = undefined;
   screenFilmstripController.signalsVideoStats.delete(PEER);
   filmstripController.signalsVideoStats.delete(PEER);
   for (const el of mounted.splice(0)) el.remove();
@@ -71,6 +75,19 @@ describe('peer-stats-panel on the screen carrier, video row only', () => {
   it('with no screen frames over signals (WebRTC, or nothing yet) it renders nothing', async () => {
     await mount({ filmstrip: screenFilmstripController, videoOnly: true });
     expect(mounted[0].shadowRoot!.querySelectorAll('.panel')).toHaveLength(0);
+  });
+
+  it('over WebRTC it shows the screen link row', async () => {
+    screenRtc = { width: 1920, height: 1080, fps: 15, kbps: 2400, lossPercent: 0, jitterMs: 3.5, atMs: 1, bytesReceived: 1, counters: { received: 1, lost: 0 } };
+    const text = await mount({ filmstrip: screenFilmstripController, videoOnly: true });
+    expect(text).toMatch(/webrtc ↓ screen 1920x1080 fps 15 2400kbps loss 0% jit 3.5ms/);
+    expect(text).not.toContain('signals');
+  });
+
+  it('a tile panel does not show the screen link row', async () => {
+    screenRtc = { width: 1920, height: 1080, fps: 15, kbps: 2400, lossPercent: 0, jitterMs: 3.5 };
+    const text = await mount({});
+    expect(text).not.toContain('screen');
   });
 
   it('negative control: a tile panel reads the camera carrier, not the screen', async () => {

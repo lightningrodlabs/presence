@@ -1233,6 +1233,7 @@ export class StreamsStore {
       this._reconcileSignalsAudio();
       this._reconcileSignalsVideo();
       this.screenShareLinks.closeRefusedLinks();
+      this.screenShareLinks.pollIncomingStats();
       this._reconcileSignalsScreen();
       this._reconcileVideoSending();
       // Task 6: recompute the user-facing intent diffs at the SAME tick
@@ -4107,6 +4108,12 @@ export class StreamsStore {
 
   /** What we send this person over WebRTC, while WebRTC carries the link
    *  (statsFor's carrier); undefined otherwise. */
+  /** What this peer's WebRTC screen link delivers to us, for the share
+   *  frame's stats panel (`ScreenShareLinks.pollIncomingStats`). */
+  screenRecvStatsFor(pubKeyB64: AgentPubKeyB64): import('./transport/webrtc-recv-video-stats').RecvVideoStats | undefined {
+    return this.screenShareLinks.incomingStats.get(pubKeyB64);
+  }
+
   webrtcSendFor(pubKeyB64: AgentPubKeyB64): WebrtcSendStats | undefined {
     if (this.statsFor(pubKeyB64).carrier !== 'webrtc') return undefined;
     return this.webrtcSendStats.get(pubKeyB64);

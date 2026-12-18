@@ -5341,6 +5341,51 @@ describe('screen share honors both seats\' WebRTC choice', () => {
 });
 
 /**
+ * The share frame's "webrtc ↓ screen" row (2026-12-17): the presence tick
+ * reads the incoming screen link's getStats (`ScreenShareLinks.
+ * pollIncomingStats`), and `screenRecvStatsFor` serves it to the panel.
+ */
+describe('the incoming WebRTC screen link\'s stats', () => {
+  const statsOf = (bytes: number, received: number) => ({
+    raw: new Map([
+      ['v', { type: 'inbound-rtp', kind: 'video', bytesReceived: bytes, packetsReceived: received, packetsLost: 0, frameWidth: 1920, frameHeight: 1080, framesPerSecond: 15 }],
+    ]) as unknown as RTCStatsReport,
+  });
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+
+  it('is read on the presence tick while the link is connected, and dropped when it closes', async () => {
+    const { store, clock, transports } = makeStarted();
+    const inc = transports['screen-share-in']!;
+    inc.ensureConnection(peerA, { connectionId: 'sv-1' });
+    inc.emitPhase(peerA, 'sv-1', 'signaling');
+    inc.emitPhase(peerA, 'sv-1', 'connected', 'connecting');
+    inc.statsByPeer.set(peerA, statsOf(0, 100));
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(store.screenRecvStatsFor(peerA)).toMatchObject({ width: 1920, height: 1080, fps: 15, kbps: null });
+    inc.statsByPeer.set(peerA, statsOf(500_000, 200));
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(store.screenRecvStatsFor(peerA)?.kbps).toBe(2000);
+    inc.emitPhase(peerA, 'sv-1', 'closed', 'connected');
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(store.screenRecvStatsFor(peerA)).toBeUndefined();
+  });
+
+  it('negative control: a link that is not connected is not read', async () => {
+    const { store, clock, transports } = makeStarted();
+    const inc = transports['screen-share-in']!;
+    inc.ensureConnection(peerA, { connectionId: 'sv-1' });
+    inc.emitPhase(peerA, 'sv-1', 'signaling');
+    inc.statsByPeer.set(peerA, statsOf(0, 100));
+    clock.advance(PING_INTERVAL);
+    await flush();
+    expect(store.screenRecvStatsFor(peerA)).toBeUndefined();
+  });
+});
+
+/**
  * The signals-media host seam (adoption round, 2026-12-02). The carriers
  * live in `@lightningrodlabs/signals-media`; what is Presence's is the
  * host record built from the store (`room/modules/signals-media-host.ts`,

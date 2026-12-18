@@ -4203,8 +4203,10 @@ export class RoomView extends LitElement {
         const content = this._renderShareForModule(mod, agentPubKeyB64, state, context);
         // Screen-share diagnostic overlay: legacy behavior gated by
         // _showConnectionDetails. A viewer's also holds the tile's stats
-        // panel on the screen carrier, video row only: it shows while the
-        // screen comes over signals (pinned in peer-stats-panel-screen.test.ts). Kept as an inline special-case rather than
+        // panel in share mode: the "signals ↓ screen" row while the screen
+        // comes over signals, the "webrtc ↓ screen" row while it comes over
+        // the WebRTC screen link (pinned in peer-stats-panel-screen.test.ts).
+        // Kept as an inline special-case rather than
         // a ModuleRenderContext extension because only screen-share needs
         // per-tile connection statuses today.
         const diagnosticsOverlay =
