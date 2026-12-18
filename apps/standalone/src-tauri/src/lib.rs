@@ -6,6 +6,8 @@
 mod asr;
 mod files;
 mod network;
+#[cfg(all(target_os = "linux", not(target_os = "android")))]
+mod screen;
 mod spaces;
 
 use std::path::{Path, PathBuf};

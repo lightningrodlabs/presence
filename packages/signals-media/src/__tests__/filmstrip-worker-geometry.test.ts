@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { vi, describe, it, expect, beforeAll } from 'vitest';
 let fitDimensions: (bw: number, bh: number, side: number) => { w: number; h: number };
 beforeAll(async () => {
@@ -32,5 +33,13 @@ describe('fitDimensions', () => {
   });
   it('never returns an edge under 2', () => {
     expect(fitDimensions(4000, 1, 800).h).toBe(2);
+  });
+  it('fitDimensions agrees with the shared fixture', () => {
+    const rows = JSON.parse(
+      readFileSync(new URL('./fixtures/fit-dimensions.json', import.meta.url), 'utf8')
+    ) as { bw: number; bh: number; side: number; w: number; h: number }[];
+    for (const r of rows) {
+      expect(fitDimensions(r.bw, r.bh, r.side), JSON.stringify(r)).toEqual({ w: r.w, h: r.h });
+    }
   });
 });

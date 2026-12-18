@@ -61,6 +61,14 @@ whisper-rs = { version = "0.16", features = ["metal"] }
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2"
 
+# The native screen capture's frame slot (src/screen/frame.rs) waits on a
+# tokio Notify. Linux desktop only.
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dependencies]
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(all(target_os = "linux", not(target_os = "android")))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
 # Not used by this crate: pins Holochain's human-panic. 2.0.5 and later pull
 # sysinfo 0.38, which calls proc_pidinfo, and libc 0.2.190 and later offer
 # that on macOS only, so the iOS build fails. The resolver keeps one version
