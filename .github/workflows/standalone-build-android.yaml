@@ -224,7 +224,8 @@ jobs:
         run: |
           KEYSTORE="$RUNNER_TEMP/presence-release.jks"
           FINGERPRINT=$(nix develop .#tauriAndroid -c keytool -list -v -keystore "$KEYSTORE" \
-            -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | awk '/SHA256:/ {print $2; exit}')
+            -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | awk '/SHA256:/ {print $2; exit}') \
+            || FINGERPRINT=""
           if [ "$FINGERPRINT" != "$REGISTERED_SHA256" ]; then
             echo "::error::The keystore did not open, or its key '$KEY_ALIAS' is $FINGERPRINT, not the registered key $REGISTERED_SHA256."
             exit 1

@@ -51,7 +51,7 @@ export class StandaloneAbout extends LitElement {
   render() {
     return html`
       <div class="backdrop" @click=${(e: Event) => e.target === e.currentTarget && this._close()}>
-        <div class="dialog secondary-font" role="dialog" aria-modal="true" aria-labelledby="about-title">
+        <div class="dialog secondary-font" role="dialog" aria-modal="true" aria-label="About Presence">
           <div class="head">
             <img src="icon.png" alt="" class="logo" />
             <span id="about-title" class="title primary-font">presence</span>

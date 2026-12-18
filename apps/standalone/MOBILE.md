@@ -93,7 +93,7 @@ Only a run by hand of the release workflow reads them (the `sign` input of the A
 
 ### The AAB
 
-The release workflow builds the AAB whenever it builds Android. The AAB is a release build for arm64 only. Its `versionCode` is the run's build number, the number TestFlight gets. The job checks that every native library is aligned to 16 KB pages, which Play requires for apps that target SDK 35 or later, and, on a signed run, that the AAB is signed with the registered key. The AAB is the workflow artifact `presence-play-aab-<build>`. It is not attached to the GitHub release.
+The release workflow builds the AAB whenever it builds Android. The AAB is a release build for arm64 only. Its `versionCode` is the run's build number, the number TestFlight gets. The job checks that every native library is aligned to 16 KB pages, which Play requires for apps that target SDK 35 or later, and, on a signed run, that the AAB is signed with the registered key. The AAB is the workflow artifact `presence-play-aab-<build>`. It is not attached to the GitHub release. A re-run of a workflow run keeps its run number, and so its build number. If that run's AAB was already uploaded, start a new run, because Play refuses a second upload of one `versionCode`.
 
 Do not upload a local build to Play. Every upload uses up its `versionCode`, and the next CI upload must be higher. To build one locally, for a test on a phone, write `src-tauri/gen/android/keystore.properties` (gitignored) with `storeFile` and `keyAlias`, put the passwords in `ANDROID_RELEASE_KEYSTORE_PASSWORD` and `ANDROID_RELEASE_KEY_PASSWORD` (or as `storePassword` and `keyPassword` in the file), then run:
 
@@ -102,7 +102,7 @@ nix develop .#tauriAndroid
 npm run tauri -w apps/standalone -- android build --aab --target aarch64 --config '{"bundle":{"android":{"versionCode":N}}}'
 ```
 
-Without `--config`, Tauri derives the code from the version (17006 for 0.17.6). One upload of that code would make Play refuse every CI build, whose numbers are far lower, so `app/build.gradle.kts` refuses a signed release build with a `versionCode` of 10000 or more. Without `keystore.properties` the release build is unsigned.
+Without `--config`, Tauri derives the code from the version (17006 for 0.17.6). One upload of that code would make Play refuse every CI build, whose numbers are far lower, so `app/build.gradle.kts` refuses a signed release build with a `versionCode` of 10000 or more. The guard catches only that derived code. A local code below 10000 passes it, and one upload of it still raises the floor for CI. Without `keystore.properties` the release build is unsigned.
 
 ### The first upload
 

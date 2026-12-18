@@ -466,7 +466,7 @@ export class StandaloneHome extends LitElement {
     }
     const needsName = !this._profile || this._editingName;
     return html`
-      <div class="home secondary-font">
+      <div class="home secondary-font" ?inert=${this._aboutOpen}>
         <header class="row">
           <button
             id="about-btn"
@@ -479,15 +479,6 @@ export class StandaloneHome extends LitElement {
             <span class="title primary-font">presence</span>
           </button>
         </header>
-        ${this._aboutOpen
-          ? html`<standalone-about
-              .version=${__APP_VERSION__}
-              .build=${__APP_BUILD__}
-              .issuesUrl=${ISSUES_URL}
-              .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
-              @close=${() => (this._aboutOpen = false)}
-            ></standalone-about>`
-          : ''}
         ${this._message ? html`<div class="message" role="alert">${this._message}</div>` : ''}
         ${!this._loaded
           ? html`<div class="hint">loading…</div>`
@@ -495,7 +486,24 @@ export class StandaloneHome extends LitElement {
             ? this._renderNameForm()
             : this._renderSpaces()}
       </div>
+      ${this._aboutOpen
+        ? html`<standalone-about
+            .version=${__APP_VERSION__}
+            .build=${__APP_BUILD__}
+            .issuesUrl=${ISSUES_URL}
+            .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
+            @close=${() => this._closeAbout()}
+          ></standalone-about>`
+        : ''}
     `;
+  }
+
+  /** The home content is inert while the dialog is open (so Tab stays in
+   *  the dialog); on close, focus goes back to the button that opened it. */
+  private async _closeAbout() {
+    this._aboutOpen = false;
+    await this.updateComplete;
+    this.shadowRoot?.querySelector<HTMLButtonElement>('#about-btn')?.focus();
   }
 
   static styles = [

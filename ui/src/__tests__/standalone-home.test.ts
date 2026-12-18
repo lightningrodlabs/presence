@@ -446,7 +446,25 @@ describe('About (logo and title)', () => {
     el.remove();
   });
 
-  it('the issues link opens the tracker through the opener plugin, with that URL only', async () => {
+  it('makes the home content inert while open, and gives focus back to the button on close', async () => {
+    const { bridge } = fakeBridge();
+    const el = await mount(bridge, storage());
+    const home = () => $(el, '.home')!;
+    expect(home().hasAttribute('inert')).toBe(false);
+    $(el, '#about-btn')!.click();
+    await el.updateComplete;
+    await about(el)!.updateComplete;
+    // The dialog is outside the inert content, so it stays usable.
+    expect(home().hasAttribute('inert')).toBe(true);
+    expect(home().contains(about(el))).toBe(false);
+    expect(inAbout(el, '[role="dialog"]')!.getAttribute('aria-label')).toBe('About Presence');
+    inAbout(el, '#about-close')!.click();
+    await vi.waitFor(() => expect(el.shadowRoot!.activeElement).toBe($(el, '#about-btn')));
+    expect(home().hasAttribute('inert')).toBe(false);
+    el.remove();
+  });
+
+  it('the issues link opens the tracker through the opener plugin and does not navigate the page', async () => {
     const { bridge, calls } = fakeBridge();
     const el = await mount(bridge, storage());
     $(el, '#about-btn')!.click();
@@ -454,7 +472,10 @@ describe('About (logo and title)', () => {
     await about(el)!.updateComplete;
     const link = inAbout(el, '#about-issues') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe(ISSUES_URL);
-    link.click();
+    // The click must not also navigate the app's own webview to GitHub: on a
+    // phone there is no way back into Presence from there.
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true });
+    expect(link.dispatchEvent(click)).toBe(false);
     await vi.waitFor(() =>
       expect(calls.filter(c => c.cmd === 'plugin:opener|open_url')).toEqual([
         { cmd: 'plugin:opener|open_url', args: { url: ISSUES_URL } },
