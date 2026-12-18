@@ -468,9 +468,9 @@ export class HearthInput extends LitElement {
       font-size: 15px;
       padding: 6px 8px;
       border-radius: 8px;
-      border: 1px solid #ffffff40;
-      background: #0e142c;
-      color: #fff;
+      border: 1px solid var(--line-strong, #ffffff40);
+      background: var(--raised, #0e142c);
+      color: var(--ink, #fff);
     }
     .send {
       all: unset;
@@ -480,8 +480,8 @@ export class HearthInput extends LitElement {
       width: 34px;
       height: 34px;
       border-radius: 50%;
-      background: #17529f;
-      color: #facece;
+      background: var(--accent, #17529f);
+      color: var(--on-accent, #facece);
       cursor: pointer;
       font-size: 18px;
     }
@@ -514,8 +514,8 @@ export class HearthInput extends LitElement {
       align-items: center;
       justify-content: center;
       border-radius: 50%;
-      background: #0e142ce0;
-      color: #fff;
+      background: var(--raised, #0e142ce0);
+      color: var(--ink, #fff);
       cursor: pointer;
     }
     .remove-attachment:focus-visible {
@@ -532,7 +532,7 @@ export class HearthInput extends LitElement {
     .dictation-error,
     .too-long {
       font-size: 12px;
-      color: #ffb4b4;
+      color: var(--danger-ink, #ffb4b4);
       margin-bottom: 4px;
     }
   `;

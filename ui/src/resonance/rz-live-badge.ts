@@ -37,6 +37,10 @@ export class RzLiveBadge extends LitElement {
   }
 
   updated(changed: PropertyValues<this>) {
+    if (changed.has('_count')) {
+      // For a view that needs the answer, not the badge (the channel view's banner).
+      this.dispatchEvent(new CustomEvent('rz-live-count', { detail: { count: this._count }, bubbles: false }));
+    }
     if (changed.has('roleName') || changed.has('client')) this._subscribe();
   }
 

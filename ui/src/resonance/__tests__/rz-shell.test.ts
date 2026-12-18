@@ -274,4 +274,19 @@ describe('presence-app Home arm', () => {
     expect(el.shadowRoot.querySelector('rz-shell')).not.toBeNull();
     expect(el.shadowRoot.querySelector('.top-bar')).toBeNull();
   });
+
+  it('mounts the channel view for the selected channel; its Start call enters the main room', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    expect(el.shadowRoot.querySelector('rz-channel-view')).toBeNull();
+    el.selectedChannel = 'general';
+    await update(el);
+    const view = el.shadowRoot.querySelector('rz-channel-view') as any;
+    expect(view.channelId).toBe('general');
+    expect(view.mainRoomRole).toBe('presence');
+    const entered: unknown[] = [];
+    el.addEventListener('rz-enter-room', (e: any) => entered.push(e.detail));
+    view.dispatchEvent(new CustomEvent('rz-start-call', { bubbles: true, composed: true }));
+    expect(entered).toEqual([{ roleName: 'presence' }]);
+  });
 });
