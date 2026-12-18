@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialPeerRecord, resetPeerRecord, type PeerRecord } from '../peer-record';
+import { initialPeerRecord, nextConnectionEpoch, resetPeerRecord, type PeerRecord } from '../peer-record';
 
 describe('initialPeerRecord', () => {
   it('starts at epoch 0 with no session state', () => {
@@ -106,5 +106,17 @@ describe('resetPeerRecord', () => {
     const afterLeave = resetPeerRecord(afterStale, 'media-leave-residue');
     expect(afterLeave.audioSilentSince).toBeUndefined();
     expect(afterLeave.videoSilentSince).toBeUndefined();
+  });
+});
+
+describe('nextConnectionEpoch (2026-12-16 call: a restarted store must outrank its old attempts)', () => {
+  it.each([
+    // [previous, now, next, why]
+    [0, 1_797_433_661_000, 1_797_433_661_000, 'a new store starts at the clock, not at 1'],
+    [1_797_433_661_000, 1_797_433_661_000, 1_797_433_661_001, 'two attempts in one millisecond stay ordered'],
+    [1_797_433_661_005, 1_797_433_661_002, 1_797_433_661_006, 'a backward clock step keeps the counter monotonic'],
+    [3, 1_797_433_661_000, 1_797_433_661_000, 'a counter from the old scheme is outranked'],
+  ])('%i at %i -> %i (%s)', (prev, now, next) => {
+    expect(nextConnectionEpoch(prev, now)).toBe(next);
   });
 });

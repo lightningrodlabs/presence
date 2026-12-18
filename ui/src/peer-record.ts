@@ -195,11 +195,32 @@ export type PeerRecord = {
    * and recreated — unlike the FSM's own `peerSessionId`, which resets to
    * 0 per instance and so cannot order signals across a reconnect. Never
    * reset for the session (a rejoining peer gets a strictly higher epoch,
-   * so in-flight stale signals stay older). See
-   * docs/WEBRTC_RECONNECT_IDENTITY.md.
+   * so in-flight stale signals stay older). Written only through
+   * `nextConnectionEpoch`, which also orders it across store restarts.
+   * See docs/WEBRTC_RECONNECT_IDENTITY.md.
    */
   connectionEpoch: number;
 };
+
+/**
+ * The next connection epoch for one peer: one more than the previous, and
+ * never below the injected clock's milliseconds.
+ *
+ * The clock floor orders a restarted store (a reload, a rejoin, an app
+ * restart) above every attempt of the store it replaced. Without it a new
+ * store started again at 1, and a peer that still held the old store's
+ * attempt dropped the new offers as stale until its old link failed (the
+ * 2026-12-16 call: "Dropped stale offer: epoch 1 < current 3", 12 to 20 s
+ * per peer). The `+ 1` keeps the order within a store, also across a
+ * backward clock step. A restart after a backward step larger than the
+ * time since the old store's last attempt gets the old behavior.
+ *
+ * Assumes fewer than one attempt per millisecond per peer, so the counter
+ * does not run ahead of the clock across a restart.
+ */
+export function nextConnectionEpoch(previous: number, nowMs: number): number {
+  return Math.max(previous + 1, Math.floor(nowMs));
+}
 
 export function initialPeerRecord(): PeerRecord {
   return { connectionEpoch: 0 };

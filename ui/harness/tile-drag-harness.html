@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <title>presence tile drag harness</title>
+    <style>
+      html, body { margin: 0; padding: 0; }
+      /* Taller than the screen, so a touch that the page may take scrolls it. */
+      body { height: 3000px; background: linear-gradient(#2b304a, #050b21); }
+      #tile {
+        position: fixed; top: 10px; left: 10px;
+        width: 96px; height: 96px; border-radius: 50%;
+        background: #c3c9eb;
+      }
+      /* The rule room-view's .self-thumbnail carries; ?touchAction=auto drops it. */
+      #tile.drag { touch-action: none; user-select: none; -webkit-user-select: none; }
+    </style>
+  </head>
+  <body>
+    <div id="tile"><button id="ctl">ctl</button></div>
+    <script type="module" src="./tile-drag-harness.ts"></script>
+  </body>
+</html>

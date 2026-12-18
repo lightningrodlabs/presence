@@ -85,6 +85,7 @@ import {
   type FilmstripCaptureSize,
 } from '@lightningrodlabs/signals-media';
 import { clampPanelPosition, dragPosition, type PanelPos } from './floating-panel';
+import { startTileDrag } from './tile-drag';
 import './elements/transcription-request-dialog';
 import './elements/speech-models-menu';
 import './transcripts/transcript-view';
@@ -124,6 +125,8 @@ import {
   bestColumns,
   gridTileCount,
   selfTilePlacement,
+  decideSelfViewMode,
+  type SelfViewMode,
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
   phoneGridShape,
@@ -492,13 +495,32 @@ export class RoomView extends LitElement {
     () => [this.streamsStore]
   );
 
+  /** The stored "Self view" choice (`presence:selfView`), or null until the
+   *  user picks one. Read through `_selfView`. */
   @state()
-  _selfViewHidden = readLocalStorage<boolean>('presence:selfViewHidden', false);
+  _selfViewChoice = readLocalStorage<SelfViewMode | null>('presence:selfView', null);
 
-  /** On a phone: the own tile as a small overlay in the corner instead of
-   *  a grid tile (`selfTilePlacement`). On by default. */
+  /** The "Self view" choice in effect (`decideSelfViewMode`). */
+  get _selfView(): SelfViewMode {
+    return decideSelfViewMode({
+      stored: this._selfViewChoice,
+      legacyHidden: readLocalStorage<boolean>('presence:selfViewHidden', false),
+      phone: this._phone,
+    });
+  }
+
+  set _selfView(mode: SelfViewMode) {
+    this._selfViewChoice = mode;
+    writeLocalStorage('presence:selfView', mode);
+  }
+
+  /** Where the user dragged the self-view thumbnail, in viewport px, or
+   *  null for its default corner. Kept on the device. */
   @state()
-  _selfThumbnail = readLocalStorage<boolean>('presence:selfThumbnail', true);
+  _selfThumbPos = readLocalStorage<PanelPos | null>('presence:selfThumbnailPos', null);
+
+  /** Ends a thumbnail drag; also called on teardown mid-drag. */
+  _releaseSelfThumbDrag: () => void = () => {};
 
   @state()
   _maximizedVideo: string | undefined; // id of the maximized video if any
@@ -1896,9 +1918,7 @@ export class RoomView extends LitElement {
     const phantoms = this.streamsStore.phantomAgents().length;
     const shares = this._getVisibleShares().length;
     return selfTilePlacement({
-      selfViewHidden: this._selfViewHidden,
-      phone: this._phone,
-      selfThumbnail: this._selfThumbnail,
+      selfView: this._selfView,
       otherTileCount: peers + phantoms + shares,
     });
   }
@@ -2069,6 +2089,7 @@ export class RoomView extends LitElement {
     this._transcriptionErrorUnsub?.();
     this._transcriptionErrorUnsub = null;
     this._releasePanelDrag();
+    this._releaseSelfThumbDrag();
     this._releaseHearthUnread();
     if (this._hearthShown) {
       this._hearthShown = false;
@@ -2173,6 +2194,23 @@ export class RoomView extends LitElement {
     };
   }
 
+
+  /** The thumbnail's last measured size, for keeping it on screen. */
+  _selfThumbSize = { w: 200, h: 200 };
+
+  /** Drags the self-view thumbnail (`startTileDrag`). The position is kept
+   *  on the device and clamped on screen at every render. */
+  _startSelfThumbDrag(e: PointerEvent) {
+    this._releaseSelfThumbDrag();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    this._selfThumbSize = { w: rect.width, h: rect.height };
+    this._releaseSelfThumbDrag = startTileDrag(e, {
+      onMove: (pos) => {
+        this._selfThumbPos = pos;
+      },
+      onDrop: () => writeLocalStorage('presence:selfThumbnailPos', this._selfThumbPos),
+    });
+  }
 
   /**
    * The Hearth's toolbar button: opens the side panel on the Hearth tab (a
@@ -3288,51 +3326,35 @@ export class RoomView extends LitElement {
                     @focus=${() => {}}
                   >
                     <div class="input-source-title">${msg('Self View')}</div>
+                    ${(
+                      [
+                        ['grid', msg('Full size')],
+                        ['thumbnail', msg('Thumbnail')],
+                        ['hidden', msg('Hidden')],
+                      ] as const
+                    ).map(
+                      ([mode, label]) => html`
                     <div
-                      class="audio-source column"
+                      class="audio-source column self-view-option"
+                      data-mode=${mode}
+                      role="menuitemradio"
+                      aria-checked=${this._selfView === mode ? 'true' : 'false'}
                       tabindex="0"
                       @click=${() => {
-                        this._selfViewHidden = !this._selfViewHidden;
-                        writeLocalStorage('presence:selfViewHidden', this._selfViewHidden);
+                        this._selfView = mode;
                       }}
                       @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this._selfViewHidden = !this._selfViewHidden;
-                          writeLocalStorage('presence:selfViewHidden', this._selfViewHidden);
-                        }
+                        if (e.key === 'Enter') this._selfView = mode;
                       }}
                     >
                       <div class="row">
-                        <div style="${this._selfViewHidden ? 'color: transparent' : ''}">
+                        <div style="${this._selfView === mode ? '' : 'color: transparent'}">
                           &#10003;&nbsp;
                         </div>
-                        <div>${msg('Show self')}</div>
+                        <div>${label}</div>
                       </div>
-                    </div>
-                    ${this._phone
-                      ? html`
-                    <div
-                      class="audio-source column self-thumbnail-option"
-                      tabindex="0"
-                      @click=${() => {
-                        this._selfThumbnail = !this._selfThumbnail;
-                        writeLocalStorage('presence:selfThumbnail', this._selfThumbnail);
-                      }}
-                      @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this._selfThumbnail = !this._selfThumbnail;
-                          writeLocalStorage('presence:selfThumbnail', this._selfThumbnail);
-                        }
-                      }}
-                    >
-                      <div class="row">
-                        <div style="${this._selfThumbnail ? '' : 'color: transparent'}">
-                          &#10003;&nbsp;
-                        </div>
-                        <div>${msg('Self as small thumbnail')}</div>
-                      </div>
-                    </div>`
-                      : html``}
+                    </div>`,
+                    )}
 
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('Auto-join')}
@@ -5027,7 +5049,7 @@ export class RoomView extends LitElement {
 
   /**
    * The own tile. In the grid it renders inside .videos-container; as a
-   * phone thumbnail (selfTilePlacement) it renders after it, because the
+   * thumbnail (selfTilePlacement) it renders after it, because the
    * grid is a layout container (`contain: layout`) that would hold a fixed
    * child and scroll it with the tiles.
    */
@@ -5042,11 +5064,26 @@ export class RoomView extends LitElement {
     };
     const myActiveReplace = this._getActiveReplaceModule(myPubKeyB64, myModuleContext);
     const selfPlacement = this._selfPlacement();
+    const thumbPos =
+      selfPlacement === 'thumbnail' && this._selfThumbPos
+        ? clampPanelPosition(
+            this._selfThumbPos,
+            this._selfThumbSize,
+            { w: window.innerWidth, h: window.innerHeight },
+          )
+        : null;
     return html`
   <div
-    style="${selfPlacement === 'hidden' ? 'display: none;' : ''}"
+    style="${selfPlacement === 'hidden' ? 'display: none;' : ''}${thumbPos
+      ? `left: ${thumbPos.x}px; top: ${thumbPos.y}px;`
+      : ''}"
     class="video-container ${selfPlacement === 'thumbnail' ? 'self-thumbnail' : this.idToLayout('my-own-stream')}${this._circleView ? '' : ' square-view'}"
-    @dblclick=${() => this.toggleMaximized('my-own-stream')}
+    @pointerdown=${selfPlacement === 'thumbnail'
+      ? (e: PointerEvent) => this._startSelfThumbDrag(e)
+      : undefined}
+    @dblclick=${() => {
+      if (selfPlacement !== 'thumbnail') this.toggleMaximized('my-own-stream');
+    }}
   >
     ${myActiveReplace
       ? html`
@@ -6045,23 +6082,31 @@ export class RoomView extends LitElement {
         margin: 0;
       }
 
-      /* The own tile as a phone overlay (selfTilePlacement 'thumbnail'):
+      /* The own tile as an overlay (selfTilePlacement 'thumbnail'):
          top left of the room (the panel button is top right), inside the
          safe area, over the grid. Rendered outside .videos-container
          (_renderSelfTile). The tile chrome hides itself at this width (the
          110px container query on .tile-meta). */
       .video-container.self-thumbnail {
         position: fixed;
+        cursor: grab;
+        /* A touch drag moves the tile, not the page (tile-drag.ts). No
+           text selection or iOS callout on a long press. */
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
         top: calc(10px + env(safe-area-inset-top, 0px));
         left: calc(10px + env(safe-area-inset-left, 0px));
         z-index: 8;
-        width: 96px;
+        /* 96px on a phone, larger in a wide window. */
+        width: clamp(96px, 15vw, 200px);
         height: auto;
         margin: 0;
         box-shadow: 0 0 6px 2px #050b21;
       }
       .video-container.self-thumbnail.square-view {
-        width: 81px;
+        width: clamp(81px, 12.5vw, 170px);
         aspect-ratio: 3 / 4;
         border-radius: 12px;
       }
@@ -6729,6 +6774,86 @@ export class RoomView extends LitElement {
           min(calc(100cqw / 6 - 9px), calc(100cqh / 2 - 9px)),
           min(calc(100cqw / 12 - 9px), calc(100cqh / 1 - 9px))
         );
+        min-width: 0;
+        max-height: none;
+      }
+
+      /* People panel, rectangle tiles: the same rule as the circles above
+         at 16:9. Each tile takes the largest width that some
+         columns-by-rows arrangement allows, where a cell's height limits
+         the width to 16/9 of it. height: auto and max-height: none let
+         aspect-ratio set the height: the generic per-count rules set a
+         full width and capped the height, which made a wide, short strip
+         and cropped the video (field report 2026-12-17). Pinned by
+         "people-panel rectangles keep 16:9" in harness/layout.spec.ts. */
+      .people-panel .video-container.square-view.single {
+        width: min(calc(100cqw / 1 - 9px), calc((100cqh / 1 - 9px) * 16 / 9));
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.double {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.triplett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.quartett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 4 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 4 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.sextett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 6 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 6 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.octett {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 8 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 4 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 4 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 8 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
+        min-width: 0;
+        max-height: none;
+      }
+      .people-panel .video-container.square-view.unlimited {
+        width: max(
+          min(calc(100cqw / 1 - 9px), calc((100cqh / 12 - 9px) * 16 / 9)),
+          min(calc(100cqw / 2 - 9px), calc((100cqh / 6 - 9px) * 16 / 9)),
+          min(calc(100cqw / 3 - 9px), calc((100cqh / 4 - 9px) * 16 / 9)),
+          min(calc(100cqw / 4 - 9px), calc((100cqh / 3 - 9px) * 16 / 9)),
+          min(calc(100cqw / 6 - 9px), calc((100cqh / 2 - 9px) * 16 / 9)),
+          min(calc(100cqw / 12 - 9px), calc((100cqh / 1 - 9px) * 16 / 9))
+        );
+        height: auto;
         min-width: 0;
         max-height: none;
       }

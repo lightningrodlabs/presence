@@ -16,7 +16,7 @@ import {
   PRESENT_STALENESS_MS,
 } from './presence-policy';
 import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
-import { initialPeerRecord, prunePendingInits, type PeerRecord } from './peer-record';
+import { initialPeerRecord, nextConnectionEpoch, prunePendingInits, type PeerRecord } from './peer-record';
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
@@ -2869,10 +2869,11 @@ export class StreamsStore {
     return r;
   }
 
-  /** Allocate the next connection epoch for `peer` (monotonic, per session). */
+  /** Allocate the next connection epoch for `peer`: monotonic per session,
+   *  and above every epoch of an earlier store (`nextConnectionEpoch`). */
   private _nextConnectionEpoch(peer: AgentPubKeyB64): number {
     const r = this._ensurePeerRecord(peer);
-    r.connectionEpoch += 1;
+    r.connectionEpoch = nextConnectionEpoch(r.connectionEpoch, this.clock.now());
     return r.connectionEpoch;
   }
 

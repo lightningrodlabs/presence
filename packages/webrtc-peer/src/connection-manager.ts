@@ -287,6 +287,9 @@ export class ConnectionManager {
       this._sendSignal(agent, {
         type: 'leave',
         connectionId: fsm.connectionId,
+        // Lets the receiver ignore this leave once a newer attempt replaced
+        // the FSM it was meant for (see _handleIncomingSignal).
+        ...(fsm.epoch != null ? { epoch: fsm.epoch } : {}),
       });
       fsm.close(reason);
       this._notifyViewModelChange();
@@ -318,6 +321,31 @@ export class ConnectionManager {
     if (message.type === 'leave') {
       const fsm = this._connections.get(from);
       if (fsm) {
+        // A leave closes only the FSM it was meant for. Direct signals can
+        // arrive many seconds late (13 to 16 s in a 2026-12-16 call), and by
+        // then a restarted peer's higher-epoch offer may have replaced the
+        // FSM. The leave is stale if it carries a lower epoch, or if it comes
+        // from a remote FSM other than the one this FSM latched, unless its
+        // epoch is higher (the remote moved past our attempt, so ours is
+        // dead). With no latched remote and no epochs, it still closes
+        // (nothing to compare); an older sender's leave carries no epoch.
+        const staleEpoch = message.epoch != null && fsm.epoch != null && message.epoch < fsm.epoch;
+        const newerEpoch = message.epoch != null && fsm.epoch != null && message.epoch > fsm.epoch;
+        const otherRemote = !newerEpoch && fsm.remoteConnectionId != null && message.connectionId !== fsm.remoteConnectionId;
+        if (staleEpoch || otherRemote) {
+          this._onTransition?.({
+            timestamp: Date.now(),
+            connectionId: fsm.connectionId,
+            remoteAgent: from,
+            fromState: fsm.state,
+            toState: fsm.state,
+            trigger: staleEpoch
+              ? `Dropped stale leave: epoch ${message.epoch} < current ${fsm.epoch}`
+              : `Dropped stale leave: from ${String(message.connectionId).slice(0, 8)}, current remote ${fsm.remoteConnectionId!.slice(0, 8)}`,
+            peerSessionId: fsm.peerSessionId,
+          });
+          return;
+        }
         fsm.close('remote peer left');
         this._notifyViewModelChange();
       }

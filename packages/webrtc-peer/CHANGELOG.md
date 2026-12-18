@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed:** a late `leave` no longer closes an FSM it was not meant for.
+  `ConnectionManager` closes the FSM on a `leave` only when the leave comes
+  from the remote FSM this FSM latched (`remoteConnectionId`), or when there
+  is none yet, and when its epoch is not lower than the FSM's. A leave at a
+  higher epoch closes the FSM whatever its sender. Otherwise it drops the
+  leave and logs `Dropped stale leave`. `closeConnection` now stamps the
+  closing FSM's epoch on its `leave`. Field log 2026-12-16: leaves arrived
+  13 to 16 s after the remote closed its links, and a leave that late from
+  a replaced remote FSM (a re-share, a Reconnect, or a peer closing its old
+  FSM toward a restarted one) closes the new link. Declared: while the FSM
+  has latched a remote FSM, a leave at the same or no epoch from any other
+  remote FSM is ignored, also a real leave from a remote FSM the latch has
+  since moved away from (the latch is trusted on first sight); the FSM then
+  ends by its own failure or the host's close. A leave from a sender on
+  0.5.1 or earlier carries no epoch, so it still closes an FSM that has
+  latched no remote yet. After a restart onto a clock that reads earlier,
+  a late leave from the old era carries the higher epoch and closes the new
+  link once.
+
 ## 0.5.1 — 2026-11-30
 
 - **Fixed:** a peer built in answer to a remote signal makes no offer of its

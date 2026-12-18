@@ -119,7 +119,11 @@ if (!device) {
   die(wanted ? `no available simulator is named "${wanted}".` : 'no iPhone simulator is installed. Add one in Xcode, Settings, Components.');
 }
 if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
-run('open', ['-a', 'Simulator']);
+// By path, not `open -a Simulator`: after an Xcode update LaunchServices may
+// not know the new Simulator.app yet ("Unable to find application named").
+const simulatorApp = `${out('xcode-select', ['-p']).trim()}/Applications/Simulator.app`;
+if (!existsSync(simulatorApp)) die(`no Simulator app at ${simulatorApp}. Open Xcode once so it installs its components.`);
+run('open', [simulatorApp]);
 run('xcrun', ['simctl', 'install', device.udid, APP]);
 console.log(`ios-sim: launching on ${device.name}. The app's output follows.`);
 run('xcrun', ['simctl', 'launch', '--console-pty', '--terminate-running-process', device.udid, BUNDLE_ID]);
