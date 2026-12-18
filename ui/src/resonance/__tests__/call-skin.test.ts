@@ -49,6 +49,30 @@ describe('call skin labels', () => {
     }
   });
 
+  it('labels and accessible names follow a tooltip that changes (mic toggle)', () => {
+    const el = makeView('resonance');
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    el._applySkinLabels(host);
+    const tip = host.querySelector('sl-tooltip')!;
+    const btn = tip.querySelector('.toggle-btn') as HTMLElement;
+    expect(btn.dataset.label).toBe('Turn Audio Off');
+    tip.setAttribute('content', 'Turn Audio On');
+    el._applySkinLabels(host);
+    expect(btn.dataset.label).toBe('Turn Audio On');
+    expect(btn.getAttribute('aria-label')).toBe('Turn Audio On');
+  });
+
+  it('a button\'s own template aria-label stays the source', () => {
+    const el = makeView('resonance');
+    const host = document.createElement('div');
+    host.innerHTML = '<div class="toggles-panel"><sl-tooltip content="tip"><div class="toggle-btn" aria-label="Own"></div></sl-tooltip></div>';
+    el._applySkinLabels(host);
+    const b = host.querySelector('.toggle-btn') as HTMLElement;
+    expect(b.dataset.label).toBe('Own');
+    expect(b.getAttribute('aria-label')).toBe('Own');
+  });
+
   it('the classic skin has no data-label (control)', () => {
     const buttons = labelled(makeView('classic'));
     expect(buttons.length).toBeGreaterThan(3);
