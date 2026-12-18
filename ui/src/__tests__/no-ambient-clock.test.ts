@@ -87,6 +87,8 @@ const PINNED_FILES: Array<{
   { relPath: '../hearth/hearth-image-store.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-host.ts', patterns: FULL_PATTERNS },
   { relPath: '../resonance/space-channels.ts', patterns: FULL_PATTERNS },
+  { relPath: '../resonance/channel-policy.ts', patterns: FULL_PATTERNS },
+  { relPath: '../resonance/channel-storage.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-dictation.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/room-hearth.ts', patterns: FULL_PATTERNS },
   { relPath: '../hearth/hearth-file-pacing.ts', patterns: FULL_PATTERNS },
