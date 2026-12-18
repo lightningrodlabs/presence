@@ -86,11 +86,11 @@ import type { ClipSource, FilmstripHost, MediaClock, PeerId, SourceClip, TrackHa
  * the device closes via the host's refcount.
  */
 
-/** Default clock when unbound; `bind()` adopts the host's. Its timers are
- *  the platform's (`timersOf`). */
 /** A clip source's stats window (see `_armStatsTimer`). */
 const SOURCE_STATS_WINDOW_MS = 1000;
 
+/** Default clock when unbound; `bind()` adopts the host's. Its timers are
+ *  the platform's (`timersOf`). */
 const systemClock: Required<MediaClock> = timersOf({ now: () => Date.now() });
 
 /**
