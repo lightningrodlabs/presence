@@ -663,8 +663,12 @@ export class FilmstripCarrier {
       settle(true);
       this._onSourceClip(clip);
     };
-    source
-      .start(
+    // A source whose `start` throws synchronously settles the start as
+    // failed through the same rejection arm, so the timer is cleared and
+    // the capture unwound once.
+    let starting: Promise<boolean>;
+    try {
+      starting = source.start(
         {
           periodMs: this._capturePeriodMs,
           side: this._captureSide,
@@ -672,7 +676,11 @@ export class FilmstripCarrier {
           jpegQuality: this.profile.jpegQuality,
         },
         onClip
-      )
+      );
+    } catch (e) {
+      starting = Promise.reject(e);
+    }
+    starting
       .then(
         started => {
           if (!started) settle(false);

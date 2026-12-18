@@ -2,7 +2,7 @@
  * A host clip source (native capture) feeds the carrier's clip path with no
  * track, sampler or worker.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FilmstripCarrier } from '../filmstrip-carrier.js';
 import { FILMSTRIP_MAX_EDGE } from '../filmstrip-chunking.js';
 import { FILMSTRIP_PLAY_TIMEOUT_MS } from '../filmstrip-sampler.js';
@@ -192,6 +192,25 @@ describe('FilmstripCarrier with a clip source', () => {
     await flush();
     s.clock.advance(FILMSTRIP_PLAY_TIMEOUT_MS);
     expect(await p).toBe(false);
+    expect(source.stops).toBe(1);
+  });
+
+  it('a start() that throws synchronously resolves false at once, timer cleared, stop called once', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const source = new FakeSource();
+    source.start = () => {
+      throw new Error('sync throw');
+    };
+    const s = setup(source);
+    carrier = s.carrier;
+    const before = s.clock.pendingTimers;
+    const p = s.carrier.startCapture();
+    let result: boolean | 'rejected' | undefined;
+    p.then(r => { result = r; }, () => { result = 'rejected'; });
+    await flush();
+    await flush();
+    expect(result).toBe(false);
+    expect(s.clock.pendingTimers).toBe(before);
     expect(source.stops).toBe(1);
   });
 
