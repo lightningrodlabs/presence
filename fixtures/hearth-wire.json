@@ -4,6 +4,12 @@
     "created": 1700000000000,
     "text": "hello"
   },
+  "msgWithChannel": {
+    "t": "Msg",
+    "created": 1700000000000,
+    "text": "hello",
+    "ch": "events"
+  },
   "msgWithImage": {
     "t": "Msg",
     "created": 1700000000000,
