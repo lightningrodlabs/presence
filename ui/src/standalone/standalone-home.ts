@@ -20,6 +20,9 @@
  * behind the webview, so this element and every element around it turn
  * see-through, and it shows only a hint and Cancel.
  *
+ * The logo and title open the About dialog (`standalone-about.ts`), which
+ * names the version and build and links to the issue tracker.
+ *
  * Laid out as one column with no fixed widths, so it works on a 360 px
  * phone screen.
  */
@@ -35,8 +38,11 @@ import {
   SHARE_CODE_NAME_MAX_CHARS,
 } from '../share-code';
 import { PROFILE_NICKNAME_MAX_CHARS, type PeerProfileV1 } from '../peer-profile-policy';
+import './standalone-about';
 import {
   codeScanner,
+  ISSUES_URL,
+  openUrl,
   spacesApi,
   standaloneOwnProfile,
   type Space,
@@ -55,6 +61,9 @@ function newSpaceSeed(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(NEW_SPACE_SEED_BYTES));
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
+
+declare const __APP_VERSION__: string;
+declare const __APP_BUILD__: string;
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -78,6 +87,7 @@ export class StandaloneHome extends LitElement {
   @state() _confirmRemove: string | undefined;
   /** Whether the scanner plugin answered; undefined until it was asked. */
   @state() _canScan: boolean | undefined;
+  @state() _aboutOpen = false;
   @state() _scanning = false;
 
   private _unsubProfile: (() => void) | undefined;
@@ -458,9 +468,26 @@ export class StandaloneHome extends LitElement {
     return html`
       <div class="home secondary-font">
         <header class="row">
-          <img src="icon.png" alt="" class="logo" />
-          <span class="title primary-font">presence</span>
+          <button
+            id="about-btn"
+            class="about-btn"
+            aria-label="About Presence"
+            title="About Presence"
+            @click=${() => (this._aboutOpen = true)}
+          >
+            <img src="icon.png" alt="" class="logo" />
+            <span class="title primary-font">presence</span>
+          </button>
         </header>
+        ${this._aboutOpen
+          ? html`<standalone-about
+              .version=${__APP_VERSION__}
+              .build=${__APP_BUILD__}
+              .issuesUrl=${ISSUES_URL}
+              .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
+              @close=${() => (this._aboutOpen = false)}
+            ></standalone-about>`
+          : ''}
         ${this._message ? html`<div class="message" role="alert">${this._message}</div>` : ''}
         ${!this._loaded
           ? html`<div class="hint">loading…</div>`
@@ -512,6 +539,15 @@ export class StandaloneHome extends LitElement {
         background: rgba(43, 48, 74, 0.8);
         border-radius: 12px;
         padding: 8px 12px;
+      }
+      button.about-btn {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        background: none;
+        padding: 0;
+        border-radius: 8px;
+        color: inherit;
       }
       .logo {
         width: 40px;
