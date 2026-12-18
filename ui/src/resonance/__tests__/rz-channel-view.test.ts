@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+/**
+ * `<rz-channel-view>` over a `RoomHearth` pair on `wirePair`: the header,
+ * the channel filter, sending into the channel, read marks, "Start call"
+ * and the live-call banner.
+ */
+import { encodeHashToBase64 } from '@holochain/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import { makeFakeHearthHost, wirePair } from '../../hearth/hearth-host.testing';
+import { RoomHearth } from '../../hearth/room-hearth';
+import { FakeKeyValueStore } from '../../store-deps.testing';
+import { channelStorage } from '../channel-storage';
+import { ContextProvider } from '@lit/context';
+import { readable } from '@holochain-open-dev/stores';
+import { profilesViewContext, type ProfilesView } from '../../host/host';
+import '../rz-channel-view';
+
+const pending = readable({ status: 'pending' } as const);
+const fakeProfiles = {
+  profiles: { get: () => pending },
+  myProfile: pending,
+  agentsProfiles: () => pending,
+  config: { avatarMode: 'identicon' },
+  client: { getAgentProfile: async () => undefined },
+} as unknown as ProfilesView;
+
+// Real hash keys: the ack mark decodes them.
+const A = encodeHashToBase64(new Uint8Array(39).fill(1));
+const B = encodeHashToBase64(new Uint8Array(39).fill(2));
+const settle = () => new Promise(r => setTimeout(r, 0));
+const mounted: HTMLElement[] = [];
+const hearths: RoomHearth[] = [];
+
+afterEach(() => {
+  for (const el of mounted.splice(0)) el.remove();
+  for (const h of hearths.splice(0)) h.stop();
+});
+
+async function mountView(channelId = 'events') {
+  const ha = makeFakeHearthHost({ myPubKey: A, agents: [B] });
+  const hb = makeFakeHearthHost({ myPubKey: B, agents: [A] });
+  wirePair(ha, hb);
+  const mine = new RoomHearth(ha);
+  const theirs = new RoomHearth(hb);
+  mine.start();
+  theirs.start();
+  hearths.push(mine, theirs);
+  // Make the peer hearth-reachable so sends have a target.
+  await settle();
+  const channelStore = channelStorage(new FakeKeyValueStore(), 'space-1');
+  const el = document.createElement('rz-channel-view') as any;
+  el.hearth = mine;
+  el.channelId = channelId;
+  el.spaceName = 'Riverside Co-op';
+  el.memberCount = 9;
+  el.mainRoomRole = 'presence';
+  el.channelStore = channelStore;
+  const container = document.createElement('div');
+  new ContextProvider(container, { context: profilesViewContext, initialValue: fakeProfiles });
+  container.appendChild(el);
+  document.body.appendChild(container);
+  mounted.push(container);
+  await el.updateComplete;
+  await settle();
+  await el.updateComplete;
+  return { el, mine, theirs, channelStore };
+}
+
+const texts = (el: any): string[] => {
+  const sv = el.shadowRoot.querySelector('hearth-stream-view');
+  return [...sv.shadowRoot.querySelectorAll('.msg-text')].map((n: any) => n.textContent.trim());
+};
+
+describe('rz-channel-view', () => {
+  it('the header reads "# events" and "<space> · N members"', async () => {
+    const { el } = await mountView();
+    expect(el.shadowRoot.querySelector('.title').textContent.trim()).toBe('# events');
+    expect(el.shadowRoot.querySelector('.subtitle').textContent.trim()).toBe('Riverside Co-op · 9 members');
+  });
+
+  it('shows only the messages of its channel', async () => {
+    const { el, theirs } = await mountView('events');
+    await theirs.sendText('in general', undefined, 'general');
+    await theirs.sendText('in events', undefined, 'events');
+    await theirs.sendText('no channel');
+    await settle();
+    await el.updateComplete;
+    const sv = el.shadowRoot.querySelector('hearth-stream-view');
+    await sv.updateComplete;
+    expect(texts(el)).toEqual(['in events']);
+  });
+
+  it('sending from the input reaches the peer with channel events', async () => {
+    const { el, theirs } = await mountView('events');
+    const seen: Array<{ text: string; channel?: string }> = [];
+    theirs.stream.messages.subscribe(m => {
+      seen.length = 0;
+      seen.push(...m.map(x => ({ text: x.text, channel: x.channel })));
+    });
+    const input = el.shadowRoot.querySelector('hearth-input') as any;
+    await input.send({ text: 'hi' });
+    await settle();
+    expect(seen).toEqual([{ text: 'hi', channel: 'events' }]);
+  });
+
+  it('opening the view marks the newest message of the channel read', async () => {
+    const { theirs, channelStore, el } = await mountView('events');
+    await theirs.sendText('news', undefined, 'events');
+    await settle();
+    await el.updateComplete;
+    const msgs = (() => {
+      let v: any[] = [];
+      theirs.stream.messages.subscribe(m => (v = m))();
+      return v;
+    })();
+    expect(channelStore.lastRead().events).toBe(msgs[msgs.length - 1].created);
+  });
+
+  it('"Start call" fires rz-start-call', async () => {
+    const { el } = await mountView();
+    let fired = 0;
+    el.addEventListener('rz-start-call', () => fired++);
+    (el.shadowRoot.querySelector('.start-call') as HTMLElement).click();
+    expect(fired).toBe(1);
+  });
+
+  it('with the main room live, a "Call in progress" banner with Join renders', async () => {
+    const { el } = await mountView();
+    expect(el.shadowRoot.querySelector('.banner')).toBeNull();
+    const badge = el.shadowRoot.querySelector('rz-live-badge') as HTMLElement;
+    expect((badge as any).roleName).toBe('presence');
+    badge.dispatchEvent(new CustomEvent('rz-live-count', { detail: { count: 2 } }));
+    await el.updateComplete;
+    const banner = el.shadowRoot.querySelector('.banner') as HTMLElement;
+    expect(banner.textContent).toContain('Call in progress');
+    let fired = 0;
+    el.addEventListener('rz-start-call', () => fired++);
+    (banner.querySelector('.join') as HTMLElement).click();
+    expect(fired).toBe(1);
+  });
+});

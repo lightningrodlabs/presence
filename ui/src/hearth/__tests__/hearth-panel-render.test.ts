@@ -101,6 +101,15 @@ const queryDeep = (root: Element, selector: string) =>
   queryAllDeep(root.shadowRoot ?? root, selector)[0] as HTMLElement | undefined;
 
 describe('<hearth-panel>', () => {
+  it('passes no channel: messages of every channel still render (control for the channel filter)', async () => {
+    const { host, hearth } = setup();
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: 'plain' });
+    host.deliver(ANA, { t: 'Msg', created: host.clock.now() + 1, text: 'tagged', ch: 'events' });
+    const el = await mount(hearth);
+    const texts = queryAllDeep(el.shadowRoot!, '.msg-text').map(n => n.textContent);
+    expect(texts).toEqual(['plain', 'tagged']);
+  });
+
   it('renders message text as text: no element comes from it (Review Focus 2)', async () => {
     const { host, hearth } = setup();
     host.deliver(ANA, { t: 'Msg', created: host.clock.now(), text: EVIL });
