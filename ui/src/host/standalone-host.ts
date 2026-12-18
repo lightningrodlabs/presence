@@ -238,17 +238,23 @@ export async function connectStandaloneHost(args: {
   const peerProfiles = new PeerProfiles(storage, encodeHashToBase64(myPubKey));
   const own = standaloneOwnProfile(storage);
   const ownProfile = () => own.get();
-  // False on Android and iOS: Android passes no raw IPC body and neither
-  // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
-  // Hearth disables Accept and says why.
-  // Native screen capture (the Rust side): asked once. A rejected call is
-  // treated like 'not-applicable' and falls back to `getDisplayMedia`.
-  const nativeScreen: string = await Promise.resolve()
-    .then(() => bridge.invoke('screen_capture_available'))
-    .then(v => String(v))
-    .catch(() => 'not-applicable');
+  // The two host probes are independent and asked at once.
+  const [nativeScreen, canSaveFiles] = await Promise.all([
+    // Native screen capture (the Rust side): asked once. A rejected call is
+    // treated like 'not-applicable' and falls back to `getDisplayMedia`.
+    Promise.resolve()
+      .then(() => bridge.invoke('screen_capture_available'))
+      .then(v => String(v))
+      .catch(() => 'not-applicable'),
+    // False on Android and iOS: Android passes no raw IPC body and neither
+    // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
+    // Hearth disables Accept and says why.
+    Promise.resolve()
+      .then(() => bridge.invoke('can_save_files'))
+      .catch(() => false)
+      .then(v => v === true),
+  ]);
   const clock = args.clock ?? systemClock;
-  const canSaveFiles = (await bridge.invoke('can_save_files').catch(() => false)) === true;
 
   return {
     kind: 'standalone',

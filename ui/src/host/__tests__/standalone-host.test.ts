@@ -199,6 +199,38 @@ describe('connectStandaloneHost', () => {
     expect(await rej.acquireScreen!()).toEqual({ kind: 'stream', stream, area: null });
   });
 
+  it('asks screen_capture_available and can_save_files at once, not one after the other (M5)', async () => {
+    // Each probe answers only once the other was asked, so a serial connect
+    // never resolves.
+    let release: { screen?: () => void; save?: () => void } = {};
+    const asked = new Set<string>();
+    const bridge: StandaloneBridge = {
+      async invoke(cmd) {
+        if (cmd !== 'screen_capture_available' && cmd !== 'can_save_files') return undefined;
+        asked.add(cmd);
+        const mine = cmd === 'screen_capture_available' ? 'screen' : 'save';
+        const other = mine === 'screen' ? 'save' : 'screen';
+        await new Promise<void>(r => {
+          release[mine] = r;
+          release[other]?.();
+          if (release[other]) r();
+        });
+        return cmd === 'screen_capture_available' ? 'unavailable' : true;
+      },
+    };
+    const host = await Promise.race([
+      connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen }),
+      new Promise<'stuck'>(r => setTimeout(() => r('stuck'), 200)),
+    ]);
+    expect(host).not.toBe('stuck');
+    expect([...asked].sort()).toEqual(['can_save_files', 'screen_capture_available']);
+    // Each answer is read as before.
+    const h = host as Awaited<ReturnType<typeof connectStandaloneHost>>;
+    expect(h.acquireScreen).toBeUndefined();
+    expect(h.saveFile).toBeTypeOf('function');
+    release = {};
+  });
+
   it('profiles.myProfile yields the stored own profile', async () => {
     const { bridge } = fakeBridge();
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile('Ana'), mediaDevices: noScreen });

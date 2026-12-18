@@ -263,8 +263,15 @@ fn parent_of(window: &tauri::WebviewWindow) -> Option<ashpd::WindowIdentifier> {
 
 #[tauri::command]
 pub async fn screen_capture_available() -> Availability {
-    let missing = pipeline::missing_elements().unwrap_or_else(|_| pipeline::ELEMENTS.to_vec());
-    decide_availability(true, portal::has_screencast().await, &missing)
+    // gst::init and the element lookups block (they load the plugin
+    // registry), so they run off the async workers, beside the portal probe.
+    let elements = tokio::task::spawn_blocking(pipeline::missing_elements);
+    let has_screencast = portal::has_screencast().await;
+    let missing = match elements.await {
+        Ok(Ok(missing)) => missing,
+        _ => pipeline::ELEMENTS.to_vec(),
+    };
+    decide_availability(true, has_screencast, &missing)
 }
 
 #[tauri::command]
