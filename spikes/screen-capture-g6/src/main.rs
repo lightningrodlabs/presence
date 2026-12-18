@@ -1,5 +1,5 @@
 //! G6 spike (throwaway): xdg-desktop-portal ScreenCast via ashpd, frames through
-//! a GStreamer 1.20 pipeline (pipewiresrc -> videorate -> jpegenc -> appsink).
+//! a GStreamer 1.20 pipeline (pipewiresrc -> capsfilter (frame-dropping probe) -> jpegenc -> appsink).
 //! Prints SRC CAPS, FRAMES, JPEG_MEDIAN, CPU_PERCENT and writes first.jpg.
 use ashpd::desktop::{
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
@@ -100,13 +100,35 @@ fn capture(
     };
     let (w, h) = (w & !1, h & !1);
     let desc = format!(
-        "pipewiresrc name=src fd={} path={} do-timestamp=true ! video/x-raw,format=(string){{BGRx,BGRA}} ! videorate drop-only=true max-rate={} ! videoconvert ! videoscale ! video/x-raw,width={},height={} ! jpegenc quality=60 ! appsink name=sink sync=false max-buffers=4 drop=true",
-        fd.as_raw_fd(), node, fps, w, h
+        "pipewiresrc name=src fd={} path={} do-timestamp=true ! capsfilter name=cf caps=\"video/x-raw,format=(string){{BGRx,BGRA}}\" ! videoconvert ! videoscale ! video/x-raw,width={},height={} ! jpegenc quality=60 ! appsink name=sink sync=false max-buffers=4 drop=true",
+        fd.as_raw_fd(), node, w, h
     );
     eprintln!("pipeline: {desc}");
     let pipeline = gst::parse::launch(&desc)?.downcast::<gst::Pipeline>().map_err(|_| "not a pipeline")?;
     let sink = pipeline.by_name("sink").ok_or("no sink")?.downcast::<gstreamer_app::AppSink>().map_err(|_| "sink type")?;
     let src = pipeline.by_name("src").ok_or("no src")?;
+    // R1: limit the rate by dropping buffers in a pad probe (PipeWire buffers carry
+    // no duration, which videorate asserts on). Drop any buffer arriving less than
+    // 1000/fps ms after the last one passed.
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    {
+        let seen = seen.clone();
+        let min_gap = Duration::from_micros(1_000_000 / fps.max(1));
+        let last: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        let pad = pipeline.by_name("cf").ok_or("no capsfilter")?.static_pad("src").ok_or("no cf src pad")?;
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let now = Instant::now();
+            let mut l = last.lock().unwrap();
+            match *l {
+                Some(t) if now.duration_since(t) < min_gap => gst::PadProbeReturn::Drop,
+                _ => {
+                    *l = Some(now);
+                    gst::PadProbeReturn::Ok
+                }
+            }
+        });
+    }
     pipeline.set_state(gst::State::Playing)?;
 
     let start = Instant::now();
@@ -152,6 +174,7 @@ fn capture(
     println!("SRC_DMABUF {}", if dmabuf { "YES (FAIL: R3 wants system memory)" } else { "no" });
     let _ = pipeline.set_state(gst::State::Null);
     sizes.sort();
+    println!("SRC_BUFFERS {}", seen.load(std::sync::atomic::Ordering::Relaxed));
     println!("FRAMES {}", sizes.len());
     println!("JPEG_MEDIAN {}", sizes.get(sizes.len() / 2).copied().unwrap_or(0));
     println!("CPU_PERCENT {:.1}", cpu / wall * 100.0);

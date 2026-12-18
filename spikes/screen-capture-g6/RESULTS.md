@@ -4,9 +4,9 @@ Question (spec section 6): do the portal and the pipeline work on the GStreamer
 and PipeWire the shipped packages carry (Ubuntu 22.04: GStreamer 1.20.3,
 PipeWire 0.3.48)?
 
-Pipeline (elements and properties checked present on 1.20.3 with `gst-inspect`):
+Pipeline (elements and properties checked present on 1.20.3 with `gst-inspect`; no `videorate`: it asserts on PipeWire buffers, which carry no duration, so R1 is a buffer pad probe on the capsfilter's src pad that drops any buffer arriving less than 1000/fps ms after the last one passed; `SRC_BUFFERS` counts buffers seen by the probe, `FRAMES` those that reached the sink):
 
-    pipewiresrc fd=<fd> path=<node> do-timestamp=true ! video/x-raw,format=(string){BGRx,BGRA} ! videorate drop-only=true max-rate=<N> !
+    pipewiresrc fd=<fd> path=<node> do-timestamp=true ! capsfilter caps=video/x-raw,format=(string){BGRx,BGRA} !
       videoconvert ! videoscale ! video/x-raw,width=<w>,height=<h> ! jpegenc quality=60 !
       appsink name=sink sync=false max-buffers=4 drop=true
 
@@ -35,7 +35,7 @@ The capsfilter after `pipewiresrc` pins R3 (system-memory BGRx/BGRA, no
 DMA-BUF), so a stream that only offers DMA-BUF fails to negotiate rather than
 passing. `SRC_DMABUF` must read `no`.
 
-Each run prints `SRC CAPS`, `SRC_DMABUF`, `FRAMES`, `JPEG_MEDIAN`, `CPU_PERCENT`
+Each run prints `SRC CAPS`, `SRC_DMABUF`, `SRC_BUFFERS`, `FRAMES`, `JPEG_MEDIAN`, `CPU_PERCENT`
 and `MAPS <path>` lines (the pipewire/spa libraries loaded in the process)
 and writes `first.jpg` in the current directory. Rename it per run
 (`mv first.jpg first-<session>-<artifact>-<moving|still>.jpg`) and look at it.
@@ -59,16 +59,16 @@ runtime. The 22.04 container only proves the build.
 
 ## Table (fill in)
 
-| Session | Artifact | Screen | SRC CAPS | SRC_DMABUF | FRAMES | JPEG_MEDIAN | CPU_PERCENT | first.jpg shows the screen | pipewire/spa loaded from |
-|---|---|---|---|---|---|---|---|---|---|
-| Wayland | binary | moving | | | | | | | |
-| Wayland | binary | still | | | | | | | |
-| Wayland | AppImage | moving | | | | | | | |
-| Wayland | AppImage | still | | | | | | | |
-| X11 | binary | moving | | | | | | | |
-| X11 | binary | still | | | | | | | |
-| X11 | AppImage | moving | | | | | | | |
-| X11 | AppImage | still | | | | | | | |
+| Session | Artifact | Screen | SRC CAPS | SRC_DMABUF | SRC_BUFFERS | FRAMES | JPEG_MEDIAN | CPU_PERCENT | first.jpg shows the screen | pipewire/spa loaded from |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Wayland | binary | moving | | | | | | | | |
+| Wayland | binary | still | | | | | | | | |
+| Wayland | AppImage | moving | | | | | | | | |
+| Wayland | AppImage | still | | | | | | | | |
+| X11 | binary | moving | | | | | | | | |
+| X11 | binary | still | | | | | | | | |
+| X11 | AppImage | moving | | | | | | | | |
+| X11 | AppImage | still | | | | | | | | |
 
 ## Pass rule
 
