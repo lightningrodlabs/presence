@@ -25,6 +25,10 @@ import { resonanceTokens } from './tokens';
 import { rzIcon } from './icon';
 import './rz-space-list';
 import './rz-space-panel';
+import './rz-channel-view';
+
+/** The role of a space's main room. */
+const MAIN_ROOM_ROLE = 'presence';
 
 @customElement('rz-shell')
 export class RzShell extends LitElement {
@@ -115,6 +119,13 @@ export class RzShell extends LitElement {
     this._openChannel(id);
   }
 
+  /** Every channel's call is the space's main room's call (spike ruling). */
+  private _startCall() {
+    this.dispatchEvent(
+      new CustomEvent('rz-enter-room', { detail: { roleName: MAIN_ROOM_ROLE }, bubbles: true, composed: true }),
+    );
+  }
+
   private _openSpace(appId: string | null) {
     const spaces = this.host?.spaces;
     if (!spaces || appId === spaces.current) return;
@@ -152,7 +163,21 @@ export class RzShell extends LitElement {
         }}
       ></rz-space-panel>
       <main class="main">
-        <div class="placeholder">${rzIcon('chat', 40)}<span>Pick a channel or a room.</span></div>
+        ${this.selectedChannel && this.channels
+          ? html`<rz-channel-view
+              .hearth=${this.channels}
+              .channelId=${this.selectedChannel}
+              .spaceName=${spaceName}
+              .memberCount=${this.memberCount}
+              .mainRoomRole=${MAIN_ROOM_ROLE}
+              .channelStore=${this.channelStore}
+              @rz-channel-read=${() => this._storeVersion++}
+              @rz-start-call=${(e: Event) => {
+                e.stopPropagation();
+                this._startCall();
+              }}
+            ></rz-channel-view>`
+          : html`<div class="placeholder">${rzIcon('chat', 40)}<span>Pick a channel or a room.</span></div>`}
       </main>
     `;
   }
@@ -172,10 +197,10 @@ export class RzShell extends LitElement {
       .main {
         flex: 1;
         min-width: 0;
-        display: grid;
-        place-items: center;
+        display: flex;
       }
       .placeholder {
+        margin: auto;
         display: flex;
         flex-direction: column;
         align-items: center;
