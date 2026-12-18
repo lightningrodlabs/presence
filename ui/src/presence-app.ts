@@ -1695,6 +1695,7 @@ export class PresenceApp extends LitElement {
             class="room-container"
             .roleName=${this._selectedRoleName}
             .wal=${this._selectedWal}
+            skin=${this._resonanceShell() ? 'resonance' : 'classic'}
             @quit-room=${async (e: CustomEvent<{ leaveSettled?: Promise<void> }>) => {
               this._holdLeave(e.detail?.leaveSettled);
               this._releaseRoomLock();
