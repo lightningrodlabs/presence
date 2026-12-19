@@ -1,7 +1,8 @@
 /* eslint-disable no-console */
-import { LitElement, css, html, nothing } from 'lit';
+import { LitElement, css, html, nothing, render as litRender } from 'lit';
 import { resonanceSkinTokens } from '../resonance/tokens';
 import type { Skin } from '../resonance/skin';
+import { rzIcon, type RzIconName } from '../resonance/icon';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import {
   encodeHashToBase64,
@@ -1969,26 +1970,46 @@ export class RoomView extends LitElement {
   /** The maximized id at the last updated(), to see a speaker change. */
   private _lastLayoutMaximized: string | undefined;
 
-  /** Resonance skin: each toolbar button carries its name as `data-label`
-   *  (drawn under it) and as `aria-label`, taken from its tooltip when it
-   *  has none of its own. */
+  /** Resonance skin: each toolbar button carries its short name as
+   *  `data-label` (drawn under it) and its full tooltip text as
+   *  `aria-label` (taken from its tooltip when it has none of its own),
+   *  a Lucide icon in place of the classic one, and `data-skin-on` when
+   *  it is a toggle that is on. The slot's `data-skin-key` says which
+   *  button it is; a button with no slot keeps its full text as label. */
   _applySkinLabels(root: ParentNode | null | undefined = this.shadowRoot) {
     if (this.skin !== 'resonance' || !root) return;
     for (const b of Array.from(root.querySelectorAll<HTMLElement>('.toggles-panel .toggle-btn, .toggles-panel .btn-stop'))) {
       // An aria-label the template wrote is the source; one this pass
       // wrote is not, so the tooltip (which toggles) is read again.
       const own = b.hasAttribute('data-skin-aria') ? null : b.getAttribute('aria-label');
-      const label =
+      const full =
         own ||
         (b.closest('sl-tooltip') as HTMLElement | null)?.getAttribute('content') ||
         b.getAttribute('title') ||
         '';
-      if (!label) continue;
+      if (!full) continue;
       if (!own) {
         b.setAttribute('data-skin-aria', '');
-        if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
+        if (b.getAttribute('aria-label') !== full) b.setAttribute('aria-label', full);
       }
+      const key = (b.closest('[data-skin-key]') as HTMLElement | null)?.dataset.skinKey;
+      const off = b.classList.contains('btn-off');
+      const spec = key ? skinButton(key, off) : undefined;
+      const label = spec?.label ?? full;
       if (b.dataset.label !== label) b.dataset.label = label;
+      if (!spec) continue;
+      if (spec.toggle && !off) b.setAttribute('data-skin-on', '');
+      else b.removeAttribute('data-skin-on');
+      let holder = b.querySelector(':scope > .skin-icon') as HTMLElement | null;
+      if (!holder) {
+        holder = document.createElement('span');
+        holder.className = 'skin-icon';
+        b.insertBefore(holder, b.firstChild);
+      }
+      if (holder.dataset.icon !== spec.icon) {
+        holder.dataset.icon = spec.icon;
+        litRender(rzIcon(spec.icon, 22), holder);
+      }
     }
   }
 
@@ -4070,6 +4091,7 @@ export class RoomView extends LitElement {
     // wal / screen / timer / hide-self / leave for muscle memory. Adding a
     // new module's toolbar button means adding one line below, not nothing.
     if (this._phone) return this._renderPhoneToolbar();
+    if (this.skin === 'resonance') return this._renderSkinToggles();
     return html`
       <div class="toggles-panel">
         ${this._renderMicButton()}
@@ -4100,6 +4122,46 @@ export class RoomView extends LitElement {
         ${this._renderMinimizeButton()}
 
         ${this._renderLeaveButton()}
+      </div>
+    `;
+  }
+
+  /** The desktop toolbar under the Resonance skin: the same buttons in the
+   *  same order, each in a column slot that names it (`data-skin-key`), so
+   *  `_applySkinLabels` can give it its short label, icon and state. */
+  _renderSkinToggles() {
+    const slot = (key: string, content: unknown) =>
+      this.skin === 'resonance'
+        ? html`<div class="skin-slot" data-skin-key=${key}>${content}</div>`
+        : content;
+    return html`
+      <div class="toggles-panel">
+        ${slot('mic', this._renderMicButton())}
+
+        ${slot('camera', this._renderCameraButton())}
+
+        <!-- raise-hand toolbar button (between video and wal) -->
+        ${slot('hand', this._renderModuleToolbarButton('raise-hand'))}
+
+        <!-- WAL bypasses _renderModuleToolbarButton because activation
+             routes through the host's asset picker (host.assets), which
+             lives on room-view (not the module). Absent on a host with no
+             asset system. -->
+        ${slot('wal', this._renderWalButton())}
+
+        <!-- screen-share, timer -->
+        ${slot('share', this._renderScreenShareToolbarButton())}
+        ${slot('timer', this._renderModuleToolbarButton('timer'))}
+
+        ${slot('hearth', this._renderHearthToolbarButton())}
+
+        ${slot('transcribe', this._renderTranscriptionToolbarButton())}
+
+        ${slot('stats', this._renderConnectionButton())}
+
+        ${slot('settings', this._renderSettingsButton())}
+
+        ${slot('leave', this._renderLeaveButton())}
       </div>
     `;
   }
@@ -5668,6 +5730,9 @@ export class RoomView extends LitElement {
             ></sl-icon>`
           : html``}
         ${this.roomName()}
+        ${this.skin === 'resonance'
+          ? html`<div class="room-people">${this._presentPeers.value.length + 1} ${msg('people')}</div>`
+          : nothing}
       </div>
       ${this._renderTranscriptionRequestPrompt()}
       ${(() => {
@@ -8024,24 +8089,103 @@ export class RoomView extends LitElement {
         padding-bottom: 24px;
         font-family: var(--font);
       }
+      :host([skin='resonance']) {
+        font-family: var(--font);
+        background: var(--bg);
+      }
+      :host([skin='resonance']) main,
+      :host([skin='resonance']) .videos-container {
+        background: var(--bg);
+      }
+      :host([skin='resonance']) .primary-font,
+      :host([skin='resonance']) .secondary-font,
+      :host([skin='resonance']) .tertiary-font,
+      :host([skin='resonance']) avatar-with-nickname {
+        font-family: var(--font);
+      }
+      :host([skin='resonance']) .room-name {
+        font-family: var(--font);
+        top: 14px;
+        bottom: auto;
+        left: 16px;
+        flex-direction: column;
+        align-items: flex-start;
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
+        color: var(--ink);
+        z-index: 2;
+      }
+      :host([skin='resonance']) .room-people {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--mute);
+      }
+      /* A button's column: wide enough for its label, which sits under it. */
+      :host([skin='resonance']) .skin-slot {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex: 0 1 74px;
+        width: 74px;
+        min-width: 40px;
+      }
       :host([skin='resonance']) .toggle-btn {
         width: 48px;
+        margin: 0;
         border-radius: 16px;
         background: var(--raised);
+        color: var(--ink);
       }
-      :host([skin='resonance']) .toggle-btn:hover:not(.btn-off) {
+      :host([skin='resonance']) .toggles-panel sl-dropdown {
+        width: 48px;
+        margin: 0;
+      }
+      :host([skin='resonance']) .toggles-panel sl-dropdown > .toggle-btn {
+        width: 48px;
+      }
+      :host([skin='resonance']) .toggle-btn:hover {
         background: var(--line-strong);
       }
-      :host([skin='resonance']) .toggle-btn.btn-off {
-        background: var(--danger-bg);
+      /* A toggle that is on (panel open, hand raised) takes the accent. */
+      :host([skin='resonance']) .toggle-btn[data-skin-on] {
+        background: var(--accent);
+        color: var(--on-accent);
       }
-      :host([skin='resonance']) .toggle-btn::before {
+      :host([skin='resonance']) .toggle-btn[data-skin-on]:hover {
+        background: var(--accent-hover);
+      }
+      /* Lucide icons replace the classic ones. */
+      :host([skin='resonance']) .toggle-btn-icon,
+      :host([skin='resonance']) .hangup-icon {
+        display: none;
+      }
+      :host([skin='resonance']) .skin-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 0;
+      }
+      :host([skin='resonance']) .toggle-sub-btn {
+        background: var(--line-strong);
+        color: var(--ink-2);
+        border-color: var(--surface);
+        bottom: -3px;
+        right: -3px;
+      }
+      :host([skin='resonance']) .toggle-btn::before,
+      :host([skin='resonance']) .btn-stop::before {
         content: attr(data-label);
         position: absolute;
-        top: calc(100% + 4px);
+        top: calc(100% + 6px);
         left: 50%;
         transform: translateX(-50%);
+        width: 74px;
+        text-align: center;
         white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
         font-size: 11px;
         font-weight: 600;
         color: var(--ink-2);
@@ -8049,21 +8193,11 @@ export class RoomView extends LitElement {
       }
       :host([skin='resonance']) .btn-stop {
         width: 48px;
+        margin: 0;
         border-radius: 16px;
         background: var(--danger);
+        color: #fff;
         position: relative;
-      }
-      :host([skin='resonance']) .btn-stop::before {
-        content: attr(data-label);
-        position: absolute;
-        top: calc(100% + 4px);
-        left: 50%;
-        transform: translateX(-50%);
-        white-space: nowrap;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--ink-2);
-        pointer-events: none;
       }
       :host([skin='resonance']) .video-container {
         border-radius: 16px;
@@ -8076,6 +8210,29 @@ export class RoomView extends LitElement {
       }
     `,
   ];
+}
+
+/** The Resonance toolbar's short labels and icons (design: Style-sheet-2
+ *  call controls), by slot key. `toggle` buttons show the accent when on;
+ *  mic, camera, More and Leave never do. */
+function skinButton(
+  key: string,
+  off: boolean,
+): { label: string; icon: RzIconName; toggle: boolean } | undefined {
+  switch (key) {
+    case 'mic': return { label: off ? 'Unmute' : 'Mute', icon: off ? 'micoff' : 'mic', toggle: false };
+    case 'camera': return { label: 'Camera', icon: off ? 'videooff' : 'video', toggle: false };
+    case 'hand': return { label: 'Hand', icon: 'hand', toggle: true };
+    case 'wal': return { label: 'Asset', icon: 'clip', toggle: true };
+    case 'share': return { label: 'Share screen', icon: 'share', toggle: true };
+    case 'timer': return { label: 'Timer', icon: 'timer', toggle: true };
+    case 'hearth': return { label: 'Thread', icon: 'chat', toggle: true };
+    case 'transcribe': return { label: 'Transcribe', icon: 'file', toggle: true };
+    case 'stats': return { label: 'Stats', icon: 'activity', toggle: true };
+    case 'settings': return { label: 'More', icon: 'more', toggle: false };
+    case 'leave': return { label: 'Leave', icon: 'leave', toggle: false };
+    default: return undefined;
+  }
 }
 
 function streamInfoToTrackStatus(
