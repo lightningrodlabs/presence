@@ -129,7 +129,11 @@ export class PeerFilmstrip extends LitElement {
       display: block;
       /* The canvas's own pixel size is the frame size (set in
          _applyFrame); CSS scales it to the box. Source frames are
-         square, so this matches the box without distortion. */
+         square, but in a pane taller than wide (a filled tile,
+         decideTileFill) max-width clamps the width and the box is the
+         pane's shape: contain draws the frame square and whole in it,
+         where the canvas default (fill) stretched it. */
+      object-fit: contain;
     }
     /* A held frame (clips stopped, the carrier kept the last one) is
        dimmed so it does not read as live video. */
