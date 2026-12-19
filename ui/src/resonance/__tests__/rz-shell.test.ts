@@ -6,6 +6,8 @@
  * shell only with the skin on and a host that has `spaces`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 vi.mock('../../room/logs-graph', () => ({}));
 
@@ -359,5 +361,102 @@ describe('presence-app Home arm', () => {
     about.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(el.shadowRoot.querySelector('standalone-about')).toBeNull();
+  });
+});
+
+describe('rz-shell on a phone (one pane at a time)', () => {
+  const setWidth = (w: number) => {
+    (window as any).innerWidth = w;
+    window.dispatchEvent(new Event('resize'));
+  };
+  afterEach(() => setWidth(1024));
+  const main = (el: any) => el.shadowRoot.querySelector('main') as HTMLElement;
+  const channelView = (el: any) => el.shadowRoot.querySelector('rz-channel-view') as any;
+  const shown = (el: any) => ({
+    list: !list(el).hidden,
+    panel: !panel(el).hidden,
+    channel: !main(el).hidden,
+  });
+
+  it('opens on the space panel only', async () => {
+    setWidth(390);
+    const { el } = await mountShell();
+    await update(el);
+    expect(shown(el)).toEqual({ list: false, panel: true, channel: false });
+  });
+
+  it('control: on a desktop width all three columns show', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    expect(shown(el)).toEqual({ list: true, panel: true, channel: true });
+  });
+
+  it('opening a channel shows the channel and hides the panel; back returns', async () => {
+    setWidth(390);
+    const { el } = await mountShell();
+    await update(el);
+    (panel(el).shadowRoot.querySelector('.channel-row') as HTMLElement).click();
+    await update(el);
+    expect(shown(el)).toEqual({ list: false, panel: false, channel: true });
+    await channelView(el).updateComplete;
+    (channelView(el).shadowRoot.querySelector('.back') as HTMLElement).click();
+    await update(el);
+    expect(shown(el)).toEqual({ list: false, panel: true, channel: false });
+  });
+
+  it('the panel back button pops to the spaces list and opens nothing; the list opens the panel again', async () => {
+    setWidth(390);
+    const { el, host } = await mountShell();
+    await update(el);
+    (panel(el).shadowRoot.querySelector('.back') as HTMLElement).click();
+    await update(el);
+    expect(shown(el)).toEqual({ list: true, panel: false, channel: false });
+    expect(host.spaces.open).not.toHaveBeenCalled();
+    (list(el).shadowRoot.querySelectorAll('.space-row')[0] as HTMLElement).click();
+    await update(el);
+    expect(shown(el)).toEqual({ list: false, panel: true, channel: false });
+    expect(host.spaces.open).not.toHaveBeenCalled();
+  });
+
+  it('the channel view has a back chevron on a phone only (control)', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    await channelView(el).updateComplete;
+    expect(channelView(el).shadowRoot.querySelector('.back')).toBeNull();
+  });
+
+  it('the spaces list fills the width on a phone (reflected layout)', async () => {
+    setWidth(390);
+    const { el } = await mountShell();
+    await update(el);
+    expect(list(el).getAttribute('layout')).toBe('phone');
+    expect(panel(el).getAttribute('layout')).toBe('phone');
+  });
+});
+
+describe('the opening overlay and frame on a phone', () => {
+  it('the overlay has no 340 px offset on a phone (source pin; control: desktop keeps it)', () => {
+    const src = readFileSync(resolve(__dirname, '..', 'rz-switch-frame.ts'), 'utf8');
+    expect(src).toMatch(/:host\(\[layout='phone'\]\)\s*\{\s*left:\s*0;/);
+    expect(src).toMatch(/left:\s*340px;/);
+  });
+  it('the frame shows the spaces list only on a phone', async () => {
+    await import('../rz-switch-frame');
+    const setWidth = (w: number) => {
+      (window as any).innerWidth = w;
+      window.dispatchEvent(new Event('resize'));
+    };
+    setWidth(390);
+    const frame = document.createElement('rz-switch-frame') as any;
+    document.body.appendChild(frame);
+    await frame.updateComplete;
+    expect(frame.shadowRoot.querySelector('main').hidden).toBe(true);
+    frame.remove();
+    setWidth(1024);
+    const wide = document.createElement('rz-switch-frame') as any;
+    document.body.appendChild(wide);
+    await wide.updateComplete;
+    expect(wide.shadowRoot.querySelector('main').hidden).toBe(false);
+    wide.remove();
   });
 });

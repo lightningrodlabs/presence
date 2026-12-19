@@ -25,6 +25,7 @@ import { rzIcon } from './icon';
 import '../hearth/elements/hearth-stream-view';
 import '../hearth/elements/hearth-input';
 import './rz-live-badge';
+import { RzLayoutController } from './rz-layout';
 
 @customElement('rz-channel-view')
 export class RzChannelView extends LitElement {
@@ -49,6 +50,9 @@ export class RzChannelView extends LitElement {
 
   @state()
   _liveCount = 0;
+
+  /** Reflects `layout`; on phone the header has a back chevron. */
+  readonly layoutController = new RzLayoutController(this, { reflect: true });
 
   private _messages: HearthMessage[] = [];
   /** One unsent draft per channel, in memory for the life of the view. */
@@ -149,6 +153,11 @@ export class RzChannelView extends LitElement {
     }`;
     return html`
       <header class="header">
+        ${this.layoutController.phone
+          ? html`<button class="back" aria-label="Back to the space" title="Back"
+              @click=${() => this.dispatchEvent(new CustomEvent('rz-back', { bubbles: true, composed: true }))}
+              >${rzIcon('back', 20)}</button>`
+          : ''}
         <div class="heading">
           <div class="title">#${' '}${this.channelId}</div>
           <div class="subtitle">${this.spaceName} · ${members}</div>
@@ -158,8 +167,8 @@ export class RzChannelView extends LitElement {
           @rz-live-count=${(e: CustomEvent<{ count: number }>) =>
             (this._liveCount = e.detail.count)}
         ></rz-live-badge>
-        <button class="start-call" @click=${this._startCall}>
-          ${rzIcon('phone', 18)}Start call
+        <button class="start-call" aria-label="Start call" @click=${this._startCall}>
+          ${rzIcon('phone', 18)}<span class="start-call-label">Start call</span>
         </button>
       </header>
       ${this._liveCount > 0
@@ -201,6 +210,40 @@ export class RzChannelView extends LitElement {
   // `data-theme`), which custom properties carry into this shadow root.
   static styles = [
     css`
+      :host([hidden]) {
+        display: none;
+      }
+      .back {
+        all: unset;
+        box-sizing: border-box;
+        flex: none;
+        width: 40px;
+        height: 40px;
+        display: grid;
+        place-items: center;
+        border-radius: var(--r-md);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      :host([layout='phone']) .header {
+        padding: 12px 12px;
+        gap: 8px;
+      }
+      :host([layout='phone']) .title {
+        font-size: 18px;
+      }
+      :host([layout='phone']) .start-call {
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        justify-content: center;
+      }
+      :host([layout='phone']) .start-call-label {
+        display: none;
+      }
+      :host([layout='phone']) .composer {
+        padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+      }
       :host {
         display: flex;
         flex-direction: column;
