@@ -329,7 +329,7 @@ describe('send spread: when our sends left the page, and how long the conductor 
 
   test('the first send after a capture start has no gap before it', () => {
     encode(1);
-    expect(voice.takeSendSpread()).toEqual({ gap: null, await: null });
+    expect(voice.takeSendSpread()).toEqual({ gap: null, await: null, pktMs: '10' });
   });
 });
 
@@ -436,5 +436,42 @@ describe('send counters', () => {
     await voice.stopCapture();
     expect(voice.getSendCounters(A)).toBeNull();
     expect(voice.getFramesPaused()).toBe(0);
+  });
+});
+
+describe('packet and decoded-block shape in the stats window (2026-12-19)', () => {
+  // 0xF8: CELT fullband, 20 ms, one frame. 0xF9: the same, two frames (40 ms).
+  const withToc = (seq: number, data: string) =>
+    JSON.stringify({ seq, ts: seq * 20_000, type: 'key', data, wts: Date.now(), ep: 5 });
+
+  test('the receive window names the distinct packet lengths that arrived, then empties', () => {
+    receive(withToc(1, '+A=='));
+    receive(withToc(2, '+A=='));
+    receive(withToc(3, '+Q=='));
+    expect(voice.takeReceivePeaks(A)!.pktMs).toBe('20,40');
+    expect(voice.takeReceivePeaks(A)!.pktMs).toBeNull();
+  });
+
+  test('the receive window names the decoded blocks as frames@rate x channels', () => {
+    receive(withToc(1, '+A=='));
+    const state = ctl.peers.get(A);
+    ctl.playPcm(state, A, new Float32Array(960), 20_000, { sampleRate: 48000, numberOfChannels: 1 });
+    ctl.playPcm(state, A, new Float32Array(1920), 40_000, { sampleRate: 48000, numberOfChannels: 2 });
+    ctl.playPcm(state, A, new Float32Array(960), 60_000);
+    expect(voice.takeReceivePeaks(A)!.decoded).toBe('960@48000x1,1920@48000x2,960@-x-');
+  });
+
+  test('the send spread names the lengths of the packets our encoder made', async () => {
+    ctl.handleEncodedPacket({ type: 'key', timestampUs: 0, data: new Uint8Array([0xf8, 0]) });
+    ctl.handleEncodedPacket({ type: 'key', timestampUs: 20_000, data: new Uint8Array([0xf9, 0]) });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(voice.takeSendSpread()!.pktMs).toBe('20,40');
+  });
+
+  test('a first voice packet logs the playout open with the codec and the context rate', () => {
+    (audio as unknown as { sampleRate: number }).sampleRate = 48000;
+    receive(withToc(1, '+A=='));
+    expect(fake.logs.some(l => /^VoicePlayoutOpen \[uhCAk_vo\] codec=test ctxRate=48000$/.test(l))).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import { drainReorder, holdFrames, type HeldFrame, type OfferedFrame } from './v
 import { estimatePlayoutSenderTimeMs, type PlayoutAnchor } from './av-sync.js';
 import { VoiceCapture, VOICE_SAMPLE_RATE, voiceCaptureWorkletUrl } from './voice-capture.js';
 import { webCodecsOpus } from './opus-webcodecs.js';
+import { DistinctValues, opusPacketDurationMs } from './opus-toc.js';
 import { bytesToBase64, base64ToBytes } from './base64.js';
 import { timersOf } from './timers.js';
 import { SendTimings } from './send-timing.js';
@@ -40,6 +41,7 @@ import {
   type VoiceSendLedger,
 } from './voice-send-window.js';
 import type {
+  DecodedShape,
   MediaClock,
   OpusCodec,
   OpusDecoder,
@@ -203,6 +205,11 @@ interface PeerVoiceState {
   lastTransitSampleMs: number;
   /** Lateness of each packet since `takeReceivePeaks` (log only). */
   lateWindow: number[];
+  /** Since `takeReceivePeaks`, log only: the audio lengths the arriving
+   *  packets declare (their TOC byte), and the decoded blocks as
+   *  `frames@rate x channels`. */
+  pktWindow: DistinctValues;
+  decWindow: DistinctValues;
 }
 
 /** Packets whose lateness one log window keeps (a memory bound for a
@@ -307,6 +314,9 @@ export class VoiceCarrier {
   private _sendAwaits: number[] = [];
   private _sendsThisLogWindow = 0;
   private _lastSendAtMs: number | null = null;
+  /** Distinct lengths (ms, from the TOC byte) of the packets our encoder
+   *  made, since `takeSendSpread`. Log only. */
+  private _encodedPktMs = new DistinctValues();
   /** Per target, this capture session: frames sent, frames withheld,
    *  and the worst queue since the stats log last took it. */
   private _sendCounters = new Map<PeerId, { framesSent: number; framesHeld: number; peakQueueMs: number }>();
@@ -579,6 +589,15 @@ export class VoiceCarrier {
         return false;
       }
     }
+    let trackRate: number | undefined;
+    try {
+      trackRate = handle.track.getSettings?.().sampleRate;
+    } catch {
+      trackRate = undefined;
+    }
+    this.host?.log(
+      `VoiceCaptureStart codec=${codec.name} ctxRate=${ctx.sampleRate} trackRate=${trackRate ?? '-'}`
+    );
     return true;
   }
 
@@ -653,6 +672,7 @@ export class VoiceCarrier {
 
   private handleEncodedPacket(p: OpusPacket) {
     if (!this.host) return;
+    this._encodedPktMs.add(String(opusPacketDurationMs(p.data) ?? '-'));
     // Read the host's current target set. Empty = nobody to send to.
     const targets = this.host.targets();
     if (targets.size === 0) return;
@@ -865,6 +885,10 @@ export class VoiceCarrier {
     bufMaxMs: number;
     holdMaxMs: number;
     late: { p50: number; p90: number; p99: number } | null;
+    /** Distinct packet lengths (ms, from the TOC byte) that arrived. */
+    pktMs: string | null;
+    /** Distinct decoded blocks, `frames@rate x channels`. */
+    decoded: string | null;
   } | null {
     const st = this.peers.get(peer);
     if (!st) return null;
@@ -873,6 +897,8 @@ export class VoiceCarrier {
       bufMaxMs: st.peakBufMs,
       holdMaxMs: st.peakHoldMs,
       late: latenessPercentiles(st.lateWindow),
+      pktMs: st.pktWindow.take(),
+      decoded: st.decWindow.take(),
     };
     st.lateWindow = [];
     st.peakLateMs = 0;
@@ -938,9 +964,15 @@ export class VoiceCarrier {
   takeSendSpread(): {
     gap: { p50: number; p90: number; p99: number } | null;
     await: { p50: number; p90: number; p99: number } | null;
+    /** Distinct lengths (ms) of the packets our encoder made. */
+    pktMs: string | null;
   } | null {
     if (this._sendsThisLogWindow === 0) return null;
-    const spread = { gap: latenessPercentiles(this._sendGaps), await: latenessPercentiles(this._sendAwaits) };
+    const spread = {
+      gap: latenessPercentiles(this._sendGaps),
+      await: latenessPercentiles(this._sendAwaits),
+      pktMs: this._encodedPktMs.take(),
+    };
     this._sendGaps = [];
     this._sendAwaits = [];
     this._sendsThisLogWindow = 0;
@@ -1338,10 +1370,12 @@ export class VoiceCarrier {
     // the whole receive loop down with one bad frame, as Presence's
     // per-frame try/catch did.
     try {
+      const data = base64ToBytes(frame.data);
+      state.pktWindow.add(String(opusPacketDurationMs(data) ?? '-'));
       state.decoder.decode({
         type: frame.type,
         timestampUs: frame.ts,
-        data: base64ToBytes(frame.data),
+        data,
       });
     } catch (e) {
       console.error('voice: decode failed', e);
@@ -1404,10 +1438,12 @@ export class VoiceCarrier {
       reportLateMs: 0,
       lastTransitSampleMs: -Infinity,
       lateWindow: [],
+      pktWindow: new DistinctValues(),
+      decWindow: new DistinctValues(),
     };
     try {
       state.decoder = codec.createDecoder(
-        (pcm, ts) => this.playPcm(state, peer, pcm, ts),
+        (pcm, ts, decoded) => this.playPcm(state, peer, pcm, ts, decoded),
         (e: unknown) => console.error(`voice: decoder error ${peer.slice(0, 8)}`, e)
       );
     } catch (e) {
@@ -1415,6 +1451,9 @@ export class VoiceCarrier {
       return null;
     }
     this.peers.set(peer, state);
+    this.host?.log(
+      `VoicePlayoutOpen [${peer.slice(0, 8)}] codec=${codec.name} ctxRate=${ctx.sampleRate}`
+    );
     return state;
   }
 
@@ -1427,8 +1466,12 @@ export class VoiceCarrier {
     state: PeerVoiceState,
     peer: PeerId,
     pcm: Float32Array,
-    timestampUs: number
+    timestampUs: number,
+    decoded?: DecodedShape
   ) {
+    state.decWindow.add(
+      `${pcm.length}@${decoded?.sampleRate ?? '-'}x${decoded?.numberOfChannels ?? '-'}`
+    );
     const ctx = this.audioContext;
     if (!ctx) return;
     try {

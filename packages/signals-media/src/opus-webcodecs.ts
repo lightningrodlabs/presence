@@ -12,7 +12,7 @@
  */
 
 import { VOICE_SAMPLE_RATE } from './voice-capture.js';
-import type { OpusCodec, OpusDecoder, OpusEncoder, OpusPacket } from './types.js';
+import type { DecodedShape, OpusCodec, OpusDecoder, OpusEncoder, OpusPacket } from './types.js';
 
 /** WebCodecs types are not in lib.dom for this TS target, so use locals. */
 type AnyEncodedAudioChunk = any;
@@ -85,7 +85,7 @@ export function webCodecsOpus(): OpusCodec | null {
     },
 
     createDecoder(
-      onPcm: (pcm: Float32Array, timestampUs: number) => void,
+      onPcm: (pcm: Float32Array, timestampUs: number, decoded?: DecodedShape) => void,
       onError: (e: unknown) => void
     ): OpusDecoder {
       const dec = new g.AudioDecoder({
@@ -99,7 +99,10 @@ export function webCodecsOpus(): OpusCodec | null {
               // this gives the same result. fall back without specifying format.
               data.copyTo(channel, { planeIndex: 0 });
             }
-            onPcm(channel, data.timestamp);
+            onPcm(channel, data.timestamp, {
+              sampleRate: data.sampleRate,
+              numberOfChannels: data.numberOfChannels,
+            });
           } finally {
             try {
               data.close();
