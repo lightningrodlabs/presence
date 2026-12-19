@@ -155,12 +155,23 @@ export class StandaloneAbout extends LitElement {
         font-size: 14px;
       }
       select {
+        /* WebKitGTK draws a native select with the GTK theme (light) and
+           ignores the background unless appearance is none. */
+        -webkit-appearance: none;
+        appearance: none;
+        color-scheme: dark;
         font: inherit;
-        padding: 4px 8px;
+        padding: 4px 28px 4px 8px;
         border-radius: 6px;
-        background: #2a2f4e;
+        background: #2a2f4e
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c8ddf9' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+          no-repeat right 8px center;
         color: inherit;
         border: 1px solid #444a6e;
+      }
+      option {
+        background: #2a2f4e;
+        color: #c8ddf9;
       }
       button {
         align-self: flex-end;
