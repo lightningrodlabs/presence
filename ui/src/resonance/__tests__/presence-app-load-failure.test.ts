@@ -10,7 +10,6 @@ vi.mock('../../room/logs-graph', () => ({}));
 
 import '../../presence-app';
 import '../rz-switch-frame';
-import { SKIN_KEY } from '../skin';
 
 const mounted: HTMLElement[] = [];
 afterEach(() => {
@@ -20,9 +19,9 @@ afterEach(() => {
 });
 
 async function mountApp(skin: boolean, failing: boolean) {
-  if (skin) window.localStorage.setItem(SKIN_KEY, 'resonance');
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const el = document.createElement('presence-app') as any;
+  el.skin = skin ? 'resonance' : 'classic'; // as <presence-root> passes it
   el.host = {
     kind: 'standalone',
     view: { type: 'main' },
