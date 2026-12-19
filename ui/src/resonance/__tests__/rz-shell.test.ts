@@ -256,6 +256,67 @@ describe('rz-shell', () => {
     ]);
   });
 
+  describe('New room (New-space-room design: name, Shared or Private)', () => {
+    async function openForm() {
+      const { el } = await mountShell();
+      await update(el);
+      (panel(el).shadowRoot.querySelector('[data-segment="rooms"]') as HTMLElement).click();
+      await update(el);
+      const created: unknown[] = [];
+      el.addEventListener('rz-new-room', (e: CustomEvent) => created.push(e.detail));
+      const root = panel(el).shadowRoot as ShadowRoot;
+      return { el, root, created };
+    }
+
+    it('the Rooms segment has a New room button; the Channels segment does not (control)', async () => {
+      const { el } = await mountShell();
+      await update(el);
+      expect(panel(el).shadowRoot.querySelector('.new-room')).toBeNull();
+      (panel(el).shadowRoot.querySelector('[data-segment="rooms"]') as HTMLElement).click();
+      await update(el);
+      expect(panel(el).shadowRoot.querySelector('.new-room')?.textContent).toContain('New room');
+    });
+
+    it('Create room fires rz-new-room with the name, shared by default', async () => {
+      const { el, root, created } = await openForm();
+      (root.querySelector('.new-room') as HTMLElement).click();
+      await update(el);
+      const input = root.querySelector('.new-room-input') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      input.value = '  Drop-in  ';
+      (root.querySelector('.create-room') as HTMLElement).click();
+      expect(created).toEqual([{ name: 'Drop-in', private: false }]);
+    });
+
+    it('Private, then Enter in the name field, fires a private room', async () => {
+      const { el, root, created } = await openForm();
+      (root.querySelector('.new-room') as HTMLElement).click();
+      await update(el);
+      (root.querySelector('[data-kind="private"]') as HTMLElement).click();
+      await update(el);
+      const input = root.querySelector('.new-room-input') as HTMLInputElement;
+      input.value = 'Client room';
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(created).toEqual([{ name: 'Client room', private: true }]);
+    });
+
+    it('an empty name fires nothing and says why; Escape closes the form', async () => {
+      const { el, root, created } = await openForm();
+      (root.querySelector('.new-room') as HTMLElement).click();
+      await update(el);
+      (root.querySelector('.create-room') as HTMLElement).click();
+      await update(el);
+      expect(created).toEqual([]);
+      expect(root.querySelector('.new-room-form .error')?.textContent).toContain('Enter a room name');
+      (root.querySelector('.new-room-input') as HTMLInputElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape' })
+      );
+      await update(el);
+      expect(root.querySelector('.new-room-form')).toBeNull();
+      expect(root.querySelector('.new-room')).not.toBeNull();
+    });
+  });
+
   it('sets data-theme from the stored appearance', async () => {
     window.localStorage.setItem(APPEARANCE_KEY, 'light');
     const { el } = await mountShell();
@@ -338,6 +399,67 @@ describe('presence-app Home arm', () => {
     expect(el._enterRoom).toHaveBeenCalledWith(encodeHashToBase64(new Uint8Array(39).fill(7)));
     expect(el._selectedRoleName).toBe('presence.7');
     await vi.waitFor(() => expect(spaceName).toHaveBeenCalled());
+  });
+
+  describe('rz-new-room makes the room the classic lobby makes', () => {
+    const appInfo = {
+      cell_info: {
+        presence: [
+          { type: CellType.Provisioned, value: { cell_id: [new Uint8Array(39).fill(1), new Uint8Array(39)], dna_modifiers: { network_seed: 'applet-seed' } } },
+        ],
+      },
+    };
+    async function mountForCreate() {
+      window.localStorage.setItem(SKIN_KEY, 'resonance');
+      const createCloneCell = vi.fn(async () => ({
+        clone_id: 'presence.9',
+        cell_id: [new Uint8Array(39).fill(9), new Uint8Array(39)],
+      }));
+      const spaceName = vi.fn(async () => 'Riverside');
+      const el = await mountLobby({
+        spaces: fakeHost().spaces,
+        createCloneCell,
+        spaceName,
+        canCreateSharedRooms: async () => true,
+      });
+      const callZome = vi.fn(async () => null);
+      el.client = { appInfo: vi.fn(async () => appInfo), callZome };
+      el._provisionedCell = { dna_modifiers: { network_seed: 'applet-seed' } };
+      const createDescendentRoom = vi.fn(async () => new Uint8Array(39));
+      el._mainRoomStore = { client: { createDescendentRoom, getAllDescendentRooms: vi.fn(async () => []) } };
+      const shell = el.shadowRoot.querySelector('rz-shell');
+      const fire = (detail: unknown) =>
+        shell.dispatchEvent(new CustomEvent('rz-new-room', { detail, bubbles: true, composed: true }));
+      return { el, fire, createCloneCell, createDescendentRoom, callZome, spaceName };
+    }
+
+    it('shared: a public clone on the group seed, registered in the main room, then the rooms reload', async () => {
+      const { fire, createCloneCell, createDescendentRoom, callZome, spaceName } = await mountForCreate();
+      fire({ name: 'Drop-in', private: false });
+      await vi.waitFor(() => expect(createDescendentRoom).toHaveBeenCalledTimes(1));
+      const [req, isPublic] = (createCloneCell.mock.calls as any[])[0];
+      expect(isPublic).toBe(true);
+      expect(req.name).toBe('Drop-in');
+      expect(req.modifiers.network_seed).toMatch(/^groupRoom#applet-seed#/);
+      expect((createDescendentRoom.mock.calls as any[])[0][0].name).toBe('Drop-in');
+      await vi.waitFor(() => expect(callZome).toHaveBeenCalled());
+      expect((callZome.mock.calls as any[])[0][0].fn_name).toBe('set_room_info');
+      await vi.waitFor(() => expect(spaceName).toHaveBeenCalled());
+    });
+
+    it('private: a private clone on a privateRoom# seed, named by set_room_info, then the rooms reload', async () => {
+      const { fire, createCloneCell, createDescendentRoom, callZome, spaceName } = await mountForCreate();
+      fire({ name: 'Client room', private: true });
+      await vi.waitFor(() => expect(callZome).toHaveBeenCalled());
+      const [req, isPublic] = (createCloneCell.mock.calls as any[])[0];
+      expect(isPublic).toBe(false);
+      expect(req.modifiers.network_seed.startsWith('privateRoom#')).toBe(true);
+      expect(createDescendentRoom).not.toHaveBeenCalled();
+      const info = (callZome.mock.calls as any[])[0][0];
+      expect(info.fn_name).toBe('set_room_info');
+      expect(info.payload.name).toBe('Client room');
+      await vi.waitFor(() => expect(spaceName).toHaveBeenCalled());
+    });
   });
 
   it("with 'resonance' and host.spaces renders rz-shell in place of the current view", async () => {

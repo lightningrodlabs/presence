@@ -358,6 +358,21 @@ export class PresenceApp extends LitElement {
     }
   }
 
+  /** The shell's New room: the classic lobby's creation, then the
+   *  shell's list reloads so the room shows. A failure is reported the way
+   *  the classic form reports it (notifyError) and logged. */
+  private async _createRzRoom(room: { name: string; private: boolean }): Promise<void> {
+    try {
+      const made = room.private
+        ? await this._createPrivateRoomNamed(room.name)
+        : await this._createGroupRoomNamed(room.name);
+      if (made) await this._loadRzRooms();
+    } catch (e) {
+      if (!(e instanceof Error && /Stewards/.test(e.message))) this.notifyError('Could not create the room.');
+      console.warn('Create room failed', e instanceof Error ? e.name : '');
+    }
+  }
+
   /** A room picked in the shell: the same open-or-enter path as the
    *  lobby's room cards, after resolving (or joining) its cell. */
   private async _enterRzRoom(room: Pick<RzRoom, 'roleName' | 'networkSeed'>): Promise<void> {
@@ -825,17 +840,25 @@ export class PresenceApp extends LitElement {
 
   async createPrivateRoom() {
     if (this._pageView !== PageView.Home) return;
+    const roomNameInput = this.shadowRoot?.getElementById(
+      'private-room-name-input'
+    ) as HTMLInputElement | null | undefined;
+    if (!roomNameInput)
+      throw new Error('Room name input field not found in DOM.');
+    if (roomNameInput.value === '' || !roomNameInput.value) {
+      this.notifyError('Room name must not be empty.');
+      return;
+    }
+    if (await this._createPrivateRoomNamed(roomNameInput.value))
+      roomNameInput.value = '';
+  }
+
+  /** The one private-room creation: the classic form and the Resonance
+   *  shell's New room both call it. True when the room was made. */
+  private async _createPrivateRoomNamed(name: string): Promise<boolean> {
+    if (this._pageView !== PageView.Home) return false;
     this._creatingRoom = true;
     try {
-      const roomNameInput = this.shadowRoot?.getElementById(
-        'private-room-name-input'
-      ) as HTMLInputElement | null | undefined;
-      if (!roomNameInput)
-        throw new Error('Room name input field not found in DOM.');
-      if (roomNameInput.value === '' || !roomNameInput.value) {
-        this.notifyError('Room name must not be empty.');
-        return;
-      }
       const randomWords = generateSillyPassword({ wordCount: 5 });
       const clonedCell = await this.host.createCloneCell(
         {
@@ -847,19 +870,19 @@ export class PresenceApp extends LitElement {
         false // This is a private clone
       );
       // Removed while the clone was made: do nothing further here.
-      if (!this.isConnected) return;
+      if (!this.isConnected) return false;
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
       await this.client.appInfo();
       const roomClient = new RoomClient(this.client, clonedCell.clone_id);
       await roomClient.setRoomInfo({
-        name: roomNameInput.value,
+        name,
         icon_src: undefined,
         meta_data: undefined,
       });
       await this.updateRoomLists();
-      roomNameInput.value = '';
       this._creatingRoom = false;
+      return true;
     } catch (e) {
       this._creatingRoom = false;
       throw e;
@@ -867,19 +890,28 @@ export class PresenceApp extends LitElement {
   }
 
   async createGroupRoom() {
+    const roomNameInput = this.shadowRoot?.getElementById(
+      'group-room-name-input'
+    ) as HTMLInputElement | null | undefined;
+    if (!roomNameInput)
+      throw new Error('Group room name input field not found in DOM.');
+    if (roomNameInput.value === '') {
+      this.notifyError('Error: Room name input field must not be empty.');
+      throw new Error('Room name must not be empty.');
+    }
+    if (await this._createGroupRoomNamed(roomNameInput.value))
+      roomNameInput.value = '';
+  }
+
+  /** The one shared-room creation: the classic form and the Resonance
+   *  shell's New room both call it. True when the room was made. */
+  private async _createGroupRoomNamed(name: string): Promise<boolean> {
     this._creatingRoom = true;
     try {
       await this.checkPermission();
-      if (this._pageView !== PageView.Home) return;
-      const roomNameInput = this.shadowRoot?.getElementById(
-        'group-room-name-input'
-      ) as HTMLInputElement | null | undefined;
-      if (!roomNameInput)
-        if (!roomNameInput)
-          throw new Error('Group room name input field not found in DOM.');
-      if (roomNameInput.value === '') {
-        this.notifyError('Error: Room name input field must not be empty.');
-        throw new Error('Room name must not be empty.');
+      if (this._pageView !== PageView.Home) {
+        this._creatingRoom = false;
+        return false;
       }
 
       if (!this._provisionedCell)
@@ -897,12 +929,12 @@ export class PresenceApp extends LitElement {
           modifiers: {
             network_seed: networkSeed,
           },
-          name: roomNameInput.value,
+          name,
         },
         true // This is a public clone
       );
       // Removed while the clone was made: do nothing further here.
-      if (!this.isConnected) return;
+      if (!this.isConnected) return false;
 
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
@@ -912,7 +944,7 @@ export class PresenceApp extends LitElement {
       const descendentRoom = {
         network_seed_appendix: uuid,
         dna_hash: clonedCell.cell_id[0],
-        name: roomNameInput.value,
+        name,
         icon_src: undefined,
         meta_data: undefined,
       };
@@ -921,12 +953,10 @@ export class PresenceApp extends LitElement {
 
       const roomClient = new RoomClient(this.client, clonedCell.clone_id);
       await roomClient.setRoomInfo({
-        name: roomNameInput.value,
+        name,
         icon_src: undefined,
         meta_data: undefined,
       });
-
-      roomNameInput.value = '';
 
       const groupRoomInfo: GroupRoomInfo = {
         room: descendentRoom,
@@ -935,6 +965,7 @@ export class PresenceApp extends LitElement {
       };
       this._groupRooms = [...this._groupRooms, groupRoomInfo];
       this._creatingRoom = false;
+      return true;
     } catch (e) {
       this._creatingRoom = false;
       throw e;
@@ -1536,6 +1567,8 @@ export class PresenceApp extends LitElement {
             .memberCount=${this._rzMemberCount}
             @rz-enter-room=${(e: CustomEvent<Pick<RzRoom, 'roleName' | 'networkSeed'>>) =>
               this._enterRzRoom(e.detail).catch(err => console.warn('Enter room failed', err))}
+            @rz-new-room=${(e: CustomEvent<{ name: string; private: boolean }>) =>
+              this._createRzRoom(e.detail)}
           ></rz-shell>`;
         return html`
           <div
