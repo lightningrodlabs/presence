@@ -291,3 +291,24 @@ describe('call skin: view shape picker', () => {
     expect(settings('classic')).toContain('View Shape');
   });
 });
+
+describe('call skin: an absent button leaves no column', () => {
+  // The stand-alone host has no assets, so the asset button renders nothing;
+  // its empty 74px column was a gap between Hand and Share screen (owner's
+  // run, 2026-12-18).
+  for (const empty of ['', undefined, null]) {
+    it(`a button that renders ${JSON.stringify(empty)} has no slot`, () => {
+      const el = makeView('resonance');
+      el._renderWalButton = () => empty;
+      const host = document.createElement('div');
+      render(el.renderToggles(), host);
+      expect(host.querySelector('[data-skin-key=wal]')).toBeNull();
+      expect(host.querySelector('[data-skin-key=share]')).not.toBeNull();
+    });
+  }
+  it('control: a present button keeps its slot', () => {
+    const host = document.createElement('div');
+    render(makeView('resonance').renderToggles(), host);
+    expect(host.querySelector('[data-skin-key=wal]')).not.toBeNull();
+  });
+});
