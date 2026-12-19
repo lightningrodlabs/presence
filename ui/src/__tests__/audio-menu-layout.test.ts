@@ -7,8 +7,6 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import { render } from 'lit';
 import '../room/room-view';
 import { decideAudioMenuLayout } from '../room/audio-menu-policy';

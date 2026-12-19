@@ -13,31 +13,28 @@
  *    assertion below fails first: the constructor registered for the tag
  *    must be the local class.
  *
- * 2. room-view registers the tag it renders. Before this round room-view
- *    used <agent-avatar> in its template but imported no registration —
- *    the tag resolved only because presence-app transitively loaded
- *    lobby/list-online-agents → lobby/agent-avatar. Any refactor of that
- *    unrelated import chain would have silently turned the logs-graph
- *    avatar into an unknown element (Lit renders unknown tags inert, no
- *    error). Importing ONLY room-view must now be enough to register it.
+ * 2. Importing ONLY room-view registers the tag its subtree renders.
+ *    Before this round room-view used <agent-avatar> in its template but
+ *    imported no registration; the tag resolved only because presence-app
+ *    transitively loaded lobby/list-online-agents → lobby/agent-avatar,
+ *    and Lit renders an unknown tag inert, with no error. Since the logs
+ *    chart was deleted (2026-12-18) room-view's own template renders no
+ *    <agent-avatar>; the Hearth's mention popup does, and imports the
+ *    registration itself (hearth/elements/hearth-mention-popup.ts).
  *
  * Imports are dynamic and ordered: a static `import '../lobby/agent-avatar'`
  * here would register the tag itself and make fact 2 vacuously green — the
  * constructor is captured after loading room-view but before this file
  * touches the lobby module.
  */
-import { describe, it, expect, vi } from 'vitest';
-
-// Same jsdom-import caveat as view-teardown-symmetry.test.ts: logs-graph
-// pulls plotly.js, which does not survive jsdom import.
-vi.mock('../room/logs-graph', () => ({}));
+import { describe, it, expect } from 'vitest';
 
 describe('agent-avatar tag registration', () => {
-  it('room-view alone registers the tag it renders, and the constructor is the local lobby class', async () => {
+  it('room-view alone registers the tag its subtree renders, and the constructor is the local lobby class', async () => {
     await import('../room/room-view');
-    // Captured BEFORE this file imports the lobby module — if room-view
-    // dropped its registration import, this is undefined, not repaired
-    // by the identity lookup below.
+    // Captured BEFORE this file imports the lobby module — if room-view's
+    // subtree dropped its registration import, this is undefined, not
+    // repaired by the identity lookup below.
     const registered = customElements.get('agent-avatar');
     expect(registered).toBeDefined();
 

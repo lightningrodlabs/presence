@@ -9,7 +9,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../room/logs-graph', () => ({}));
 // A spy over the real builder, so one test can make it throw.
 vi.mock('../hearth-host', async importOriginal => {
   const real = await importOriginal<typeof import('../hearth-host')>();

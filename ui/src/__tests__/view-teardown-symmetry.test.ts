@@ -26,11 +26,6 @@
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 
-// logs-graph pulls plotly.js, which does not survive jsdom import; the
-// element is render-only courtesy UI (Phase 5 demotion) and irrelevant to
-// teardown. Everything else loads for real.
-vi.mock('../room/logs-graph', () => ({}));
-
 import '../room/room-view';
 import '../presence-app';
 import '../room/elements/audio-level-meter';

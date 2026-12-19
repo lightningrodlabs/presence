@@ -8,8 +8,6 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import { render } from 'lit';
 import { QUIT_FINALIZE_MAX_MS } from '../room/room-view';
 import { transcriptionController } from '../room/modules/transcription';

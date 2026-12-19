@@ -6,8 +6,6 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import { render } from 'lit';
 import '../room/room-view';
 import {

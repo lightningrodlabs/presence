@@ -8,8 +8,6 @@ import { render } from 'lit';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import '../room/room-view';
 
 function makeView(opts: { phone?: boolean; cameras?: number; cameraOn?: boolean } = {}) {

@@ -24,9 +24,8 @@ import { SIMPLE_EVENT_TAXONOMY } from '../logging';
  * the grep — `streams-store.ts`'s one former case (`errLabel`) was
  * inlined when this test landed; keep emission sites literal.
  *
- * Scope: all of `ui/src` except tests, `logging.ts` itself (declaration,
- * not emission), and `room/logs-graph.ts` (a demoted render-only
- * courtesy view — Phase 5 item 4).
+ * Scope: all of `ui/src` except tests and `logging.ts` itself
+ * (declaration, not emission).
  *
  * The inline snapshot pins the full table so adding, deleting, or
  * reclassifying a type is always a visible, reviewed diff.
@@ -34,10 +33,7 @@ import { SIMPLE_EVENT_TAXONOMY } from '../logging';
 
 const SRC_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const EXCLUDED = [
-  join(SRC_ROOT, 'logging.ts'),
-  join(SRC_ROOT, 'room', 'logs-graph.ts'),
-];
+const EXCLUDED = [join(SRC_ROOT, 'logging.ts')];
 
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];

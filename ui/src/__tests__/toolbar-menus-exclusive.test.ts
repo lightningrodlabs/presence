@@ -3,11 +3,9 @@
  * The five toolbar menus (field report 2026-12-15: a second menu
  * opened beside the first). `_toggleToolbarMenu` is the one toggle.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-
-vi.mock('../room/logs-graph', () => ({}));
 
 const FIELDS = ['_showAudioSources', '_showVideoSources', '_showConnectionMenu', '_showTranscriptionMenu', '_showViewSettings'] as const;
 const KIND = { _showAudioSources: 'audio', _showVideoSources: 'video', _showConnectionMenu: 'connection', _showTranscriptionMenu: 'transcription', _showViewSettings: 'settings' } as const;

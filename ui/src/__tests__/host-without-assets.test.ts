@@ -15,11 +15,8 @@
  * `ContextProvider`, as presence-app and room-container provide them in the
  * app. Each started store is disconnected after its test.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readable } from 'svelte/store';
-
-// plotly.js does not survive jsdom import (see view-teardown-symmetry).
-vi.mock('../room/logs-graph', () => ({}));
 
 import '../room/room-view';
 import '../lobby/shared-room-card';

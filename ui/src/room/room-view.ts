@@ -12,7 +12,6 @@ import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
   mdiForumOutline,
-  mdiChartLine,
   mdiChartBar,
   mdiChevronDown,
   mdiChevronUp,
@@ -27,12 +26,10 @@ import {
   mdiLock,
   mdiMicrophone,
   mdiMicrophoneOff,
-  mdiMinus,
   mdiCubeOutline,
   mdiPaperclip,
   mdiPhoneHangup,
   mdiPencilCircleOutline,
-  mdiCloudDownloadOutline,
   mdiSubtitlesOutline,
   mdiVideo,
   mdiVideoOff,
@@ -54,14 +51,6 @@ import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { AssetStoreContent, WAL, weaveUrlFromWal } from '@theweave/api';
 import './elements/shared-wal-embed';
-// room-view renders <agent-avatar> (logs-graph button); import the
-// registration it depends on directly instead of riding presence-app's
-// transitive lobby import. The tag is OUR lobby/agent-avatar.ts — the
-// profiles library ships an element with the same tag name, and whichever
-// module evaluates second throws on customElements.define. The registry
-// pin in __tests__/agent-avatar-registration.test.ts holds the tag to the
-// local class; never import @holochain-open-dev/profiles/dist/elements/*.
-import '../lobby/agent-avatar';
 
 import { roomStoreContext, streamsStoreContext } from '../contexts';
 import { sharedStyles } from '../sharedStyles';
@@ -94,7 +83,6 @@ import './transcripts/transcript-view';
 import { pubkeyPrefixLabel, transcriptLines } from './transcripts/export';
 import { SpeakerLabels, profileNicknameFetcher } from './transcripts/speaker-labels';
 import { isTranscribing, transcribingAgents } from './transcripts/transcribing-policy';
-import './logs-graph';
 import {
   saveJsonFile,
   formattedDate,
@@ -141,6 +129,12 @@ import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
 import type { PairRelay } from '../peer-link-policy';
 import type { PeerTileState } from '../peer-tile-policy';
+import {
+  describeAbsentPerson,
+  describePresentPerson,
+  groupPeople,
+} from './people-list-policy';
+import { carrierFor } from '../transport/carrier-coverage';
 import type { IntentDiff } from '../intent-diff-policy';
 import {
   bindVideoStream,
@@ -333,6 +327,13 @@ export class RoomView extends LitElement {
   _presentPeers = new StoreSubscriber(
     this,
     () => this.streamsStore._presentPeers,
+    () => [this.streamsStore]
+  );
+
+  /** This user's block list for the call; the people tab's third group. */
+  _blockedAgents = new StoreSubscriber(
+    this,
+    () => this.streamsStore.blockedAgents,
     () => [this.streamsStore]
   );
 
@@ -626,7 +627,7 @@ export class RoomView extends LitElement {
   _autoJoinVideo = readLocalStorage<boolean>('presence:autoJoinVideo', false);
 
   @state()
-  _panelMode: 'assets' | 'people' | 'hearth' = 'assets';
+  _panelMode: 'assets' | 'people' | 'hearth' = 'people';
 
   /** "Show stats per person": the stats overlays on every person's tile,
    *  our own included. */
@@ -686,15 +687,6 @@ export class RoomView extends LitElement {
     if (this._showAttachmentsPanel) this.requestUpdate();
     this._updateGrid();
   };
-
-  @state()
-  _logsGraphEnabled = true;
-
-  @state()
-  _logsGraphMinimized = false;
-
-  @state()
-  _logsGraphAgent: AgentPubKeyB64 | undefined;
 
   @state()
   _showCustomLogDialog = false;
@@ -2207,18 +2199,6 @@ export class RoomView extends LitElement {
     return '[unknown]';
   }
 
-  handleOpenChart(pubkey: AgentPubKeyB64) {
-    // Unset first to remove the existing chart from the DOM
-    this._logsGraphEnabled = false;
-    this._logsGraphAgent = undefined;
-    // Set again to add chart to DOM from scratch. Otherwise, chart may be
-    // a mix between content of old agent and new agent
-    setTimeout(() => {
-      this._logsGraphAgent = pubkey;
-      this._logsGraphEnabled = true;
-    }, 200);
-  }
-
   /**
    * Drags the transcript pane by its title bar (2026-11-20). Positions are viewport coordinates, kept on screen by
    * `clampPanelPosition`. The document listeners live only for the drag;
@@ -2801,9 +2781,7 @@ export class RoomView extends LitElement {
       this.assetStoreContent && this.assetStoreContent.status === 'complete'
         ? this.assetStoreContent.value.linkedFrom.length
         : undefined;
-    const numPeople = Object.values(this._connectionStatuses.value).filter(
-      status => !!status && status.type !== 'Disconnected'
-    ).length;
+    const numPeople = this._peopleGroups().present.length;
     return html`
       <div
         tabindex="0"
@@ -2830,7 +2808,7 @@ export class RoomView extends LitElement {
                 style="transform: rotate(5deg); margin-left: -2px;"
               ></sl-icon>`
           : ''}
-        <div style="margin-bottom: -2px; margin-left: 2px;">${numPeople}</div>
+        <div class="people-count" style="margin-bottom: -2px; margin-left: 2px;">${numPeople}</div>
         <sl-icon
           .src=${wrapPathInSvg(mdiAccount)}
           style="transform: rotate(3deg); margin-left: -2px;"
@@ -2877,178 +2855,89 @@ export class RoomView extends LitElement {
   }
 
   /**
-   * The WebRTC-status diagnostics panel. It partitions known agents by
-   * `_connectionStatuses` — whether a WebRTC negotiation/connection
-   * exists — which is NOT the present predicate: a signals-only peer is
-   * present, holds a tile, and is audible while appearing here as having
-   * no WebRTC link. The headings say so rather than calling this
-   * "Present"/"Absent", which read as a third, contradictory presence
-   * model (PR #4 F4).
+   * The people tab: present people, then known agents who are not
+   * present, then blocked agents. The groups are `groupPeople` and the row
+   * line is `describePresentPerson` (`room/people-list-policy.ts`).
    */
-  renderConnectionStatuses() {
-    const knownAgentsKeysB64 = Object.keys(this._knownAgents.value);
-
-    const webrtcLinkedAgents = knownAgentsKeysB64
-      .filter(pubkeyB64 => {
-        const status = this._connectionStatuses.value[pubkeyB64];
-        return (
-          !!status &&
-          status.type !== 'Disconnected' &&
-          status.type !== 'Blocked'
-        );
-      })
-      .sort((key_a, key_b) => key_a.localeCompare(key_b));
-    const webrtcUnlinkedAgents = knownAgentsKeysB64
-      .filter(pubkeyB64 => {
-        const status = this._connectionStatuses.value[pubkeyB64];
-        return (
-          !status || status.type === 'Disconnected' || status.type === 'Blocked'
-        );
-      })
-      .sort((key_a, key_b) => key_a.localeCompare(key_b));
-    return html`
-      <div
-        class="column"
-        style="padding-left: 10px; align-items: flex-start; margin-top: 10px; height: 100%;"
-      >
-        <div class="column" style="align-items: flex-end;">
-          <div class="connectivity-title">WebRTC link</div>
-          <hr class="divider" />
-        </div>
-        ${webrtcLinkedAgents.length > 0
-          ? repeat(
-              webrtcLinkedAgents,
-              pubkey => pubkey,
-              pubkey => html`
-                <agent-connection-status
-                  style="width: 100%;"
-                  .agentPubKey=${decodeHashFromBase64(pubkey)}
-                  .connectionStatus=${this._connectionStatuses.value[pubkey]}
-                  .appVersion=${this._knownAgents.value[pubkey].appVersion}
-                  @open-chart=${() => this.handleOpenChart(pubkey)}
-                ></agent-connection-status>
-              `
-            )
-          : html`<span
-              style="color: #c3c9eb; font-size: 20px; font-style: italic; margin-top: 10px; opacity: 0.8;"
-              >no WebRTC links.</span
-            >`}
-        ${webrtcUnlinkedAgents.length > 0
-          ? html`
-              <div class="column" style="align-items: flex-end;">
-                <div class="connectivity-title">No WebRTC link</div>
-                <hr class="divider" />
-              </div>
-              ${repeat(
-                webrtcUnlinkedAgents,
-                pubkey => pubkey,
-                pubkey => html`
-                  <agent-connection-status
-                    style="width: 100%;"
-                    .agentPubKey=${decodeHashFromBase64(pubkey)}
-                    .connectionStatus=${this._connectionStatuses.value[pubkey]}
-                    @open-chart=${() => this.handleOpenChart(pubkey)}
-                  ></agent-connection-status>
-                `
-              )}
-            `
-          : html``}
-      </div>
-    `;
+  /** The people tab's groups; the panel button counts the first. */
+  _peopleGroups() {
+    return groupPeople({
+      self: this.streamsStore.myPubKeyB64,
+      known: Object.keys(this._knownAgents.value),
+      present: this._presentPeers.value,
+      blocked: this._blockedAgents.value,
+    });
   }
 
-  renderTrackStatuses(pubkeyB64: AgentPubKeyB64) {
-    const perceivedStreamInfo =
-      this._othersConnectionStatuses.value[pubkeyB64]?.perceivedStreamInfo;
+  renderConnectionStatuses() {
+    const groups = this._peopleGroups();
+    const self = this.streamsStore.myPubKeyB64;
+    const row = (pubkey: AgentPubKeyB64, present: boolean, statusLine: string) => html`
+      <agent-connection-status
+        .agentPubKey=${decodeHashFromBase64(pubkey)}
+        .present=${present}
+        .badges=${present ? this.streamsStore.personBadgesFor(pubkey) : []}
+        .isSelf=${pubkey === self}
+        .statusLine=${statusLine}
+        .appVersion=${pubkey === self
+          ? __APP_VERSION__
+          : this._knownAgents.value[pubkey]?.appVersion}
+      ></agent-connection-status>
+    `;
+    const group = (
+      cls: string,
+      title: string,
+      keys: AgentPubKeyB64[],
+      render: (pubkey: AgentPubKeyB64) => unknown
+    ) =>
+      keys.length === 0
+        ? html``
+        : html`
+            <div class="column people-group ${cls}" style="width: 100%;">
+              <div class="column" style="align-items: flex-end; align-self: flex-start;">
+                <div class="connectivity-title">${title}</div>
+                <hr class="divider" />
+              </div>
+              ${repeat(keys, pubkey => pubkey, render)}
+            </div>
+          `;
     return html`
-      <!-- Audio track icon -->
-      <sl-tooltip
-        hoist
-        class="tooltip-filled"
-        placement="top"
-        content="${streamAndTrackInfoToText(perceivedStreamInfo, 'audio')}"
-        style="--sl-tooltip-background-color: ${streamAndTrackInfoToColor(
-          perceivedStreamInfo,
-          'audio'
-        )};"
+      <div
+        class="column people-tab"
+        style="padding: 0 10px; box-sizing: border-box; width: 100%; align-items: stretch; margin-top: 10px; height: 100%;"
       >
-        <sl-icon
-          style="font-size: 20px; color: ${streamAndTrackInfoToColor(
-            perceivedStreamInfo,
-            'audio'
-          )}"
-          .src=${wrapPathInSvg(mdiMicrophone)}
-        ></sl-icon>
-      </sl-tooltip>
-
-      <!-- Video track icon -->
-      <sl-tooltip
-        hoist
-        class="tooltip-filled"
-        placement="top"
-        content="${streamAndTrackInfoToText(perceivedStreamInfo, 'video')}"
-        style="--sl-tooltip-background-color: ${streamAndTrackInfoToColor(
-          perceivedStreamInfo,
-          'video'
-        )};"
-      >
-        <sl-icon
-          style="font-size: 20px; color: ${streamAndTrackInfoToColor(
-            perceivedStreamInfo,
-            'video'
-          )}"
-          .src=${wrapPathInSvg(mdiVideo)}
-        ></sl-icon>
-      </sl-tooltip>
-
-      <!-- Diagnostic log request button -->
-      ${(() => {
-        const hasReceivedLogs = !!this._receivedDiagnosticLogs?.value?.[pubkeyB64];
-        const pending = this._pendingDiagnosticRequests?.value?.[pubkeyB64];
-        const failed = !!this._failedDiagnosticRequests?.value?.[pubkeyB64];
-        const color = hasReceivedLogs
-          ? '#09b500'
-          : pending
-            ? '#e7a008'
-            : failed
-              ? '#d23030'
-              : '#c3c9eb';
-        const tooltip = hasReceivedLogs
-          ? 'Download merged diagnostic logs'
-          : pending
-            ? `Requesting logs... (attempt ${pending.attempts})`
-            : failed
-              ? 'No response after 3 attempts — click to retry'
-              : 'Request peer diagnostic logs';
-        return html`
-          <sl-tooltip
-            hoist
-            class="tooltip-filled"
-            placement="top"
-            content="${tooltip}"
-          >
-            <sl-icon
-              style="font-size: 18px; color: ${color}; cursor: pointer; margin-top: 2px;"
-              .src=${wrapPathInSvg(mdiCloudDownloadOutline)}
-              @click=${() => {
-                if (hasReceivedLogs) {
-                  // Results consumed once saved: reset the button to requestable.
-                  saveJsonFile(
-                    this._host,
-                    `Presence_diagnostic_${pubkeyB64.slice(0, 8)}_${formattedDate()}.json`,
-                    JSON.stringify(this.streamsStore.exportMergedLogs(pubkeyB64), undefined, 2)
-                  ).then(
-                    () => this.streamsStore.clearReceivedDiagnostics(pubkeyB64),
-                    () => {}
-                  );
-                } else if (!pending) {
-                  this.streamsStore.requestDiagnosticLogs(pubkeyB64);
-                }
-              }}
-            ></sl-icon>
-          </sl-tooltip>
-        `;
-      })()}
+        ${group('present', msg('In the room'), groups.present, pubkey =>
+          row(
+            pubkey,
+            true,
+            pubkey === self
+              ? msg('You')
+              : describePresentPerson({
+              carrier: carrierFor(this._openConnections.value[pubkey]).carrier,
+              tile: this.streamsStore.peerTileFor(pubkey),
+            })
+          )
+        )}
+        ${groups.present.length === 1
+          ? html`<span
+              style="color: #c3c9eb; font-size: 20px; font-style: italic; margin-top: 10px; opacity: 0.8;"
+              >${msg('Nobody else is here.')}</span
+            >`
+          : html``}
+        ${group('absent', msg('Not in the room'), groups.absent, pubkey =>
+          row(
+            pubkey,
+            false,
+            describeAbsentPerson(
+              this._knownAgents.value[pubkey]?.lastSeen,
+              this.streamsStore.clock.now()
+            )
+          )
+        )}
+        ${group('blocked', msg('Blocked'), groups.blocked, pubkey =>
+          row(pubkey, false, msg('blocked'))
+        )}
+      </div>
     `;
   }
 
@@ -3087,6 +2976,27 @@ export class RoomView extends LitElement {
           </div>
         </div>
         <div class="row sidepanel-tabs">
+          <div
+            class="sidepanel-tab ${this._effectivePanelMode() === 'people'
+              ? 'tab-selected'
+              : ''}"
+            tabindex="0"
+            @click=${() => {
+              this._panelMode = 'people';
+            }}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ')
+                this._panelMode = 'people';
+            }}
+          >
+            <div class="row center-content">
+              <sl-icon
+                .src=${wrapPathInSvg(mdiAccount)}
+                style="transform: rotate(2deg); margin-right: 2px;"
+              ></sl-icon>
+              people
+            </div>
+          </div>
           ${this._host.assets
             ? html`<div
                 class="sidepanel-tab assets-tab ${this._effectivePanelMode() ===
@@ -3111,27 +3021,6 @@ export class RoomView extends LitElement {
                 </div>
               </div>`
             : ''}
-          <div
-            class="sidepanel-tab ${this._effectivePanelMode() === 'people'
-              ? 'tab-selected'
-              : ''}"
-            tabindex="0"
-            @click=${() => {
-              this._panelMode = 'people';
-            }}
-            @keypress=${(e: KeyboardEvent) => {
-              if (e.key === 'Enter' || e.key === ' ')
-                this._panelMode = 'people';
-            }}
-          >
-            <div class="row center-content">
-              <sl-icon
-                .src=${wrapPathInSvg(mdiAccount)}
-                style="transform: rotate(2deg); margin-right: 2px;"
-              ></sl-icon>
-              people
-            </div>
-          </div>
           ${this.hearth ? html`<div class="sidepanel-tab hearth-tab ${this._effectivePanelMode() ===
               'hearth'
                 ? 'tab-selected'
@@ -5361,62 +5250,6 @@ export class RoomView extends LitElement {
           </div>
         </div>
       </div>
-      ${this._logsGraphEnabled && this._logsGraphAgent
-        ? html`
-            <div style="position: fixed; bottom: 20px; left: 20px; z-index: 9;">
-              <div style="position: relative;">
-                <div
-                  class="row"
-                  style="position: absolute; top: -25px; right: -25px;"
-                >
-                  <button
-                    class="close-graph-btn"
-                    style="margin-right: 3px;${this._logsGraphMinimized
-                      ? 'display: none;'
-                      : ''}"
-                    @click=${() => {
-                      this._logsGraphMinimized = true;
-                    }}
-                  >
-                    <sl-icon .src=${wrapPathInSvg(mdiMinus)}></sl-icon>
-                  </button>
-                  <button
-                    class="close-graph-btn"
-                    style="${this._logsGraphMinimized ? 'display: none;' : ''}"
-                    @click=${() => {
-                      this._logsGraphEnabled = false;
-                      this._logsGraphMinimized = false;
-                    }}
-                  >
-                    <sl-icon .src=${wrapPathInSvg(mdiClose)}></sl-icon>
-                  </button>
-                </div>
-                <logs-graph
-                  style="border-radius: 5px; ${this._logsGraphMinimized
-                    ? 'display: none;'
-                    : ''}"
-                  .agent=${this._logsGraphAgent}
-                ></logs-graph>
-              </div>
-              <button
-                class="logs-graph-btn"
-                @click=${() => {
-                  this._logsGraphMinimized = false;
-                }}
-                style="${this._logsGraphMinimized ? '' : 'display: none;'}"
-              >
-                <div class="row items-center secondary-font">
-                  <sl-icon .src=${wrapPathInSvg(mdiChartLine)}></sl-icon>
-                  <span style="margin-left: 5px;"> ${msg('Logs Graph')} </span>
-                  <agent-avatar
-                    style="margin-bottom: -12px; margin-left: 5px;"
-                    .agentPubKey=${decodeHashFromBase64(this._logsGraphAgent)}
-                  ></agent-avatar>
-                </div>
-              </button>
-            </div>
-          `
-        : html``}
       ${this._renderTranscriptionPane()}
       <div class="row center-content room-name">
         ${this.private
@@ -7464,32 +7297,6 @@ export class RoomView extends LitElement {
         padding: 10px 4px;
       }
 
-      .close-graph-btn {
-        all: unset;
-        border-radius: 50%;
-        height: 60px;
-        width: 60px;
-        background: #d8d7f3;
-        z-index: 10;
-        cursor: pointer;
-      }
-
-      .close-graph-btn:hover {
-        background: #bdbbf2;
-      }
-
-      .logs-graph-btn {
-        all: unset;
-        padding: 5px 10px;
-        background: #d8d7f3;
-        cursor: pointer;
-        border-radius: 8px;
-      }
-
-      .logs-graph-btn:hover {
-        background: #bdbbf2;
-      }
-
       /* The room's draggable pane (the live transcript): its container,
          title bar and close button. */
       .floating-pane {
@@ -7651,30 +7458,6 @@ export class RoomView extends LitElement {
       }
     `,
   ];
-}
-
-function streamAndTrackInfoToColor(
-  info: StreamAndTrackInfo | undefined,
-  kind: 'audio' | 'video'
-): string {
-  if (!info || !info.stream) return 'gray';
-  const track = info.tracks.find(track => track.kind === kind);
-  if (!track) return 'gray';
-  if (track && !track.muted) return '#0886e7';
-  if (track && track.muted) return '#e7bb08';
-  return 'white';
-}
-
-function streamAndTrackInfoToText(
-  info: StreamAndTrackInfo | undefined,
-  kind: 'audio' | 'video'
-): string | undefined {
-  if (!info || !info.stream) return `No ${kind} WebRTC track`;
-  const track = info.tracks.find(track => track.kind === kind);
-  if (!track) return `No ${kind} WebRTC track`;
-  if (track && !track.muted) return `${kind} WebRTC track in state 1`;
-  if (track && track.muted) return `${kind} WebRTC track in state 2`;
-  return `Unusual ${kind} WebRTC track state: ${track}`;
 }
 
 function streamInfoToTrackStatus(

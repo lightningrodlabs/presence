@@ -7,8 +7,6 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import { PageView } from '../presence-app';
 
 async function mountLobby(host: Record<string, unknown>) {
