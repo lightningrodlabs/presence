@@ -38,9 +38,12 @@ export class RzSwitchFrame extends LitElement {
     resonanceTokens,
     css`
       :host {
+        /* The same box as <rz-shell>, so the switch does not jump. In flow,
+           <presence-app>'s centered column shrank the frame to the sidebar
+           and centered it in the window. */
+        position: fixed;
+        inset: 0;
         display: flex;
-        flex: 1;
-        min-height: 100vh;
         background: var(--bg);
         color: var(--ink);
         font-family: var(--font);
