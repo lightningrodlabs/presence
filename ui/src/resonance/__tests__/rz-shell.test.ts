@@ -404,6 +404,24 @@ describe('rz-shell on a phone (one pane at a time)', () => {
     expect(shown(el)).toEqual({ list: false, panel: true, channel: false });
   });
 
+  it('the channel view is mounted only at the channel level (a hidden one would mark messages read); control: desktop mounts it', async () => {
+    setWidth(390);
+    const { el } = await mountShell();
+    await update(el);
+    expect(channelView(el)).toBeNull();
+    (panel(el).shadowRoot.querySelector('.channel-row') as HTMLElement).click();
+    await update(el);
+    expect(channelView(el)).not.toBeNull();
+    await channelView(el).updateComplete;
+    (channelView(el).shadowRoot.querySelector('.back') as HTMLElement).click();
+    await update(el);
+    expect(channelView(el)).toBeNull();
+    setWidth(1024);
+    const wide = await mountShell();
+    await update(wide.el);
+    expect(channelView(wide.el)).not.toBeNull();
+  });
+
   it('the panel back button pops to the spaces list and opens nothing; the list opens the panel again', async () => {
     setWidth(390);
     const { el, host } = await mountShell();

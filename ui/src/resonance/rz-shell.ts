@@ -169,6 +169,10 @@ export class RzShell extends LitElement {
     const spaceName = this._spaces.find(s => s.appId === current)?.name ?? '';
     const phone = this.layoutController.phone;
     const level = this._phoneLevel;
+    // On a phone the channel pane is hidden until a channel is opened. Its
+    // view is then not mounted: a hidden view still marks incoming messages
+    // read for a channel the user is not looking at.
+    const channelHidden = phone && level !== 'channel';
     return html`
       <rz-space-list
         ?hidden=${phone && level !== 'list'}
@@ -208,8 +212,10 @@ export class RzShell extends LitElement {
           this._newChannel(e.detail.id);
         }}
       ></rz-space-panel>
-      <main class="main" ?hidden=${phone && level !== 'channel'}>
-        ${open && this.channels
+      <main class="main" ?hidden=${channelHidden}>
+        ${channelHidden
+          ? ''
+          : open && this.channels
           ? html`<rz-channel-view
               .hearth=${this.channels}
               .channelId=${open}
