@@ -18,12 +18,13 @@
  * it on the presence tick (`StreamsStore._reconcileSignalsAudio`).
  */
 import { mdiBroadcast } from '@mdi/js';
-import { VoiceCarrier, teeSendTimings, type VoiceHost } from '@lightningrodlabs/signals-media';
+import { VoiceCarrier, teeSendTimings, webCodecsOpus, type VoiceHost } from '@lightningrodlabs/signals-media';
 import { registerModule } from './registry';
 import type { ModuleDefinition } from './types';
 import type { StreamsStore } from '../../streams-store';
 import { MODULE_ID_BY_KIND, mediaHostFor, signalsSendTimings } from './signals-media-host';
 import { screenSendTimings } from './screen-filmstrip';
+import { voiceCodecSource } from './voice-codec';
 
 /** The one voice carrier. The store binds it in `_startMediaControllers`
  *  and drives its capture from `_reconcileSignalsAudio`. */
@@ -32,6 +33,15 @@ export const voiceController = new VoiceCarrier();
 /** Voice is the one writer of voice send timings; each filmstrip carrier
  *  drains its own record, so the voice sends are teed into both. */
 const voiceTimings = teeSendTimings(signalsSendTimings, screenSendTimings);
+
+/** WebCodecs, else the WASM backend (`voice-codec.ts`). One for the page:
+ *  the WASM module loads once. */
+const voiceCodec = voiceCodecSource({
+  webCodecs: webCodecsOpus,
+  loadWasm: () =>
+    import('@lightningrodlabs/signals-media/opus-wasm').then(m => m.wasmOpus()),
+  warn: (message, e) => console.warn(message, e),
+});
 
 export function voiceHostFor(store: StreamsStore): VoiceHost {
   return {
@@ -45,6 +55,7 @@ export function voiceHostFor(store: StreamsStore): VoiceHost {
       return ctx;
     },
     batchEligible: () => store.voiceBatchEligible(),
+    codec: voiceCodec,
   };
 }
 

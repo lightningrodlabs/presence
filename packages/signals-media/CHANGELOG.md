@@ -20,6 +20,13 @@ writing.
   maxSide: number }` and `{ mode: 'fixed'; fps: number; side: number }`, so a
   profile's own ladders fit (the screen's 0.5 fps, its 1280 px side). The
   camera's `FilmstripFps`/`FilmstripCaptureSize` literals are still assignable.
+- `VoiceHost.codec` can return null, which means that the backend is not ready
+  yet. The carrier already treated a null answer that way. It falls back to
+  WebCodecs, does not cache the answer, and asks again at the next received
+  frame and capture start. The type now says so, so a host can load
+  `wasmOpus()` lazily with no cast.
+- `typesVersions` maps the `opus-wasm` subpath to its types, so a TypeScript
+  consumer on `moduleResolution: node` can import it.
 
 ### Fixed
 
