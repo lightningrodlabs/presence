@@ -171,11 +171,27 @@ export class HearthPanel extends LitElement {
       gap: 10px;
     }
     select {
+      /* WebKitGTK draws a native select with the GTK theme (light) and
+         ignores the background unless appearance is none (as .cp-select in
+         room-view and the About box's select). */
+      appearance: none;
+      -webkit-appearance: none;
+      color-scheme: dark;
+      cursor: pointer;
       font: inherit;
-      padding: 2px 6px;
+      padding: 2px 24px 2px 8px;
       border-radius: 6px;
       border: 1px solid var(--line-strong, #ffffff40);
-      background: var(--raised, #2b304a);
+      background-color: var(--raised, #2b304a);
+      background-image: linear-gradient(45deg, transparent 50%, var(--ink, #fff) 50%),
+        linear-gradient(135deg, var(--ink, #fff) 50%, transparent 50%);
+      background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+      color: var(--ink, #fff);
+    }
+    select option {
+      background-color: var(--raised, #2b304a);
       color: var(--ink, #fff);
     }
     hearth-stream-view {
