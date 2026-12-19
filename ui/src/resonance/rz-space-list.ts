@@ -9,6 +9,7 @@ import type { SpaceSummary } from '../host/host';
 import { APP_NAME } from './skin';
 import { avatarColor, initials } from './avatar-color';
 import { rzIcon, rzLogo } from './icon';
+import { RzLayoutController } from './rz-layout';
 
 @customElement('rz-space-list')
 export class RzSpaceList extends LitElement {
@@ -27,6 +28,9 @@ export class RzSpaceList extends LitElement {
 
   @state()
   _query = '';
+
+  /** Reflects `layout` (phone fills the width). */
+  readonly layoutController = new RzLayoutController(this, { reflect: true });
 
   private _fire(name: string, detail: unknown) {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
@@ -75,6 +79,13 @@ export class RzSpaceList extends LitElement {
   }
 
   static styles = css`
+    :host([hidden]) {
+      display: none;
+    }
+    :host([layout='phone']) {
+      width: 100%;
+      border-right: 0;
+    }
     :host {
       display: flex;
       flex-direction: column;

@@ -24,6 +24,7 @@ import type { RzRoom } from './space-rooms';
 import { decideTheme, readAppearance } from './skin';
 import { resonanceTokens } from './tokens';
 import { rzIcon } from './icon';
+import { RzLayoutController } from './rz-layout';
 import { ISSUES_URL, openUrl, tauriBridge } from '../host/standalone-host';
 import '../standalone/standalone-about';
 import './rz-space-list';
@@ -61,6 +62,12 @@ export class RzShell extends LitElement {
   /** The open channel, shown in the main pane. */
   @state()
   selectedChannel: string | undefined;
+
+  /** The pane shown on a phone: the spaces list, the space panel or the channel. */
+  @state()
+  _phoneLevel: 'list' | 'panel' | 'channel' = 'panel';
+
+  readonly layoutController = new RzLayoutController(this, { reflect: true });
 
   @state()
   _spaces: SpaceSummary[] = [];
@@ -129,6 +136,7 @@ export class RzShell extends LitElement {
 
   private _openChannel(id: string) {
     this.selectedChannel = id;
+    this._phoneLevel = 'channel';
     this.dispatchEvent(new CustomEvent('rz-open-channel', { detail: { id }, bubbles: true, composed: true }));
   }
 
@@ -147,7 +155,11 @@ export class RzShell extends LitElement {
 
   private _openSpace(appId: string | null) {
     const spaces = this.host?.spaces;
-    if (!spaces || appId === spaces.current) return;
+    if (!spaces) return;
+    if (appId === spaces.current) {
+      this._phoneLevel = 'panel';
+      return;
+    }
     spaces.open(appId).catch(e => console.warn('Space switch failed', e instanceof Error ? e.name : ''));
   }
 
@@ -155,8 +167,11 @@ export class RzShell extends LitElement {
     const current = this.host?.spaces?.current ?? '';
     const open = this._effectiveChannel();
     const spaceName = this._spaces.find(s => s.appId === current)?.name ?? '';
+    const phone = this.layoutController.phone;
+    const level = this._phoneLevel;
     return html`
       <rz-space-list
+        ?hidden=${phone && level !== 'list'}
         .spaces=${this._spaces}
         .current=${current}
         .myName=${this.host?.ownProfile?.()?.nickname}
@@ -170,6 +185,7 @@ export class RzShell extends LitElement {
         }}
       ></rz-space-list>
       <rz-space-panel
+        ?hidden=${phone && level !== 'panel'}
         .spaceName=${spaceName}
         .memberCount=${this.memberCount}
         .channels=${this._summaries()}
@@ -179,7 +195,9 @@ export class RzShell extends LitElement {
         .nicknameOf=${(agent: string) => this.channels?.nicknameOf(agent)}
         @rz-open-space=${(e: CustomEvent<{ appId: string | null }>) => {
           e.stopPropagation();
-          this._openSpace(e.detail.appId);
+          // The panel's back button: on a phone it pops to the spaces list.
+          if (phone) this._phoneLevel = 'list';
+          else this._openSpace(e.detail.appId);
         }}
         @rz-open-channel=${(e: CustomEvent<{ id: string }>) => {
           e.stopPropagation();
@@ -190,7 +208,7 @@ export class RzShell extends LitElement {
           this._newChannel(e.detail.id);
         }}
       ></rz-space-panel>
-      <main class="main">
+      <main class="main" ?hidden=${phone && level !== 'channel'}>
         ${open && this.channels
           ? html`<rz-channel-view
               .hearth=${this.channels}
@@ -200,6 +218,10 @@ export class RzShell extends LitElement {
               .mainRoomRole=${MAIN_ROOM_ROLE}
               .channelStore=${this.channelStore}
               @rz-channel-read=${() => this._storeVersion++}
+              @rz-back=${(e: Event) => {
+                e.stopPropagation();
+                this._phoneLevel = 'panel';
+              }}
               @rz-start-call=${(e: Event) => {
                 e.stopPropagation();
                 this._startCall();
@@ -240,6 +262,9 @@ export class RzShell extends LitElement {
         color: var(--ink);
         font: 400 14px/1.2 var(--font);
         -webkit-font-smoothing: antialiased;
+      }
+      [hidden] {
+        display: none !important;
       }
       .main {
         flex: 1;

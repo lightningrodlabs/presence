@@ -9,6 +9,7 @@ import type { SpaceSummary } from '../host/host';
 import './rz-space-list';
 import { resonanceTokens } from './tokens';
 import { decideTheme, readAppearance } from './skin';
+import { RzLayoutController } from './rz-layout';
 
 function applyTheme(el: HTMLElement) {
   const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
@@ -22,6 +23,8 @@ export class RzSwitchFrame extends LitElement {
   @property() current = '';
   @property() myName: string | undefined;
 
+  readonly layoutController = new RzLayoutController(this, { reflect: true });
+
   connectedCallback(): void {
     super.connectedCallback();
     applyTheme(this);
@@ -30,7 +33,7 @@ export class RzSwitchFrame extends LitElement {
   render() {
     return html`
       <rz-space-list .spaces=${this.spaces} .current=${this.current} .myName=${this.myName}></rz-space-list>
-      <main></main>
+      <main ?hidden=${this.layoutController.phone}></main>
     `;
   }
 
@@ -51,6 +54,9 @@ export class RzSwitchFrame extends LitElement {
       rz-space-list {
         pointer-events: none;
       }
+      main[hidden] {
+        display: none;
+      }
       main {
         flex: 1;
         background: var(--bg);
@@ -62,6 +68,8 @@ export class RzSwitchFrame extends LitElement {
 @customElement('rz-opening-overlay')
 export class RzOpeningOverlay extends LitElement {
   @property() label = '';
+
+  readonly layoutController = new RzLayoutController(this, { reflect: true });
   /** Width of the sidebar the overlay leaves uncovered. */
   static readonly SIDEBAR_WIDTH_PX = 340;
 
@@ -92,6 +100,9 @@ export class RzOpeningOverlay extends LitElement {
         background: var(--scrim);
         color: var(--ink);
         font: 600 15px/1.3 var(--font);
+      }
+      :host([layout='phone']) {
+        left: 0;
       }
       .spinner {
         width: 28px;
