@@ -189,6 +189,23 @@ describe('call skin styles', () => {
     expect(r).toMatch(/font-size:\s*11px/);
     expect(r).toMatch(/font-weight:\s*600/);
   });
+  it('the toolbar is a full-width bar: --bg-chrome, 1px --line top border, centered, flush bottom', () => {
+    const r = rule('.toggles-panel');
+    expect(r).toContain('var(--bg-chrome)');
+    expect(r).toMatch(/border-top:\s*1px solid var\(--line\)/);
+    expect(r).toMatch(/left:\s*0/);
+    expect(r).toMatch(/right:\s*var\(--side-panel-width, 0px\)/);
+    expect(r).toMatch(/bottom:\s*0/);
+    expect(r).toMatch(/border-radius:\s*0/);
+    expect(r).toMatch(/max-width:\s*none/);
+    expect(r).toMatch(/justify-content:\s*center/);
+  });
+  it('the classic toolbar is still the floating pill (control)', () => {
+    const i = src.indexOf('      .toggles-panel {');
+    const classic = src.slice(i, src.indexOf('}', i));
+    expect(classic).toContain('border-radius: 37px');
+    expect(classic).toContain('background: #0e142c');
+  });
   it('the call stays dark: the tokens are scoped to the skin on the host', () => {
     expect(src).toMatch(/static styles = \[\s*resonanceSkinTokens/);
     expect(src).not.toMatch(/static styles = \[\s*resonanceTokens/);
