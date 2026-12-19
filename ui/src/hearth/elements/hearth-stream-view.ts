@@ -307,7 +307,7 @@ export class HearthStreamView extends LitElement {
     const author = mine ? (hearth?.myNickname() ?? msg('you')) : (hearth?.nicknameOf(message.from) ?? message.from.slice(0, 8));
     const image = message.attachment?.kind === 'image' ? message.attachment : undefined;
     return html`
-      <div class="chat-msg ${mine ? 'mine' : ''}">
+      <div class="chat-msg">
         <span class="chat-avatar" style="background: var(${avatarColor(message.from)})" aria-hidden="true"
           >${initials(author)}</span
         >
@@ -459,6 +459,11 @@ export class HearthStreamView extends LitElement {
       gap: 0;
       padding: 6px 16px;
     }
+    /* Few messages sit at the bottom, as in the design. */
+    :host([variant='chat']) .stream::before {
+      content: '';
+      margin-top: auto;
+    }
     .chat-msg {
       display: flex;
       gap: 10px;
@@ -467,8 +472,9 @@ export class HearthStreamView extends LitElement {
     }
     .chat-avatar {
       flex: none;
-      width: 32px;
-      height: 32px;
+      /* The panel sets 28px; the channel view keeps 32px. */
+      width: var(--chat-avatar-size, 32px);
+      height: var(--chat-avatar-size, 32px);
       border-radius: 50%;
       display: grid;
       place-items: center;

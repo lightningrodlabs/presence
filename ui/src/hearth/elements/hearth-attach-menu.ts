@@ -43,6 +43,14 @@ export class HearthAttachMenu extends LitElement {
   @property({ attribute: false })
   dictationState: DictationState = 'idle';
 
+  /** `resonance` restyles the button as the design's square control. */
+  @property({ reflect: true })
+  skin: 'resonance' | undefined;
+
+  /** The skin's own icon for the button (set by the owner of the skin, so this file imports none). */
+  @property({ attribute: false })
+  icon: unknown;
+
   @query('#file-input')
   private _fileInput!: HTMLInputElement;
 
@@ -112,7 +120,7 @@ export class HearthAttachMenu extends LitElement {
     return html`
       <sl-dropdown placement="top-end" hoist @sl-show=${() => this.requestUpdate()}>
         <button slot="trigger" class="trigger" aria-label=${msg('Add to message')}>
-          <sl-icon .src=${wrapPathInSvg(mdiPlus)}></sl-icon>
+          ${this.icon ?? html`<sl-icon .src=${wrapPathInSvg(mdiPlus)}></sl-icon>`}
         </button>
         <sl-menu @sl-select=${(e: CustomEvent) => this._onSelect(e)}>
           <sl-menu-item value="file">
@@ -144,6 +152,17 @@ export class HearthAttachMenu extends LitElement {
     }
     .trigger:focus-visible {
       outline: 2px solid currentColor;
+    }
+    :host([skin='resonance']) .trigger {
+      width: 40px;
+      height: 40px;
+      border-radius: var(--r-md, 12px);
+      background: var(--raised, #0e142c);
+      color: var(--ink-2, #fff);
+    }
+    :host([skin='resonance']) .trigger.listening {
+      background: var(--danger, #b3261e);
+      color: #fff;
     }
     .trigger.listening {
       background: #b3261e;
