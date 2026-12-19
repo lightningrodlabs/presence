@@ -3873,10 +3873,14 @@ export class RoomView extends LitElement {
    *  same order, each in a column slot that names it (`data-skin-key`), so
    *  `_applySkinLabels` can give it its short label, icon and state. */
   _renderSkinToggles() {
+    // A button that renders nothing (e.g. assets on a host without them)
+    // gets no column, or its empty column is a gap in the bar.
     const slot = (key: string, content: unknown) =>
-      this.skin === 'resonance'
-        ? html`<div class="skin-slot" data-skin-key=${key}>${content}</div>`
-        : content;
+      this.skin !== 'resonance'
+        ? content
+        : content === '' || content === undefined || content === null || content === nothing
+          ? nothing
+          : html`<div class="skin-slot" data-skin-key=${key}>${content}</div>`;
     return html`
       <div class="toggles-panel">
         ${slot('mic', this._renderMicButton())}
