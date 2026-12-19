@@ -8082,11 +8082,20 @@ export class RoomView extends LitElement {
       /* The Resonance call skin (stand-alone app). resonanceSkinTokens sets the
          dark token values on this host, under the skin only, and the page's appearance never
          reaches the call: it stays dark in both. */
+      /* The design's bar: full width along the bottom of the call area (left
+         of the docked side panel), flush to the edge. toolbarReserve reads
+         its measured top, so the layout follows its height. */
       :host([skin='resonance']) .toggles-panel {
-        background: var(--surface);
-        border-radius: var(--r-xl);
+        left: 0;
+        right: var(--side-panel-width, 0px);
+        bottom: 0;
+        max-width: none;
+        justify-content: center;
+        background: var(--bg-chrome);
+        border-top: 1px solid var(--line);
+        border-radius: 0;
         box-shadow: none;
-        padding-bottom: 24px;
+        padding: 8px 10px calc(24px + env(safe-area-inset-bottom, 0px));
         font-family: var(--font);
       }
       :host([skin='resonance']) {
