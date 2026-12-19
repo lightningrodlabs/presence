@@ -50,6 +50,18 @@ writing.
 
 ### Added
 
+- Voice shape logging. `opusPacketDurationMs` reads a packet's audio length
+  from its TOC byte. `takeReceivePeaks` returns `pktMs` (the lengths of the
+  packets that arrived) and `decoded` (the decoded blocks as
+  `frames@rate x channels`), and `takeSendSpread` returns `pktMs` (the lengths
+  our encoder made). The decoder's `onPcm` gains an optional third argument,
+  `DecodedShape`, which the WebCodecs backend fills from the `AudioData`. The
+  carrier logs `VoiceCaptureStart codec= ctxRate= trackRate=` at each capture
+  start and `VoicePlayoutOpen [peer] codec= ctxRate=` when a sender's voice
+  first arrives. Log only: no wire change and no playout change. Added to find
+  why a receiver's playout buffer stayed full while packets arrived on time
+  (2026-12-19 call).
+
 - `voiceCaptureWorkletUrl()`: the URL of the worklet module `VoiceCapture`
   needs, for a host that runs a `VoiceCapture` of its own. Presence uses it to
   read the microphone for transcription where the browser has no

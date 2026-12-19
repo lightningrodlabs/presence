@@ -124,7 +124,19 @@ export interface OpusCodec {
     onError: (e: unknown) => void
   ): OpusEncoder;
   createDecoder(
-    onPcm: (pcm: Float32Array, timestampUs: number) => void,
+    onPcm: (pcm: Float32Array, timestampUs: number, decoded?: DecodedShape) => void,
     onError: (e: unknown) => void
   ): OpusDecoder;
+}
+
+/**
+ * What the decoder actually produced for one block, where the backend can
+ * tell (WebCodecs: the `AudioData`'s own fields). The carrier plays `pcm`
+ * as mono at `VOICE_SAMPLE_RATE` whatever this says; it is logged so a
+ * backend that decodes at another rate or channel count shows in the
+ * stats record. Log only.
+ */
+export interface DecodedShape {
+  sampleRate: number;
+  numberOfChannels: number;
 }

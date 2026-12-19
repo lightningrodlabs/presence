@@ -19,6 +19,7 @@ export type {
   FilmstripHost,
   VoiceRxStats,
   OpusPacket,
+  DecodedShape,
   OpusEncoder,
   OpusDecoder,
   OpusCodec,
@@ -132,6 +133,7 @@ export {
 } from './voice-capture.js';
 
 export { webCodecsOpus } from './opus-webcodecs.js';
+export { opusPacketDurationMs } from './opus-toc.js';
 
 export {
   FilmstripCarrier,
