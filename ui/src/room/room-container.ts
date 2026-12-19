@@ -64,6 +64,10 @@ export class RoomContainer extends LitElement {
   @property()
   wal!: WAL;
 
+  /** The call's skin, passed through to room-view. */
+  @property()
+  skin: 'classic' | 'resonance' = 'classic';
+
   @state()
   _private = false;
 
@@ -282,6 +286,7 @@ export class RoomContainer extends LitElement {
     if (this.loading) return html``;
     return html`
       <room-view
+        skin=${this.skin}
         ?private=${this._private}
         .wal=${this.wal}
         .hearth=${this.roomHearth}

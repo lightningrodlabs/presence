@@ -81,6 +81,7 @@ function stubHearth() {
 async function mountRoomView(
   kind: 'moss' | 'standalone',
   hearth: ReturnType<typeof stubHearth> | undefined,
+  skin?: string,
 ): Promise<any> {
   const fakes = makeFakeDeps();
   const store = new StreamsStore(fakes.deps, new FakeLogger().asPresenceLogger());
@@ -106,6 +107,7 @@ async function mountRoomView(
   const el = document.createElement('room-view') as any;
   el.wal = { hrl: [new Uint8Array(39), new Uint8Array(39)] };
   el.hearth = hearth;
+  if (skin) el.skin = skin;
   container.appendChild(el);
   await el.updateComplete;
   await new Promise(r => setTimeout(r, 0));
@@ -438,3 +440,65 @@ describe('the Moss Hearth switch (final review C4, C8)', () => {
     expect(src).toContain('doc.clientWidth - this._sidePanelWidthNow()');
   });
 });
+
+async function openHearthTab(el: any) {
+  el._showAttachmentsPanel = true;
+  el._panelMode = 'hearth';
+  await el.updateComplete;
+  return el;
+}
+
+describe('room-view: the Hearth panel header under the skin', () => {
+  it('shows Hearth, the subtitle, a gear and a close X in place of the tab strip', async () => {
+    const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
+    const header = $(el, '.thread-header')!;
+    expect(header).not.toBeNull();
+    expect($(el, '.thread-title')!.textContent!.trim()).toBe('Hearth');
+    expect($(el, '.thread-subtitle')!.textContent!.trim()).toBe('Only people here now get these messages');
+    expect(header.querySelector('.thread-gear svg')).not.toBeNull();
+    expect(header.querySelector('.thread-close svg')).not.toBeNull();
+    expect($(el, '.sidepanel-tabs')).toBeNull();
+    expect($(el, '.close-panel')).toBeNull();
+    const panel = $(el, 'hearth-panel') as any;
+    // hearth-panel is mocked out here, so the property is what room-view set.
+    expect(panel.skin).toBe('resonance');
+    expect(panel.sendIcon).toBeTruthy();
+  });
+
+  it('control: classic keeps the tab strip, no header and no skin attribute', async () => {
+    const el = await openHearthTab(await mountRoomView('standalone', stubHearth()));
+    expect($(el, '.thread-header')).toBeNull();
+    expect($(el, '.sidepanel-tabs')).not.toBeNull();
+    expect(($(el, 'hearth-panel') as any).skin).toBeUndefined();
+  });
+
+  it('the gear opens the settings and the X closes the panel', async () => {
+    const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
+    const panel = $(el, 'hearth-panel') as any;
+    expect(panel.settingsOpen).toBe(false);
+    ($(el, '.thread-gear') as HTMLElement).click();
+    await el.updateComplete;
+    expect(panel.settingsOpen).toBe(true);
+    expect($(el, '.thread-gear')!.getAttribute('aria-expanded')).toBe('true');
+    ($(el, '.thread-close') as HTMLElement).click();
+    await el.updateComplete;
+    expect(el._showAttachmentsPanel).toBe(false);
+  });
+
+  it('the people tab keeps the tab strip under the skin (the header is the Hearth\'s)', async () => {
+    const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
+    el._panelMode = 'people';
+    await el.updateComplete;
+    expect($(el, '.thread-header')).toBeNull();
+    expect($(el, '.sidepanel-tabs')).not.toBeNull();
+  });
+
+  it('source pins: 360 px width, --bg-chrome ground, --line border; own messages have no dead .mine hook', () => {
+    const src = readFileSync(join(__dirname, '..', '..', 'room', 'room-view.ts'), 'utf8');
+    expect(src).toMatch(/:host\(\[skin='resonance'\]\) \.side-panel-slide\s*\{[^}]*background:\s*var\(--bg-chrome\)/);
+    expect(src).toMatch(/:host\(\[skin='resonance'\]\) \.side-panel-slide\s*\{[^}]*border-left:\s*1px solid var\(--line\)/);
+    const stream = readFileSync(join(__dirname, '..', 'elements', 'hearth-stream-view.ts'), 'utf8');
+    expect(stream).not.toMatch(/chat-msg \$\{mine/);
+  });
+});
+

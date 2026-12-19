@@ -164,7 +164,7 @@ export class RoomHearth {
    * now. The returned promise does not wait for the send; a rejected send is
    * logged, and the message stays unconfirmed for that peer.
    */
-  async sendText(text: string, attachment?: Attachment): Promise<void> {
+  async sendText(text: string, attachment?: Attachment, channel?: string): Promise<void> {
     if (this.stopped) return;
     const body = text.trim().slice(0, MAX_MESSAGE_CHARACTERS);
     if (body === '' && !attachment) return;
@@ -177,6 +177,7 @@ export class RoomHearth {
       created,
       text: body,
       ...(attachment ? { attachment } : {}),
+      ...(channel !== undefined ? { channel } : {}),
       from: this.host.myPubKey,
       received: now,
     };
@@ -257,6 +258,7 @@ export class RoomHearth {
           created: chunk.created,
           text: chunk.text,
           ...(chunk.attachment ? { attachment: chunk.attachment } : {}),
+          ...(chunk.ch !== undefined ? { channel: chunk.ch } : {}),
           from,
           received: now,
         });
@@ -383,5 +385,6 @@ function toChunk(m: HearthMessage): HearthChunk {
     created: m.created,
     text: m.text,
     ...(m.attachment ? { attachment: m.attachment } : {}),
+    ...(m.channel !== undefined ? { ch: m.channel } : {}),
   };
 }
