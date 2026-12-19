@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-vi.mock('../../room/logs-graph', () => ({}));
 
 import { makeFakeHearthHost, wirePair } from '../../hearth/hearth-host.testing';
 import { RoomHearth } from '../../hearth/room-hearth';

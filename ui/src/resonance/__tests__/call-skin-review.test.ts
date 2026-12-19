@@ -8,7 +8,6 @@ import { html, render, nothing } from 'lit';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-vi.mock('../../room/logs-graph', () => ({}));
 
 import '../../room/room-view';
 
@@ -18,6 +17,11 @@ function view(skin: string | undefined) {
   if (skin) el.skin = skin;
   el._host = { kind: 'standalone', assets: undefined };
   el._connectionStatuses = { value: {} };
+  // The panel button counts the people tab's present group (_peopleGroups).
+  el.streamsStore = { myPubKeyB64: 'uhCAkSelf' };
+  el._knownAgents = { value: {} };
+  el._presentPeers = { value: [] };
+  el._blockedAgents = { value: [] };
   el._hearthUnread = { count: 0, mentioned: false };
   el.hearth = {} as any;
   return el;
