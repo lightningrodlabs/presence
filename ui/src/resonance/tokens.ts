@@ -1,4 +1,4 @@
-import { css } from 'lit';
+import { css, unsafeCSS } from 'lit';
 
 /**
  * The design's token appendix (Style-sheet-2, "Appendix: tokens as CSS"),
@@ -60,3 +60,15 @@ export const resonanceSkinTokens = css`
     --shadow-sheet: 0 -20px 60px #000000aa;  --shadow-modal: 0 24px 64px #000000aa;
   }
 `;
+
+/**
+ * Both token blocks of `resonanceTokens`, scoped to `:host([skin='resonance'])`,
+ * for a host that renders both skins and follows the appearance
+ * (`<standalone-home>`): unscoped, the tokens would also reach the classic
+ * screen's children. Derived from `resonanceTokens`, so there is one copy.
+ */
+export const resonanceScopedTokens = unsafeCSS(
+  resonanceTokens.cssText
+    .replace(':host {', ":host([skin='resonance']) {")
+    .replace(":host([data-theme='light'])", ":host([skin='resonance'][data-theme='light'])")
+);

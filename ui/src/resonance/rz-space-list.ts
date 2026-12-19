@@ -21,6 +21,10 @@ export class RzSpaceList extends LitElement {
   @property()
   myName: string | undefined;
 
+  /** The name opens an editor (`rz-edit-name`): the stand-alone home. */
+  @property({ type: Boolean })
+  nameEditable = false;
+
   @state()
   _query = '';
 
@@ -61,7 +65,11 @@ export class RzSpaceList extends LitElement {
       </div>
       <footer>
         <span class="me-avatar" style="background: var(${avatarColor(me)})">${initials(me)}</span>
-        <span class="me">${me}</span>
+        ${this.nameEditable
+          ? html`<button class="me me-btn" title="Change your name" @click=${() => this._fire('rz-edit-name', {})}>${me}</button>`
+          : html`<span class="me">${me}</span>`}
+        <button class="icon-btn about-btn" aria-label="About" title="About"
+          @click=${() => this._fire('rz-open-about', {})}>${rzIcon('settings', 20)}</button>
       </footer>
     `;
   }
@@ -200,7 +208,18 @@ export class RzSpaceList extends LitElement {
       font-size: 11px;
     }
     .me {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: left;
       font: 700 15px/1.2 var(--font);
+    }
+    .about-btn {
+      width: 36px;
+      height: 36px;
+      background: none;
     }
   `;
 }

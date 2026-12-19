@@ -319,4 +319,17 @@ describe('presence-app Home arm', () => {
     view.dispatchEvent(new CustomEvent('rz-start-call', { bubbles: true, composed: true }));
     expect(entered).toEqual([{ roleName: 'presence' }]);
   });
+
+  it('the sidebar gear opens About inside a space; closing removes it (control: closed at rest)', async () => {
+    const { el } = await mountShell();
+    await update(el);
+    expect(el.shadowRoot.querySelector('standalone-about')).toBeNull();
+    list(el).shadowRoot.querySelector('.about-btn').click();
+    await el.updateComplete;
+    const about = el.shadowRoot.querySelector('standalone-about');
+    expect(about).not.toBeNull();
+    about.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('standalone-about')).toBeNull();
+  });
 });

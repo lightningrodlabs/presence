@@ -24,9 +24,14 @@ import type { RzRoom } from './space-rooms';
 import { decideTheme, readAppearance } from './skin';
 import { resonanceTokens } from './tokens';
 import { rzIcon } from './icon';
+import { ISSUES_URL, openUrl, tauriBridge } from '../host/standalone-host';
+import '../standalone/standalone-about';
 import './rz-space-list';
 import './rz-space-panel';
 import './rz-channel-view';
+
+declare const __APP_VERSION__: string;
+declare const __APP_BUILD__: string;
 
 /** The role of a space's main room. */
 const MAIN_ROOM_ROLE = 'presence';
@@ -55,6 +60,10 @@ export class RzShell extends LitElement {
 
   @state()
   _spaces: SpaceSummary[] = [];
+
+  /** The About dialog, opened from the sidebar's gear. */
+  @state()
+  _aboutOpen = false;
 
   @state()
   _messages: HearthMessage[] = [];
@@ -151,6 +160,10 @@ export class RzShell extends LitElement {
           e.stopPropagation();
           this._openSpace(e.detail.appId);
         }}
+        @rz-open-about=${(e: Event) => {
+          e.stopPropagation();
+          this._aboutOpen = true;
+        }}
       ></rz-space-list>
       <rz-space-panel
         .spaceName=${spaceName}
@@ -190,6 +203,18 @@ export class RzShell extends LitElement {
             ></rz-channel-view>`
           : html`<div class="placeholder">${rzIcon('chat', 40)}<span>Pick a channel or a room.</span></div>`}
       </main>
+      ${this._aboutOpen
+        ? html`<standalone-about
+            .version=${__APP_VERSION__}
+            .build=${__APP_BUILD__}
+            .issuesUrl=${ISSUES_URL}
+            .openIssues=${() => {
+              const bridge = tauriBridge();
+              return bridge ? openUrl(bridge, ISSUES_URL) : Promise.reject(new Error('The Presence app bridge is missing.'));
+            }}
+            @close=${() => (this._aboutOpen = false)}
+          ></standalone-about>`
+        : ''}
     `;
   }
 
