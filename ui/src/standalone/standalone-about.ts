@@ -9,6 +9,7 @@
 import { LitElement, css, html } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { sharedStyles } from '../sharedStyles';
+import { readSkin, SKIN_KEY, type Skin } from '../resonance/skin';
 
 export const COPYRIGHT_COPY = '© 2023–2026 Lightningrod Labs';
 export const LICENSE_COPY = 'Licensed under the Cryptographic Autonomy License version 1.0 (CAL-1.0).';
@@ -25,6 +26,19 @@ export class StandaloneAbout extends LitElement {
   @property() issuesUrl = '';
   /** Opens the issue tracker in the system browser. */
   @property({ attribute: false }) openIssues!: () => Promise<void>;
+
+  /** Where the look is stored (`presence:skin`). */
+  @property({ attribute: false }) storage: Storage = window.localStorage;
+  /** Reloads the page after a look change: the skin is read once per
+   *  page load. A seam so tests do not reload jsdom. */
+  @property({ attribute: false }) reload: () => void = () => window.location.reload();
+
+  private _setLook(e: Event) {
+    const next = (e.target as HTMLSelectElement).value as Skin;
+    if (next === readSkin(this.storage)) return;
+    this.storage.setItem(SKIN_KEY, next);
+    this.reload();
+  }
 
   private _close() {
     this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
@@ -72,6 +86,13 @@ export class StandaloneAbout extends LitElement {
             >
           </div>
           <div class="small">Include the version and build above in a report.</div>
+          <label class="look">
+            Look
+            <select id="about-look" .value=${readSkin(this.storage)} @change=${(e: Event) => this._setLook(e)}>
+              <option value="classic" ?selected=${readSkin(this.storage) === 'classic'}>Classic</option>
+              <option value="resonance" ?selected=${readSkin(this.storage) === 'resonance'}>Resonance</option>
+            </select>
+          </label>
           <button id="about-close" @click=${() => this._close()}>Close</button>
         </div>
       </div>
@@ -98,8 +119,8 @@ export class StandaloneAbout extends LitElement {
         gap: 10px;
         max-width: 420px;
         width: 100%;
-        background: #383d5c;
-        color: #c8ddf9;
+        background: var(--surface, #383d5c);
+        color: var(--ink, #c8ddf9);
         border-radius: 12px;
         padding: 16px;
         box-sizing: border-box;
@@ -126,6 +147,20 @@ export class StandaloneAbout extends LitElement {
       }
       a {
         color: #c8ddf9;
+      }
+      .look {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 14px;
+      }
+      select {
+        font: inherit;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: #2a2f4e;
+        color: inherit;
+        border: 1px solid #444a6e;
       }
       button {
         align-self: flex-end;
