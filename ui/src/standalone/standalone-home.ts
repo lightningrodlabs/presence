@@ -121,10 +121,18 @@ export class StandaloneHome extends LitElement {
     this._unsubProfile = own.subscribe(() => {
       this._profile = own.get();
     });
+    window.addEventListener('keydown', this._onModalKey);
     void this._load();
   }
 
+  /** Escape closes the add-space modal (the About box has its own handler;
+   *  the name form is required and has none). */
+  private _onModalKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this._addOpen && !this._aboutOpen) this._addOpen = false;
+  };
+
   disconnectedCallback(): void {
+    window.removeEventListener('keydown', this._onModalKey);
     if (this._scanning) {
       this._setSeeThrough(false);
       void codeScanner(this.bridge).cancel().catch(() => {});
@@ -591,16 +599,7 @@ export class StandaloneHome extends LitElement {
             ? this._renderNameForm()
             : this._renderSpaces()}
       </div>
-      ${this._aboutOpen
-        ? html`<standalone-about
-            .skin=${this.skin}
-            .version=${__APP_VERSION__}
-            .build=${__APP_BUILD__}
-            .issuesUrl=${ISSUES_URL}
-            .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
-            @close=${() => this._closeAbout()}
-          ></standalone-about>`
-        : ''}
+      ${this._renderAbout()}
     `;
   }
 

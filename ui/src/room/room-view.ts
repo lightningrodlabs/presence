@@ -519,7 +519,13 @@ export class RoomView extends LitElement {
     });
   }
 
+  /** The last visible choice, for turning the own video back on from
+   *  "Show my own video" (null until the user hid it from a visible one). */
+  _selfViewBeforeHidden: SelfViewMode | null = null;
+
   set _selfView(mode: SelfViewMode) {
+    const current = this._selfView;
+    if (mode === 'hidden' && current !== 'hidden') this._selfViewBeforeHidden = current;
     this._selfViewChoice = mode;
     writeLocalStorage('presence:selfView', mode);
   }
@@ -3941,8 +3947,14 @@ export class RoomView extends LitElement {
     const mic = currentDevice(this._audioInputDevices.value ?? [], this._audioInputId.value, 'audio');
     const cam = currentDevice(this._videoInputDevices.value ?? [], this._videoInputId.value, 'video');
     const ownVideo = this._selfView !== 'hidden';
+    const toggleStats = () => {
+      this._showConnectionDetails = !this._showConnectionDetails;
+    };
+    const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
+    const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
+    const logsDot = pending > 0 ? 'pending' : received > 0 ? 'ready' : null;
     const toggleOwnVideo = () => {
-      this._selfView = ownVideo ? 'hidden' : 'thumbnail';
+      this._selfView = ownVideo ? 'hidden' : (this._selfViewBeforeHidden ?? 'thumbnail');
     };
     return html`
       <div class="sheet-scrim" @click=${() => this._closeMoreSheet()}></div>
@@ -3972,6 +3984,27 @@ export class RoomView extends LitElement {
           <span class="row-tile">${rzIcon('eye', 20)}</span>
           <span class="row-text"><span class="row-title">${msg('Show my own video')}</span></span>
           <span class="switch ${ownVideo ? 'on' : ''}"><span class="knob"></span></span>
+        </div>
+        <div
+          class="skin-row show-stats"
+          tabindex="0"
+          role="switch"
+          aria-checked=${this._showConnectionDetails ? 'true' : 'false'}
+          @click=${toggleStats}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleStats();
+          }}
+        >
+          <span class="row-tile">${rzIcon('activity', 20)}</span>
+          <span class="row-text"
+            ><span class="row-title">${msg('Show stats per person')}</span
+            >${logsDot
+              ? html`<span class="row-sub logs-status ${logsDot}"
+                  >${logsDot === 'pending' ? msg('Requesting logs') : msg('Logs ready to download')}</span
+                >`
+              : nothing}</span
+          >
+          <span class="switch ${this._showConnectionDetails ? 'on' : ''}"><span class="knob"></span></span>
         </div>
         ${row('transcription', 'file', msg('Transcript'), msg('Live and past transcripts'))}
         ${row('connection', 'activity', msg('Connection'), msg('Details and logs, for troubleshooting'))}
@@ -5697,7 +5730,7 @@ export class RoomView extends LitElement {
           : html``}
         ${this.roomName()}
         ${this.skin === 'resonance'
-          ? html`<div class="room-people">${this._presentPeers.value.length + 1} ${msg('people')}</div>`
+          ? html`<div class="room-people">${this._presentPeers.value.length + 1} ${this._presentPeers.value.length + 1 === 1 ? msg('person') : msg('people')}</div>`
           : nothing}
       </div>
       ${this._renderTranscriptionRequestPrompt()}
@@ -8292,18 +8325,18 @@ function skinButton(
   off: boolean,
 ): { label: string; icon: RzIconName; toggle: boolean } | undefined {
   switch (key) {
-    case 'mic': return { label: off ? 'Unmute' : 'Mute', icon: off ? 'micoff' : 'mic', toggle: false };
-    case 'camera': return { label: 'Camera', icon: off ? 'videooff' : 'video', toggle: false };
-    case 'hand': return { label: 'Hand', icon: 'hand', toggle: true };
-    case 'wal': return { label: 'Asset', icon: 'clip', toggle: true };
-    case 'share': return { label: 'Share screen', icon: 'share', toggle: true };
-    case 'timer': return { label: 'Timer', icon: 'timer', toggle: true };
-    case 'hearth': return { label: 'Thread', icon: 'chat', toggle: true };
-    case 'transcribe': return { label: 'Transcribe', icon: 'file', toggle: true };
-    case 'stats': return { label: 'Stats', icon: 'activity', toggle: true };
-    case 'settings': return { label: 'More', icon: 'more', toggle: false };
-    case 'more': return { label: 'More', icon: 'more', toggle: false };
-    case 'leave': return { label: 'Leave', icon: 'leave', toggle: false };
+    case 'mic': return { label: off ? msg('Unmute') : msg('Mute'), icon: off ? 'micoff' : 'mic', toggle: false };
+    case 'camera': return { label: msg('Camera'), icon: off ? 'videooff' : 'video', toggle: false };
+    case 'hand': return { label: msg('Hand'), icon: 'hand', toggle: true };
+    case 'wal': return { label: msg('Asset'), icon: 'clip', toggle: true };
+    case 'share': return { label: msg('Share screen'), icon: 'share', toggle: true };
+    case 'timer': return { label: msg('Timer'), icon: 'timer', toggle: true };
+    case 'hearth': return { label: msg('Thread'), icon: 'chat', toggle: true };
+    case 'transcribe': return { label: msg('Transcribe'), icon: 'file', toggle: true };
+    case 'stats': return { label: msg('Stats'), icon: 'activity', toggle: true };
+    case 'settings': return { label: msg('More'), icon: 'more', toggle: false };
+    case 'more': return { label: msg('More'), icon: 'more', toggle: false };
+    case 'leave': return { label: msg('Leave'), icon: 'leave', toggle: false };
     default: return undefined;
   }
 }
