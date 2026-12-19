@@ -75,6 +75,9 @@ export async function loadSpaceRooms(input: {
   ];
 }
 
+/** Joins in flight by network seed: a second click on the same unjoined room shares the first's clone. */
+const joinsInFlight = new Map<string, Promise<{ roleName: RoleName; dnaHashB64: string }>>();
+
 /**
  * The cell a listed room enters: its role name and DNA hash. A shared room
  * not joined yet is joined first, with a public clone, as the shared room
@@ -86,21 +89,13 @@ export async function resolveRzRoom(
   room: { roleName: RoleName | undefined; networkSeed?: string }
 ): Promise<{ roleName: RoleName; dnaHashB64: string }> {
   if (room.roleName === undefined) {
-    if (!room.networkSeed) throw new Error('A room with no cell needs a network seed.');
-    // The list may predate a first join: a clone with this seed is the room.
-    const appInfo = await client.appInfo();
-    if (!appInfo) throw new Error('AppInfo is null');
-    const existing = getCellTypes(appInfo).cloned.find(
-      c => c.dna_modifiers.network_seed === room.networkSeed
-    );
-    if (existing) return { roleName: existing.clone_id, dnaHashB64: encodeHashToBase64(existing.cell_id[0]) };
-    const cell = await host.createCloneCell(
-      { role_name: MAIN_ROOM_ROLE, modifiers: { network_seed: room.networkSeed } },
-      true
-    );
-    // Refresh the client's cached app info so the new role name resolves.
-    await client.appInfo();
-    return { roleName: cell.clone_id, dnaHashB64: encodeHashToBase64(cell.cell_id[0]) };
+    const seed = room.networkSeed;
+    if (!seed) throw new Error('A room with no cell needs a network seed.');
+    const running = joinsInFlight.get(seed);
+    if (running) return running;
+    const join = joinRoom(client, host, seed).finally(() => joinsInFlight.delete(seed));
+    joinsInFlight.set(seed, join);
+    return join;
   }
   const appInfo = await client.appInfo();
   if (!appInfo) throw new Error('AppInfo is null');
@@ -111,4 +106,25 @@ export async function resolveRzRoom(
   const cell = cells.cloned.find(c => c.clone_id === room.roleName);
   if (!cell) throw new Error(`No cell for room ${room.roleName}`);
   return { roleName: cell.clone_id, dnaHashB64: encodeHashToBase64(cell.cell_id[0]) };
+}
+
+async function joinRoom(
+  client: AppClient,
+  host: Pick<PresenceHost, 'createCloneCell'>,
+  networkSeed: string
+): Promise<{ roleName: RoleName; dnaHashB64: string }> {
+    // The list may predate a first join: a clone with this seed is the room.
+    const appInfo = await client.appInfo();
+    if (!appInfo) throw new Error('AppInfo is null');
+    const existing = getCellTypes(appInfo).cloned.find(
+      c => c.dna_modifiers.network_seed === networkSeed
+    );
+    if (existing) return { roleName: existing.clone_id, dnaHashB64: encodeHashToBase64(existing.cell_id[0]) };
+    const cell = await host.createCloneCell(
+      { role_name: MAIN_ROOM_ROLE, modifiers: { network_seed: networkSeed } },
+      true
+    );
+    // Refresh the client's cached app info so the new role name resolves.
+    await client.appInfo();
+    return { roleName: cell.clone_id, dnaHashB64: encodeHashToBase64(cell.cell_id[0]) };
 }

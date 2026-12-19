@@ -21,7 +21,6 @@ import type {
 import { channelOf, type HearthMessage } from '../hearth/hearth-stream';
 import { isChannelId } from '../hearth/hearth-payload';
 import type { ChannelStorage } from './channel-storage';
-import { resonanceTokens } from './tokens';
 import { rzIcon } from './icon';
 import '../hearth/elements/hearth-stream-view';
 import '../hearth/elements/hearth-input';
@@ -68,6 +67,7 @@ export class RzChannelView extends LitElement {
     return holder;
   }
 
+  private _readDue = false;
   private _unsubscribe: (() => void) | undefined;
   private _subscribed: RoomHearth | undefined;
 
@@ -83,7 +83,15 @@ export class RzChannelView extends LitElement {
 
   willUpdate(changed: PropertyValues<this>) {
     if (changed.has('hearth') && this.isConnected) this._subscribe();
-    if (changed.has('channelId')) this._markRead();
+    if (changed.has('channelId')) this._readDue = true;
+  }
+
+  updated() {
+    // Read marks are written after the render, never inside it.
+    if (this._readDue) {
+      this._readDue = false;
+      this._markRead();
+    }
   }
 
   private _subscribe() {
@@ -94,7 +102,8 @@ export class RzChannelView extends LitElement {
     this._subscribed = hearth;
     this._unsubscribe = hearth.stream.messages.subscribe(messages => {
       this._messages = messages;
-      this._markRead();
+      this._readDue = true;
+      this.requestUpdate();
     });
   }
 
@@ -112,7 +121,7 @@ export class RzChannelView extends LitElement {
     for (const m of this._messages)
       if (channelOf(m) === id && m.created > newest) newest = m.created;
     if (newest < 0) return;
-    this.channelStore.markRead(id, newest);
+    if (!this.channelStore.markRead(id, newest)) return;
     // The space panel's unread count reads the same storage.
     this.dispatchEvent(
       new CustomEvent('rz-channel-read', { bubbles: true, composed: true })
@@ -184,8 +193,9 @@ export class RzChannelView extends LitElement {
     `;
   }
 
+  // No token sheet: the colours come from the shell's tokens (and its
+  // `data-theme`), which custom properties carry into this shadow root.
   static styles = [
-    resonanceTokens,
     css`
       :host {
         display: flex;
