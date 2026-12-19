@@ -1,8 +1,11 @@
 // The Resonance space panel: the space's header, the Channels and Rooms
-// segments, the channel list with "New channel", and the room list
-// (Space-desktop, Space-rooms). It renders what `<rz-shell>` gives it and
-// fires events; it holds no channel or room state of its own beyond the
-// open segment and the new-channel field.
+// segments, the channel list with "New channel", and the room list with
+// "New room" (Space-desktop, Space-rooms, New-space-room). It renders what
+// `<rz-shell>` gives it and fires events; it holds no channel or room state
+// of its own beyond the open segment and the two new-item forms. The new
+// room form has the design's name and Shared or Private choice; its "Room
+// code" and "Show earlier messages" fields have no Presence backing and are
+// not built.
 
 import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -57,10 +60,74 @@ export class RzSpacePanel extends LitElement {
   @state()
   _createError = '';
 
+  @state()
+  _creatingRoom = false;
+
+  @state()
+  _roomPrivate = false;
+
+  @state()
+  _roomError = '';
+
   updated(changed: Map<PropertyKey, unknown>) {
     if (changed.has('_creating') && this._creating) {
       (this.renderRoot.querySelector('.new-channel-input') as HTMLInputElement | null)?.focus();
     }
+    if (changed.has('_creatingRoom') && this._creatingRoom) {
+      (this.renderRoot.querySelector('.new-room-input') as HTMLInputElement | null)?.focus();
+    }
+  }
+
+  private _closeRoomForm() {
+    this._creatingRoom = false;
+    this._roomPrivate = false;
+    this._roomError = '';
+  }
+
+  private _submitRoom() {
+    const input = this.renderRoot.querySelector('.new-room-input') as HTMLInputElement | null;
+    const name = input?.value.trim() ?? '';
+    if (!name) {
+      this._roomError = 'Enter a room name.';
+      return;
+    }
+    const isPrivate = this._roomPrivate;
+    this._closeRoomForm();
+    this._fire('rz-new-room', { name, private: isPrivate });
+  }
+
+  private _onNewRoomKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') this._closeRoomForm();
+    else if (e.key === 'Enter') this._submitRoom();
+  }
+
+  private _renderNewRoom() {
+    if (!this._creatingRoom) {
+      return html`<div class="new">
+        <button class="btn new-room" @click=${() => (this._creatingRoom = true)}>
+          ${rzIcon('plus', 18)}New room</button>
+      </div>`;
+    }
+    const kind = (priv: boolean, label: string, help: string) => html`
+      <button class="kind" data-kind=${priv ? 'private' : 'shared'}
+        aria-pressed=${this._roomPrivate === priv ? 'true' : 'false'}
+        @click=${() => (this._roomPrivate = priv)}>
+        <span class="kind-label">${priv ? rzIcon('lock', 16) : rzIcon('door', 16)}${label}</span>
+        <span class="kind-help">${help}</span>
+      </button>`;
+    return html`<div class="new new-room-form">
+      <input class="new-room-input" placeholder="Room name" aria-label="Room name"
+        maxlength="80" @keydown=${(e: KeyboardEvent) => this._onNewRoomKey(e)} />
+      ${this._roomError ? html`<span class="error">${this._roomError}</span>` : ''}
+      <div class="kinds" role="group" aria-label="Who can see it">
+        ${kind(false, 'Shared', 'Everyone in the space sees it in Rooms and can enter.')}
+        ${kind(true, 'Private', 'Hidden from the list. Only you see it here.')}
+      </div>
+      <div class="form-actions">
+        <button class="btn cancel-room" @click=${() => this._closeRoomForm()}>Cancel</button>
+        <button class="btn primary create-room" @click=${() => this._submitRoom()}>Create room</button>
+      </div>
+    </div>`;
   }
 
   private _fire(name: string, detail: unknown) {
@@ -147,6 +214,7 @@ export class RzSpacePanel extends LitElement {
           `
         )}
       </div>
+      ${this._renderNewRoom()}
     `;
   }
 
@@ -358,6 +426,63 @@ export class RzSpacePanel extends LitElement {
     .error {
       font: 400 13px/1.4 var(--font);
       color: var(--danger-ink);
+    }
+    .new-room-form {
+      margin: 0 16px 12px;
+      padding: 14px;
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      gap: 10px;
+    }
+    .new-room-input {
+      height: 40px;
+      padding: 0 14px;
+      border-radius: var(--r-md);
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      color: var(--ink);
+      font: 400 15px/1 var(--font);
+    }
+    .kinds {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .kind {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 10px 12px;
+      border-radius: var(--r-md);
+      border: 1px solid var(--line);
+      text-align: left;
+    }
+    .kind[aria-pressed='true'] {
+      border-color: var(--accent);
+      background: var(--raised);
+    }
+    .kind-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font: 700 14px/1.2 var(--font);
+    }
+    .kind-help {
+      font: 400 12.5px/1.35 var(--font);
+      color: var(--ink-3);
+    }
+    .form-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .form-actions .btn {
+      align-self: auto;
+    }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--on-accent);
     }
   `;
 }
