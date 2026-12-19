@@ -42,6 +42,7 @@ import './standalone-about';
 import '../resonance/rz-space-list';
 import { setCachedSpaces } from '../resonance/spaces-cache';
 import { rzIcon } from '../resonance/icon';
+import { RzLayoutController } from '../resonance/rz-layout';
 import { resonanceScopedTokens } from '../resonance/tokens';
 import { decideTheme, readAppearance } from '../resonance/skin';
 import {
@@ -82,6 +83,9 @@ export class StandaloneHome extends LitElement {
   /** `'resonance'` renders the Resonance home over the same state and
    *  methods (`_renderResonance`); anything else the classic screen. */
   @property({ reflect: true }) skin: 'classic' | 'resonance' = 'classic';
+
+  /** Only read by the Resonance home; nothing renders from it with the skin off. */
+  private readonly _rzLayout = new RzLayoutController(this);
 
   @state() _loaded = false;
   /** The Resonance home's + dialog (new space, join by code). */
@@ -509,8 +513,11 @@ export class StandaloneHome extends LitElement {
             this._aboutOpen = true;
           }}
         ></rz-space-list>
-        <main class="rz-main">
-          ${this._message ? html`<div class="message" role="alert">${this._message}</div>` : ''}
+        ${this._message && this._rzLayout.phone
+          ? html`<div class="message rz-phone-message" role="alert">${this._message}</div>`
+          : ''}
+        <main class="rz-main" ?hidden=${this._rzLayout.phone}>
+          ${this._message && !this._rzLayout.phone ? html`<div class="message" role="alert">${this._message}</div>` : ''}
           <div class="rz-placeholder">
             ${rzIcon('chat', 40)}<span>Pick a space, or start one with the + button.</span>
           </div>
@@ -773,6 +780,16 @@ export class StandaloneHome extends LitElement {
         position: fixed;
         inset: 0;
         display: flex;
+      }
+      .rz-phone-message {
+        position: fixed;
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        z-index: 4;
+      }
+      .rz-main[hidden] {
+        display: none;
       }
       .rz-main {
         flex: 1;

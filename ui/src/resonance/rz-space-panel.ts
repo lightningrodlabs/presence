@@ -13,6 +13,7 @@ import { channelIdFromName } from './channel-policy';
 import { orderRooms, type RzRoom } from './space-rooms';
 import { rzIcon } from './icon';
 import './rz-live-badge';
+import { RzLayoutController } from './rz-layout';
 
 export type RzSegment = 'channels' | 'rooms';
 
@@ -46,6 +47,9 @@ export class RzSpacePanel extends LitElement {
 
   @state()
   _segment: RzSegment = 'channels';
+
+  /** Reflects `layout` (phone fills the width). */
+  readonly layoutController = new RzLayoutController(this, { reflect: true });
 
   @state()
   _creating = false;
@@ -167,6 +171,13 @@ export class RzSpacePanel extends LitElement {
   }
 
   static styles = css`
+    :host([hidden]) {
+      display: none;
+    }
+    :host([layout='phone']) {
+      width: 100%;
+      border-right: 0;
+    }
     :host {
       display: flex;
       flex-direction: column;
