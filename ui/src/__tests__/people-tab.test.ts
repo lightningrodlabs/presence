@@ -199,3 +199,20 @@ describe('a person row', () => {
     expect(src).toMatch(/\.person-row \{\s*width: 100%;/);
   });
 });
+
+describe('the side panel opens on the people tab', () => {
+  it('people is the default tab', () => {
+    expect(makeView()._panelMode).toBe('people');
+  });
+
+  it('people is the leftmost tab, before assets and the Hearth (source pin)', async () => {
+    const src = (await import('node:fs')).readFileSync('src/room/room-view.ts', 'utf8');
+    const tabs = src.slice(src.indexOf('<div class="row sidepanel-tabs">'));
+    const people = tabs.indexOf("this._panelMode = 'people'");
+    const assets = tabs.indexOf("this._panelMode = 'assets'");
+    const hearth = tabs.indexOf("this._panelMode = 'hearth'");
+    expect(people).toBeGreaterThan(-1);
+    expect(people).toBeLessThan(assets);
+    expect(assets).toBeLessThan(hearth);
+  });
+});

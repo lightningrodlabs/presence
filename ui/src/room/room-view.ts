@@ -627,7 +627,7 @@ export class RoomView extends LitElement {
   _autoJoinVideo = readLocalStorage<boolean>('presence:autoJoinVideo', false);
 
   @state()
-  _panelMode: 'assets' | 'people' | 'hearth' = 'assets';
+  _panelMode: 'assets' | 'people' | 'hearth' = 'people';
 
   /** "Show stats per person": the stats overlays on every person's tile,
    *  our own included. */
@@ -2976,6 +2976,27 @@ export class RoomView extends LitElement {
           </div>
         </div>
         <div class="row sidepanel-tabs">
+          <div
+            class="sidepanel-tab ${this._effectivePanelMode() === 'people'
+              ? 'tab-selected'
+              : ''}"
+            tabindex="0"
+            @click=${() => {
+              this._panelMode = 'people';
+            }}
+            @keypress=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter' || e.key === ' ')
+                this._panelMode = 'people';
+            }}
+          >
+            <div class="row center-content">
+              <sl-icon
+                .src=${wrapPathInSvg(mdiAccount)}
+                style="transform: rotate(2deg); margin-right: 2px;"
+              ></sl-icon>
+              people
+            </div>
+          </div>
           ${this._host.assets
             ? html`<div
                 class="sidepanel-tab assets-tab ${this._effectivePanelMode() ===
@@ -3000,27 +3021,6 @@ export class RoomView extends LitElement {
                 </div>
               </div>`
             : ''}
-          <div
-            class="sidepanel-tab ${this._effectivePanelMode() === 'people'
-              ? 'tab-selected'
-              : ''}"
-            tabindex="0"
-            @click=${() => {
-              this._panelMode = 'people';
-            }}
-            @keypress=${(e: KeyboardEvent) => {
-              if (e.key === 'Enter' || e.key === ' ')
-                this._panelMode = 'people';
-            }}
-          >
-            <div class="row center-content">
-              <sl-icon
-                .src=${wrapPathInSvg(mdiAccount)}
-                style="transform: rotate(2deg); margin-right: 2px;"
-              ></sl-icon>
-              people
-            </div>
-          </div>
           ${this.hearth ? html`<div class="sidepanel-tab hearth-tab ${this._effectivePanelMode() ===
               'hearth'
                 ? 'tab-selected'
