@@ -77,7 +77,7 @@ export default defineConfig({
       source: {
         type: "localhost",
         happPath: "./workdir/presence.happ",
-        uiPort: 8888,
+        uiPort: Number(process.env.UI_PORT || 8888),
       },
     },
     {

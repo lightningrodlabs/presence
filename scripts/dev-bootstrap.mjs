@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
  * The local bootstrap server and relay of a stand-alone dev network:
- * `kitsune2-bootstrap-srv` on port 8888, where `tauri dev` builds point
- * (`dev_network_url!` in tauri-plugin-holochain: `INTERNAL_IP`, else
- * 127.0.0.1, and `BOOTSTRAP_PORT`, else 8888). Run by `start:standalone`.
+ * `kitsune2-bootstrap-srv` on `BOOTSTRAP_PORT`, else 8888, where desktop
+ * `tauri dev` builds point at run time (`dev_network_url!` in
+ * tauri-plugin-holochain: `INTERNAL_IP`, else 127.0.0.1, and
+ * `BOOTSTRAP_PORT`, else 8888). Run by `start:standalone`, which sets
+ * `BOOTSTRAP_PORT` through `scripts/dev-ports.mjs`.
  *
  * The binary is the one on PATH (the nix shells carry holonix's
  * `bootstrap-srv`), else the copy the Moss CLI fetched into
