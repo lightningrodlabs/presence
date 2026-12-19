@@ -88,6 +88,10 @@ const KNOWN_DELETED = new Set([
   // `packages/signals-media/src/__tests__/filmstrip-target-link-sim.test.ts`.
   'filmstrip-feedback-link-sim.test.ts',
   'filmstrip-ack-link-sim.test.ts',
+  // Deleted with the logs chart (2026-12-18, the people-tab fix); cited by
+  // the Phase 5 and Round 3 bullets, no successor.
+  'logs-graph.ts',
+  'logs-graph-teardown.test.ts',
 ]);
 
 const SKIP_DIRS = new Set([

@@ -12,7 +12,6 @@ import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
   mdiForumOutline,
-  mdiChartLine,
   mdiChartBar,
   mdiChevronDown,
   mdiChevronUp,
@@ -27,7 +26,6 @@ import {
   mdiLock,
   mdiMicrophone,
   mdiMicrophoneOff,
-  mdiMinus,
   mdiCubeOutline,
   mdiPaperclip,
   mdiPhoneHangup,
@@ -53,14 +51,6 @@ import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { AssetStoreContent, WAL, weaveUrlFromWal } from '@theweave/api';
 import './elements/shared-wal-embed';
-// room-view renders <agent-avatar> (logs-graph button); import the
-// registration it depends on directly instead of riding presence-app's
-// transitive lobby import. The tag is OUR lobby/agent-avatar.ts — the
-// profiles library ships an element with the same tag name, and whichever
-// module evaluates second throws on customElements.define. The registry
-// pin in __tests__/agent-avatar-registration.test.ts holds the tag to the
-// local class; never import @holochain-open-dev/profiles/dist/elements/*.
-import '../lobby/agent-avatar';
 
 import { roomStoreContext, streamsStoreContext } from '../contexts';
 import { sharedStyles } from '../sharedStyles';
@@ -93,7 +83,6 @@ import './transcripts/transcript-view';
 import { pubkeyPrefixLabel, transcriptLines } from './transcripts/export';
 import { SpeakerLabels, profileNicknameFetcher } from './transcripts/speaker-labels';
 import { isTranscribing, transcribingAgents } from './transcripts/transcribing-policy';
-import './logs-graph';
 import {
   saveJsonFile,
   formattedDate,
@@ -693,15 +682,6 @@ export class RoomView extends LitElement {
     if (this._showAttachmentsPanel) this.requestUpdate();
     this._updateGrid();
   };
-
-  @state()
-  _logsGraphEnabled = true;
-
-  @state()
-  _logsGraphMinimized = false;
-
-  @state()
-  _logsGraphAgent: AgentPubKeyB64 | undefined;
 
   @state()
   _showCustomLogDialog = false;
@@ -2212,18 +2192,6 @@ export class RoomView extends LitElement {
     if (this.roomStore.client.roleName === 'presence') return msg('Main Room');
     if (this._roomInfo) return this._roomInfo.name;
     return '[unknown]';
-  }
-
-  handleOpenChart(pubkey: AgentPubKeyB64) {
-    // Unset first to remove the existing chart from the DOM
-    this._logsGraphEnabled = false;
-    this._logsGraphAgent = undefined;
-    // Set again to add chart to DOM from scratch. Otherwise, chart may be
-    // a mix between content of old agent and new agent
-    setTimeout(() => {
-      this._logsGraphAgent = pubkey;
-      this._logsGraphEnabled = true;
-    }, 200);
   }
 
   /**
@@ -5258,62 +5226,6 @@ export class RoomView extends LitElement {
           </div>
         </div>
       </div>
-      ${this._logsGraphEnabled && this._logsGraphAgent
-        ? html`
-            <div style="position: fixed; bottom: 20px; left: 20px; z-index: 9;">
-              <div style="position: relative;">
-                <div
-                  class="row"
-                  style="position: absolute; top: -25px; right: -25px;"
-                >
-                  <button
-                    class="close-graph-btn"
-                    style="margin-right: 3px;${this._logsGraphMinimized
-                      ? 'display: none;'
-                      : ''}"
-                    @click=${() => {
-                      this._logsGraphMinimized = true;
-                    }}
-                  >
-                    <sl-icon .src=${wrapPathInSvg(mdiMinus)}></sl-icon>
-                  </button>
-                  <button
-                    class="close-graph-btn"
-                    style="${this._logsGraphMinimized ? 'display: none;' : ''}"
-                    @click=${() => {
-                      this._logsGraphEnabled = false;
-                      this._logsGraphMinimized = false;
-                    }}
-                  >
-                    <sl-icon .src=${wrapPathInSvg(mdiClose)}></sl-icon>
-                  </button>
-                </div>
-                <logs-graph
-                  style="border-radius: 5px; ${this._logsGraphMinimized
-                    ? 'display: none;'
-                    : ''}"
-                  .agent=${this._logsGraphAgent}
-                ></logs-graph>
-              </div>
-              <button
-                class="logs-graph-btn"
-                @click=${() => {
-                  this._logsGraphMinimized = false;
-                }}
-                style="${this._logsGraphMinimized ? '' : 'display: none;'}"
-              >
-                <div class="row items-center secondary-font">
-                  <sl-icon .src=${wrapPathInSvg(mdiChartLine)}></sl-icon>
-                  <span style="margin-left: 5px;"> ${msg('Logs Graph')} </span>
-                  <agent-avatar
-                    style="margin-bottom: -12px; margin-left: 5px;"
-                    .agentPubKey=${decodeHashFromBase64(this._logsGraphAgent)}
-                  ></agent-avatar>
-                </div>
-              </button>
-            </div>
-          `
-        : html``}
       ${this._renderTranscriptionPane()}
       <div class="row center-content room-name">
         ${this.private
@@ -7359,32 +7271,6 @@ export class RoomView extends LitElement {
       .more-sheet .audio-source {
         width: auto;
         padding: 10px 4px;
-      }
-
-      .close-graph-btn {
-        all: unset;
-        border-radius: 50%;
-        height: 60px;
-        width: 60px;
-        background: #d8d7f3;
-        z-index: 10;
-        cursor: pointer;
-      }
-
-      .close-graph-btn:hover {
-        background: #bdbbf2;
-      }
-
-      .logs-graph-btn {
-        all: unset;
-        padding: 5px 10px;
-        background: #d8d7f3;
-        cursor: pointer;
-        border-radius: 8px;
-      }
-
-      .logs-graph-btn:hover {
-        background: #bdbbf2;
       }
 
       /* The room's draggable pane (the live transcript): its container,

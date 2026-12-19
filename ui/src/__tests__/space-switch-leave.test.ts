@@ -28,8 +28,6 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 const fakeAppClient = {
   myPubKey: new Uint8Array(39).fill(1),
   installedAppId: 'presence-a',

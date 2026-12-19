@@ -7,7 +7,6 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
 import { CellType, encodeHashToBase64 } from '@holochain/client';
 import '../lobby/share-code-dialog';
 import type { ShareCodeDialog } from '../lobby/share-code-dialog';

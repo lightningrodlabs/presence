@@ -10,8 +10,6 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import { render } from 'lit';
 import { encodeHashToBase64 } from '@holochain/client';
 import '../room/room-view';
