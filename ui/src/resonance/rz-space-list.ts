@@ -8,7 +8,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import type { SpaceSummary } from '../host/host';
 import { APP_NAME } from './skin';
 import { avatarColor, initials } from './avatar-color';
-import { rzIcon } from './icon';
+import { rzIcon, rzLogo } from './icon';
 
 @customElement('rz-space-list')
 export class RzSpaceList extends LitElement {
@@ -38,7 +38,7 @@ export class RzSpaceList extends LitElement {
     const me = this.myName ?? '';
     return html`
       <header>
-        <h1>${APP_NAME}</h1>
+        <h1>${rzLogo(22)}<span>${APP_NAME}</span></h1>
         <button class="icon-btn new-space" aria-label="New space or join" title="New space or join"
           @click=${() => this._fire('rz-open-space', { appId: null })}>${rzIcon('plus', 20)}</button>
       </header>
@@ -95,6 +95,9 @@ export class RzSpaceList extends LitElement {
     }
     h1 {
       flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
       margin: 0;
       font: 800 20px/1.2 var(--font);
       letter-spacing: -0.02em;

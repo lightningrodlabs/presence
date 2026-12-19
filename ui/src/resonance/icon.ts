@@ -34,3 +34,13 @@ export function rzIcon(name: RzIconName, size: number): SVGTemplateResult {
   });
   return svg`<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${unsafeSVG(children.join(''))}</svg>`;
 }
+
+/**
+ * TEMPORARY mark for the Resonance skin: three concentric arcs radiating
+ * from a dot, stroke `--accent` at the design's 1.8 width, on transparent.
+ * Inline so no asset file is added; replace when the real mark exists. The
+ * Tauri app icon is not changed (one binary serves both skins).
+ */
+export function rzLogo(size: number): SVGTemplateResult {
+  return svg`<svg class="rz-logo" xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="var(--accent, #a8c69a)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.2" fill="var(--accent, #a8c69a)"></circle><path d="M9.5 7.5a6.4 6.4 0 0 1 0 9"></path><path d="M13.5 4.5a10.6 10.6 0 0 1 0 15"></path><path d="M17.5 2a14.6 14.6 0 0 1 0 20"></path></svg>`;
+}
