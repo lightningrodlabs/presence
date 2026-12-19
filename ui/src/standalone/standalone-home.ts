@@ -96,7 +96,9 @@ export class StandaloneHome extends LitElement {
   @state() _editingName = false;
   @state() _nameDraft = '';
   @state() _code = '';
-  @state() _newName = DEFAULT_SPACE_NAME;
+  /** Empty until typed: DEFAULT_SPACE_NAME is the field's hint and the
+   *  name an empty field creates (`_create`). */
+  @state() _newName = '';
   @state() _message: string | undefined;
   @state() _busy = false;
   @state() _confirmRemove: string | undefined;
@@ -454,6 +456,7 @@ export class StandaloneHome extends LitElement {
           id="new-name-input"
           type="text"
           maxlength=${SHARE_CODE_NAME_MAX_CHARS}
+          placeholder=${DEFAULT_SPACE_NAME}
           .value=${this._newName}
           @input=${(e: InputEvent) => {
             this._newName = (e.target as HTMLInputElement).value;
