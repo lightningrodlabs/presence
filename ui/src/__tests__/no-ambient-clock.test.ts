@@ -108,6 +108,7 @@ const PINNED_FILES: Array<{
   { relPath: '../host/standalone-asr-session.ts', patterns: FULL_PATTERNS },
   { relPath: '../host/pcm-resample.ts', patterns: FULL_PATTERNS },
   { relPath: '../room/modules/track-pcm-reader.ts', patterns: FULL_PATTERNS },
+  { relPath: '../room/people-list-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },
   { relPath: '../peer-profile-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../screen-share-crop.ts', patterns: FULL_PATTERNS },

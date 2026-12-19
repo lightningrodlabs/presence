@@ -9,7 +9,15 @@ import { property, customElement, state } from 'lit/decorators.js';
 import { AgentPubKey, encodeHashToBase64 } from '@holochain/client';
 import { localized, msg } from '@lit/localize';
 import { StoreSubscriber } from '@holochain-open-dev/stores';
-import { mdiCancel } from '@mdi/js';
+import {
+  mdiCancel,
+  mdiHandBackRight,
+  mdiMicrophoneOff,
+  mdiMonitorScreenshot,
+  mdiSubtitlesOutline,
+  mdiVideoOff,
+  mdiVolumeOff,
+} from '@mdi/js';
 
 import '@holochain-open-dev/elements/dist/elements/display-error.js';
 import '@shoelace-style/shoelace/dist/components/avatar/avatar.js';
@@ -24,6 +32,17 @@ import { EntryRecord } from '@holochain-open-dev/utils';
 import { StreamsStore } from '../../streams-store';
 import '../../shared/holo-identicon';
 import { streamsStoreContext } from '../../contexts';
+import type { PersonBadge } from '../people-list-policy';
+
+/** Each row icon: its glyph and the words it stands for. */
+const BADGES: Record<PersonBadge, { icon: string; label: () => string }> = {
+  'mic-muted': { icon: mdiMicrophoneOff, label: () => msg('Microphone muted') },
+  'camera-off': { icon: mdiVideoOff, label: () => msg('Camera off') },
+  'hand-raised': { icon: mdiHandBackRight, label: () => msg('Hand raised') },
+  'sharing-screen': { icon: mdiMonitorScreenshot, label: () => msg('Sharing the screen') },
+  transcribing: { icon: mdiSubtitlesOutline, label: () => msg('Transcribing') },
+  'muted-by-you': { icon: mdiVolumeOff, label: () => msg('Muted by you') },
+};
 
 @localized()
 @customElement('agent-connection-status')
@@ -53,6 +72,10 @@ export class AgentConnectionStatus extends LitElement {
   /** The line under the name, from `describePresentPerson` or the group. */
   @property()
   statusLine = '';
+
+  /** The row's icons (`personBadges`, `room/people-list-policy.ts`). */
+  @property({ attribute: false })
+  badges: PersonBadge[] = [];
 
   /** This user's own row: no block button. */
   @property({ type: Boolean })
@@ -152,6 +175,17 @@ export class AgentConnectionStatus extends LitElement {
           >
         </div>
         <span style="display: flex; flex: 1;"></span>
+        <div class="row badges">
+          ${this.badges.map(
+            badge => html`<sl-icon
+              class="badge ${badge}"
+              role="img"
+              aria-label=${BADGES[badge].label()}
+              title=${BADGES[badge].label()}
+              .src=${wrapPathInSvg(BADGES[badge].icon)}
+            ></sl-icon>`
+          )}
+        </div>
         ${this.isSelf
           ? ''
           : html`<sl-tooltip
@@ -217,6 +251,25 @@ export class AgentConnectionStatus extends LitElement {
 
       .person-row {
         width: 100%;
+      }
+
+      .badges {
+        align-items: center;
+        gap: 4px;
+        margin-right: 6px;
+      }
+
+      .badge {
+        font-size: 20px;
+        color: #c3c9eb;
+      }
+
+      .badge.hand-raised {
+        color: #ffd900;
+      }
+
+      .badge.muted-by-you {
+        color: #e35d42;
       }
 
       .block-btn sl-icon-button::part(base) {

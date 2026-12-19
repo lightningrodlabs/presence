@@ -14,6 +14,7 @@ import { render } from 'lit';
 import { encodeHashToBase64 } from '@holochain/client';
 import { writable } from '@holochain-open-dev/stores';
 import '../room/room-view';
+import { StreamsStore } from '../streams-store';
 
 const key = (n: number) =>
   encodeHashToBase64(new Uint8Array([132, 32, 36, ...new Array(36).fill(n)]));
@@ -26,16 +27,44 @@ const ME = key(5);
 /** The four stores the tab reads are real writables, and the view's own
  *  StoreSubscribers are driven over them, so a subscriber that reads the
  *  wrong store fails here. Each store holds a different list. */
+const NOW = 10_000_000;
+const env = (payload: object) => ({
+  active: true,
+  payload: JSON.stringify(payload),
+  updatedAt: 1,
+});
+
 function makeView() {
   const el = document.createElement('room-view') as any;
   el.requestUpdate = vi.fn();
   el.streamsStore = {
     myPubKeyB64: ME,
+    // The real gather, over the writables below.
+    personBadgesFor: StreamsStore.prototype.personBadgesFor,
     peerTileFor: (k: string) => ({
       statusLine: k === WEBRTC ? 'connecting video…' : undefined,
       reason: 'x',
     }),
-    _knownAgents: writable({ [SIGNALS]: {}, [WEBRTC]: {}, [GONE]: {}, [BLOCKED]: {} }),
+    clock: { now: () => NOW },
+    _knownAgents: writable({
+      [SIGNALS]: {},
+      [WEBRTC]: {},
+      [GONE]: { lastSeen: NOW - 5 * 60_000 },
+      [BLOCKED]: {},
+    }),
+    _myModuleStates: writable({
+      'screen-share': env({}),
+      transcription: env({ enabled: true }),
+    }),
+    _peerModuleStates: writable({
+      [SIGNALS]: {
+        conversation: env({ micMuted: true, cameraOn: false }),
+        'raise-hand': env({}),
+      },
+      [WEBRTC]: { conversation: env({ micMuted: false, cameraOn: true }) },
+      [GONE]: { conversation: env({ micMuted: true }) },
+    }),
+    _softMutedPeers: writable(new Set([SIGNALS])),
     _presentPeers: writable([SIGNALS, WEBRTC]),
     blockedAgents: writable([BLOCKED]),
     _openConnections: writable({
@@ -55,6 +84,9 @@ function makeView() {
     el._blockedAgents,
     el._openConnections,
     el._connectionStatuses,
+    el._myModuleStates,
+    el._peerModuleStates,
+    el._softMutedPeers,
   ]) {
     sub.hostUpdate();
   }
@@ -76,6 +108,7 @@ function rows(host: HTMLElement, group: string) {
       line: r.statusLine,
       present: r.present,
       isSelf: r.isSelf,
+      badges: r.badges,
     })
   );
 }
@@ -84,11 +117,17 @@ describe('the people tab lists people by the present predicate', () => {
   it('lists this user first, then a signals-only peer and a WebRTC peer, under "In the room"', () => {
     const host = renderInto(makeView().renderConnectionStatuses());
     const others = [
-      { key: SIGNALS, line: 'Signals', present: true, isSelf: false },
-      { key: WEBRTC, line: 'WebRTC · connecting video…', present: true, isSelf: false },
+      {
+        key: SIGNALS,
+        line: 'Signals',
+        present: true,
+        isSelf: false,
+        badges: ['mic-muted', 'camera-off', 'hand-raised', 'muted-by-you'],
+      },
+      { key: WEBRTC, line: 'WebRTC · connecting video…', present: true, isSelf: false, badges: [] },
     ].sort((a, b) => a.key.localeCompare(b.key));
     expect(rows(host, 'present')).toEqual([
-      { key: ME, line: 'You', present: true, isSelf: true },
+      { key: ME, line: 'You', present: true, isSelf: true, badges: ['sharing-screen', 'transcribing'] },
       ...others,
     ]);
     expect(host.textContent).not.toMatch(/Nobody else is here/);
@@ -102,14 +141,14 @@ describe('the people tab lists people by the present predicate', () => {
     expect(host.textContent).toMatch(/Nobody else is here/);
   });
 
-  it('puts a known agent who is not present under "Not in the room"', () => {
+  it('puts a known agent who is not present under "Not in the room", with when they were last seen', () => {
     const host = renderInto(makeView().renderConnectionStatuses());
-    expect(rows(host, 'absent')).toEqual([{ key: GONE, line: 'not in the room', present: false, isSelf: false }]);
+    expect(rows(host, 'absent')).toEqual([{ key: GONE, line: 'last seen 5 min ago', present: false, isSelf: false, badges: [] }]);
   });
 
   it('puts a blocked agent under "Blocked"', () => {
     const host = renderInto(makeView().renderConnectionStatuses());
-    expect(rows(host, 'blocked')).toEqual([{ key: BLOCKED, line: 'blocked', present: false, isSelf: false }]);
+    expect(rows(host, 'blocked')).toEqual([{ key: BLOCKED, line: 'blocked', present: false, isSelf: false, badges: [] }]);
   });
 
   it('shows no init-handshake text and no WebRTC-link headings', () => {
@@ -126,6 +165,18 @@ describe('the panel button counts the people in the room', () => {
 });
 
 describe('a person row', () => {
+  it('draws one labelled icon per badge', async () => {
+    const { AgentConnectionStatus } = await import('../room/elements/agent-connection-status');
+    const el = new AgentConnectionStatus() as any;
+    el._isAgentBlocked = { value: false };
+    el.agentPubKey = new Uint8Array(39);
+    el.badges = ['mic-muted', 'muted-by-you'];
+    const host = renderInto(el.renderProfile(undefined));
+    expect(
+      Array.from(host.querySelectorAll('.badges sl-icon')).map(i => i.getAttribute('aria-label'))
+    ).toEqual(['Microphone muted', 'Muted by you']);
+  });
+
   it('has no block button on this user\'s own row', async () => {
     const { AgentConnectionStatus } = await import('../room/elements/agent-connection-status');
     const el = new AgentConnectionStatus() as any;

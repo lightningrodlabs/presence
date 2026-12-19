@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { describePresentPerson, groupPeople } from '../people-list-policy';
+import {
+  describeAbsentPerson,
+  describePresentPerson,
+  groupPeople,
+  personBadges,
+} from '../people-list-policy';
 
 describe('groupPeople', () => {
   it('lists a present peer as present, whatever its WebRTC state', () => {
@@ -58,5 +63,48 @@ describe('describePresentPerson', () => {
     ['signals', "can't connect", 'silent-act-no-control', "Signals · can't connect"],
   ] as const)('carrier=%s line=%s reason=%s -> %s', (carrier, statusLine, reason, want) => {
     expect(describePresentPerson({ carrier, tile: { statusLine, reason } })).toBe(want);
+  });
+});
+
+describe('personBadges', () => {
+  const none = {
+    micMuted: false,
+    cameraOn: true,
+    handRaised: false,
+    sharingScreen: false,
+    transcribing: false,
+    mutedByYou: false,
+  };
+  it('shows nothing for a person with the mic and camera on and nothing else', () => {
+    expect(personBadges(none)).toEqual([]);
+  });
+  it('shows nothing for an unknown camera state', () => {
+    expect(personBadges({ ...none, cameraOn: undefined })).toEqual([]);
+  });
+  it('shows every badge, in order', () => {
+    expect(
+      personBadges({
+        micMuted: true,
+        cameraOn: false,
+        handRaised: true,
+        sharingScreen: true,
+        transcribing: true,
+        mutedByYou: true,
+      })
+    ).toEqual(['mic-muted', 'camera-off', 'hand-raised', 'sharing-screen', 'transcribing', 'muted-by-you']);
+  });
+});
+
+describe('describeAbsentPerson', () => {
+  it.each([
+    [undefined, 'not in the room'],
+    [1_000_000 - 59_999, 'last seen under a minute ago'],
+    [1_000_000 - 60_000, 'last seen 1 min ago'],
+    [1_000_000 - 59 * 60_000 - 59_999, 'last seen 59 min ago'],
+    [1_000_000 - 60 * 60_000, 'last seen 1 h ago'],
+    // A stamp after now (a clock step back) reads as just now.
+    [1_000_000 + 5_000, 'last seen under a minute ago'],
+  ])('lastSeen=%s -> %s', (lastSeen, want) => {
+    expect(describeAbsentPerson(lastSeen, 1_000_000)).toBe(want);
   });
 });

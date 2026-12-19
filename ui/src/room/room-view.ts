@@ -129,7 +129,11 @@ import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
 import type { PairRelay } from '../peer-link-policy';
 import type { PeerTileState } from '../peer-tile-policy';
-import { describePresentPerson, groupPeople } from './people-list-policy';
+import {
+  describeAbsentPerson,
+  describePresentPerson,
+  groupPeople,
+} from './people-list-policy';
 import { carrierFor } from '../transport/carrier-coverage';
 import type { IntentDiff } from '../intent-diff-policy';
 import {
@@ -2872,6 +2876,7 @@ export class RoomView extends LitElement {
       <agent-connection-status
         .agentPubKey=${decodeHashFromBase64(pubkey)}
         .present=${present}
+        .badges=${present ? this.streamsStore.personBadgesFor(pubkey) : []}
         .isSelf=${pubkey === self}
         .statusLine=${statusLine}
         .appVersion=${pubkey === self
@@ -2920,7 +2925,14 @@ export class RoomView extends LitElement {
             >`
           : html``}
         ${group('absent', msg('Not in the room'), groups.absent, pubkey =>
-          row(pubkey, false, msg('not in the room'))
+          row(
+            pubkey,
+            false,
+            describeAbsentPerson(
+              this._knownAgents.value[pubkey]?.lastSeen,
+              this.streamsStore.clock.now()
+            )
+          )
         )}
         ${group('blocked', msg('Blocked'), groups.blocked, pubkey =>
           row(pubkey, false, msg('blocked'))
