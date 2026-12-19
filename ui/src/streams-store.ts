@@ -122,7 +122,11 @@ import { voiceController, voiceHostFor } from './room/modules/voice';
 import { filmstripController, filmstripHostFor } from './room/modules/video-filmstrip';
 import { decideSignalsVideoPriority } from './transport/signals-video-priority';
 import { screenFilmstripController, screenFilmstripHostFor } from './room/modules/screen-filmstrip';
-import { transcriptionController } from './room/modules/transcription';
+import {
+  parseTranscriptionPayload,
+  transcriptionController,
+} from './room/modules/transcription';
+import { personBadges, type PersonBadge } from './room/people-list-policy';
 import type { TranscriptEntry } from './room/modules/transcription';
 import { getTranscriptStore } from './room/transcripts/store';
 import type { LocalModelsApi } from '@theweave/api';
@@ -3305,6 +3309,28 @@ export class StreamsStore {
    * the existing authorities, the same shape as `audioLinkFor`. Called
    * at render time by room-view's `_renderPeerTile`.
    */
+  /**
+   * The icons of a present person's row in the people tab. The ONE
+   * decision is `personBadges` (`room/people-list-policy.ts`); this method
+   * gathers each person's own broadcast module states (ours for this
+   * user) and this user's soft mutes, the same shape as `peerTileFor`.
+   */
+  personBadgesFor(agentB64: AgentPubKeyB64): PersonBadge[] {
+    const self = agentB64 === this.myPubKeyB64;
+    const states = self
+      ? get(this._myModuleStates)
+      : get(this._peerModuleStates)[agentB64];
+    const conversation = parseConversationPayload(states?.['conversation'] ?? null);
+    return personBadges({
+      micMuted: !!conversation?.micMuted,
+      cameraOn: conversation?.cameraOn,
+      handRaised: !!states?.['raise-hand']?.active,
+      sharingScreen: !!states?.['screen-share']?.active,
+      transcribing: !!parseTranscriptionPayload(states?.['transcription'] ?? null)?.enabled,
+      mutedByYou: !self && get(this._softMutedPeers).has(agentB64),
+    });
+  }
+
   peerTileFor(peerB64: AgentPubKeyB64): PeerTileState {
     const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
     const payload = peerConv ? parseConversationPayload(peerConv) : null;

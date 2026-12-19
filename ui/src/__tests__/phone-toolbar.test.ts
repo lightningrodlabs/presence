@@ -9,8 +9,6 @@ import { html, render } from 'lit';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import '../room/room-view';
 import { decideSelfViewMode, phoneGridShape, selfTilePlacement } from '../room/layout';
 

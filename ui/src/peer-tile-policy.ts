@@ -98,7 +98,9 @@ export type PeerTileState = {
 const VIDEO_DECLINED_COPY = 'video off by you';
 const NO_AUDIO_COPY = 'no audio — reconnecting…';
 const CANT_CONNECT_COPY = "can't connect — try Reconnect";
-const CANT_CONNECT_NO_CONTROL_COPY = "can't connect";
+/** Also the people tab's line for a `silent-act` tile, because the tab has
+ *  no Reconnect control (`describePresentPerson`, `room/people-list-policy.ts`). */
+export const CANT_CONNECT_NO_CONTROL_COPY = "can't connect";
 const CONNECTING_VIDEO_COPY = 'connecting video…';
 
 function qualityOf(bucket: string | undefined): PeerTileState['quality'] {

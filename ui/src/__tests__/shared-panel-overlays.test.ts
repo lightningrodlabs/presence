@@ -9,8 +9,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-vi.mock('../room/logs-graph', () => ({}));
-
 import { render } from 'lit';
 import { writable } from '@holochain-open-dev/stores';
 import '../room/room-view';

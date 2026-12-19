@@ -9,7 +9,15 @@ import { property, customElement, state } from 'lit/decorators.js';
 import { AgentPubKey, encodeHashToBase64 } from '@holochain/client';
 import { localized, msg } from '@lit/localize';
 import { StoreSubscriber } from '@holochain-open-dev/stores';
-import { mdiCancel, mdiChartLine } from '@mdi/js';
+import {
+  mdiCancel,
+  mdiHandBackRight,
+  mdiMicrophoneOff,
+  mdiMonitorScreenshot,
+  mdiSubtitlesOutline,
+  mdiVideoOff,
+  mdiVolumeOff,
+} from '@mdi/js';
 
 import '@holochain-open-dev/elements/dist/elements/display-error.js';
 import '@shoelace-style/shoelace/dist/components/avatar/avatar.js';
@@ -22,10 +30,19 @@ import {
 import { profilesViewContext, type ProfilesView } from '../../host/host';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import { StreamsStore } from '../../streams-store';
-import { ConnectionStatus } from '../../types';
-import { connectionStatusToColor } from '../../utils';
 import '../../shared/holo-identicon';
 import { streamsStoreContext } from '../../contexts';
+import type { PersonBadge } from '../people-list-policy';
+
+/** Each row icon: its glyph and the words it stands for. */
+const BADGES: Record<PersonBadge, { icon: string; label: () => string }> = {
+  'mic-muted': { icon: mdiMicrophoneOff, label: () => msg('Microphone muted') },
+  'camera-off': { icon: mdiVideoOff, label: () => msg('Camera off') },
+  'hand-raised': { icon: mdiHandBackRight, label: () => msg('Hand raised') },
+  'sharing-screen': { icon: mdiMonitorScreenshot, label: () => msg('Sharing the screen') },
+  transcribing: { icon: mdiSubtitlesOutline, label: () => msg('Transcribing') },
+  'muted-by-you': { icon: mdiVolumeOff, label: () => msg('Muted by you') },
+};
 
 @localized()
 @customElement('agent-connection-status')
@@ -46,14 +63,26 @@ export class AgentConnectionStatus extends LitElement {
   @property({ type: Number })
   size = 40;
 
+  /** In the room by the present predicate. A row for someone who is not
+   *  present is dimmed. The people tab (`room-view.renderConnectionStatuses`)
+   *  sets it from `groupPeople`. */
+  @property({ type: Boolean })
+  present = false;
+
+  /** The line under the name, from `describePresentPerson` or the group. */
   @property()
-  connectionStatus: ConnectionStatus | undefined;
+  statusLine = '';
+
+  /** The row's icons (`personBadges`, `room/people-list-policy.ts`). */
+  @property({ attribute: false })
+  badges: PersonBadge[] = [];
+
+  /** This user's own row: no block button. */
+  @property({ type: Boolean })
+  isSelf = false;
 
   @property()
   appVersion: string | undefined;
-
-  @property()
-  showChartBtn = true;
 
   /** Dependencies */
 
@@ -99,49 +128,13 @@ export class AgentConnectionStatus extends LitElement {
     </holo-identicon>`;
   }
 
-  /**
-   * @internal
-   */
-  timeout: any;
-
-  statusToText(status?: ConnectionStatus) {
-    if (!status) return 'disconnected';
-    switch (status.type) {
-      case 'Connected':
-        return 'connected';
-      case 'Disconnected':
-        return 'disconnected';
-      case 'AwaitingInit':
-        return 'waiting for init request...';
-      case 'InitSent':
-        return `waiting for init accept${
-          status.attemptCount && status.attemptCount > 1
-            ? `(attempt #${status.attemptCount})`
-            : ''
-        }...`;
-      case 'AcceptSent':
-        return `waiting for SDP exchange${
-          status.attemptCount && status.attemptCount > 1
-            ? `(attempt #${status.attemptCount})`
-            : ''
-        }...`;
-      case 'SdpExchange':
-        return 'exchanging SDP data...';
-      case 'Blocked':
-        return 'Blocked';
-      default:
-        return 'unknown status type';
-    }
-  }
-
   renderProfile(profile: EntryRecord<Profile> | undefined) {
     return html`
       <div
-        class="row flex-1"
-        style="align-items: center; margin: 0; padding: 0; ${!this
-          .connectionStatus || this.connectionStatus.type === 'Disconnected'
-          ? 'opacity: 0.5'
-          : ''}"
+        class="row person-row"
+        style="align-items: center; margin: 0; padding: 0; ${this.present
+          ? ''
+          : 'opacity: 0.5'}"
       >
         <sl-tooltip
           class="tooltip-filled"
@@ -175,29 +168,27 @@ export class AgentConnectionStatus extends LitElement {
             >${profile ? profile.entry.nickname : 'Unknown'}</span
           >
           <span
-            style="margin-left: 12px; font-size: 14px; color: ${connectionStatusToColor(
-              this.connectionStatus,
-              'gray'
-            )}; font-weight: 600;"
-            >${this.statusToText(this.connectionStatus)}</span
+            style="margin-left: 12px; font-size: 14px; color: ${this.present
+              ? '#c3c9eb'
+              : 'gray'}; font-weight: 600;"
+            >${this.statusLine}</span
           >
         </div>
         <span style="display: flex; flex: 1;"></span>
-        <sl-tooltip
-          class="tooltip-filled"
-          content=${msg('Open connection log chart for this peer')}
-        >
-          <sl-icon-button
-            style="margin-right: 3px;"
-            src=${wrapPathInSvg(mdiChartLine)}
-            @click=${() => {
-              this.dispatchEvent(
-                new CustomEvent('open-chart', { composed: true, bubbles: true })
-              );
-            }}
-          ></sl-icon-button>
-        </sl-tooltip>
-        <sl-tooltip
+        <div class="row badges">
+          ${this.badges.map(
+            badge => html`<sl-icon
+              class="badge ${badge}"
+              role="img"
+              aria-label=${BADGES[badge].label()}
+              title=${BADGES[badge].label()}
+              .src=${wrapPathInSvg(BADGES[badge].icon)}
+            ></sl-icon>`
+          )}
+        </div>
+        ${this.isSelf
+          ? ''
+          : html`<sl-tooltip
           class="tooltip-filled ${this._isAgentBlocked.value
             ? 'unblock'
             : 'block-btn'}"
@@ -219,7 +210,7 @@ export class AgentConnectionStatus extends LitElement {
               }
             }}
           ></sl-icon-button>
-        </sl-tooltip>
+        </sl-tooltip>`}
       </div>
     `;
   }
@@ -250,6 +241,37 @@ export class AgentConnectionStatus extends LitElement {
   static styles = [
     sharedStyles,
     css`
+      /* A block that fills its row, so the block button sits at the right
+         edge. A custom element is inline by default. */
+      :host {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+      }
+
+      .person-row {
+        width: 100%;
+      }
+
+      .badges {
+        align-items: center;
+        gap: 4px;
+        margin-right: 6px;
+      }
+
+      .badge {
+        font-size: 20px;
+        color: #c3c9eb;
+      }
+
+      .badge.hand-raised {
+        color: #ffd900;
+      }
+
+      .badge.muted-by-you {
+        color: #e35d42;
+      }
+
       .block-btn sl-icon-button::part(base) {
         color: #c72100;
       }

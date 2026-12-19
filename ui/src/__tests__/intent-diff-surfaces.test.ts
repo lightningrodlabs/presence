@@ -18,10 +18,6 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-// logs-graph pulls plotly.js, which does not survive jsdom import; see
-// view-teardown-symmetry.test.ts for the standing rationale.
-vi.mock('../room/logs-graph', () => ({}));
-
 import { render } from 'lit';
 import '../room/room-view';
 import type { IntentDiff } from '../intent-diff-policy';

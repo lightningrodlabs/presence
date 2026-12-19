@@ -17,8 +17,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readable, writable } from 'svelte/store';
 
-// plotly.js does not survive jsdom import (see view-teardown-symmetry).
-vi.mock('../../room/logs-graph', () => ({}));
 vi.mock('../elements/hearth-panel', () => ({}));
 
 import '../../room/room-view';
