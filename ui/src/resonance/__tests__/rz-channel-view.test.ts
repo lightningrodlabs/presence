@@ -223,6 +223,15 @@ describe('rz-channel-view', () => {
     });
   });
 
+  it('the composer is the skin input: "Message #<channel>", a plus button and a Lucide send button', async () => {
+    const { el } = await mountView('events');
+    const input = el.shadowRoot.querySelector('hearth-input');
+    expect(input.getAttribute('skin')).toBe('resonance');
+    expect(input.shadowRoot.querySelector('textarea').getAttribute('placeholder')).toBe('Message #events');
+    expect(input.shadowRoot.querySelector('.send svg')).not.toBeNull();
+    expect(input.shadowRoot.querySelector('hearth-attach-menu').shadowRoot.querySelector('.trigger svg')).not.toBeNull();
+  });
+
   describe('theme and read marks (owner fix 5)', () => {
     it('carries no token sheet of its own, so it inherits the shell theme (control: the shell sheet is the token source)', async () => {
       const own = ([] as unknown[]).concat(RzChannelView.styles as unknown);
