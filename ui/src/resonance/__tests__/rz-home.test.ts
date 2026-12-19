@@ -177,3 +177,24 @@ describe('Resonance home', () => {
     expect(resonanceScopedTokens.cssText).not.toMatch(/^\s*:host \{/m);
   });
 });
+
+describe('Resonance home on a phone', () => {
+  const setWidth = (w: number) => {
+    (window as any).innerWidth = w;
+    window.dispatchEvent(new Event('resize'));
+  };
+  it('the spaces list fills the width and the placeholder pane is hidden', async () => {
+    setWidth(390);
+    try {
+      const { el } = await mount('resonance');
+      expect(($(el, '.rz-main') as HTMLElement).hidden).toBe(true);
+      expect(list(el).getAttribute('layout')).toBe('phone');
+    } finally {
+      setWidth(1024);
+    }
+  });
+  it('control: on a desktop width the pane shows', async () => {
+    const { el } = await mount('resonance');
+    expect(($(el, '.rz-main') as HTMLElement).hidden).toBe(false);
+  });
+});
