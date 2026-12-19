@@ -14,6 +14,8 @@ import { ContextProvider } from '@lit/context';
 import { readable } from '@holochain-open-dev/stores';
 import { profilesViewContext, type ProfilesView } from '../../host/host';
 import '../rz-channel-view';
+import { RzChannelView } from '../rz-channel-view';
+import { resonanceTokens } from '../tokens';
 
 const pending = readable({ status: 'pending' } as const);
 const fakeProfiles = {
@@ -217,6 +219,66 @@ describe('rz-channel-view', () => {
       await el.updateComplete;
       const own = (await chatMessages(el)).find(r => r.classList.contains('mine'))!;
       expect(own.querySelector('.chat-author')!.textContent!.trim()).toBe('you');
+    });
+  });
+
+  describe('theme and read marks (owner fix 5)', () => {
+    it('carries no token sheet of its own, so it inherits the shell theme (control: the shell sheet is the token source)', async () => {
+      const own = ([] as unknown[]).concat(RzChannelView.styles as unknown);
+      expect(own.includes(resonanceTokens)).toBe(false);
+      expect(own.some(s => String((s as { cssText?: string }).cssText).includes('--bg:'))).toBe(false);
+      const { RzShell } = await import('../rz-shell');
+      expect(([] as unknown[]).concat(RzShell.styles as unknown).includes(resonanceTokens)).toBe(true);
+    });
+
+    function watchReads(el: any) {
+      const log: boolean[] = [];
+      el.addEventListener('rz-channel-read', () => log.push(el.isUpdatePending));
+      return log;
+    }
+
+    it('dispatches rz-channel-read only when the stored mark changed, and never inside an update', async () => {
+      const { theirs, el } = await mountView('events');
+      const log = watchReads(el);
+      await theirs.sendText('one', undefined, 'events');
+      await settle();
+      await el.updateComplete;
+      expect(log.length).toBe(1);
+      // A message in another channel changes no mark of this one.
+      await theirs.sendText('elsewhere', undefined, 'other');
+      await settle();
+      await el.updateComplete;
+      expect(log.length).toBe(1);
+      // Opening a channel that has no messages writes nothing.
+      el.channelId = 'empty';
+      await el.updateComplete;
+      expect(log.length).toBe(1);
+      // Opening one that has messages and is unread writes, outside willUpdate.
+      el.channelId = 'other';
+      await el.updateComplete;
+      await settle();
+      expect(log.length).toBe(2);
+      expect(log.every(pending => pending === false)).toBe(true);
+    });
+
+    it('a re-render with an already-read channel dispatches nothing (control: the first read did)', async () => {
+      const { theirs, el, channelStore } = await mountView('events');
+      const log = watchReads(el);
+      await theirs.sendText('one', undefined, 'events');
+      await settle();
+      await el.updateComplete;
+      expect(log.length).toBe(1);
+      const mark = channelStore.lastRead().events;
+      el.spaceName = 'Renamed';
+      el.channelId = 'events';
+      await el.updateComplete;
+      el.channelId = 'x';
+      await el.updateComplete;
+      el.channelId = 'events';
+      await el.updateComplete;
+      await settle();
+      expect(channelStore.lastRead().events).toBe(mark);
+      expect(log.length).toBe(1);
     });
   });
 });
