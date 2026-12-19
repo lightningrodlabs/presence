@@ -94,6 +94,7 @@ import { startSpaceChannels } from './resonance/space-channels';
 import { channelStorage, type ChannelStorage } from './resonance/channel-storage';
 import { loadSpaceRooms, resolveRzRoom, type RzRoom } from './resonance/space-rooms';
 import './resonance/rz-shell';
+import { cachedSpaces } from './resonance/spaces-cache';
 import type { RoomHearth } from './hearth/room-hearth';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
@@ -591,6 +592,20 @@ export class PresenceApp extends LitElement {
     if (changed.has('host') && this.host) {
       this.client = this.host.appClient;
       this._profilesStore = this.host.profiles;
+    }
+  }
+
+  /** The space's app id (set by `<presence-root>`), for the switch frame. */
+  @property() spaceKey = '';
+
+  private _readyFired = false;
+
+  updated() {
+    // Under the skin the root keeps its "Opening ..." overlay until the
+    // first page past Loading has rendered.
+    if (!this._readyFired && this._resonanceShell() && this._pageView !== PageView.Loading) {
+      this._readyFired = true;
+      this.dispatchEvent(new CustomEvent('presence-ready', { bubbles: true, composed: true }));
     }
   }
 
@@ -1721,6 +1736,11 @@ export class PresenceApp extends LitElement {
   private _renderPage() {
     switch (this._pageView) {
       case PageView.Loading:
+        if (this._resonanceShell())
+          return html`<rz-switch-frame
+            .spaces=${cachedSpaces(window.localStorage)}
+            .current=${this.spaceKey}
+          ></rz-switch-frame>`;
         return html`<div
           class="column center-content"
           style="color: #c8ddf9; height: 100vh;"
