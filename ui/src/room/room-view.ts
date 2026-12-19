@@ -6329,7 +6329,11 @@ export class RoomView extends LitElement {
         bottom: 0;
         left: 0;
         z-index: 20;
-        padding: 20px;
+        /* Fixed, so it pads the safe area itself (viewport-fit=cover). */
+        padding: calc(20px + env(safe-area-inset-top, 0px))
+          calc(20px + env(safe-area-inset-right, 0px))
+          calc(20px + env(safe-area-inset-bottom, 0px))
+          calc(20px + env(safe-area-inset-left, 0px));
         box-sizing: border-box;
         background: #050b21e0;
         cursor: zoom-out;
@@ -8379,9 +8383,12 @@ export class RoomView extends LitElement {
       }
       :host([skin='resonance']) .room-name {
         font-family: var(--font);
-        top: 14px;
+        /* Absolute against the viewport (no positioned ancestor), so
+           <presence-root>'s safe-area padding does not move it: start
+           below the status bar and a landscape cut-out (viewport-fit=cover). */
+        top: calc(14px + env(safe-area-inset-top, 0px));
         bottom: auto;
-        left: 16px;
+        left: calc(16px + env(safe-area-inset-left, 0px));
         flex-direction: column;
         align-items: flex-start;
         font-size: 15px;

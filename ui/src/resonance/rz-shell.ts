@@ -263,6 +263,12 @@ export class RzShell extends LitElement {
       :host {
         position: fixed;
         inset: 0;
+        /* viewport-fit=cover: a fixed box ignores <presence-root>'s
+           safe-area padding, so it pads the insets itself. The bottom
+           inset is left to the content that reaches it. */
+        box-sizing: border-box;
+        padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+          env(safe-area-inset-left, 0px);
         display: flex;
         background: var(--bg);
         color: var(--ink);

@@ -232,7 +232,7 @@ describe('call skin styles', () => {
     expect(f).toContain('var(--font)');
     const n = rule('.room-name');
     expect(n).toContain('var(--font)');
-    expect(n).toContain('top: 14px');
+    expect(n).toContain('top: calc(14px + env(safe-area-inset-top, 0px))');
     expect(n).toContain('var(--ink)');
     expect(n).toMatch(/font-weight:\s*700/);
     expect(rule('.room-people')).toContain('var(--mute)');
