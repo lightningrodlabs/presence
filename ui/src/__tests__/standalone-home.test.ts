@@ -220,7 +220,10 @@ describe('standalone-home', () => {
   it('New space calls join_space with a fresh random seed and no expected hash, then opens it', async () => {
     const f = fakeBridge();
     const el = await mount(f.bridge, storage());
-    expect(($(el, '#new-name-input') as HTMLInputElement).value).toBe('My space');
+    // The default name is a hint, not text the user must delete.
+    const nameInput = $(el, '#new-name-input') as HTMLInputElement;
+    expect(nameInput.value).toBe('');
+    expect(nameInput.placeholder).toBe('My space');
     type(el, '#new-name-input', 'Book club');
     $(el, '#create-btn')!.click();
     await vi.waitFor(() => expect(f.actions()).toHaveLength(2));

@@ -126,9 +126,11 @@ describe('Resonance home', () => {
     inList(el, '.new-space')!.click();
     await el.updateComplete;
     expect($(el, '#join-btn')).not.toBeNull();
+    expect(($(el, '#new-name-input') as HTMLInputElement).value).toBe('');
     $(el, '#create-btn')!.click();
     await vi.waitFor(() => expect(switchSpace).toHaveBeenCalledTimes(1));
     const join = calls.find(c => c.cmd === 'join_space')!;
+    // The field was left empty: the hint's name is used.
     expect(join.args.name).toBe('My space');
     expect(join.args.expectedDnaHash).toBeNull();
     expect(switchSpace).toHaveBeenCalledWith(await spaceAppId(join.args.seed));
