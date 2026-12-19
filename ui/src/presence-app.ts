@@ -244,6 +244,10 @@ export class PresenceApp extends LitElement {
 
   /** The space's channels (Resonance skin, stand-alone app only). */
   _spaceChannels: RoomHearth | undefined;
+
+  /** The space channels' Hearth was tried and did not start. */
+  @state()
+  _channelsFailed = false;
   private _stopSpaceChannels: (() => void) | undefined;
 
   /** Read once per page load (the element lives for the page). */
@@ -385,6 +389,7 @@ export class PresenceApp extends LitElement {
         unsubscribeMembers();
       };
     } catch (e) {
+      this._channelsFailed = true;
       console.warn('Space channels start failed', e instanceof Error ? e.name : '');
     }
   }
@@ -1755,6 +1760,7 @@ export class PresenceApp extends LitElement {
           return html`<rz-shell
             .host=${this.host}
             .channels=${this._spaceChannels}
+            .channelsFailed=${this._channelsFailed}
             .channelStore=${this._channelStore}
             .rooms=${this._rzRooms}
             .memberCount=${this._rzMemberCount}

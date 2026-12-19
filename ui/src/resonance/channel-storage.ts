@@ -36,12 +36,14 @@ export function channelStorage(store: KeyValueStore, spaceKey: string) {
       store.setItem(createdKey, JSON.stringify([...list, id]));
     },
     lastRead,
-    markRead(id: string, createdAt: number): void {
-      if (!isChannelId(id) || !Number.isFinite(createdAt)) return;
+    /** True when it wrote a newer mark. */
+    markRead(id: string, createdAt: number): boolean {
+      if (!isChannelId(id) || !Number.isFinite(createdAt)) return false;
       const marks = lastRead();
-      if ((marks[id] ?? -1) >= createdAt) return;
+      if ((marks[id] ?? -1) >= createdAt) return false;
       marks[id] = createdAt;
       store.setItem(readKey, JSON.stringify(marks));
+      return true;
     },
   };
 }

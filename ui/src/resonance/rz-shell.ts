@@ -45,6 +45,10 @@ export class RzShell extends LitElement {
   @property({ attribute: false })
   channels: RoomHearth | undefined;
 
+  /** The space channels' Hearth failed to start. */
+  @property({ type: Boolean })
+  channelsFailed = false;
+
   @property({ attribute: false })
   channelStore: ChannelStorage | undefined;
 
@@ -54,7 +58,7 @@ export class RzShell extends LitElement {
   @property({ type: Number })
   memberCount = 1;
 
-  /** The open channel. Task 6 mounts its view in the main pane. */
+  /** The open channel, shown in the main pane. */
   @state()
   selectedChannel: string | undefined;
 
@@ -201,7 +205,13 @@ export class RzShell extends LitElement {
                 this._startCall();
               }}
             ></rz-channel-view>`
-          : html`<div class="placeholder">${rzIcon('chat', 40)}<span>Pick a channel or a room.</span></div>`}
+          : html`<div class="placeholder">
+              ${rzIcon('chat', 40)}<span
+                >${this.channelsFailed
+                  ? 'Channels are unavailable: could not start.'
+                  : 'Loading channels…'}</span
+              >
+            </div>`}
       </main>
       ${this._aboutOpen
         ? html`<standalone-about

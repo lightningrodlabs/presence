@@ -49,4 +49,12 @@ describe('channelStorage', () => {
     expect(c.created()).toEqual([]);
     expect(c.lastRead()).toEqual({});
   });
+  it('markRead says whether it wrote', () => {
+    const c = channelStorage(fake(), 'k');
+    expect(c.markRead('a', 5)).toBe(true);
+    expect(c.markRead('a', 5)).toBe(false);
+    expect(c.markRead('a', 2)).toBe(false);
+    expect(c.markRead('a', 6)).toBe(true);
+    expect(c.markRead('Bad Id', 1)).toBe(false);
+  });
 });
