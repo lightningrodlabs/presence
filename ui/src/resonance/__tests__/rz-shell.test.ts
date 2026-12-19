@@ -15,7 +15,7 @@ import { makeFakeHearthHost, wirePair } from '../../hearth/hearth-host.testing';
 import { RoomHearth } from '../../hearth/room-hearth';
 import { FakeKeyValueStore } from '../../store-deps.testing';
 import { channelStorage } from '../channel-storage';
-import { APPEARANCE_KEY, SKIN_KEY } from '../skin';
+import { APPEARANCE_KEY, SKIN_KEY, readSkin } from '../skin';
 import type { RzRoom } from '../space-rooms';
 import '../rz-shell';
 import { PageView } from '../../presence-app';
@@ -268,6 +268,7 @@ describe('presence-app Home arm', () => {
     const el = document.createElement('presence-app') as any;
     el.host = { kind: 'standalone', view: { type: 'main' }, appClient: {}, profiles: {}, ...host };
     el.firstUpdated = () => {};
+    el.skin = readSkin(window.localStorage); // as <presence-root> passes it
     el._pageView = PageView.Home;
     document.body.appendChild(el);
     mounted.push(el);
@@ -286,6 +287,31 @@ describe('presence-app Home arm', () => {
     const el = await mountLobby({ kind: 'moss' });
     expect(el.shadowRoot.querySelector('rz-shell')).toBeNull();
     expect(el.shadowRoot.querySelector('.top-bar')).not.toBeNull();
+  });
+
+  it('takes the skin from its skin property, not the store (presence-root reads the store once per page load)', async () => {
+    const shell = async () => {
+      const el = document.createElement('presence-app') as any;
+      el.host = { kind: 'standalone', view: { type: 'main' }, appClient: {}, profiles: {}, spaces: fakeHost().spaces };
+      el.firstUpdated = () => {};
+      el._pageView = PageView.Home;
+      return el;
+    };
+    window.localStorage.setItem(SKIN_KEY, 'resonance');
+    const classic = await shell();
+    document.body.appendChild(classic);
+    mounted.push(classic);
+    await classic.updateComplete;
+    expect(classic.shadowRoot.querySelector('rz-shell')).toBeNull();
+    // Control: the same element with the property set renders the shell.
+    const skinned = await shell();
+    skinned.skin = 'resonance';
+    document.body.appendChild(skinned);
+    mounted.push(skinned);
+    await skinned.updateComplete;
+    expect(skinned.shadowRoot.querySelector('rz-shell')).not.toBeNull();
+    const src = readFileSync(resolve(process.cwd(), 'src/presence-app.ts'), 'utf8');
+    expect(src).not.toMatch(/readSkin\(/);
   });
 
   it('rz-enter-room runs the room cards\' path: no asset window, so it enters the resolved cell, and reloads the rooms', async () => {
