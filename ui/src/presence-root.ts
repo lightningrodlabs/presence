@@ -42,6 +42,8 @@ import {
 import { RoomClient } from './room/room-client';
 import { getCellTypes } from './utils';
 import { readSkin } from './resonance/skin';
+import './resonance/rz-switch-frame';
+import { cachedSpaces, setCachedSpaces, openingLabel } from './resonance/spaces-cache';
 import { getTranscriptStore } from './room/transcripts/store';
 import { transcriptAppletServices } from './room/transcripts/moss-search';
 
@@ -98,6 +100,36 @@ function mossAppletServices(groupRooms: () => GroupRoomInfo[]): AppletServices {
 @customElement('presence-root')
 export class PresenceRoot extends LitElement {
   @state() _view: RootView = { kind: 'loading' };
+
+  /** Under the Resonance skin: the space being opened (null = home), shown
+   *  as an overlay until the next view reports ready (`presence-ready`). */
+  @state() _opening: { appId: string | null } | undefined;
+
+  private get _skinOn(): boolean {
+    return readSkin(window.localStorage) === 'resonance';
+  }
+
+  /** Starts the overlay; a no-op with the skin off. Reads the spaces list
+   *  again in the background so the sidebar and the name stay current. */
+  private _beginOpening(appId: string | null): void {
+    if (!this._skinOn) return;
+    // Already showing the target: nothing will report ready.
+    if (appId === null ? this._view.kind === 'home' : this._view.kind === 'app' && this._view.key === appId)
+      return;
+    this._opening = { appId };
+    const bridge = tauriBridge();
+    if (bridge)
+      void spacesApi(bridge)
+        .listSpaces()
+        .then(list =>
+          setCachedSpaces(window.localStorage, list.map(s => ({ appId: s.app_id, name: s.name })))
+        )
+        .catch(() => {});
+  }
+
+  private _onViewReady = () => {
+    this._opening = undefined;
+  };
 
   /** Bumped by each decision and on disconnect; a host connect that
    *  resolves after a newer decision is dropped. */
@@ -163,6 +195,16 @@ export class PresenceRoot extends LitElement {
   private _switching: Promise<void> | undefined;
 
   private async _runSwitch(appId: string | null): Promise<void> {
+    this._beginOpening(appId);
+    try {
+      await this._doSwitch(appId);
+    } catch (e) {
+      this._opening = undefined;
+      throw e;
+    }
+  }
+
+  private async _doSwitch(appId: string | null): Promise<void> {
     const app = this.renderRoot?.querySelector('presence-app') as PresenceApp | null | undefined;
     // Resolves once the room's LeaveUi send has settled, or its budget
     // ran out (`RoomView.quitRoom`).
@@ -241,6 +283,7 @@ export class PresenceRoot extends LitElement {
           warmMediaEngine();
           const bridge = tauriBridge();
           if (!bridge) throw new Error('The Presence app bridge is missing.');
+          if (this._view.kind !== 'home' && !this._opening) this._beginOpening(null);
           this._setView({ kind: 'home', bridge });
           return;
         }
@@ -251,6 +294,7 @@ export class PresenceRoot extends LitElement {
           // Already showing this space: nothing to replace.
           if (this._view.kind === 'app' && this._view.key === decision.appId) return;
           // The previous space's element goes now, before the connect.
+          if (!this._opening) this._beginOpening(decision.appId);
           this._setView({ kind: 'loading' });
           const host = await connectStandaloneHost({
             bridge,
@@ -271,6 +315,7 @@ export class PresenceRoot extends LitElement {
       }
     } catch (e) {
       console.error('Presence could not connect to its host', e);
+      this._opening = undefined;
       if (current()) {
         this._setView({
           kind: 'error',
@@ -290,17 +335,34 @@ export class PresenceRoot extends LitElement {
   }
 
   render() {
+    return html`${this._renderView()}${this._renderOpening()}`;
+  }
+
+  private _renderOpening() {
+    const opening = this._opening;
+    if (!opening || !this._skinOn) return '';
+    const label = openingLabel(cachedSpaces(window.localStorage), opening.appId);
+    return html`<rz-opening-overlay role="status" .label=${label}></rz-opening-overlay>`;
+  }
+
+  private _renderView() {
     const view = this._view;
     switch (view.kind) {
       case 'loading':
+        if (this._skinOn)
+          return html`<rz-switch-frame
+            .spaces=${cachedSpaces(window.localStorage)}
+            .current=${this._opening?.appId ?? ''}
+          ></rz-switch-frame>`;
         return html`<div class="notice">loading...</div>`;
       case 'app':
-        return keyed(view.key, html`<presence-app .host=${view.host}></presence-app>`);
+        return keyed(view.key, html`<presence-app .host=${view.host} .spaceKey=${view.key} @presence-ready=${this._onViewReady}></presence-app>`);
       case 'home':
         return html`<standalone-home
           .bridge=${view.bridge}
           .storage=${window.localStorage}
           .switchSpace=${(appId: string | null) => this.switchSpace(appId)}
+          @presence-ready=${this._onViewReady}
           skin=${readSkin(window.localStorage)}
         ></standalone-home>`;
       case 'unsupported':

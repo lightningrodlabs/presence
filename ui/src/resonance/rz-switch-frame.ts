@@ -1,0 +1,122 @@
+// The Resonance frame shown while a space switch is in flight: the spaces
+// sidebar (target highlighted) beside an empty pane, and the quiet overlay
+// ("Opening <name>…") that sits over either this frame or the view that is
+// still on screen. Display only; no liveness decision lives here.
+
+import { LitElement, css, html } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import type { SpaceSummary } from '../host/host';
+import './rz-space-list';
+import { resonanceTokens } from './tokens';
+import { decideTheme, readAppearance } from './skin';
+
+function applyTheme(el: HTMLElement) {
+  const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
+  el.setAttribute('data-theme', decideTheme(readAppearance(window.localStorage), prefersDark));
+}
+
+@customElement('rz-switch-frame')
+export class RzSwitchFrame extends LitElement {
+  @property({ attribute: false }) spaces: SpaceSummary[] = [];
+  /** The app id of the space being opened ('' for home). */
+  @property() current = '';
+  @property() myName: string | undefined;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    applyTheme(this);
+  }
+
+  render() {
+    return html`
+      <rz-space-list .spaces=${this.spaces} .current=${this.current} .myName=${this.myName}></rz-space-list>
+      <main></main>
+    `;
+  }
+
+  static styles = [
+    resonanceTokens,
+    css`
+      :host {
+        display: flex;
+        flex: 1;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font);
+      }
+      rz-space-list {
+        pointer-events: none;
+      }
+      main {
+        flex: 1;
+        background: var(--bg);
+      }
+    `,
+  ];
+}
+
+@customElement('rz-opening-overlay')
+export class RzOpeningOverlay extends LitElement {
+  @property() label = '';
+  /** Width of the sidebar the overlay leaves uncovered. */
+  static readonly SIDEBAR_WIDTH_PX = 340;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    applyTheme(this);
+  }
+
+  render() {
+    return html`<div class="spinner" aria-hidden="true"></div><div class="label">${this.label}</div>`;
+  }
+
+  static styles = [
+    resonanceTokens,
+    css`
+      :host {
+        position: fixed;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        left: 340px;
+        z-index: 1000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: var(--scrim);
+        color: var(--ink);
+        font: 600 15px/1.3 var(--font);
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 3px solid var(--line-strong);
+        border-top-color: var(--accent);
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .spinner {
+          animation: none;
+          border-top-color: var(--accent);
+          border-right-color: var(--accent);
+        }
+      }
+    `,
+  ];
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'rz-switch-frame': RzSwitchFrame;
+    'rz-opening-overlay': RzOpeningOverlay;
+  }
+}
