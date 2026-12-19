@@ -198,3 +198,42 @@ describe('Resonance home on a phone', () => {
     expect(($(el, '.rz-main') as HTMLElement).hidden).toBe(false);
   });
 });
+
+describe('Escape on the add-space modal', () => {
+  it('closes it; control: with it closed (or the key not Escape) nothing changes', async () => {
+    const { el } = await mount('resonance');
+    const home = el as any;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(home._addOpen).toBe(false);
+    home._addOpen = true;
+    await el.updateComplete;
+    expect($(el, '.rz-modal')).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(home._addOpen).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await el.updateComplete;
+    expect(home._addOpen).toBe(false);
+    expect($(el, '.rz-modal')).toBeNull();
+  });
+
+  it('is released when the home is removed', async () => {
+    const { el } = await mount('resonance');
+    const home = el as any;
+    el.remove();
+    home._addOpen = true;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(home._addOpen).toBe(true);
+  });
+});
+
+describe('the classic home renders About through _renderAbout', () => {
+  it('opening the logo shows one standalone-about with the home skin', async () => {
+    const { el } = await mount('classic');
+    $(el, '#about-btn')!.click();
+    await el.updateComplete;
+    const abouts = el.shadowRoot!.querySelectorAll('standalone-about');
+    expect(abouts.length).toBe(1);
+    const src = readFileSync(join(__dirname, '../../standalone/standalone-home.ts'), 'utf8');
+    expect(src.match(/<standalone-about/g)!.length).toBe(1);
+  });
+});

@@ -82,3 +82,83 @@ describe('an absent toolbar button takes no column (finding 2)', () => {
     expect((host.querySelector('.skin-slot') as HTMLElement).matches(':empty')).toBe(false);
   });
 });
+
+function sheetView() {
+  const el = view('resonance');
+  el._phone = true;
+  el._audioInputDevices = { value: [] };
+  el._audioInputId = { value: undefined };
+  el._videoInputDevices = { value: [] };
+  el._videoInputId = { value: undefined };
+  el._pendingDiagnosticRequests = { value: {} };
+  el._receivedDiagnosticLogs = { value: {} };
+  el._renderScreenShareToolbarButton = () => nothing;
+  el._renderModuleToolbarButton = () => nothing;
+  el._renderTranscriptionToolbarButton = () => nothing;
+  el._renderWalButton = () => nothing;
+  return el;
+}
+
+describe('the skin phone sheet has the stats toggle and its logs dot (finding 5)', () => {
+  const sheet = (el: any) => {
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    return host;
+  };
+
+  it('a This call row switches "Show stats per person"', () => {
+    const el = sheetView();
+    el._showConnectionDetails = false;
+    const row = () => sheet(el).querySelector('.show-stats') as HTMLElement;
+    expect(row().getAttribute('aria-checked')).toBe('false');
+    expect(row().textContent).toContain('Show stats per person');
+    row().click();
+    expect(el._showConnectionDetails).toBe(true);
+    expect(row().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('it names the logs state when a log request is open or logs came in; control: nothing otherwise', () => {
+    const el = sheetView();
+    expect(sheet(el).querySelector('.show-stats .logs-status')).toBeNull();
+    el._pendingDiagnosticRequests = { value: { a: 1 } };
+    expect(sheet(el).querySelector('.show-stats .logs-status.pending')!.textContent).toBe('Requesting logs');
+    el._pendingDiagnosticRequests = { value: {} };
+    el._receivedDiagnosticLogs = { value: { a: 1 } };
+    expect(sheet(el).querySelector('.show-stats .logs-status.ready')!.textContent).toBe('Logs ready to download');
+  });
+});
+
+describe('own video comes back as it was (finding 12)', () => {
+  const sheet = (el: any) => {
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    return host;
+  };
+
+  it('full size, hidden, shown again: full size', () => {
+    window.localStorage.clear();
+    const el = sheetView();
+    el._selfView = 'grid';
+    (sheet(el).querySelector('.own-video') as HTMLElement).click();
+    expect(el._selfView).toBe('hidden');
+    (sheet(el).querySelector('.own-video') as HTMLElement).click();
+    expect(el._selfView).toBe('grid');
+    window.localStorage.clear();
+  });
+
+  it('control: never hidden from a visible choice, it comes back as a thumbnail', () => {
+    window.localStorage.clear();
+    const el = sheetView();
+    el._selfView = 'hidden';
+    (sheet(el).querySelector('.own-video') as HTMLElement).click();
+    expect(el._selfView).toBe('thumbnail');
+    window.localStorage.clear();
+  });
+});
+
+describe('the people count (finding 10)', () => {
+  it('source pin: one person is "person", more are "people"', () => {
+    const src = readFileSync(join(__dirname, '../../room/room-view.ts'), 'utf8');
+    expect(src).toMatch(/\$\{this\._presentPeers\.value\.length \+ 1 === 1 \? msg\('person'\) : msg\('people'\)\}/);
+  });
+});
