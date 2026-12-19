@@ -22,6 +22,14 @@ describe('groupPeople', () => {
     });
   });
 
+  it('leaves out an agent blocked in another room (the block list is per tab)', () => {
+    expect(groupPeople({ known: ['a'], present: [], blocked: ['elsewhere'] })).toEqual({
+      present: [],
+      absent: ['a'],
+      blocked: [],
+    });
+  });
+
   it('sorts each group by pubkey', () => {
     expect(groupPeople({ known: ['c', 'a', 'b'], present: ['c', 'a'], blocked: [] })).toEqual({
       present: ['a', 'c'],
@@ -33,11 +41,14 @@ describe('groupPeople', () => {
 
 describe('describePresentPerson', () => {
   it.each([
-    [true, undefined, 'WebRTC'],
-    [false, undefined, 'signals'],
-    [false, 'connecting video…', 'signals · connecting video…'],
-    [true, 'no audio — reconnecting…', 'WebRTC · no audio — reconnecting…'],
-  ])('connected=%s line=%s -> %s', (webrtcConnected, tileStatusLine, want) => {
-    expect(describePresentPerson({ webrtcConnected, tileStatusLine })).toBe(want);
+    ['webrtc', undefined, 'none', 'WebRTC'],
+    ['signals', undefined, 'none', 'signals'],
+    ['signals', 'connecting video…', 'x', 'signals · connecting video…'],
+    ['webrtc', 'no audio — reconnecting…', 'x', 'WebRTC · no audio — reconnecting…'],
+    // The tab has no Reconnect control.
+    ['signals', "can't connect — try Reconnect", 'silent-act', "signals · can't connect"],
+    ['signals', "can't connect", 'silent-act-no-control', "signals · can't connect"],
+  ] as const)('carrier=%s line=%s reason=%s -> %s', (carrier, statusLine, reason, want) => {
+    expect(describePresentPerson({ carrier, tile: { statusLine, reason } })).toBe(want);
   });
 });

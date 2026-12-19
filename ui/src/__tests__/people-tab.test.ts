@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { render } from 'lit';
 import { encodeHashToBase64 } from '@holochain/client';
+import { writable } from '@holochain-open-dev/stores';
 import '../room/room-view';
 
 const key = (n: number) =>
@@ -21,26 +22,40 @@ const WEBRTC = key(2); // present, connected WebRTC slot
 const GONE = key(3); // known, not present, slot still negotiating
 const BLOCKED = key(4);
 
+/** The four stores the tab reads are real writables, and the view's own
+ *  StoreSubscribers are driven over them, so a subscriber that reads the
+ *  wrong store fails here. Each store holds a different list. */
 function makeView() {
   const el = document.createElement('room-view') as any;
   el.requestUpdate = vi.fn();
   el.streamsStore = {
     peerTileFor: (k: string) => ({
       statusLine: k === WEBRTC ? 'connecting video…' : undefined,
+      reason: 'x',
     }),
-  };
-  el._knownAgents = { value: { [SIGNALS]: {}, [WEBRTC]: {}, [GONE]: {}, [BLOCKED]: {} } };
-  el._presentPeers = { value: [SIGNALS, WEBRTC] };
-  el._blockedAgents = { value: [BLOCKED] };
-  el._openConnections = { value: { [WEBRTC]: { connected: true }, [GONE]: { connected: false } } };
-  el._connectionStatuses = {
-    value: {
+    _knownAgents: writable({ [SIGNALS]: {}, [WEBRTC]: {}, [GONE]: {}, [BLOCKED]: {} }),
+    _presentPeers: writable([SIGNALS, WEBRTC]),
+    blockedAgents: writable([BLOCKED]),
+    _openConnections: writable({
+      [WEBRTC]: { connected: true },
+      [GONE]: { connected: false },
+    }),
+    _connectionStatuses: writable({
       [SIGNALS]: { type: 'Disconnected' },
       [WEBRTC]: { type: 'Connected' },
       [GONE]: { type: 'SdpExchange' },
       [BLOCKED]: { type: 'Blocked' },
-    },
+    }),
   };
+  for (const sub of [
+    el._knownAgents,
+    el._presentPeers,
+    el._blockedAgents,
+    el._openConnections,
+    el._connectionStatuses,
+  ]) {
+    sub.hostUpdate();
+  }
   el._host = {};
   el.assetStoreContent = undefined;
   return el;

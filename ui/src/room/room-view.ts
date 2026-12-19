@@ -130,6 +130,7 @@ import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-lin
 import type { PairRelay } from '../peer-link-policy';
 import type { PeerTileState } from '../peer-tile-policy';
 import { describePresentPerson, groupPeople } from './people-list-policy';
+import { carrierFor } from '../transport/carrier-coverage';
 import type { IntentDiff } from '../intent-diff-policy';
 import {
   bindVideoStream,
@@ -2896,8 +2897,8 @@ export class RoomView extends LitElement {
             pubkey,
             true,
             describePresentPerson({
-              webrtcConnected: !!this._openConnections.value[pubkey]?.connected,
-              tileStatusLine: this.streamsStore.peerTileFor(pubkey).statusLine,
+              carrier: carrierFor(this._openConnections.value[pubkey]).carrier,
+              tile: this.streamsStore.peerTileFor(pubkey),
             })
           )
         )}
