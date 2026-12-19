@@ -24,3 +24,10 @@ export function decideTheme(appearance: Appearance, prefersDark: boolean): 'ligh
   if (appearance === 'system') return prefersDark ? 'dark' : 'light';
   return appearance;
 }
+
+/**
+ * The longest the opening overlay stays up when the next view never reports
+ * ready (a stuck load): it then clears and the frame's sidebar takes clicks.
+ * A UI bound on a screen state, NOT a liveness predicate.
+ */
+export const RZ_OPENING_MAX_MS = 20_000;

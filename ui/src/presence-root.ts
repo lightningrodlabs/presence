@@ -41,7 +41,8 @@ import {
 } from './host/standalone-host';
 import { RoomClient } from './room/room-client';
 import { getCellTypes } from './utils';
-import { readSkin, type Skin } from './resonance/skin';
+import { RZ_OPENING_MAX_MS, readSkin, type Skin } from './resonance/skin';
+import { systemClock } from './clock';
 import './resonance/rz-switch-frame';
 import { cachedSpaces, setCachedSpaces, openingLabel } from './resonance/spaces-cache';
 import { getTranscriptStore } from './room/transcripts/store';
@@ -105,6 +106,25 @@ export class PresenceRoot extends LitElement {
    *  as an overlay until the next view reports ready (`presence-ready`). */
   @state() _opening: { appId: string | null } | undefined;
 
+  /** The overlay's bound ran out (`RZ_OPENING_MAX_MS`): the frame's sidebar
+   *  takes clicks again. Reset by the next switch. */
+  @state() _openingTimedOut = false;
+  private _openingTimer: number | undefined;
+
+  /** The ONE write of `_opening`: it also arms and disarms the bound. */
+  private _setOpening(next: { appId: string | null } | undefined): void {
+    systemClock.clearTimeout(this._openingTimer);
+    this._openingTimer = undefined;
+    this._opening = next;
+    if (!next) return;
+    this._openingTimedOut = false;
+    this._openingTimer = systemClock.setTimeout(() => {
+      this._openingTimer = undefined;
+      this._opening = undefined;
+      this._openingTimedOut = true;
+    }, RZ_OPENING_MAX_MS);
+  }
+
   /** The look, read ONCE when the element is built (once per page load: the
    *  About box's Look select reloads the page to change it). Everything
    *  below, and the skin handed to the home screen, reads this field. */
@@ -121,7 +141,7 @@ export class PresenceRoot extends LitElement {
     // Already showing the target: nothing will report ready.
     if (appId === null ? this._view.kind === 'home' : this._view.kind === 'app' && this._view.key === appId)
       return;
-    this._opening = { appId };
+    this._setOpening({ appId });
     const bridge = tauriBridge();
     if (bridge)
       void spacesApi(bridge)
@@ -132,9 +152,13 @@ export class PresenceRoot extends LitElement {
         .catch(() => {});
   }
 
-  private _onViewReady = () => {
-    this._opening = undefined;
-  };
+  /** A view reports ready. Only the view the switch opens ends the overlay:
+   *  the view being left (a late render) must not, or the overlay would drop
+   *  before the target is open. `key` is the app id, or null for the home. */
+  private _onViewReady(key: string | null): void {
+    if (!this._opening || this._opening.appId !== key) return;
+    this._setOpening(undefined);
+  }
 
   /** Bumped by each decision and on disconnect; a host connect that
    *  resolves after a newer decision is dropped. */
@@ -169,6 +193,7 @@ export class PresenceRoot extends LitElement {
   disconnectedCallback(): void {
     window.removeEventListener('holochain-rebound', this._onRebound);
     this._generation += 1;
+    this._setOpening(undefined);
     this._setView({ kind: 'loading' });
     super.disconnectedCallback();
   }
@@ -204,7 +229,7 @@ export class PresenceRoot extends LitElement {
     try {
       await this._doSwitch(appId);
     } catch (e) {
-      this._opening = undefined;
+      this._setOpening(undefined);
       throw e;
     }
   }
@@ -320,7 +345,7 @@ export class PresenceRoot extends LitElement {
       }
     } catch (e) {
       console.error('Presence could not connect to its host', e);
-      this._opening = undefined;
+      this._setOpening(undefined);
       if (current()) {
         this._setView({
           kind: 'error',
@@ -350,24 +375,42 @@ export class PresenceRoot extends LitElement {
     return html`<rz-opening-overlay role="status" .label=${label}></rz-opening-overlay>`;
   }
 
+  private _isStandalone(): boolean {
+    const kind = decideHostKind(this._gatherEnv()).kind;
+    return kind === 'standalone-home' || kind === 'standalone-space';
+  }
+
+  /** A space chosen in a frame's sidebar (only clickable after the overlay's
+   *  bound ran out). */
+  private _onFrameSpace = (e: Event) => {
+    e.stopPropagation();
+    const { appId } = (e as CustomEvent<{ appId: string | null }>).detail;
+    this.switchSpace(appId).catch(err => console.error('Space switch failed', err));
+  };
+
   private _renderView() {
     const view = this._view;
     switch (view.kind) {
       case 'loading':
-        if (this._skinOn)
+        // The Resonance frame is the stand-alone app's; Moss has no spaces
+        // (the origin may still hold the skin key).
+        if (this._skinOn && this._isStandalone())
           return html`<rz-switch-frame
             .spaces=${cachedSpaces(window.localStorage)}
             .current=${this._opening?.appId ?? ''}
+            ?interactive=${this._openingTimedOut}
+            @rz-open-space=${this._onFrameSpace}
           ></rz-switch-frame>`;
         return html`<div class="notice">loading...</div>`;
       case 'app':
-        return keyed(view.key, html`<presence-app .host=${view.host} .spaceKey=${view.key} @presence-ready=${this._onViewReady}></presence-app>`);
+        return keyed(view.key, html`<presence-app .host=${view.host} .spaceKey=${view.key} .stalled=${this._openingTimedOut} @presence-ready=${() => this._onViewReady(view.key)}
+            @rz-open-space=${this._onFrameSpace}></presence-app>`);
       case 'home':
         return html`<standalone-home
           .bridge=${view.bridge}
           .storage=${window.localStorage}
           .switchSpace=${(appId: string | null) => this.switchSpace(appId)}
-          @presence-ready=${this._onViewReady}
+          @presence-ready=${() => this._onViewReady(null)}
           skin=${this._skin}
         ></standalone-home>`;
       case 'unsupported':
