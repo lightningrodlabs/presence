@@ -256,6 +256,10 @@ export class RzSpacePanel extends LitElement {
       color: var(--ink);
       font-family: var(--font);
       min-height: 0;
+      /* The last row and the new-item forms clear a phone's home
+         indicator (viewport-fit=cover). */
+      box-sizing: border-box;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
     }
     button {
       font: inherit;

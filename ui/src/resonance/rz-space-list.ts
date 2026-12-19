@@ -212,7 +212,8 @@ export class RzSpaceList extends LitElement {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 16px;
+      /* Above a phone's home indicator (viewport-fit=cover). */
+      padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
       border-top: 1px solid var(--line);
     }
     .me-avatar {

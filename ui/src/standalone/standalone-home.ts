@@ -778,11 +778,17 @@ export class StandaloneHome extends LitElement {
       .rz-home {
         position: fixed;
         inset: 0;
+        /* viewport-fit=cover: a fixed box ignores <presence-root>'s
+           safe-area padding, so it pads the insets itself. The bottom
+           inset is left to the content that reaches it. */
+        box-sizing: border-box;
+        padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+          env(safe-area-inset-left, 0px);
         display: flex;
       }
       .rz-phone-message {
         position: fixed;
-        top: 8px;
+        top: calc(8px + env(safe-area-inset-top, 0px));
         left: 8px;
         right: 8px;
         z-index: 4;
