@@ -56,6 +56,21 @@ export class HearthInput extends LitElement {
   @property({ attribute: false })
   draft: HearthDraftHolder | undefined;
 
+  /** `resonance` restyles the field and the buttons as the design's composer. */
+  @property({ reflect: true })
+  skin: 'resonance' | undefined;
+
+  /** The field's placeholder; the room's by default. */
+  @property()
+  placeholder: string | undefined;
+
+  /** The skin's send and attach icons (set by the owner of the skin, so this file imports none). */
+  @property({ attribute: false })
+  sendIcon: unknown;
+
+  @property({ attribute: false })
+  attachIcon: unknown;
+
   /** Injected so tests need no canvas; the defaults are the browser's. */
   @property({ attribute: false })
   scaleImage: typeof scaleImage = scaleImage;
@@ -412,13 +427,15 @@ export class HearthInput extends LitElement {
         <hearth-attach-menu
           .dictation=${this.dictation}
           .dictationState=${this._dictationState}
+          .skin=${this.skin}
+          .icon=${this.attachIcon}
           @dictate-toggle=${() => void this._toggleDictation()}
           @file-chosen=${(e: CustomEvent<File>) => void this._onFileChosen(e.detail)}
         ></hearth-attach-menu>
         <textarea
           rows="1"
-          aria-label=${msg('Message to the room')}
-          placeholder=${msg('Write to the room…')}
+          aria-label=${this.placeholder ?? msg('Message to the room')}
+          placeholder=${this.placeholder ?? msg('Write to the room…')}
           @input=${(e: Event) => {
             this._text = (e.target as HTMLTextAreaElement).value;
             this._updateMention();
@@ -441,7 +458,7 @@ export class HearthInput extends LitElement {
           ?disabled=${!this._canSend}
           @click=${() => void this._send()}
         >
-          <sl-icon .src=${wrapPathInSvg(mdiSend)}></sl-icon>
+          ${this.sendIcon ?? html`<sl-icon .src=${wrapPathInSvg(mdiSend)}></sl-icon>`}
         </button>
       </div>
     `;
@@ -484,6 +501,37 @@ export class HearthInput extends LitElement {
       color: var(--on-accent, #facece);
       cursor: pointer;
       font-size: 18px;
+    }
+    /* The Resonance composer (Chat-desktop, Call-desktop): a 12px field on
+       --surface and a square sage send button. */
+    :host([skin='resonance']) .row {
+      align-items: center;
+      gap: 8px;
+    }
+    :host([skin='resonance']) textarea {
+      box-sizing: border-box;
+      min-height: 40px;
+      padding: 10px 12px;
+      border: 0;
+      border-radius: var(--r-md, 12px);
+      background: var(--surface, #191d2c);
+      color: var(--ink, #eceef5);
+      font-size: 14px;
+      line-height: 20px;
+    }
+    :host([skin='resonance']) textarea::placeholder {
+      color: var(--mute, #858ca6);
+    }
+    :host([skin='resonance']) textarea:focus-visible {
+      outline: 2px solid var(--accent, #a8c69a);
+    }
+    :host([skin='resonance']) .send {
+      flex: none;
+      width: 40px;
+      height: 40px;
+      border-radius: var(--r-md, 12px);
+      background: var(--accent, #a8c69a);
+      color: var(--on-accent, #0d1019);
     }
     .send:disabled {
       opacity: 0.4;

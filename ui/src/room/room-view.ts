@@ -2433,6 +2433,9 @@ export class RoomView extends LitElement {
         .saveFile=${this.saveFile}
         .openExternal=${this.openExternal}
         .settingsOpen=${this._hearthSettingsOpen}
+        .skin=${this.skin === 'resonance' ? 'resonance' : undefined}
+        .sendIcon=${this.skin === 'resonance' ? rzIcon('send', 20) : undefined}
+        .attachIcon=${this.skin === 'resonance' ? rzIcon('plus', 20) : undefined}
         @hearth-show-image=${(e: CustomEvent<{ dataUrl: string }>) => {
           this._hearthImage = e.detail.dataUrl;
         }}
@@ -3134,6 +3137,9 @@ export class RoomView extends LitElement {
           @pointercancel=${this._onSidePanelDragEnd}
           @lostpointercapture=${this._onSidePanelDragEnd}
         ></div>
+        ${this._hearthThreadSkin()
+          ? this._renderHearthThreadHeader()
+          : html`
         <div class="row close-panel">
           <div
             tabindex="0"
@@ -3246,7 +3252,46 @@ export class RoomView extends LitElement {
               </div>`
             : ''}
         </div>
+`}
         ${this.renderAttachmentPanelContent()}
+      </div>
+    `;
+  }
+
+  /** The Resonance skin shows the Hearth as the design's "Call thread" panel. */
+  _hearthThreadSkin(): boolean {
+    return this.skin === 'resonance' && !!this.hearth && this._effectivePanelMode() === 'hearth';
+  }
+
+  /** The thread panel's header: title, subtitle, the settings gear and close. */
+  _renderHearthThreadHeader() {
+    return html`
+      <div class="thread-header">
+        <div class="thread-heading">
+          <b class="thread-title">${msg('Hearth')}</b>
+          <span class="thread-subtitle">${msg('Only people here now get these messages')}</span>
+        </div>
+        <button
+          class="thread-btn thread-gear ${this._hearthSettingsOpen ? 'open' : ''}"
+          aria-label=${msg('Hearth settings')}
+          title=${msg('Hearth settings')}
+          aria-expanded=${this._hearthSettingsOpen ? 'true' : 'false'}
+          @click=${() => {
+            this._hearthSettingsOpen = !this._hearthSettingsOpen;
+          }}
+        >
+          ${rzIcon('settings', 20)}
+        </button>
+        <button
+          class="thread-btn thread-close"
+          aria-label=${msg('Close')}
+          title=${msg('Close')}
+          @click=${() => {
+            this._showAttachmentsPanel = false;
+          }}
+        >
+          ${rzIcon('x', 20)}
+        </button>
       </div>
     `;
   }
@@ -5733,6 +5778,66 @@ export class RoomView extends LitElement {
       }
       .side-panel-resize:hover {
         background: #c6d2ff;
+      }
+
+      /* The Hearth as the design's "Call thread" panel (Call-desktop): the
+         docked panel's ground is --bg-chrome with a --line left border, and
+         its header replaces the tab strip. The width is the design's 360px
+         (RESONANCE_SIDE_PANEL_WIDTH), so the resize bar is not shown. */
+      :host([skin='resonance']) .side-panel-slide {
+        background: var(--bg-chrome);
+        border-left: 1px solid var(--line);
+      }
+      :host([skin='resonance']) .side-panel-resize {
+        display: none;
+      }
+      :host([skin='resonance']) .attachment-panel {
+        padding-left: 0;
+      }
+      .thread-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        align-self: stretch;
+        box-sizing: border-box;
+        padding: 14px 12px 12px 16px;
+        border-bottom: 1px solid var(--line);
+        font-family: var(--font);
+      }
+      .thread-heading {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .thread-title {
+        font: 700 16px/1.2 var(--font);
+        color: var(--ink);
+      }
+      .thread-subtitle {
+        font: 400 12px/1.3 var(--font);
+        color: var(--mute);
+      }
+      .thread-btn {
+        all: unset;
+        box-sizing: border-box;
+        flex: none;
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border-radius: var(--r-md);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .thread-btn:hover,
+      .thread-btn.open {
+        background: var(--raised);
+        color: var(--ink);
+      }
+      .thread-btn:focus-visible {
+        outline: 2px solid var(--accent);
       }
 
       .hearth-tab-gear {

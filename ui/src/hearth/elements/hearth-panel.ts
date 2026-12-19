@@ -8,6 +8,7 @@
 
 import { css, html, LitElement, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { ifDefined } from 'lit/directives/if-defined.js';
 import { localized, msg, str } from '@lit/localize';
 import type { AgentPubKeyB64 } from '@holochain/client';
 
@@ -33,6 +34,17 @@ export class HearthPanel extends LitElement {
   /** The host's opener of an http(s) link. Absent: links are plain text. */
   @property({ attribute: false })
   openExternal: ((url: string) => void) | undefined;
+
+  /** `resonance` renders the design's thread panel: chat messages and the skin composer. */
+  @property({ reflect: true })
+  skin: 'resonance' | undefined;
+
+  /** The skin's send and attach icons, passed on to the input. */
+  @property({ attribute: false })
+  sendIcon: unknown;
+
+  @property({ attribute: false })
+  attachIcon: unknown;
 
   /** Whether the settings show; the side panel's gear sets it. */
   @property({ attribute: false })
@@ -110,6 +122,7 @@ export class HearthPanel extends LitElement {
           </div>`
         : ''}
       <hearth-stream-view
+        variant=${ifDefined(this.skin ? 'chat' : undefined)}
         .hearth=${this.hearth}
         .saveFile=${this.saveFile}
         .openExternal=${this.openExternal}
@@ -126,6 +139,10 @@ export class HearthPanel extends LitElement {
         .offerFile=${(file: File) => this.hearth?.offerFile(file) ?? Promise.resolve()}
         .dictation=${this.hearth?.dictation}
         .draft=${this.hearth?.draft}
+        .skin=${this.skin}
+        .sendIcon=${this.sendIcon}
+        .attachIcon=${this.attachIcon}
+        .placeholder=${this.skin ? msg('Message the Hearth') : undefined}
       ></hearth-input>
     `;
   }
@@ -135,7 +152,7 @@ export class HearthPanel extends LitElement {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      color: #fff;
+      color: var(--ink, #fff);
     }
     .settings {
       display: flex;
@@ -144,7 +161,7 @@ export class HearthPanel extends LitElement {
       margin: 6px 8px 0;
       padding: 8px 10px;
       border-radius: 8px;
-      background: #0e142c;
+      background: var(--surface, #0e142c);
       font-size: 14px;
     }
     .setting {
@@ -157,9 +174,9 @@ export class HearthPanel extends LitElement {
       font: inherit;
       padding: 2px 6px;
       border-radius: 6px;
-      border: 1px solid #ffffff40;
-      background: #2b304a;
-      color: #fff;
+      border: 1px solid var(--line-strong, #ffffff40);
+      background: var(--raised, #2b304a);
+      color: var(--ink, #fff);
     }
     hearth-stream-view {
       flex: 1;
@@ -168,10 +185,21 @@ export class HearthPanel extends LitElement {
     .nobody-here {
       font-size: 12px;
       padding: 4px 10px;
-      color: #0d1543;
+      color: var(--mute, #0d1543);
     }
     hearth-input {
       padding: 6px 8px 8px;
+    }
+    /* The design's thread panel: 28px avatars, a 12px-padded composer over a line. */
+    :host([skin='resonance']) hearth-stream-view {
+      --chat-avatar-size: 28px;
+    }
+    :host([skin='resonance']) hearth-input {
+      padding: 12px;
+      border-top: 1px solid var(--line, #21263a);
+    }
+    :host([skin='resonance']) .nobody-here {
+      padding: 4px 16px;
     }
   `;
 }
