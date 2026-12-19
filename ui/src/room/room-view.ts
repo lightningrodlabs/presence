@@ -32,7 +32,6 @@ import {
   mdiPaperclip,
   mdiPhoneHangup,
   mdiPencilCircleOutline,
-  mdiCloudDownloadOutline,
   mdiSubtitlesOutline,
   mdiVideo,
   mdiVideoOff,
@@ -141,6 +140,7 @@ import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
 import type { PairRelay } from '../peer-link-policy';
 import type { PeerTileState } from '../peer-tile-policy';
+import { describePresentPerson, groupPeople } from './people-list-policy';
 import type { IntentDiff } from '../intent-diff-policy';
 import {
   bindVideoStream,
@@ -333,6 +333,13 @@ export class RoomView extends LitElement {
   _presentPeers = new StoreSubscriber(
     this,
     () => this.streamsStore._presentPeers,
+    () => [this.streamsStore]
+  );
+
+  /** This user's block list for the call; the people tab's third group. */
+  _blockedAgents = new StoreSubscriber(
+    this,
+    () => this.streamsStore.blockedAgents,
     () => [this.streamsStore]
   );
 
@@ -2801,9 +2808,7 @@ export class RoomView extends LitElement {
       this.assetStoreContent && this.assetStoreContent.status === 'complete'
         ? this.assetStoreContent.value.linkedFrom.length
         : undefined;
-    const numPeople = Object.values(this._connectionStatuses.value).filter(
-      status => !!status && status.type !== 'Disconnected'
-    ).length;
+    const numPeople = this._presentPeers.value.length;
     return html`
       <div
         tabindex="0"
@@ -2830,7 +2835,7 @@ export class RoomView extends LitElement {
                 style="transform: rotate(5deg); margin-left: -2px;"
               ></sl-icon>`
           : ''}
-        <div style="margin-bottom: -2px; margin-left: 2px;">${numPeople}</div>
+        <div class="people-count" style="margin-bottom: -2px; margin-left: 2px;">${numPeople}</div>
         <sl-icon
           .src=${wrapPathInSvg(mdiAccount)}
           style="transform: rotate(3deg); margin-left: -2px;"
@@ -2877,178 +2882,70 @@ export class RoomView extends LitElement {
   }
 
   /**
-   * The WebRTC-status diagnostics panel. It partitions known agents by
-   * `_connectionStatuses` — whether a WebRTC negotiation/connection
-   * exists — which is NOT the present predicate: a signals-only peer is
-   * present, holds a tile, and is audible while appearing here as having
-   * no WebRTC link. The headings say so rather than calling this
-   * "Present"/"Absent", which read as a third, contradictory presence
-   * model (PR #4 F4).
+   * The people tab: present people, then known agents who are not
+   * present, then blocked agents. The groups are `groupPeople` and the row
+   * line is `describePresentPerson` (`room/people-list-policy.ts`).
    */
   renderConnectionStatuses() {
-    const knownAgentsKeysB64 = Object.keys(this._knownAgents.value);
-
-    const webrtcLinkedAgents = knownAgentsKeysB64
-      .filter(pubkeyB64 => {
-        const status = this._connectionStatuses.value[pubkeyB64];
-        return (
-          !!status &&
-          status.type !== 'Disconnected' &&
-          status.type !== 'Blocked'
-        );
-      })
-      .sort((key_a, key_b) => key_a.localeCompare(key_b));
-    const webrtcUnlinkedAgents = knownAgentsKeysB64
-      .filter(pubkeyB64 => {
-        const status = this._connectionStatuses.value[pubkeyB64];
-        return (
-          !status || status.type === 'Disconnected' || status.type === 'Blocked'
-        );
-      })
-      .sort((key_a, key_b) => key_a.localeCompare(key_b));
+    const groups = groupPeople({
+      known: Object.keys(this._knownAgents.value),
+      present: this._presentPeers.value,
+      blocked: this._blockedAgents.value,
+    });
+    const row = (pubkey: AgentPubKeyB64, present: boolean, statusLine: string) => html`
+      <agent-connection-status
+        style="width: 100%;"
+        .agentPubKey=${decodeHashFromBase64(pubkey)}
+        .present=${present}
+        .statusLine=${statusLine}
+        .appVersion=${this._knownAgents.value[pubkey]?.appVersion}
+      ></agent-connection-status>
+    `;
+    const group = (
+      cls: string,
+      title: string,
+      keys: AgentPubKeyB64[],
+      render: (pubkey: AgentPubKeyB64) => unknown
+    ) =>
+      keys.length === 0
+        ? html``
+        : html`
+            <div class="column people-group ${cls}" style="width: 100%;">
+              <div class="column" style="align-items: flex-end; align-self: flex-start;">
+                <div class="connectivity-title">${title}</div>
+                <hr class="divider" />
+              </div>
+              ${repeat(keys, pubkey => pubkey, render)}
+            </div>
+          `;
     return html`
       <div
         class="column"
         style="padding-left: 10px; align-items: flex-start; margin-top: 10px; height: 100%;"
       >
-        <div class="column" style="align-items: flex-end;">
-          <div class="connectivity-title">WebRTC link</div>
-          <hr class="divider" />
-        </div>
-        ${webrtcLinkedAgents.length > 0
-          ? repeat(
-              webrtcLinkedAgents,
-              pubkey => pubkey,
-              pubkey => html`
-                <agent-connection-status
-                  style="width: 100%;"
-                  .agentPubKey=${decodeHashFromBase64(pubkey)}
-                  .connectionStatus=${this._connectionStatuses.value[pubkey]}
-                  .appVersion=${this._knownAgents.value[pubkey].appVersion}
-                  @open-chart=${() => this.handleOpenChart(pubkey)}
-                ></agent-connection-status>
-              `
-            )
-          : html`<span
+        ${group('present', msg('In the room'), groups.present, pubkey =>
+          row(
+            pubkey,
+            true,
+            describePresentPerson({
+              webrtcConnected: !!this._openConnections.value[pubkey]?.connected,
+              tileStatusLine: this.streamsStore.peerTileFor(pubkey).statusLine,
+            })
+          )
+        )}
+        ${groups.present.length === 0
+          ? html`<span
               style="color: #c3c9eb; font-size: 20px; font-style: italic; margin-top: 10px; opacity: 0.8;"
-              >no WebRTC links.</span
-            >`}
-        ${webrtcUnlinkedAgents.length > 0
-          ? html`
-              <div class="column" style="align-items: flex-end;">
-                <div class="connectivity-title">No WebRTC link</div>
-                <hr class="divider" />
-              </div>
-              ${repeat(
-                webrtcUnlinkedAgents,
-                pubkey => pubkey,
-                pubkey => html`
-                  <agent-connection-status
-                    style="width: 100%;"
-                    .agentPubKey=${decodeHashFromBase64(pubkey)}
-                    .connectionStatus=${this._connectionStatuses.value[pubkey]}
-                    @open-chart=${() => this.handleOpenChart(pubkey)}
-                  ></agent-connection-status>
-                `
-              )}
-            `
+              >${msg('Nobody else is here.')}</span
+            >`
           : html``}
+        ${group('absent', msg('Not in the room'), groups.absent, pubkey =>
+          row(pubkey, false, msg('not in the room'))
+        )}
+        ${group('blocked', msg('Blocked'), groups.blocked, pubkey =>
+          row(pubkey, false, msg('blocked'))
+        )}
       </div>
-    `;
-  }
-
-  renderTrackStatuses(pubkeyB64: AgentPubKeyB64) {
-    const perceivedStreamInfo =
-      this._othersConnectionStatuses.value[pubkeyB64]?.perceivedStreamInfo;
-    return html`
-      <!-- Audio track icon -->
-      <sl-tooltip
-        hoist
-        class="tooltip-filled"
-        placement="top"
-        content="${streamAndTrackInfoToText(perceivedStreamInfo, 'audio')}"
-        style="--sl-tooltip-background-color: ${streamAndTrackInfoToColor(
-          perceivedStreamInfo,
-          'audio'
-        )};"
-      >
-        <sl-icon
-          style="font-size: 20px; color: ${streamAndTrackInfoToColor(
-            perceivedStreamInfo,
-            'audio'
-          )}"
-          .src=${wrapPathInSvg(mdiMicrophone)}
-        ></sl-icon>
-      </sl-tooltip>
-
-      <!-- Video track icon -->
-      <sl-tooltip
-        hoist
-        class="tooltip-filled"
-        placement="top"
-        content="${streamAndTrackInfoToText(perceivedStreamInfo, 'video')}"
-        style="--sl-tooltip-background-color: ${streamAndTrackInfoToColor(
-          perceivedStreamInfo,
-          'video'
-        )};"
-      >
-        <sl-icon
-          style="font-size: 20px; color: ${streamAndTrackInfoToColor(
-            perceivedStreamInfo,
-            'video'
-          )}"
-          .src=${wrapPathInSvg(mdiVideo)}
-        ></sl-icon>
-      </sl-tooltip>
-
-      <!-- Diagnostic log request button -->
-      ${(() => {
-        const hasReceivedLogs = !!this._receivedDiagnosticLogs?.value?.[pubkeyB64];
-        const pending = this._pendingDiagnosticRequests?.value?.[pubkeyB64];
-        const failed = !!this._failedDiagnosticRequests?.value?.[pubkeyB64];
-        const color = hasReceivedLogs
-          ? '#09b500'
-          : pending
-            ? '#e7a008'
-            : failed
-              ? '#d23030'
-              : '#c3c9eb';
-        const tooltip = hasReceivedLogs
-          ? 'Download merged diagnostic logs'
-          : pending
-            ? `Requesting logs... (attempt ${pending.attempts})`
-            : failed
-              ? 'No response after 3 attempts — click to retry'
-              : 'Request peer diagnostic logs';
-        return html`
-          <sl-tooltip
-            hoist
-            class="tooltip-filled"
-            placement="top"
-            content="${tooltip}"
-          >
-            <sl-icon
-              style="font-size: 18px; color: ${color}; cursor: pointer; margin-top: 2px;"
-              .src=${wrapPathInSvg(mdiCloudDownloadOutline)}
-              @click=${() => {
-                if (hasReceivedLogs) {
-                  // Results consumed once saved: reset the button to requestable.
-                  saveJsonFile(
-                    this._host,
-                    `Presence_diagnostic_${pubkeyB64.slice(0, 8)}_${formattedDate()}.json`,
-                    JSON.stringify(this.streamsStore.exportMergedLogs(pubkeyB64), undefined, 2)
-                  ).then(
-                    () => this.streamsStore.clearReceivedDiagnostics(pubkeyB64),
-                    () => {}
-                  );
-                } else if (!pending) {
-                  this.streamsStore.requestDiagnosticLogs(pubkeyB64);
-                }
-              }}
-            ></sl-icon>
-          </sl-tooltip>
-        `;
-      })()}
     `;
   }
 
@@ -7651,30 +7548,6 @@ export class RoomView extends LitElement {
       }
     `,
   ];
-}
-
-function streamAndTrackInfoToColor(
-  info: StreamAndTrackInfo | undefined,
-  kind: 'audio' | 'video'
-): string {
-  if (!info || !info.stream) return 'gray';
-  const track = info.tracks.find(track => track.kind === kind);
-  if (!track) return 'gray';
-  if (track && !track.muted) return '#0886e7';
-  if (track && track.muted) return '#e7bb08';
-  return 'white';
-}
-
-function streamAndTrackInfoToText(
-  info: StreamAndTrackInfo | undefined,
-  kind: 'audio' | 'video'
-): string | undefined {
-  if (!info || !info.stream) return `No ${kind} WebRTC track`;
-  const track = info.tracks.find(track => track.kind === kind);
-  if (!track) return `No ${kind} WebRTC track`;
-  if (track && !track.muted) return `${kind} WebRTC track in state 1`;
-  if (track && track.muted) return `${kind} WebRTC track in state 2`;
-  return `Unusual ${kind} WebRTC track state: ${track}`;
 }
 
 function streamInfoToTrackStatus(

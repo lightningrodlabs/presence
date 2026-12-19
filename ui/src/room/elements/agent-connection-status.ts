@@ -9,7 +9,7 @@ import { property, customElement, state } from 'lit/decorators.js';
 import { AgentPubKey, encodeHashToBase64 } from '@holochain/client';
 import { localized, msg } from '@lit/localize';
 import { StoreSubscriber } from '@holochain-open-dev/stores';
-import { mdiCancel, mdiChartLine } from '@mdi/js';
+import { mdiCancel } from '@mdi/js';
 
 import '@holochain-open-dev/elements/dist/elements/display-error.js';
 import '@shoelace-style/shoelace/dist/components/avatar/avatar.js';
@@ -22,8 +22,6 @@ import {
 import { profilesViewContext, type ProfilesView } from '../../host/host';
 import { EntryRecord } from '@holochain-open-dev/utils';
 import { StreamsStore } from '../../streams-store';
-import { ConnectionStatus } from '../../types';
-import { connectionStatusToColor } from '../../utils';
 import '../../shared/holo-identicon';
 import { streamsStoreContext } from '../../contexts';
 
@@ -46,14 +44,18 @@ export class AgentConnectionStatus extends LitElement {
   @property({ type: Number })
   size = 40;
 
+  /** In the room by the present predicate. A row for someone who is not
+   *  present is dimmed. The people tab (`room-view.renderConnectionStatuses`)
+   *  sets it from `groupPeople`. */
+  @property({ type: Boolean })
+  present = false;
+
+  /** The line under the name, from `describePresentPerson` or the group. */
   @property()
-  connectionStatus: ConnectionStatus | undefined;
+  statusLine = '';
 
   @property()
   appVersion: string | undefined;
-
-  @property()
-  showChartBtn = true;
 
   /** Dependencies */
 
@@ -99,49 +101,13 @@ export class AgentConnectionStatus extends LitElement {
     </holo-identicon>`;
   }
 
-  /**
-   * @internal
-   */
-  timeout: any;
-
-  statusToText(status?: ConnectionStatus) {
-    if (!status) return 'disconnected';
-    switch (status.type) {
-      case 'Connected':
-        return 'connected';
-      case 'Disconnected':
-        return 'disconnected';
-      case 'AwaitingInit':
-        return 'waiting for init request...';
-      case 'InitSent':
-        return `waiting for init accept${
-          status.attemptCount && status.attemptCount > 1
-            ? `(attempt #${status.attemptCount})`
-            : ''
-        }...`;
-      case 'AcceptSent':
-        return `waiting for SDP exchange${
-          status.attemptCount && status.attemptCount > 1
-            ? `(attempt #${status.attemptCount})`
-            : ''
-        }...`;
-      case 'SdpExchange':
-        return 'exchanging SDP data...';
-      case 'Blocked':
-        return 'Blocked';
-      default:
-        return 'unknown status type';
-    }
-  }
-
   renderProfile(profile: EntryRecord<Profile> | undefined) {
     return html`
       <div
         class="row flex-1"
-        style="align-items: center; margin: 0; padding: 0; ${!this
-          .connectionStatus || this.connectionStatus.type === 'Disconnected'
-          ? 'opacity: 0.5'
-          : ''}"
+        style="align-items: center; margin: 0; padding: 0; ${this.present
+          ? ''
+          : 'opacity: 0.5'}"
       >
         <sl-tooltip
           class="tooltip-filled"
@@ -175,28 +141,13 @@ export class AgentConnectionStatus extends LitElement {
             >${profile ? profile.entry.nickname : 'Unknown'}</span
           >
           <span
-            style="margin-left: 12px; font-size: 14px; color: ${connectionStatusToColor(
-              this.connectionStatus,
-              'gray'
-            )}; font-weight: 600;"
-            >${this.statusToText(this.connectionStatus)}</span
+            style="margin-left: 12px; font-size: 14px; color: ${this.present
+              ? '#c3c9eb'
+              : 'gray'}; font-weight: 600;"
+            >${this.statusLine}</span
           >
         </div>
         <span style="display: flex; flex: 1;"></span>
-        <sl-tooltip
-          class="tooltip-filled"
-          content=${msg('Open connection log chart for this peer')}
-        >
-          <sl-icon-button
-            style="margin-right: 3px;"
-            src=${wrapPathInSvg(mdiChartLine)}
-            @click=${() => {
-              this.dispatchEvent(
-                new CustomEvent('open-chart', { composed: true, bubbles: true })
-              );
-            }}
-          ></sl-icon-button>
-        </sl-tooltip>
         <sl-tooltip
           class="tooltip-filled ${this._isAgentBlocked.value
             ? 'unblock'
