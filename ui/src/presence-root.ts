@@ -301,6 +301,7 @@ export class PresenceRoot extends LitElement {
           .bridge=${view.bridge}
           .storage=${window.localStorage}
           .switchSpace=${(appId: string | null) => this.switchSpace(appId)}
+          skin=${readSkin(window.localStorage)}
         ></standalone-home>`;
       case 'unsupported':
         return html`<div class="notice unsupported">
