@@ -184,12 +184,25 @@ describe('rz-shell', () => {
     ).toBe('true');
   });
 
-  it('without the channels Hearth the main pane shows the placeholder', async () => {
+  it('before the channels Hearth has started the main pane says it is loading', async () => {
     const { el } = await mountShell();
     el.channels = undefined;
     await update(el);
     expect(el.shadowRoot.querySelector('rz-channel-view')).toBeNull();
-    expect(el.shadowRoot.querySelector('.main')!.textContent).toContain('Pick a channel or a room.');
+    const text = el.shadowRoot.querySelector('.main')!.textContent;
+    expect(text).toContain('Loading channels…');
+    expect(text).not.toContain('could not start');
+  });
+
+  it('when the channels Hearth failed to start the main pane says so (control: not shown while it runs)', async () => {
+    const { el } = await mountShell();
+    expect(el.shadowRoot.querySelector('.main')!.textContent).not.toContain('Channels are unavailable');
+    el.channels = undefined;
+    el.channelsFailed = true;
+    await update(el);
+    const text = el.shadowRoot.querySelector('.main')!.textContent;
+    expect(text).toContain('Channels are unavailable: could not start.');
+    expect(text).not.toContain('Loading channels…');
   });
 
   it("the space panel's back button opens the home screen (open(null))", async () => {
@@ -304,6 +317,21 @@ describe('presence-app Home arm', () => {
     const el = await mountLobby({ spaces: fakeHost().spaces });
     expect(el.shadowRoot.querySelector('rz-shell')).not.toBeNull();
     expect(el.shadowRoot.querySelector('.top-bar')).toBeNull();
+  });
+
+  it('a failed channels start shows "Channels are unavailable" in the pane; until a start was tried it says loading', async () => {
+    window.localStorage.setItem(SKIN_KEY, 'resonance');
+    const el = await mountLobby({ spaces: fakeHost().spaces, spaceName: async () => 'S' });
+    const text = () => el.shadowRoot.querySelector('rz-shell').shadowRoot.querySelector('.main').textContent;
+    expect(el._channelsFailed).toBe(false);
+    expect(text()).toContain('Loading channels…');
+    el.client = { appInfo: vi.fn(async () => null) };
+    el._mainRoomStore = { allAgents: { subscribe: () => () => {} }, client: {} };
+    el._startSpaceChannels({ cell_id: [new Uint8Array(39).fill(1), new Uint8Array(39)] });
+    await el.updateComplete;
+    await el.shadowRoot.querySelector('rz-shell').updateComplete;
+    expect(el._channelsFailed).toBe(true);
+    expect(text()).toContain('Channels are unavailable: could not start.');
   });
 
   it('mounts the channel view for the selected channel; its Start call enters the main room', async () => {

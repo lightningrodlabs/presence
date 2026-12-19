@@ -101,6 +101,36 @@ describe('resolveRzRoom', () => {
     expect(out).toEqual({ roleName: 'presence.5', dnaHashB64: encodeHashToBase64(hash(5)) });
   });
 
+  it('two concurrent resolves of one unjoined room create one clone (control: a second seed clones separately)', async () => {
+    const client = fakeClient([]);
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    const createCloneCell = vi.fn(async () => {
+      await gate;
+      return { clone_id: 'presence.5', cell_id: [hash(5), hash(99)] };
+    });
+    const host = { createCloneCell } as never;
+    const a = resolveRzRoom(client, host, { roleName: undefined, networkSeed: 'seed-y' });
+    const b = resolveRzRoom(client, host, { roleName: undefined, networkSeed: 'seed-y' });
+    const c = resolveRzRoom(client, host, { roleName: undefined, networkSeed: 'seed-z' });
+    await new Promise(r => setTimeout(r, 0));
+    release();
+    const [ra, rb] = await Promise.all([a, b, c]);
+    expect(ra).toEqual(rb);
+    expect(createCloneCell).toHaveBeenCalledTimes(2);
+    // A failed attempt does not hold the seed: a later click tries again.
+    const failing = vi.fn(async () => {
+      throw new Error('no');
+    });
+    await expect(
+      resolveRzRoom(client, { createCloneCell: failing } as never, { roleName: undefined, networkSeed: 'seed-w' })
+    ).rejects.toThrow('no');
+    await expect(
+      resolveRzRoom(client, { createCloneCell: failing } as never, { roleName: undefined, networkSeed: 'seed-w' })
+    ).rejects.toThrow('no');
+    expect(failing).toHaveBeenCalledTimes(2);
+  });
+
   it('a seed that already has a clone (a stale list after a first join) resolves to it without cloning again', async () => {
     const client = fakeClient([cell('presence.5', 'seed-x', 5)]);
     const createCloneCell = vi.fn();
