@@ -246,6 +246,16 @@ export type SimpleEventType =
   // `reord` are frames that arrived out of order and were played in order
   // by the reorder window (`voice-reorder.ts` in `@lightningrodlabs/signals-media`); `stale` arrived after the
   // playhead passed them; `holdMax` is the longest a frame waited there.
+  // The voice shape is not in this record (it would break the export
+  // budget at four peers): `CarrierStatsLog` writes a custom line
+  // `VoiceShape [peer] pkt= dec=` when a peer's changes (2026-12-19).
+  // `pkt=` is the distinct audio lengths in ms that the arriving packets
+  // declare in their Opus TOC byte (20 expected), `dec=` the distinct
+  // decoded blocks as `frames@rate x channels` (`960@48000x1` expected;
+  // `-` where the codec cannot tell). The playout buffer plays each
+  // block as `frames` at 48 kHz mono, so any other value makes audio
+  // longer or shorter than what was sent. At most four values each,
+  // `+n` for more.
   // `rxpk=received/lost` (WebRTC) is cumulative for the connection: the
   // link's `loss=` is the last 2 s poll, so take a window's loss from two
   // records of `rxpk`.
@@ -295,7 +305,11 @@ export type SimpleEventType =
   // WebRTC upload. `lag=p50/p90/p99/max` is how late this page's own
   // timers fired (`loop-lag.ts`); `vsend gap=` and `await=` are the
   // spread of the gaps between our voice sends and of the local
-  // conductor's time to accept each.
+  // conductor's time to accept each. `VoiceShape encoded pkt=` (a custom
+  // line, on change) is the distinct lengths in ms of the packets our
+  // Opus encoder made, from their TOC byte. The voice carrier also logs `VoiceCaptureStart codec= ctxRate=
+  // trackRate=` at each capture start and `VoicePlayoutOpen [peer] codec=
+  // ctxRate=` when a sender's voice first arrives (custom lines).
   | 'SignalsTraffic';
 
 /**

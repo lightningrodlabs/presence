@@ -231,11 +231,18 @@ takeReceivePeaks(peer: PeerId): {
   bufMaxMs: number;
   holdMaxMs: number;
   late: { p50: number; p90: number; p99: number } | null;
+  pktMs: string | null;
+  decoded: string | null;
 } | null
 ```
 
 The worst lateness, buffer depth and reorder wait since the last call, and the
-lateness percentiles. Resets them. Meant for one reader.
+lateness percentiles. `pktMs` names the distinct packet lengths that arrived
+(`opusPacketDurationMs`, for example `'20'`), and `decoded` the distinct
+decoded blocks as `frames@rate x channels` (for example `'960@48000x1'`, with
+`-` where the backend gives no `DecodedShape`). Each holds at most four values,
+then `+n`, and is `null` for an empty window. Resets them. Meant for one
+reader.
 
 #### `VoiceCarrier.getSendCounters(peer)`
 
@@ -291,11 +298,13 @@ being held.
 takeSendSpread(): {
   gap: { p50: number; p90: number; p99: number } | null;
   await: { p50: number; p90: number; p99: number } | null;
+  pktMs: string | null;
 } | null
 ```
 
 The spread of the gaps between our voice sends, and of how long `host.send` took
-to resolve each, since the last call. Resets it. `null` when nothing was sent.
+to resolve each, since the last call. `pktMs` names the distinct lengths of
+the packets our encoder made, as in `takeReceivePeaks`. Resets it. `null` when nothing was sent.
 Meant for one reader.
 
 #### `VoiceCarrier.peerLastSentMs`
@@ -1070,7 +1079,7 @@ interface OpusCodec {
     onError: (e: unknown) => void
   ): OpusEncoder;
   createDecoder(
-    onPcm: (pcm: Float32Array, timestampUs: number) => void,
+    onPcm: (pcm: Float32Array, timestampUs: number, decoded?: DecodedShape) => void,
     onError: (e: unknown) => void
   ): OpusDecoder;
 }
@@ -1107,6 +1116,31 @@ interface OpusDecoder {
 
 One decoder per peer, closed on `unbind`. PCM comes back through the factory's
 `onPcm`.
+
+### `DecodedShape`
+
+```ts
+interface DecodedShape {
+  sampleRate: number;
+  numberOfChannels: number;
+}
+```
+
+What the decoder produced for one block, where the backend can tell. The
+WebCodecs backend passes the `AudioData`'s own fields as `onPcm`'s third
+argument. The carrier plays every block as mono at 48 kHz whatever this says,
+and reports it through `takeReceivePeaks().decoded`. Log only.
+
+### `opusPacketDurationMs`
+
+```ts
+function opusPacketDurationMs(packet: Uint8Array): number | null
+```
+
+The audio length in ms of one Opus packet, read from its TOC byte (RFC 6716,
+section 3.1), or `null` for an empty or truncated packet. A 20 ms voice packet
+reads 20. The carrier uses it for `takeReceivePeaks().pktMs` and
+`takeSendSpread().pktMs`.
 
 ### `OpusPacket`
 
