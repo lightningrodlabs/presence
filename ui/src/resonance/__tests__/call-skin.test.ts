@@ -29,8 +29,8 @@ function makeView(skin: string) {
   for (const m of [
     '_renderWalButton', '_renderScreenShareToolbarButton', '_renderTranscriptionToolbarButton',
     '_renderConnectionButton', '_renderSettingsButton', '_renderHearthToolbarButton',
-  ]) el[m] = btn(m);
-  el._renderModuleToolbarButton = (id: string) => btn(id)();
+  ]) el[m] = btn(m, 'toggle-btn btn-off');
+  el._renderModuleToolbarButton = (id: string) => btn(id, 'toggle-btn btn-off')();
   return el;
 }
 
@@ -42,13 +42,58 @@ function labelled(el: any) {
 }
 
 describe('call skin labels', () => {
-  it('every toolbar button has a data-label equal to its aria-label', () => {
+  it('every toolbar button has a short data-label and the full text as aria-label', () => {
     const buttons = labelled(makeView('resonance'));
     expect(buttons.length).toBeGreaterThan(3);
     for (const b of buttons) {
       expect(b.getAttribute('aria-label')).toBeTruthy();
-      expect(b.dataset.label).toBe(b.getAttribute('aria-label'));
+      expect(b.dataset.label!.length).toBeLessThanOrEqual(12);
     }
+    const byKey = (k: string) =>
+      buttons.find((b) => (b.closest('[data-skin-key]') as HTMLElement).dataset.skinKey === k)!;
+    expect(byKey('mic').dataset.label).toBe('Mute');
+    expect(byKey('mic').getAttribute('aria-label')).toBe('Turn Audio Off');
+    expect(byKey('camera').dataset.label).toBe('Camera');
+    expect(byKey('share').dataset.label).toBe('Share screen');
+    expect(byKey('hearth').dataset.label).toBe('Thread');
+    expect(byKey('transcribe').dataset.label).toBe('Transcribe');
+    expect(byKey('stats').dataset.label).toBe('Stats');
+    expect(byKey('timer').dataset.label).toBe('Timer');
+    expect(byKey('settings').dataset.label).toBe('More');
+    expect(byKey('leave').dataset.label).toBe('Leave');
+    expect(byKey('leave').getAttribute('aria-label')).toBe('Leave Call');
+  });
+
+  it('each button gets a Lucide icon; mic and camera icons follow their state', () => {
+    const el = makeView('resonance');
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    el._applySkinLabels(host);
+    for (const b of Array.from(host.querySelectorAll('.toggle-btn, .btn-stop'))) {
+      expect(b.querySelector('.skin-icon svg'), b.getAttribute('aria-label')!).not.toBeNull();
+    }
+    const mic = host.querySelector('[data-skin-key=mic] .toggle-btn') as HTMLElement;
+    expect((mic.querySelector('.skin-icon') as HTMLElement).dataset.icon).toBe('mic');
+    mic.classList.add('btn-off');
+    el._applySkinLabels(host);
+    expect((mic.querySelector('.skin-icon') as HTMLElement).dataset.icon).toBe('micoff');
+    expect(mic.dataset.label).toBe('Unmute');
+    expect(mic.hasAttribute('data-skin-on')).toBe(false);
+  });
+
+  it('a toggle that is on carries data-skin-on; at rest, mic, camera, More and Leave never do', () => {
+    const el = makeView('resonance');
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    el._applySkinLabels(host);
+    const on = (k: string) =>
+      (host.querySelector(`[data-skin-key=${k}] .toggle-btn, [data-skin-key=${k}] .btn-stop`) as HTMLElement).hasAttribute('data-skin-on');
+    expect(on('hearth')).toBe(false);
+    host.querySelector('[data-skin-key=hearth] .toggle-btn')!.classList.remove('btn-off');
+    host.querySelector('[data-skin-key=mic] .toggle-btn')!.classList.remove('btn-off');
+    el._applySkinLabels(host);
+    expect(on('hearth')).toBe(true);
+    for (const k of ['mic', 'camera', 'settings', 'leave']) expect(on(k)).toBe(false);
   });
 
   it('labels and accessible names follow a tooltip that changes (mic toggle)', () => {
@@ -58,10 +103,11 @@ describe('call skin labels', () => {
     el._applySkinLabels(host);
     const tip = host.querySelector('sl-tooltip')!;
     const btn = tip.querySelector('.toggle-btn') as HTMLElement;
-    expect(btn.dataset.label).toBe('Turn Audio Off');
+    expect(btn.dataset.label).toBe('Mute');
     tip.setAttribute('content', 'Turn Audio On');
+    btn.classList.add('btn-off');
     el._applySkinLabels(host);
-    expect(btn.dataset.label).toBe('Turn Audio On');
+    expect(btn.dataset.label).toBe('Unmute');
     expect(btn.getAttribute('aria-label')).toBe('Turn Audio On');
   });
 
@@ -76,9 +122,16 @@ describe('call skin labels', () => {
   });
 
   it('the classic skin has no data-label (control)', () => {
-    const buttons = labelled(makeView('classic'));
+    const el = makeView('classic');
+    const buttons = labelled(el);
     expect(buttons.length).toBeGreaterThan(3);
-    for (const b of buttons) expect(b.hasAttribute('data-label')).toBe(false);
+    for (const b of buttons) {
+      expect(b.hasAttribute('data-label')).toBe(false);
+      expect(b.querySelector('.skin-icon')).toBeNull();
+    }
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    expect(host.querySelector('.skin-slot')).toBeNull();
   });
 });
 
@@ -127,8 +180,10 @@ describe('call skin styles', () => {
     expect(r).toContain('#000000b3');
     expect(r).toMatch(/border-radius:\s*8px/);
   });
-  it('labels render from data-label at 11/600 --ink-2', () => {
-    const r = rule('.toggle-btn::before');
+  it('labels render from data-label at 11/600 --ink-2, in a column no wider than 74px', () => {
+    expect(rule('.toggle-btn::before,\n      :host([skin=\'resonance\']) .btn-stop::before')).toMatch(/width:\s*74px/);
+    expect(rule('.skin-slot')).toMatch(/width:\s*74px/);
+    const r = rule('.toggle-btn::before,\n      :host([skin=\'resonance\']) .btn-stop::before');
     expect(r).toContain('attr(data-label)');
     expect(r).toContain('var(--ink-2)');
     expect(r).toMatch(/font-size:\s*11px/);
@@ -142,11 +197,32 @@ describe('call skin styles', () => {
     expect(src).not.toMatch(/\[skin='resonance'\][^{]*\.toggle-btn::after/);
     expect(src).toMatch(/\.intent-badge::after \{/);
   });
-  it('the off state has its own skin background, after the generic button rule', () => {
-    const off = src.indexOf(":host([skin='resonance']) .toggle-btn.btn-off {");
-    const generic = src.indexOf(":host([skin='resonance']) .toggle-btn {");
-    expect(off).toBeGreaterThan(generic);
-    expect(src.slice(off, src.indexOf('}', off))).toContain('var(--danger-bg)');
+  it('only Leave is red: no skin rule colours .btn-off, the on state takes the accent', () => {
+    expect(src).not.toMatch(/\[skin='resonance'\][^{]*\.btn-off/);
+    const on = rule('.toggle-btn[data-skin-on]');
+    expect(on).toContain('var(--accent)');
+    expect(on).toContain('var(--on-accent)');
+    expect(rule('.toggle-btn')).toContain('var(--raised)');
+    expect(rule('.toggle-btn')).toContain('var(--ink)');
+  });
+  it('the font, the flat room background and the header room name', () => {
+    const host = src.indexOf(":host([skin='resonance']) {");
+    expect(host).toBeGreaterThan(-1);
+    const h = src.slice(host, src.indexOf('}', host));
+    expect(h).toContain('font-family: var(--font)');
+    expect(h).toContain('background: var(--bg)');
+    const f = rule('.primary-font,\n      :host([skin=\'resonance\']) .secondary-font,\n      :host([skin=\'resonance\']) .tertiary-font,\n      :host([skin=\'resonance\']) avatar-with-nickname');
+    expect(f).toContain('var(--font)');
+    const n = rule('.room-name');
+    expect(n).toContain('var(--font)');
+    expect(n).toContain('top: 14px');
+    expect(n).toContain('var(--ink)');
+    expect(n).toMatch(/font-weight:\s*700/);
+    expect(rule('.room-people')).toContain('var(--mute)');
+  });
+  it('the chevron sub-button sits on --line-strong and the classic icons are hidden', () => {
+    expect(rule('.toggle-sub-btn')).toContain('var(--line-strong)');
+    expect(rule('.toggle-btn-icon,\n      :host([skin=\'resonance\']) .hangup-icon')).toContain('display: none');
   });
 });
 
