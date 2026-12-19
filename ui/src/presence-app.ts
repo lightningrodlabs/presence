@@ -90,7 +90,7 @@ import { roomTranscriptKey } from './room/transcripts/store';
 import type { TranscriptReveal } from './room/transcripts/reveal';
 import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
 import { readDiagnosticSharing, writeDiagnosticSharing } from './diagnostic-sharing';
-import { readSkin } from './resonance/skin';
+import type { Skin } from './resonance/skin';
 import { startSpaceChannels } from './resonance/space-channels';
 import { channelStorage, type ChannelStorage } from './resonance/channel-storage';
 import { loadSpaceRooms, resolveRzRoom, type RzRoom } from './resonance/space-rooms';
@@ -251,8 +251,11 @@ export class PresenceApp extends LitElement {
   _channelsFailed = false;
   private _stopSpaceChannels: (() => void) | undefined;
 
-  /** Read once per page load (the element lives for the page). */
-  private readonly _skin = readSkin(window.localStorage);
+  /** The skin, read once per page load by `<presence-root>` and passed
+   *  down; this element is rebuilt on every space switch, so it must not
+   *  read the store itself. */
+  @property({ attribute: false })
+  skin: Skin = 'classic';
 
   /** Resonance shell state: this device's channel storage for the space,
    *  the space's rooms and its member count (main cell agents plus us). */
@@ -267,7 +270,7 @@ export class PresenceApp extends LitElement {
 
   /** The skin renders only in the stand-alone app (the host has spaces). */
   private _resonanceShell(): boolean {
-    return this._skin === 'resonance' && !!this.host.spaces;
+    return this.skin === 'resonance' && !!this.host.spaces;
   }
 
   @state()

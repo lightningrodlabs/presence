@@ -403,7 +403,7 @@ export class PresenceRoot extends LitElement {
           ></rz-switch-frame>`;
         return html`<div class="notice">loading...</div>`;
       case 'app':
-        return keyed(view.key, html`<presence-app .host=${view.host} .spaceKey=${view.key} .stalled=${this._openingTimedOut} @presence-ready=${() => this._onViewReady(view.key)}
+        return keyed(view.key, html`<presence-app .host=${view.host} .spaceKey=${view.key} .skin=${this._skin} .stalled=${this._openingTimedOut} @presence-ready=${() => this._onViewReady(view.key)}
             @rz-open-space=${this._onFrameSpace}></presence-app>`);
       case 'home':
         return html`<standalone-home
