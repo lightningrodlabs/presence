@@ -89,6 +89,19 @@ async function mount(peer: string) {
 }
 
 describe('peer-filmstrip canvas display', () => {
+  it("the strip draws its square frame uncropped and unstretched in a pane of any shape (object-fit: contain)", async () => {
+    // A filled tile (decideTileFill: two people side by side) is taller
+    // than wide. The strip's box is height 100% and aspect-ratio 1/1, but
+    // max-width: 100% clamps its width, so the box is the pane's shape;
+    // a canvas fills its box by default (object-fit: fill), which drew
+    // the square frame stretched tall (owner report 2026-12-19, measured
+    // in Chromium: a 300x600 pane gave a 300x600 box).
+    const css = (customElements.get('peer-filmstrip') as unknown as { styles: { cssText: string } }).styles.cssText;
+    const strip = css.match(/\.strip\s*\{([^}]*)\}/)![1];
+    expect(strip).toMatch(/max-width:\s*100%/);
+    expect(strip).toMatch(/object-fit:\s*contain/);
+  });
+
   it('renders the strip as a canvas', async () => {
     const { el, canvas } = await mount('canvas-peer-render');
     expect(canvas()).not.toBeNull();
