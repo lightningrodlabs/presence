@@ -199,17 +199,18 @@ describe('rz-channel-view', () => {
       expect(style).not.toContain('--av---');
     });
 
-    it('own messages show the own nickname and initials, and still differ from others', async () => {
+    it('own messages show the own nickname and initials, and look like the others (no .mine hook, as in the design)', async () => {
       const { el, mine, theirs } = await mountView('events', 'Cameron Lee');
       await mine.sendText('mine', undefined, 'events');
       await theirs.sendText('theirs', undefined, 'events');
       await settle();
       await el.updateComplete;
       const rows = await chatMessages(el);
-      const own = rows.find(r => r.classList.contains('mine'))!;
-      expect(own.querySelector('.chat-author')!.textContent!.trim()).toBe('Cameron Lee');
+      const author = (r: HTMLElement) => r.querySelector('.chat-author')!.textContent!.trim();
+      const own = rows.find(r => author(r) === 'Cameron Lee')!;
       expect(own.querySelector('.chat-avatar')!.textContent!.trim()).toBe('CL');
-      expect(rows.some(r => !r.classList.contains('mine'))).toBe(true);
+      expect(rows.some(r => author(r) !== 'Cameron Lee')).toBe(true);
+      expect(rows.map(r => r.className)).toEqual(['chat-msg', 'chat-msg']);
     });
 
     it('own messages fall back to "you" with no profile', async () => {
@@ -217,7 +218,7 @@ describe('rz-channel-view', () => {
       await mine.sendText('mine', undefined, 'events');
       await settle();
       await el.updateComplete;
-      const own = (await chatMessages(el)).find(r => r.classList.contains('mine'))!;
+      const [own] = await chatMessages(el);
       expect(own.querySelector('.chat-author')!.textContent!.trim()).toBe('you');
     });
   });
