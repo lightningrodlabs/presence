@@ -5490,6 +5490,17 @@ describe('the signals-media host seam', () => {
     ]);
   });
 
+  it('without WebCodecs audio the voice host loads the WASM Opus codec (2026-12-19, Apple WebKit before Safari 26)', async () => {
+    // Node has no AudioEncoder, like the webviews that logged
+    // "voice: no Opus codec available". Without `codec` on the host the
+    // carrier had no backend at all there.
+    expect((globalThis as { AudioEncoder?: unknown }).AudioEncoder).toBeUndefined();
+    const { store } = makeStarted();
+    const host = voiceHostFor(store);
+    expect(host.codec).toBeTypeOf('function');
+    await vi.waitFor(() => expect(host.codec!()?.name).toBe('wasm'), { timeout: 5000 });
+  });
+
   it('the host reads the store authorities: targets, cadence, batching, the clock, the log, and how long ago a peer was heard', async () => {
     const started = makeStarted();
     const { store, clock, bus, logger } = started;

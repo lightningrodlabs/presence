@@ -64,8 +64,14 @@ export interface VoiceHost extends MediaHost {
   batchEligible(): boolean;
   /** Override: where `voice-capture-worklet.js` lives. */
   workletModuleUrl?(): string;
-  /** Override: the Opus codec backend. Default is WebCodecs when available. */
-  codec?(): OpusCodec;
+  /**
+   * Override: the Opus codec backend. Default is WebCodecs when available.
+   * Null means "not ready yet": the carrier falls back to WebCodecs, does
+   * not cache the answer, and asks again at the next received frame and
+   * the next capture start (a host loading `wasmOpus()` answers null until
+   * the load is done).
+   */
+  codec?(): OpusCodec | null;
 }
 
 export interface FilmstripHost extends MediaHost {
