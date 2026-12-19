@@ -198,6 +198,22 @@ describe('a person row', () => {
     expect(src).toMatch(/:host \{\s*display: block;\s*width: 100%;/);
     expect(src).toMatch(/\.person-row \{\s*width: 100%;/);
   });
+
+  it('the status line sits under the name in any font (no negative margin; source pin)', async () => {
+    // The name had margin-bottom: -12px, tuned to Baloo 2's tall line box
+    // (classic .secondary-font). Under the Resonance skin the panel's font
+    // is Plus Jakarta Sans, whose lines are shorter, and the status line
+    // overlapped the name (owner report 2026-12-19; measured in Chromium,
+    // which showed the overlap in sans-serif too). Explicit line heights
+    // space the two lines the same in any font.
+    const src = (await import('node:fs')).readFileSync(
+      'src/room/elements/agent-connection-status.ts',
+      'utf8'
+    );
+    expect(src).not.toMatch(/margin-bottom:\s*-\d+px/);
+    expect(src).toMatch(/class="person-name"[^>]*line-height: 1\.15/);
+    expect(src).toMatch(/class="person-status"[^>]*line-height: 1\.25/);
+  });
 });
 
 describe('the side panel opens on the people tab', () => {
