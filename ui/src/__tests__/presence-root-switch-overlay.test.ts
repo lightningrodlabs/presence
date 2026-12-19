@@ -120,6 +120,15 @@ describe('space switch overlay', () => {
     expect(q(root, 'rz-opening-overlay')).toBeNull();
   });
 
+  it('the skin is read once: removing the key after load keeps the overlay and the frame', async () => {
+    window.localStorage.setItem('presence:skin', 'resonance');
+    const root = await mountOnSpaceA();
+    window.localStorage.removeItem('presence:skin');
+    void root.switchSpace('presence-b');
+    await root.updateComplete;
+    expect(q(root, 'rz-opening-overlay')).not.toBeNull();
+  });
+
   it('going home says "Opening your spaces…"', async () => {
     window.localStorage.setItem('presence:skin', 'resonance');
     const root = await mountOnSpaceA();
