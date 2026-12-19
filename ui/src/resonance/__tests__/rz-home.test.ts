@@ -74,6 +74,7 @@ describe('Resonance home', () => {
     const { el } = await mount('resonance');
     expect(list(el)).not.toBeNull();
     expect(inList(el, 'h1')!.textContent).toBe(APP_NAME);
+    expect(inList(el, 'h1 svg.rz-logo')).not.toBeNull();
     expect($(el, '.rz-placeholder')!.textContent).toContain('Pick a space, or start one with the + button.');
     expect($(el, '.home')).toBeNull();
     expect($(el, '#create-btn')).toBeNull();
