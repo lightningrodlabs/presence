@@ -160,6 +160,21 @@ describe('call skin styles', () => {
     return src.slice(i, src.indexOf('}', i));
   };
 
+  it('the side panel chrome is readable on --bg-chrome: close, tabs, group headings and dividers (owner report 2026-12-19)', () => {
+    // Classic colours these #0d1543, for its light-blue panel; under the
+    // skin the panel is dark and they could not be read.
+    expect(rule('.close-panel')).toContain('color: var(--ink-2)');
+    expect(rule('.close-btn:hover')).toContain('color: var(--ink)');
+    expect(rule('.sidepanel-tab')).toContain('color: var(--ink-2)');
+    expect(rule('.sidepanel-tab')).toContain('background: var(--surface)');
+    expect(rule('.sidepanel-tab.tab-selected')).toContain('color: var(--on-accent)');
+    expect(rule('.sidepanel-tab.tab-selected')).toContain('background: var(--accent)');
+    expect(rule('.connectivity-title')).toContain('color: var(--mute)');
+    expect(rule('.divider')).toContain('background: var(--line)');
+    // Control: classic keeps its navy.
+    expect(src).toMatch(/\n      \.close-panel \{[^}]*color: #0d1543/);
+  });
+
   it('toggle buttons: 48px, radius 16, --raised', () => {
     const r = rule('.toggle-btn');
     expect(r).toMatch(/width:\s*48px/);

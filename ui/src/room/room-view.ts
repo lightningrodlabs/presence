@@ -6248,6 +6248,29 @@ export class RoomView extends LitElement {
       :host([skin='resonance']) .attachment-panel {
         padding-left: 0;
       }
+      /* The panel's chrome on --bg-chrome. Classic colours it #0d1543 for
+         its light-blue panel, which is unreadable on the skin's dark one. */
+      :host([skin='resonance']) .close-panel {
+        color: var(--ink-2);
+      }
+      :host([skin='resonance']) .close-btn:hover {
+        color: var(--ink);
+      }
+      :host([skin='resonance']) .sidepanel-tab {
+        color: var(--ink-2);
+        background: var(--surface);
+      }
+      /* As the space panel's segments: the selected one is --accent. */
+      :host([skin='resonance']) .sidepanel-tab.tab-selected {
+        color: var(--on-accent);
+        background: var(--accent);
+      }
+      :host([skin='resonance']) .connectivity-title {
+        color: var(--mute);
+      }
+      :host([skin='resonance']) .divider {
+        background: var(--line);
+      }
       .thread-header {
         display: flex;
         align-items: center;
