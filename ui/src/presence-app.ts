@@ -608,13 +608,34 @@ export class PresenceApp extends LitElement {
   updated() {
     // Under the skin the root keeps its "Opening ..." overlay until the
     // first page past Loading has rendered.
-    if (!this._readyFired && this._resonanceShell() && this._pageView !== PageView.Loading) {
+    if (
+      !this._readyFired &&
+      this._resonanceShell() &&
+      (this._pageView !== PageView.Loading || this._loadFailed)
+    ) {
       this._readyFired = true;
       this.dispatchEvent(new CustomEvent('presence-ready', { bubbles: true, composed: true }));
     }
   }
 
+  /** Set by `<presence-root>` when its opening overlay ran out of time. */
+  @property({ type: Boolean }) stalled = false;
+
+  /** The load threw. Under the skin the root's overlay then ends (the frame
+   *  stays, with its sidebar clickable) instead of covering a page that never
+   *  leaves Loading. */
+  @state() _loadFailed = false;
+
   async firstUpdated() {
+    try {
+      await this._load();
+    } catch (e) {
+      console.error('Presence failed to load', e);
+      this._loadFailed = true;
+    }
+  }
+
+  private async _load() {
     const start = systemClock.now();
     // Provision/refresh Cloudflare TURN credentials on load if configured.
     this._ensureCloudflareTurn();
@@ -1745,6 +1766,7 @@ export class PresenceApp extends LitElement {
           return html`<rz-switch-frame
             .spaces=${cachedSpaces(window.localStorage)}
             .current=${this.spaceKey}
+            ?interactive=${this._loadFailed || this.stalled}
           ></rz-switch-frame>`;
         return html`<div
           class="column center-content"

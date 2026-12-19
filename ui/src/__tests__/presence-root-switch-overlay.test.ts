@@ -9,7 +9,12 @@ import { LitElement } from 'lit';
 
 vi.mock('../presence-app', () => ({}));
 vi.mock('../standalone/standalone-home', () => ({}));
-vi.mock('../host/moss-host', () => ({ inMossContext: () => false, connectMossHost: vi.fn() }));
+const moss = vi.hoisted(() => ({ on: false }));
+vi.mock('../host/moss-host', () => ({
+  inMossContext: () => moss.on,
+  // Never resolves: the page stays on its loading view.
+  connectMossHost: () => new Promise(() => {}),
+}));
 let releaseConnect: (() => void) | undefined;
 const connectStandaloneHost = vi.fn(async (args: any): Promise<any> => {
   await new Promise<void>(r => (releaseConnect = r));
@@ -38,6 +43,7 @@ customElements.define('presence-app', StubApp);
 customElements.define('standalone-home', StubHome);
 import '../presence-root';
 import { setCachedSpaces, resetSpacesCacheMemory } from '../resonance/spaces-cache';
+import { RZ_OPENING_MAX_MS } from '../resonance/skin';
 
 const win = window as any;
 const q = (root: Element, sel: string) => root.shadowRoot!.querySelector(sel) as any;
@@ -67,9 +73,11 @@ beforeEach(() => {
   ]);
   releaseConnect = undefined;
   openSpaceGate = undefined;
+  moss.on = false;
   connectStandaloneHost.mockClear();
 });
 afterEach(() => {
+  vi.useRealTimers();
   delete win.__HC_TAURI_HOLOCHAIN__;
   delete win.__TAURI_INTERNALS__;
   document.body.innerHTML = '';
@@ -127,6 +135,58 @@ describe('space switch overlay', () => {
     void root.switchSpace('presence-b');
     await root.updateComplete;
     expect(q(root, 'rz-opening-overlay')).not.toBeNull();
+  });
+
+  it('a view that is not the switch target cannot end the overlay', async () => {
+    window.localStorage.setItem('presence:skin', 'resonance');
+    const root = await mountOnSpaceA();
+    void root.switchSpace('presence-b');
+    await root.updateComplete;
+    // The old view (space a) finishing a late render reports ready.
+    q(root, 'presence-app').dispatchEvent(new CustomEvent('presence-ready', { bubbles: true, composed: true }));
+    await root.updateComplete;
+    expect(q(root, 'rz-opening-overlay')).not.toBeNull();
+  });
+
+  it('the overlay is bounded: after RZ_OPENING_MAX_MS it clears and the frame sidebar is clickable', async () => {
+    window.localStorage.setItem('presence:skin', 'resonance');
+    const root = await mountOnSpaceA();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    void root.switchSpace('presence-b');
+    root._view = { kind: 'loading' };
+    await root.updateComplete;
+    expect(q(root, 'rz-opening-overlay')).not.toBeNull();
+    expect(q(root, 'rz-switch-frame').interactive).toBe(false);
+    vi.advanceTimersByTime(RZ_OPENING_MAX_MS - 1);
+    await root.updateComplete;
+    expect(q(root, 'rz-opening-overlay')).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    await root.updateComplete;
+    expect(q(root, 'rz-opening-overlay')).toBeNull();
+    expect(q(root, 'rz-switch-frame').interactive).toBe(true);
+  });
+
+  it('a space chosen in the frame sidebar after the bound starts a switch', async () => {
+    window.localStorage.setItem('presence:skin', 'resonance');
+    const root = await mountOnSpaceA();
+    root._view = { kind: 'loading' };
+    root._openingTimedOut = true;
+    const spy = vi.spyOn(root, 'switchSpace').mockResolvedValue(undefined);
+    await root.updateComplete;
+    q(root, 'rz-switch-frame').dispatchEvent(
+      new CustomEvent('rz-open-space', { detail: { appId: 'presence-b' }, bubbles: true, composed: true }),
+    );
+    expect(spy).toHaveBeenCalledWith('presence-b');
+  });
+
+  it('in Moss the loading view is the bare text even when the origin holds the skin key', async () => {
+    window.localStorage.setItem('presence:skin', 'resonance');
+    moss.on = true;
+    const root = document.createElement('presence-root') as any;
+    document.body.appendChild(root);
+    await root.updateComplete;
+    expect(q(root, 'rz-switch-frame')).toBeNull();
+    expect(q(root, '.notice').textContent).toContain('loading...');
   });
 
   it('going home says "Opening your spaces…"', async () => {
