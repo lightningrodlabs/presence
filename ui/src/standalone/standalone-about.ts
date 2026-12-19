@@ -9,7 +9,9 @@
 import { LitElement, css, html } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { sharedStyles } from '../sharedStyles';
-import { readSkin, SKIN_KEY, type Skin } from '../resonance/skin';
+import { APP_NAME, decideTheme, readAppearance, readSkin, SKIN_KEY, type Skin } from '../resonance/skin';
+import { resonanceScopedTokens } from '../resonance/tokens';
+import { rzLogo } from '../resonance/icon';
 
 export const COPYRIGHT_COPY = '© 2023–2026 Lightningrod Labs';
 export const LICENSE_COPY = 'Licensed under the Cryptographic Autonomy License version 1.0 (CAL-1.0).';
@@ -21,6 +23,9 @@ export function describeBuild(version: string, build: string): string {
 
 @customElement('standalone-about')
 export class StandaloneAbout extends LitElement {
+  /** The look the opener renders under. `'resonance'` skins the dialog
+   *  (reflected, so the scoped tokens apply); anything else is classic. */
+  @property({ reflect: true }) skin: Skin = 'classic';
   @property() version = '';
   @property() build = '';
   @property() issuesUrl = '';
@@ -50,6 +55,8 @@ export class StandaloneAbout extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
+    this.setAttribute('data-theme', decideTheme(readAppearance(this.storage), prefersDark));
     window.addEventListener('keydown', this._onKey);
   }
 
@@ -66,10 +73,18 @@ export class StandaloneAbout extends LitElement {
     return html`
       <div class="backdrop" @click=${(e: Event) => e.target === e.currentTarget && this._close()}>
         <div class="dialog secondary-font" role="dialog" aria-modal="true" aria-label="About Presence">
-          <div class="head">
-            <img src="icon.png" alt="" class="logo" />
-            <span id="about-title" class="title primary-font">presence</span>
-          </div>
+          ${this.skin === 'resonance'
+            ? html`<div class="head rz-head">
+                ${rzLogo(32)}
+                <div>
+                  <div id="about-title" class="rz-title">${APP_NAME}</div>
+                  <div id="about-built-on" class="rz-built-on">Built on Presence</div>
+                </div>
+              </div>`
+            : html`<div class="head">
+                <img src="icon.png" alt="" class="logo" />
+                <span id="about-title" class="title primary-font">presence</span>
+              </div>`}
           <div id="about-version">${describeBuild(this.version, this.build)}</div>
           <div class="small">${COPYRIGHT_COPY}</div>
           <div class="small">${LICENSE_COPY}</div>
@@ -101,6 +116,7 @@ export class StandaloneAbout extends LitElement {
 
   static styles = [
     sharedStyles,
+    resonanceScopedTokens,
     css`
       .backdrop {
         position: fixed;
@@ -183,6 +199,72 @@ export class StandaloneAbout extends LitElement {
         font-size: 16px;
         font-family: inherit;
         cursor: pointer;
+      }
+    `,
+    css`
+      :host([skin='resonance']) .backdrop {
+        background: var(--scrim);
+        font-family: var(--font);
+      }
+      :host([skin='resonance']) .dialog {
+        max-width: 440px;
+        background: var(--surface);
+        color: var(--ink-body);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 24px;
+        font: 400 14px/1.5 var(--font);
+      }
+      :host([skin='resonance']) .rz-head {
+        gap: 12px;
+      }
+      :host([skin='resonance']) .rz-title {
+        font: 800 20px/1.2 var(--font);
+        color: var(--ink);
+      }
+      :host([skin='resonance']) .rz-built-on {
+        font: 400 12px/1.4 var(--font);
+        color: var(--mute);
+      }
+      :host([skin='resonance']) .small {
+        font-size: 13px;
+        color: var(--ink-2);
+      }
+      :host([skin='resonance']) a {
+        color: var(--accent);
+      }
+      :host([skin='resonance']) .look {
+        font-size: 14px;
+        color: var(--ink-body);
+      }
+      :host([skin='resonance']) select {
+        -webkit-appearance: none;
+        appearance: none;
+        color-scheme: dark;
+        font: 400 14px var(--font);
+        padding: 8px 32px 8px 12px;
+        border-radius: 10px;
+        background-color: var(--raised);
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23858ca6' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 10px center;
+        color: var(--ink);
+        border: 1px solid var(--line-strong);
+      }
+      :host([skin='resonance'][data-theme='light']) select {
+        color-scheme: light;
+      }
+      :host([skin='resonance']) option {
+        background: var(--raised);
+        color: var(--ink);
+      }
+      :host([skin='resonance']) button {
+        background: var(--raised);
+        color: var(--ink);
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        padding: 8px 16px;
+        font: 600 14px var(--font);
       }
     `,
   ];
