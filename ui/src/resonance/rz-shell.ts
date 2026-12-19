@@ -205,6 +205,7 @@ export class RzShell extends LitElement {
       </main>
       ${this._aboutOpen
         ? html`<standalone-about
+            .skin=${'resonance'}
             .version=${__APP_VERSION__}
             .build=${__APP_BUILD__}
             .issuesUrl=${ISSUES_URL}

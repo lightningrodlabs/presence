@@ -542,6 +542,7 @@ export class StandaloneHome extends LitElement {
   private _renderAbout() {
     return this._aboutOpen
       ? html`<standalone-about
+          .skin=${this.skin}
           .version=${__APP_VERSION__}
           .build=${__APP_BUILD__}
           .issuesUrl=${ISSUES_URL}
@@ -585,6 +586,7 @@ export class StandaloneHome extends LitElement {
       </div>
       ${this._aboutOpen
         ? html`<standalone-about
+            .skin=${this.skin}
             .version=${__APP_VERSION__}
             .build=${__APP_BUILD__}
             .issuesUrl=${ISSUES_URL}
