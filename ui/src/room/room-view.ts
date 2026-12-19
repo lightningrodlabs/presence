@@ -2865,6 +2865,15 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** The people/attachments button's click. Under the skin the thread header
+   *  replaces the tab strip, so nothing else leaves the Hearth tab: this
+   *  button is the way back to the people list. Classic keeps its mode (the
+   *  tab strip changes it). */
+  _openAttachmentsButtonPanel() {
+    if (this.skin === 'resonance') this._panelMode = 'people';
+    this._showAttachmentsPanel = true;
+  }
+
   renderAttachmentButton(where: 'room' | 'room-split' | 'panel' = 'room') {
     const numAttachments =
       this.assetStoreContent && this.assetStoreContent.status === 'complete'
@@ -2878,12 +2887,12 @@ export class RoomView extends LitElement {
         tabindex="0"
         class="attachments-btn ${where} row center-content"
         @click=${(e: MouseEvent) => {
-          this._showAttachmentsPanel = true;
+          this._openAttachmentsButtonPanel();
           e.stopPropagation();
         }}
         @keypress=${(e: KeyboardEvent) => {
           if (e.key === 'Enter' || e.key === ' ') {
-            this._showAttachmentsPanel = true;
+            this._openAttachmentsButtonPanel();
           }
         }}
       >
