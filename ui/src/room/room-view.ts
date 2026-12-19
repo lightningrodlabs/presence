@@ -1295,7 +1295,7 @@ export class RoomView extends LitElement {
     const noSeam = !this.streamsStore.localModels;
     // Hide until the capability probe completes; avoids flicker where
     // the button first renders disabled and then enables.
-    if (this._asrAvailable === undefined) return html``;
+    if (this._asrAvailable === undefined) return nothing;
     const mine = parseTranscriptionPayload(
       (this._myModuleStates.value || {})['transcription'] ?? null,
     );
@@ -2511,7 +2511,7 @@ export class RoomView extends LitElement {
    */
   _renderHearthToolbarButton() {
     const hearth = this.hearth;
-    if (!hearth) return html``;
+    if (!hearth) return nothing;
     const { count, mentioned } = this._hearthUnread;
     const open = this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth';
     const toggle = (e: Event) => {
@@ -4497,13 +4497,13 @@ export class RoomView extends LitElement {
   /** The screen-share toolbar button, only on a host that can acquire a
    *  screen (`StreamsStore.canShareScreen`). Moss always can. */
   _renderScreenShareToolbarButton() {
-    if (!this.streamsStore.canShareScreen) return html``;
+    if (!this.streamsStore.canShareScreen) return nothing;
     return this._renderModuleToolbarButton('screen-share');
   }
 
   _renderModuleToolbarButton(moduleId: string) {
     const mod = getModule(moduleId);
-    if (!mod?.renderToolbarButton) return html``;
+    if (!mod?.renderToolbarButton) return nothing;
     const myState = this._myModuleStates.value?.[moduleId] || null;
     const toggle = async () => {
       if (myState) {
@@ -8371,6 +8371,12 @@ export class RoomView extends LitElement {
         flex: 0 1 74px;
         width: 74px;
         min-width: 40px;
+      }
+      /* A button that rendered nothing (an html\`\` stub, a seam that is absent)
+         leaves its column or tile empty: it takes no room. */
+      :host([skin='resonance']) .skin-slot:empty,
+      .skin-sheet .sheet-tile:empty {
+        display: none !important;
       }
       :host([skin='resonance']) .toggle-btn {
         width: 48px;
