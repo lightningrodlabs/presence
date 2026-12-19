@@ -2777,7 +2777,7 @@ export class RoomView extends LitElement {
       this.assetStoreContent && this.assetStoreContent.status === 'complete'
         ? this.assetStoreContent.value.linkedFrom.length
         : undefined;
-    const numPeople = this._presentPeers.value.length;
+    const numPeople = this._peopleGroups().present.length;
     return html`
       <div
         tabindex="0"
@@ -2855,19 +2855,28 @@ export class RoomView extends LitElement {
    * present, then blocked agents. The groups are `groupPeople` and the row
    * line is `describePresentPerson` (`room/people-list-policy.ts`).
    */
-  renderConnectionStatuses() {
-    const groups = groupPeople({
+  /** The people tab's groups; the panel button counts the first. */
+  _peopleGroups() {
+    return groupPeople({
+      self: this.streamsStore.myPubKeyB64,
       known: Object.keys(this._knownAgents.value),
       present: this._presentPeers.value,
       blocked: this._blockedAgents.value,
     });
+  }
+
+  renderConnectionStatuses() {
+    const groups = this._peopleGroups();
+    const self = this.streamsStore.myPubKeyB64;
     const row = (pubkey: AgentPubKeyB64, present: boolean, statusLine: string) => html`
       <agent-connection-status
-        style="width: 100%;"
         .agentPubKey=${decodeHashFromBase64(pubkey)}
         .present=${present}
+        .isSelf=${pubkey === self}
         .statusLine=${statusLine}
-        .appVersion=${this._knownAgents.value[pubkey]?.appVersion}
+        .appVersion=${pubkey === self
+          ? __APP_VERSION__
+          : this._knownAgents.value[pubkey]?.appVersion}
       ></agent-connection-status>
     `;
     const group = (
@@ -2889,20 +2898,22 @@ export class RoomView extends LitElement {
           `;
     return html`
       <div
-        class="column"
-        style="padding-left: 10px; align-items: flex-start; margin-top: 10px; height: 100%;"
+        class="column people-tab"
+        style="padding: 0 10px; box-sizing: border-box; width: 100%; align-items: stretch; margin-top: 10px; height: 100%;"
       >
         ${group('present', msg('In the room'), groups.present, pubkey =>
           row(
             pubkey,
             true,
-            describePresentPerson({
+            pubkey === self
+              ? msg('You')
+              : describePresentPerson({
               carrier: carrierFor(this._openConnections.value[pubkey]).carrier,
               tile: this.streamsStore.peerTileFor(pubkey),
             })
           )
         )}
-        ${groups.present.length === 0
+        ${groups.present.length === 1
           ? html`<span
               style="color: #c3c9eb; font-size: 20px; font-style: italic; margin-top: 10px; opacity: 0.8;"
               >${msg('Nobody else is here.')}</span

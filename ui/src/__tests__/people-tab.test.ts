@@ -21,6 +21,7 @@ const SIGNALS = key(1); // present, no WebRTC slot
 const WEBRTC = key(2); // present, connected WebRTC slot
 const GONE = key(3); // known, not present, slot still negotiating
 const BLOCKED = key(4);
+const ME = key(5);
 
 /** The four stores the tab reads are real writables, and the view's own
  *  StoreSubscribers are driven over them, so a subscriber that reads the
@@ -29,6 +30,7 @@ function makeView() {
   const el = document.createElement('room-view') as any;
   el.requestUpdate = vi.fn();
   el.streamsStore = {
+    myPubKeyB64: ME,
     peerTileFor: (k: string) => ({
       statusLine: k === WEBRTC ? 'connecting video…' : undefined,
       reason: 'x',
@@ -69,29 +71,45 @@ function renderInto(t: unknown) {
 
 function rows(host: HTMLElement, group: string) {
   return Array.from(host.querySelectorAll(`.people-group.${group} agent-connection-status`)).map(
-    (r: any) => ({ key: encodeHashToBase64(r.agentPubKey), line: r.statusLine, present: r.present })
+    (r: any) => ({
+      key: encodeHashToBase64(r.agentPubKey),
+      line: r.statusLine,
+      present: r.present,
+      isSelf: r.isSelf,
+    })
   );
 }
 
 describe('the people tab lists people by the present predicate', () => {
-  it('puts a signals-only peer and a WebRTC peer under "In the room"', () => {
+  it('lists this user first, then a signals-only peer and a WebRTC peer, under "In the room"', () => {
     const host = renderInto(makeView().renderConnectionStatuses());
-    expect(rows(host, 'present')).toEqual(
-      [
-        { key: SIGNALS, line: 'signals', present: true },
-        { key: WEBRTC, line: 'WebRTC · connecting video…', present: true },
-      ].sort((a, b) => a.key.localeCompare(b.key))
-    );
+    const others = [
+      { key: SIGNALS, line: 'Signals', present: true, isSelf: false },
+      { key: WEBRTC, line: 'WebRTC · connecting video…', present: true, isSelf: false },
+    ].sort((a, b) => a.key.localeCompare(b.key));
+    expect(rows(host, 'present')).toEqual([
+      { key: ME, line: 'You', present: true, isSelf: true },
+      ...others,
+    ]);
+    expect(host.textContent).not.toMatch(/Nobody else is here/);
+  });
+
+  it('says nobody else is here when only this user is present', () => {
+    const el = makeView();
+    el.streamsStore._presentPeers.set([]);
+    const host = renderInto(el.renderConnectionStatuses());
+    expect(rows(host, 'present').map(r => r.key)).toEqual([ME]);
+    expect(host.textContent).toMatch(/Nobody else is here/);
   });
 
   it('puts a known agent who is not present under "Not in the room"', () => {
     const host = renderInto(makeView().renderConnectionStatuses());
-    expect(rows(host, 'absent')).toEqual([{ key: GONE, line: 'not in the room', present: false }]);
+    expect(rows(host, 'absent')).toEqual([{ key: GONE, line: 'not in the room', present: false, isSelf: false }]);
   });
 
   it('puts a blocked agent under "Blocked"', () => {
     const host = renderInto(makeView().renderConnectionStatuses());
-    expect(rows(host, 'blocked')).toEqual([{ key: BLOCKED, line: 'blocked', present: false }]);
+    expect(rows(host, 'blocked')).toEqual([{ key: BLOCKED, line: 'blocked', present: false, isSelf: false }]);
   });
 
   it('shows no init-handshake text and no WebRTC-link headings', () => {
@@ -100,9 +118,33 @@ describe('the people tab lists people by the present predicate', () => {
   });
 });
 
-describe('the panel button counts present people', () => {
-  it('counts the signals-only peer and not the negotiating absent agent', () => {
+describe('the panel button counts the people in the room', () => {
+  it('counts this user and the two present peers, not the negotiating absent agent', () => {
     const host = renderInto(makeView().renderAttachmentButton());
-    expect(host.querySelector('.people-count')!.textContent!.trim()).toBe('2');
+    expect(host.querySelector('.people-count')!.textContent!.trim()).toBe('3');
+  });
+});
+
+describe('a person row', () => {
+  it('has no block button on this user\'s own row', async () => {
+    const { AgentConnectionStatus } = await import('../room/elements/agent-connection-status');
+    const el = new AgentConnectionStatus() as any;
+    el._isAgentBlocked = { value: false };
+    el.agentPubKey = new Uint8Array(39);
+    el.isSelf = true;
+    const own = renderInto(el.renderProfile(undefined));
+    expect(own.querySelector('sl-icon-button')).toBeNull();
+    el.isSelf = false;
+    const other = renderInto(el.renderProfile(undefined));
+    expect(other.querySelector('sl-icon-button')).not.toBeNull();
+  });
+
+  it('fills its row, so the block button sits at the right edge (source pin)', async () => {
+    const src = (await import('node:fs')).readFileSync(
+      'src/room/elements/agent-connection-status.ts',
+      'utf8'
+    );
+    expect(src).toMatch(/:host \{\s*display: block;\s*width: 100%;/);
+    expect(src).toMatch(/\.person-row \{\s*width: 100%;/);
   });
 });

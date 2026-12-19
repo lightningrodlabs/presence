@@ -19,7 +19,8 @@ import {
 } from '../peer-tile-policy';
 
 export type PeopleGroups = {
-  /** In the room by the present predicate, sorted by pubkey. */
+  /** This user first, then the others in the room by the present
+   *  predicate, sorted by pubkey. */
   present: AgentPubKeyB64[];
   /** Known to the room but not present, and not blocked. */
   absent: AgentPubKeyB64[];
@@ -30,17 +31,24 @@ export type PeopleGroups = {
 };
 
 export function groupPeople(inputs: {
+  /** This user's key. Never in `_presentPeers`, which holds the others. */
+  self: AgentPubKeyB64;
   known: AgentPubKeyB64[];
   present: AgentPubKeyB64[];
   blocked: AgentPubKeyB64[];
 }): PeopleGroups {
   const blocked = new Set(inputs.blocked);
-  const present = new Set(inputs.present.filter(k => !blocked.has(k)));
-  const all = new Set([...inputs.known, ...inputs.present]);
+  blocked.delete(inputs.self);
+  const present = new Set(
+    inputs.present.filter(k => !blocked.has(k) && k !== inputs.self)
+  );
+  const all = new Set(
+    [...inputs.known, ...inputs.present].filter(k => k !== inputs.self)
+  );
   const sorted = (keys: Iterable<AgentPubKeyB64>) =>
     [...keys].sort((a, b) => a.localeCompare(b));
   return {
-    present: sorted(present),
+    present: [inputs.self, ...sorted(present)],
     absent: sorted([...all].filter(k => !present.has(k) && !blocked.has(k))),
     blocked: sorted([...all].filter(k => blocked.has(k))),
   };
@@ -54,7 +62,7 @@ export function describePresentPerson(inputs: {
   carrier: CarrierCoverage['carrier'];
   tile: Pick<PeerTileState, 'statusLine' | 'reason'>;
 }): string {
-  const carrier = inputs.carrier === 'webrtc' ? 'WebRTC' : 'signals';
+  const carrier = inputs.carrier === 'webrtc' ? 'WebRTC' : 'Signals';
   const line =
     inputs.tile.reason === 'silent-act'
       ? CANT_CONNECT_NO_CONTROL_COPY

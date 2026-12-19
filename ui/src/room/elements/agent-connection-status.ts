@@ -54,6 +54,10 @@ export class AgentConnectionStatus extends LitElement {
   @property()
   statusLine = '';
 
+  /** This user's own row: no block button. */
+  @property({ type: Boolean })
+  isSelf = false;
+
   @property()
   appVersion: string | undefined;
 
@@ -104,7 +108,7 @@ export class AgentConnectionStatus extends LitElement {
   renderProfile(profile: EntryRecord<Profile> | undefined) {
     return html`
       <div
-        class="row flex-1"
+        class="row person-row"
         style="align-items: center; margin: 0; padding: 0; ${this.present
           ? ''
           : 'opacity: 0.5'}"
@@ -148,7 +152,9 @@ export class AgentConnectionStatus extends LitElement {
           >
         </div>
         <span style="display: flex; flex: 1;"></span>
-        <sl-tooltip
+        ${this.isSelf
+          ? ''
+          : html`<sl-tooltip
           class="tooltip-filled ${this._isAgentBlocked.value
             ? 'unblock'
             : 'block-btn'}"
@@ -170,7 +176,7 @@ export class AgentConnectionStatus extends LitElement {
               }
             }}
           ></sl-icon-button>
-        </sl-tooltip>
+        </sl-tooltip>`}
       </div>
     `;
   }
@@ -201,6 +207,18 @@ export class AgentConnectionStatus extends LitElement {
   static styles = [
     sharedStyles,
     css`
+      /* A block that fills its row, so the block button sits at the right
+         edge. A custom element is inline by default. */
+      :host {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+      }
+
+      .person-row {
+        width: 100%;
+      }
+
       .block-btn sl-icon-button::part(base) {
         color: #c72100;
       }
