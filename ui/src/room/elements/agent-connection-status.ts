@@ -163,12 +163,17 @@ export class AgentConnectionStatus extends LitElement {
               `}
         </sl-tooltip>
         <div class="column" style="align-items: flex-start;">
+          <!-- Line heights, not a negative margin, set the two lines'
+               spacing, so it holds in any font: a -12px margin tuned to
+               Baloo 2 overlapped them in the Resonance skin's font. -->
           <span
-            style="margin-left: 10px; margin-bottom: -12px; font-size: 23px; font-weight: 600; color: #c3c9eb;"
+            class="person-name"
+            style="margin-left: 10px; font-size: 23px; line-height: 1.15; font-weight: 600; color: #c3c9eb;"
             >${profile ? profile.entry.nickname : 'Unknown'}</span
           >
           <span
-            style="margin-left: 12px; font-size: 14px; color: ${this.present
+            class="person-status"
+            style="margin-left: 12px; font-size: 14px; line-height: 1.25; color: ${this.present
               ? '#c3c9eb'
               : 'gray'}; font-weight: 600;"
             >${this.statusLine}</span
