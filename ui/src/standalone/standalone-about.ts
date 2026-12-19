@@ -9,7 +9,7 @@
 import { LitElement, css, html } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { sharedStyles } from '../sharedStyles';
-import { APP_NAME, decideTheme, readAppearance, readSkin, SKIN_KEY, type Skin } from '../resonance/skin';
+import { APP_NAME, decideTheme, readAppearance, SKIN_KEY, type Skin } from '../resonance/skin';
 import { resonanceScopedTokens } from '../resonance/tokens';
 import { rzLogo } from '../resonance/icon';
 
@@ -23,8 +23,10 @@ export function describeBuild(version: string, build: string): string {
 
 @customElement('standalone-about')
 export class StandaloneAbout extends LitElement {
-  /** The look the opener renders under. `'resonance'` skins the dialog
-   *  (reflected, so the scoped tokens apply); anything else is classic. */
+  /** The look the opener renders under: the page's look, read once at page
+   *  load by `<presence-root>` and passed down (this element never re-reads
+   *  the store). `'resonance'` skins the dialog (reflected, so the scoped
+   *  tokens apply); anything else is classic. */
   @property({ reflect: true }) skin: Skin = 'classic';
   @property() version = '';
   @property() build = '';
@@ -40,7 +42,7 @@ export class StandaloneAbout extends LitElement {
 
   private _setLook(e: Event) {
     const next = (e.target as HTMLSelectElement).value as Skin;
-    if (next === readSkin(this.storage)) return;
+    if (next === this.skin) return;
     this.storage.setItem(SKIN_KEY, next);
     this.reload();
   }
@@ -103,9 +105,9 @@ export class StandaloneAbout extends LitElement {
           <div class="small">Include the version and build above in a report.</div>
           <label class="look">
             Look
-            <select id="about-look" .value=${readSkin(this.storage)} @change=${(e: Event) => this._setLook(e)}>
-              <option value="classic" ?selected=${readSkin(this.storage) === 'classic'}>Classic</option>
-              <option value="resonance" ?selected=${readSkin(this.storage) === 'resonance'}>Resonance</option>
+            <select id="about-look" .value=${this.skin} @change=${(e: Event) => this._setLook(e)}>
+              <option value="classic" ?selected=${this.skin === 'classic'}>Classic</option>
+              <option value="resonance" ?selected=${this.skin === 'resonance'}>Resonance</option>
             </select>
           </label>
           <button id="about-close" @click=${() => this._close()}>Close</button>

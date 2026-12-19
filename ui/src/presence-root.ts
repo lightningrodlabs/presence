@@ -41,7 +41,7 @@ import {
 } from './host/standalone-host';
 import { RoomClient } from './room/room-client';
 import { getCellTypes } from './utils';
-import { readSkin } from './resonance/skin';
+import { readSkin, type Skin } from './resonance/skin';
 import './resonance/rz-switch-frame';
 import { cachedSpaces, setCachedSpaces, openingLabel } from './resonance/spaces-cache';
 import { getTranscriptStore } from './room/transcripts/store';
@@ -105,8 +105,13 @@ export class PresenceRoot extends LitElement {
    *  as an overlay until the next view reports ready (`presence-ready`). */
   @state() _opening: { appId: string | null } | undefined;
 
+  /** The look, read ONCE when the element is built (once per page load: the
+   *  About box's Look select reloads the page to change it). Everything
+   *  below, and the skin handed to the home screen, reads this field. */
+  private readonly _skin: Skin = readSkin(window.localStorage);
+
   private get _skinOn(): boolean {
-    return readSkin(window.localStorage) === 'resonance';
+    return this._skin === 'resonance';
   }
 
   /** Starts the overlay; a no-op with the skin off. Reads the spaces list
@@ -154,7 +159,7 @@ export class PresenceRoot extends LitElement {
     super.connectedCallback();
     // The skin is read once per page load; with it on, bundle the font (no
     // network font request).
-    if (readSkin(window.localStorage) === 'resonance') {
+    if (this._skinOn) {
       import('./resonance/fonts').catch((e) => console.warn('Resonance font failed to load', e));
     }
     window.addEventListener('holochain-rebound', this._onRebound);
@@ -363,7 +368,7 @@ export class PresenceRoot extends LitElement {
           .storage=${window.localStorage}
           .switchSpace=${(appId: string | null) => this.switchSpace(appId)}
           @presence-ready=${this._onViewReady}
-          skin=${readSkin(window.localStorage)}
+          skin=${this._skin}
         ></standalone-home>`;
       case 'unsupported':
         return html`<div class="notice unsupported">
