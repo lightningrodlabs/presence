@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { distIsStale, missingBinaries } from './dev-prereqs.mjs';
 import { chooseBinary, listenAddress } from './dev-bootstrap.mjs';
-import { choosePorts, parseArgs, seatConfig } from './dev-ports.mjs';
+import { choosePorts, parseArgs, seatConfig, worktreePort, WORKTREE_PORT_BASE, WORKTREE_PORT_SPAN } from './dev-ports.mjs';
 import { createServer } from 'node:net';
 
 test('a dist is stale when missing, or older than its newest source file', () => {
@@ -105,4 +105,22 @@ test('a port held on ::1 only is not taken', async t => {
   } finally {
     await new Promise(r => holder.close(r));
   }
+});
+
+test('the ui default is a stable port of the worktree and the mode, in 20000-29999', async () => {
+  const a = worktreePort('/home/x/presence', 'standalone');
+  assert.equal(worktreePort('/home/x/presence', 'standalone'), a);
+  assert.notEqual(worktreePort('/home/x/presence-other', 'standalone'), a);
+  assert.notEqual(worktreePort('/home/x/presence', 'moss'), a);
+  for (const root of ['/', '/a', '/home/x/presence', '/home/x/presence-other']) {
+    for (const mode of ['moss', 'standalone']) {
+      const p = worktreePort(root, mode);
+      assert.ok(p >= WORKTREE_PORT_BASE && p < WORKTREE_PORT_BASE + WORKTREE_PORT_SPAN, String(p));
+    }
+  }
+  // choosePorts calls a function default with the root it is given.
+  const ports = { ui: { env: 'UI_PORT', defaultPort: { moss: root => worktreePort(root, 'moss') } } };
+  const got = await choosePorts('moss', ['ui'], {}, ports, '/tmp/some-tree');
+  const want = worktreePort('/tmp/some-tree', 'moss');
+  assert.equal(got.UI_PORT, String(want));
 });

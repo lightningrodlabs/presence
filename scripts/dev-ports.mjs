@@ -13,9 +13,17 @@
  * `bootstrap` into `BOOTSTRAP_PORT` (read by `scripts/dev-bootstrap.mjs`,
  * and at run time by desktop `tauri dev` builds through tauri-plugin-holochain's
  * `dev_network_url!`). A variable already set is kept as it is. Otherwise
- * the port is the default when it is free, else one the OS picks. Mobile
- * builds read `BOOTSTRAP_PORT` at compile time, so they keep working with
- * the default as long as nothing else holds it.
+ * the port is the default when it is free, else one the OS picks.
+ *
+ * The ui default is a port of this worktree: `worktreePort` hashes the
+ * worktree's path and the mode into 20000-29999. It stays the same from
+ * run to run, because the webview keys `localStorage` and IndexedDB by
+ * origin, port included, and a stand-alone seat keeps its webview data
+ * between runs (its nickname, cached profiles, Hearth history, settings).
+ * It also keeps clear of the ports other tools use by habit (1420, 8888).
+ * The bootstrap default stays 8888, because mobile builds read
+ * `BOOTSTRAP_PORT` at compile time and expect 8888 unless it was set for
+ * the build.
  *
  * With `ui` it also sets `TAURI_DEV_SEAT_CONFIG`, the JSON the stand-alone
  * seats pass to `tauri dev --config`: no `beforeDevCommand` (the launch
@@ -28,10 +36,30 @@
  */
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+export const WORKTREE_PORT_BASE = 20000;
+export const WORKTREE_PORT_SPAN = 10000;
+
+/** A port in 20000-29999 from the worktree path and the mode (FNV-1a). */
+export function worktreePort(root, mode) {
+  let h = 0x811c9dc5;
+  for (const ch of `${root}\0${mode}`) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return WORKTREE_PORT_BASE + (h % WORKTREE_PORT_SPAN);
+}
+
+/** A default is a port, or a function of the worktree root. */
 export const PORTS = {
-  ui: { env: 'UI_PORT', defaultPort: { moss: 8888, standalone: 1420 } },
+  ui: {
+    env: 'UI_PORT',
+    defaultPort: { moss: root => worktreePort(root, 'moss'), standalone: root => worktreePort(root, 'standalone') },
+  },
   bootstrap: { env: 'BOOTSTRAP_PORT', defaultPort: { standalone: 8888 } },
 };
 
@@ -92,7 +120,7 @@ async function hold(port) {
  * Chooses a port for each name. Every chosen port is held until all are
  * chosen, so two names never get the same port.
  */
-export async function choosePorts(mode, names, env, ports = PORTS) {
+export async function choosePorts(mode, names, env, ports = PORTS, root = ROOT) {
   const out = {};
   const allHeld = [];
   try {
@@ -102,7 +130,8 @@ export async function choosePorts(mode, names, env, ports = PORTS) {
         out[key] = env[key];
         continue;
       }
-      const preferred = defaultPort[mode];
+      const d = defaultPort[mode];
+      const preferred = typeof d === 'function' ? d(root) : d;
       const got = (preferred && (await hold(preferred))) || (await hold(0));
       allHeld.push(...got.held);
       out[key] = String(got.port);
