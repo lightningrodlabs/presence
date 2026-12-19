@@ -40,6 +40,7 @@ import {
 import { PROFILE_NICKNAME_MAX_CHARS, type PeerProfileV1 } from '../peer-profile-policy';
 import './standalone-about';
 import '../resonance/rz-space-list';
+import { setCachedSpaces } from '../resonance/spaces-cache';
 import { rzIcon } from '../resonance/icon';
 import { resonanceScopedTokens } from '../resonance/tokens';
 import { decideTheme, readAppearance } from '../resonance/skin';
@@ -138,11 +139,13 @@ export class StandaloneHome extends LitElement {
     try {
       const [spaces, network] = await Promise.all([this._api.listSpaces(), this._api.networkUrls()]);
       this._spaces = spaces;
+      setCachedSpaces(this.storage, spaces.map(x => ({ appId: x.app_id, name: x.name })));
       this._network = network;
     } catch (e) {
       this._message = `Could not read this app's spaces: ${errorText(e)}`;
     }
     this._loaded = true;
+    this.dispatchEvent(new CustomEvent('presence-ready', { bubbles: true, composed: true }));
   }
 
   /** Runs one user action; a second one waits until it is done. */
