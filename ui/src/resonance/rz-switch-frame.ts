@@ -22,6 +22,9 @@ export class RzSwitchFrame extends LitElement {
   /** The app id of the space being opened ('' for home). */
   @property() current = '';
   @property() myName: string | undefined;
+  /** The sidebar takes clicks (set once the opening overlay is gone and the
+   *  view is stuck: a click starts a switch to that space). */
+  @property({ type: Boolean, reflect: true }) interactive = false;
 
   readonly layoutController = new RzLayoutController(this, { reflect: true });
 
@@ -54,6 +57,9 @@ export class RzSwitchFrame extends LitElement {
       rz-space-list {
         pointer-events: none;
       }
+      :host([interactive]) rz-space-list {
+        pointer-events: auto;
+      }
       main[hidden] {
         display: none;
       }
@@ -76,10 +82,11 @@ export class RzOpeningOverlay extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     applyTheme(this);
+    this.setAttribute('aria-busy', 'true');
   }
 
   render() {
-    return html`<div class="spinner" aria-hidden="true"></div><div class="label">${this.label}</div>`;
+    return html`<div class="shield"></div><div class="spinner" aria-hidden="true"></div><div class="label">${this.label}</div>`;
   }
 
   static styles = [
@@ -103,6 +110,20 @@ export class RzOpeningOverlay extends LitElement {
       }
       :host([layout='phone']) {
         left: 0;
+      }
+      /* The sidebar the overlay leaves uncovered stays visible but takes no
+         clicks while the switch runs (a second click was dropped). */
+      .shield {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 340px;
+        pointer-events: auto;
+        cursor: progress;
+      }
+      :host([layout='phone']) .shield {
+        display: none;
       }
       .spinner {
         width: 28px;
