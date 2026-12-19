@@ -312,3 +312,98 @@ describe('call skin: an absent button leaves no column', () => {
     expect(host.querySelector('[data-skin-key=wal]')).not.toBeNull();
   });
 });
+
+describe('call skin on a phone', () => {
+  function phoneView(skin: string) {
+    const el = makeView(skin);
+    el._phone = true;
+    el._audioInputDevices = { value: [{ deviceId: 'default', label: 'Default' }, { deviceId: 'a', label: 'AirPods Pro' }] };
+    el._audioInputId = { value: 'a' };
+    el._videoInputDevices = { value: [{ deviceId: 'v', label: 'Front camera' }] };
+    el._videoInputId = { value: undefined };
+    return el;
+  }
+  const keys = (host: Element) =>
+    Array.from(host.querySelectorAll('[data-skin-key]')).map((n) => (n as HTMLElement).dataset.skinKey);
+
+  it("the phone row is the design's six, each in a labelled slot", () => {
+    const el = phoneView('resonance');
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    el._applySkinLabels(host);
+    expect(keys(host)).toEqual(['mic', 'camera', 'hearth', 'hand', 'more', 'leave']);
+    const label = (k: string) => (host.querySelector(`[data-skin-key=${k}] .toggle-btn, [data-skin-key=${k}] .btn-stop`) as HTMLElement).dataset.label;
+    expect(label('hearth')).toBe('Thread');
+    expect(label('hand')).toBe('Hand');
+    expect(label('more')).toBe('More');
+    expect(label('leave')).toBe('Leave');
+  });
+
+  it('control: the classic phone row has no skin slots and no labels', () => {
+    const el = phoneView('classic');
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    el._applySkinLabels(host);
+    expect(keys(host)).toEqual([]);
+    expect(host.querySelector('[data-label]')).toBeNull();
+  });
+
+  it('the More sheet has the grid, Devices (with the current names) and This call', () => {
+    const el = phoneView('resonance');
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    el._applySkinLabels(host);
+    expect(host.querySelector('.sheet-grabber')).not.toBeNull();
+    expect(host.querySelector('.sheet-title')!.textContent).toBe('More');
+    expect(keys(host.querySelector('.sheet-grid')!)).toEqual(['share', 'timer', 'transcribe', 'wal']);
+    const labels = Array.from(host.querySelectorAll('.sheet-grid .toggle-btn')).map((b) => (b as HTMLElement).dataset.label);
+    expect(labels).toEqual(['Share screen', 'Timer', 'Transcribe', 'Asset']);
+    expect(Array.from(host.querySelectorAll('.sheet-heading')).map((h) => h.textContent)).toEqual(['Devices', 'This call']);
+    const sub = (s: string) => host.querySelector(`[data-section=${s}] .row-sub`)!.textContent;
+    expect(sub('audio')).toBe('AirPods Pro');
+    expect(sub('video')).toBe('Front camera');
+    expect(sub('connection')).toBe('Details and logs, for troubleshooting');
+    expect(host.querySelector('.own-video')!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('a button that renders nothing has no tile', () => {
+    const el = phoneView('resonance');
+    el._renderWalButton = () => '';
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    expect(keys(host.querySelector('.sheet-grid')!)).toEqual(['share', 'timer', 'transcribe']);
+  });
+
+  it('"Show my own video" switches self view between hidden and thumbnail', () => {
+    window.localStorage.clear();
+    const el = phoneView('resonance');
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    (host.querySelector('.own-video') as HTMLElement).click();
+    expect(el._selfView).toBe('hidden');
+    render(el._renderMoreSheet(), host);
+    expect(host.querySelector('.own-video')!.getAttribute('aria-checked')).toBe('false');
+    (host.querySelector('.own-video') as HTMLElement).click();
+    expect(el._selfView).toBe('thumbnail');
+    window.localStorage.clear();
+  });
+
+  it('a device row opens its menu body in the sheet', async () => {
+    const el = phoneView('resonance');
+    el._renderAudioSourcesMenu = () => html`<div class="menu-body">m</div>`;
+    const host = document.createElement('div');
+    await el._toggleSheetSection('audio');
+    render(el._renderMoreSheet(), host);
+    expect(host.querySelector('.sheet-section .menu-body')).not.toBeNull();
+    expect(el.streamsStore.updateMediaDevices).toHaveBeenCalled();
+  });
+
+  it('control: the classic sheet is the old one (no grabber, no Devices heading)', () => {
+    const el = phoneView('classic');
+    const host = document.createElement('div');
+    render(el._renderMoreSheet(), host);
+    expect(host.querySelector('.sheet-buttons')).not.toBeNull();
+    expect(host.querySelector('.sheet-grabber')).toBeNull();
+    expect(host.querySelector('.sheet-heading')).toBeNull();
+  });
+});

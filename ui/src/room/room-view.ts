@@ -3,6 +3,7 @@ import { LitElement, css, html, nothing, render as litRender } from 'lit';
 import { resonanceSkinTokens } from '../resonance/tokens';
 import type { Skin } from '../resonance/skin';
 import { rzIcon, type RzIconName } from '../resonance/icon';
+import { currentDevice } from '../resonance/call-phone-policy';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import {
   encodeHashToBase64,
@@ -1978,7 +1979,7 @@ export class RoomView extends LitElement {
    *  button it is; a button with no slot keeps its full text as label. */
   _applySkinLabels(root: ParentNode | null | undefined = this.shadowRoot) {
     if (this.skin !== 'resonance' || !root) return;
-    for (const b of Array.from(root.querySelectorAll<HTMLElement>('.toggles-panel .toggle-btn, .toggles-panel .btn-stop'))) {
+    for (const b of Array.from(root.querySelectorAll<HTMLElement>('.toggles-panel .toggle-btn, .toggles-panel .btn-stop, .skin-sheet .sheet-grid .toggle-btn'))) {
       // An aria-label the template wrote is the source; one this pass
       // wrote is not, so the tooltip (which toggles) is read again.
       const own = b.hasAttribute('data-skin-aria') ? null : b.getAttribute('aria-label');
@@ -4041,11 +4042,11 @@ export class RoomView extends LitElement {
     };
     return html`
       <div class="toggles-panel phone">
-        ${this._renderMicButton()}
-        ${this._renderCameraButton()}
-        ${this._renderHearthToolbarButton()}
-        ${this._renderModuleToolbarButton('raise-hand')}
-        <div
+        ${this._skinSlot('mic', this._renderMicButton())}
+        ${this._skinSlot('camera', this._renderCameraButton())}
+        ${this._skinSlot('hearth', this._renderHearthToolbarButton())}
+        ${this._skinSlot('hand', this._renderModuleToolbarButton('raise-hand'))}
+        ${this._skinSlot('more', html`<div
           class="toggle-btn more-btn ${this._showMoreSheet ? '' : 'btn-off'}"
           tabindex="0"
           role="button"
@@ -4061,9 +4062,9 @@ export class RoomView extends LitElement {
             class="toggle-btn-icon ${this._showMoreSheet ? '' : 'btn-icon-off'}"
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
-        </div>
+        </div>`)}
         ${this._renderMinimizeButton()}
-        ${this._renderLeaveButton()}
+        ${this._skinSlot('leave', this._renderLeaveButton())}
       </div>
       ${this._showMoreSheet ? this._renderMoreSheet() : html``}
     `;
@@ -4075,15 +4076,111 @@ export class RoomView extends LitElement {
    * in the sheet by CSS (.more-sheet .audio-input-sources). One section
    * is open at a time (_sheetSection).
    */
+  async _toggleSheetSection(which: SheetSection) {
+    const open = this._sheetSection === which;
+    this._sheetSection = open ? null : which;
+    if (!open && (which === 'audio' || which === 'video')) {
+      await this.streamsStore.updateMediaDevices();
+    }
+  }
+
+  /**
+   * The phone's sheet under the Resonance skin (Call-more-phone): a grabber
+   * and the title, a grid of the toolbar's other buttons (each with its
+   * short label under its icon), then Devices and This call rows. A row
+   * opens the desktop menu's own body below it, as the classic sheet does.
+   * Only what Presence has: a button that renders nothing has no tile.
+   */
+  _renderSkinMoreSheet() {
+    const tile = (key: string, content: unknown) =>
+      content === '' || content === undefined || content === null || content === nothing
+        ? nothing
+        : html`<div class="sheet-tile" data-skin-key=${key}>${content}</div>`;
+    const row = (which: SheetSection, icon: RzIconName, title: string, sub: string) => {
+      const open = this._sheetSection === which;
+      return html`
+        <div
+          class="skin-row"
+          data-section=${which}
+          tabindex="0"
+          role="button"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${() => void this._toggleSheetSection(which)}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') void this._toggleSheetSection(which);
+          }}
+        >
+          <span class="row-tile">${rzIcon(icon, 20)}</span>
+          <span class="row-text"
+            ><span class="row-title">${title}</span><span class="row-sub">${sub}</span></span
+          >
+        </div>
+        ${open ? html`<div class="sheet-section">${this._sheetSectionBody(which)}</div>` : nothing}
+      `;
+    };
+    const mic = currentDevice(this._audioInputDevices.value ?? [], this._audioInputId.value, 'audio');
+    const cam = currentDevice(this._videoInputDevices.value ?? [], this._videoInputId.value, 'video');
+    const ownVideo = this._selfView !== 'hidden';
+    const toggleOwnVideo = () => {
+      this._selfView = ownVideo ? 'hidden' : 'thumbnail';
+    };
+    return html`
+      <div class="sheet-scrim" @click=${() => this._closeMoreSheet()}></div>
+      <div class="more-sheet skin-sheet secondary-font" @click=${(e: Event) => e.stopPropagation()}>
+        <div class="sheet-grabber"></div>
+        <div class="sheet-title">${msg('More')}</div>
+        <div class="sheet-grid">
+          ${tile('share', this._renderScreenShareToolbarButton())}
+          ${tile('timer', this._renderModuleToolbarButton('timer'))}
+          ${tile('transcribe', this._renderTranscriptionToolbarButton())}
+          ${tile('wal', this._renderWalButton())}
+        </div>
+        <div class="sheet-heading">${msg('Devices')}</div>
+        ${row('audio', 'mic', msg('Microphone'), mic ? deviceLabel(mic.label, msg('Default')) : msg('Default'))}
+        ${row('video', 'video', msg('Camera'), cam ? deviceLabel(cam.label, msg('Default camera')) : msg('Default camera'))}
+        <div class="sheet-heading">${msg('This call')}</div>
+        <div
+          class="skin-row own-video"
+          tabindex="0"
+          role="switch"
+          aria-checked=${ownVideo ? 'true' : 'false'}
+          @click=${toggleOwnVideo}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleOwnVideo();
+          }}
+        >
+          <span class="row-tile">${rzIcon('eye', 20)}</span>
+          <span class="row-text"><span class="row-title">${msg('Show my own video')}</span></span>
+          <span class="switch ${ownVideo ? 'on' : ''}"><span class="knob"></span></span>
+        </div>
+        ${row('transcription', 'file', msg('Transcript'), msg('Live and past transcripts'))}
+        ${row('connection', 'activity', msg('Connection'), msg('Details and logs, for troubleshooting'))}
+        ${row('settings', 'settings', msg('Call settings'), msg('Self view and more'))}
+      </div>
+    `;
+  }
+
+  /** A sheet section's body: the desktop menu's own template. */
+  _sheetSectionBody(which: SheetSection) {
+    switch (which) {
+      case 'audio':
+        return this._renderAudioSourcesMenu();
+      case 'video':
+        return this._renderVideoSourcesMenu();
+      case 'transcription':
+        return this._renderTranscriptionMenu();
+      case 'connection':
+        return this._renderConnectionMenu();
+      case 'settings':
+        return this._renderViewSettingsMenu();
+    }
+  }
+
   _renderMoreSheet() {
+    if (this.skin === 'resonance') return this._renderSkinMoreSheet();
     const section = (which: SheetSection, label: string, icon: string, body: () => unknown) => {
       const open = this._sheetSection === which;
-      const toggle = async () => {
-        this._sheetSection = open ? null : which;
-        if (!open && (which === 'audio' || which === 'video')) {
-          await this.streamsStore.updateMediaDevices();
-        }
-      };
+      const toggle = () => this._toggleSheetSection(which);
       return html`
         <div
           class="sheet-row ${open ? 'open' : ''}"
@@ -4171,18 +4268,23 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** A toolbar button's column under the skin (`data-skin-key` names it for
+   *  `_applySkinLabels`); the content itself with the skin off. A button that
+   *  renders nothing (e.g. assets on a host without them) gets no column, or
+   *  its empty column is a gap in the bar. */
+  _skinSlot(key: string, content: unknown) {
+    return this.skin !== 'resonance'
+      ? content
+      : content === '' || content === undefined || content === null || content === nothing
+        ? nothing
+        : html`<div class="skin-slot" data-skin-key=${key}>${content}</div>`;
+  }
+
   /** The desktop toolbar under the Resonance skin: the same buttons in the
    *  same order, each in a column slot that names it (`data-skin-key`), so
    *  `_applySkinLabels` can give it its short label, icon and state. */
   _renderSkinToggles() {
-    // A button that renders nothing (e.g. assets on a host without them)
-    // gets no column, or its empty column is a gap in the bar.
-    const slot = (key: string, content: unknown) =>
-      this.skin !== 'resonance'
-        ? content
-        : content === '' || content === undefined || content === null || content === nothing
-          ? nothing
-          : html`<div class="skin-slot" data-skin-key=${key}>${content}</div>`;
+    const slot = (key: string, content: unknown) => this._skinSlot(key, content);
     return html`
       <div class="toggles-panel">
         ${slot('mic', this._renderMicButton())}
@@ -8326,6 +8428,158 @@ export class RoomView extends LitElement {
         background: #000000b3;
         border-radius: 8px;
       }
+
+      /* The phone under the skin (_phone): the design's row of six, labels
+         under the buttons, and the More sheet as a bottom sheet on --surface
+         (Call-phone, Call-more-phone). The call keeps room-view's own phone
+         decision (PHONE_QUERY), not the skin's width rule. */
+      :host([skin='resonance']) .toggles-panel.phone {
+        justify-content: space-around;
+        padding: 8px 4px calc(24px + env(safe-area-inset-bottom, 0px));
+      }
+      :host([skin='resonance']) .toggles-panel.phone .skin-slot {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+      }
+      :host([skin='resonance']) .toggles-panel.phone .toggle-btn,
+      :host([skin='resonance']) .toggles-panel.phone .btn-stop {
+        width: 48px;
+        min-width: 44px;
+        margin: 0;
+      }
+      :host([skin='resonance']) .sheet-scrim {
+        position: fixed;
+        inset: 0;
+        z-index: 19;
+        background: var(--scrim);
+      }
+      :host([skin='resonance']) .more-sheet.skin-sheet {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: none;
+        font: 400 14px/1.2 var(--font);
+        padding: 8px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+      }
+      .skin-sheet .sheet-grabber {
+        width: 36px;
+        height: 4px;
+        margin: 0 auto 12px;
+        border-radius: 2px;
+        background: var(--line-strong);
+      }
+      .skin-sheet .sheet-title {
+        font: 800 18px/1.2 var(--font);
+        margin-bottom: 12px;
+      }
+      .skin-sheet .sheet-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+      .skin-sheet .sheet-tile {
+        min-width: 0;
+      }
+      .skin-sheet .sheet-tile sl-tooltip,
+      .skin-sheet .sheet-tile sl-dropdown {
+        display: block;
+        width: 100%;
+      }
+      :host([skin='resonance']) .skin-sheet .sheet-tile .toggle-btn {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        height: 66px;
+        border-radius: var(--r-md);
+        background: var(--raised);
+      }
+      :host([skin='resonance']) .skin-sheet .sheet-tile .toggle-btn[data-skin-on] {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      :host([skin='resonance']) .skin-sheet .sheet-tile .toggle-btn::before {
+        position: static;
+        transform: none;
+        order: 2;
+        width: auto;
+        max-width: 100%;
+        font-size: 13px;
+        font-weight: 700;
+        color: inherit;
+      }
+      .skin-sheet .sheet-heading {
+        margin: 20px 0 6px;
+        font: 700 12px/1 var(--font);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--mute);
+      }
+      .skin-sheet .skin-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 52px;
+        padding: 4px 4px;
+        cursor: pointer;
+      }
+      .skin-sheet .row-tile {
+        flex: none;
+        width: 36px;
+        height: 36px;
+        border-radius: var(--r-md);
+        background: var(--raised);
+        color: var(--ink-2);
+        display: grid;
+        place-items: center;
+      }
+      .skin-sheet .row-text {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .skin-sheet .row-title {
+        font: 700 15px/1.2 var(--font);
+      }
+      .skin-sheet .row-sub {
+        font: 400 13px/1.2 var(--font);
+        color: var(--mute);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .skin-sheet .sheet-section {
+        padding: 0 4px 10px 52px;
+      }
+      .skin-sheet .switch {
+        flex: none;
+        width: 40px;
+        height: 24px;
+        border-radius: 12px;
+        background: var(--line-strong);
+        position: relative;
+      }
+      .skin-sheet .switch.on {
+        background: var(--accent);
+      }
+      .skin-sheet .switch .knob {
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: var(--ink);
+      }
+      .skin-sheet .switch.on .knob {
+        left: 19px;
+        background: var(--on-accent);
+      }
     `,
   ];
 }
@@ -8348,6 +8602,7 @@ function skinButton(
     case 'transcribe': return { label: 'Transcribe', icon: 'file', toggle: true };
     case 'stats': return { label: 'Stats', icon: 'activity', toggle: true };
     case 'settings': return { label: 'More', icon: 'more', toggle: false };
+    case 'more': return { label: 'More', icon: 'more', toggle: false };
     case 'leave': return { label: 'Leave', icon: 'leave', toggle: false };
     default: return undefined;
   }
