@@ -187,6 +187,10 @@ export class RzChannelView extends LitElement {
               this.hearth?.offerFile(file) ?? Promise.resolve()}
             .dictation=${this.hearth?.dictation}
             .draft=${this._draftFor(this.channelId)}
+            skin="resonance"
+            .placeholder=${`Message #${this.channelId}`}
+            .sendIcon=${rzIcon('send', 20)}
+            .attachIcon=${rzIcon('plus', 20)}
           ></hearth-input>`
         )}
       </div>
