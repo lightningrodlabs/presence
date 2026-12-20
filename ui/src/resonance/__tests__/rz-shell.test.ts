@@ -255,6 +255,19 @@ describe('rz-shell', () => {
     ]);
   });
 
+  it("tells the channel view when our call is the main room's", async () => {
+    const { el } = await mountShell();
+    await update(el);
+    const view = () => el.shadowRoot.querySelector('rz-channel-view') as any;
+    expect(view().inCall).toBe(false);
+    el.callRoleName = 'presence';
+    await update(el);
+    expect(view().inCall).toBe(true);
+    el.callRoleName = 'some-other-room'; // control
+    await update(el);
+    expect(view().inCall).toBe(false);
+  });
+
   describe('New room (New-space-room design: name, Shared or Private)', () => {
     async function openForm() {
       const { el } = await mountShell();
