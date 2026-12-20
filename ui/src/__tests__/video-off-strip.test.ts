@@ -10,7 +10,7 @@ import { join } from 'path';
 import { render } from 'lit';
 import { writable } from '@holochain-open-dev/stores';
 import { encodeHashToBase64 } from '@holochain/client';
-import { partitionVideoOff } from '../room/layout';
+import { ownTileInStrip, partitionVideoOff } from '../room/layout';
 import '../room/room-view';
 
 describe('partitionVideoOff', () => {
@@ -83,6 +83,21 @@ describe('partitionVideoOff', () => {
 
   it.each(table)('$name', ({ input, want }) => {
     expect(partitionVideoOff(input)).toEqual(want);
+  });
+});
+
+describe('ownTileInStrip', () => {
+  const base = { stripOn: true, ownCameraOn: false, selfView: 'grid' as const, grid: ['A'], cameraMayBeOn: { A: true } };
+  it.each([
+    ['strip on, our camera off, a grid peer with video: our tile goes to the strip', base, true],
+    ['control: our camera on', { ...base, ownCameraOn: true }, false],
+    ['control: strip off', { ...base, stripOn: false }, false],
+    ['control: self view hidden', { ...base, selfView: 'hidden' as const }, false],
+    ['nobody else has video: nobody moves', { ...base, cameraMayBeOn: { A: false } }, false],
+    ['no grid peer', { ...base, grid: [] }, false],
+    ['a thumbnail self view goes to the strip too', { ...base, selfView: 'thumbnail' as const }, true],
+  ])('%s', (_n, input, want) => {
+    expect(ownTileInStrip(input)).toBe(want);
   });
 });
 
@@ -170,13 +185,29 @@ describe('the Layout section of the view settings menu (review M8)', () => {
 });
 
 describe('the video-off strip in the room', () => {
-  function stripRoom() {
+  function stripRoom(ownCamera = true) {
     // A has video, B and C have the camera off.
     const el = makeRoomView({ [A]: true, [B]: false, [C]: false });
+    el.streamsStore.ownCameraOn = () => ownCamera;
     el._videoOffStripOn = true;
     el._selfViewChoice = 'grid';
     return el;
   }
+
+  it('our camera off and a peer with video: our tile leaves the grid for the strip', () => {
+    const el = stripRoom(false);
+    expect(el._ownInStrip()).toBe(true);
+    expect(el._selfPlacement()).toBe('hidden');
+    const host = document.createElement('div');
+    render(el._renderVideoOffStrip(), host);
+    const items = Array.from(host.querySelectorAll<HTMLElement>('.video-off-strip-item'));
+    expect(items[0].dataset.agent).toBe(ME);
+    expect(items.map(i => i.dataset.agent)).toEqual([ME, B, C]);
+    // control: our camera on keeps our tile in the grid
+    el.streamsStore.ownCameraOn = () => true;
+    expect(el._ownInStrip()).toBe(false);
+    expect(el._selfPlacement()).toBe('grid');
+  });
 
   it('renders one avatar, the mute icon and a level meter per strip peer', () => {
     const el = stripRoom();

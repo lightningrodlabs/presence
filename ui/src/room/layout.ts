@@ -90,7 +90,8 @@ export const VIDEO_OFF_STRIP_HEIGHT = 72;
  * `selfHasVideo` false), nobody moves: the room is the normal avatar grid.
  * `selfHasVideo` is our own camera on and our own tile on screen; with it,
  * a call with one camera-off peer moves that peer to the strip. Order
- * inside each list follows `tiles`. The own tile never moves to the strip.
+ * inside each list follows `tiles`. The own tile is not an input here:
+ * `ownTileInStrip` decides it.
  */
 export function partitionVideoOff(input: {
   tiles: AgentPubKeyB64[];
@@ -109,6 +110,23 @@ export function partitionVideoOff(input: {
     return { grid: [...input.tiles], strip: [] };
   }
   return { grid, strip: input.tiles.filter(k => !grid.includes(k)) };
+}
+
+/**
+ * Whether our own tile leaves the grid for the video-off strip: the strip
+ * is on, our camera is off (`ownCameraOn`, the fact we broadcast as
+ * cameraOn), the self view is not hidden, and a grid peer still has
+ * video. With no video left on screen nobody moves, our tile included.
+ */
+export function ownTileInStrip(input: {
+  stripOn: boolean;
+  ownCameraOn: boolean;
+  selfView: 'grid' | 'thumbnail' | 'hidden';
+  grid: AgentPubKeyB64[];
+  cameraMayBeOn: Record<AgentPubKeyB64, boolean>;
+}): boolean {
+  if (!input.stripOn || input.ownCameraOn || input.selfView === 'hidden') return false;
+  return input.grid.some(k => input.cameraMayBeOn[k] !== false);
 }
 
 /** The user's "Self view" choice: a grid tile, a small overlay, or none. */
