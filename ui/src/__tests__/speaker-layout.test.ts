@@ -11,6 +11,7 @@ const B = 'uhCAkB';
 const P = 'uhCAkP';
 const base = {
   hand: undefined,
+  handIsShare: false,
   speakerViewOn: false,
   compact: false,
   speaker: undefined,
@@ -29,6 +30,9 @@ describe('decideLayoutMaximized', () => {
     ['speaker view on, nobody has spoken: the grid', { speakerViewOn: true }, { id: undefined, source: 'none' }],
     ['speaker view on, nobody has spoken, a first tile: still the grid', { speakerViewOn: true, firstTile: P }, { id: undefined, source: 'none' }],
     ['speaker view off, a speaker: the grid', { speaker: A }, { id: undefined, source: 'none' }],
+    ['a hand-maximized share is ignored in the compact frame: the speaker', { hand: 'share-wal-x', handIsShare: true, compact: true, speaker: A }, { id: A, source: 'speaker' }],
+    ['a hand-maximized share is ignored in the compact frame: the fallback', { hand: 'share-wal-x', handIsShare: true, compact: true, firstTile: P }, { id: P, source: 'compact-fallback' }],
+    ['control: a hand-maximized share wins outside the compact frame', { hand: 'share-wal-x', handIsShare: true, speakerViewOn: true, speaker: A }, { id: 'share-wal-x', source: 'hand' }],
     ['compact, a speaker, speaker view off', { compact: true, speaker: A }, { id: A, source: 'speaker' }],
     ['compact, a speaker, a visible share: the speaker stays', { compact: true, speaker: A, visibleShareCount: 1 }, { id: A, source: 'speaker' }],
     ['compact, no speaker: the first tile', { compact: true, firstTile: P }, { id: P, source: 'compact-fallback' }],

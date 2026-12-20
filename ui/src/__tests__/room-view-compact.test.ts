@@ -8,6 +8,8 @@
  */
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render } from 'lit';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { writable } from '@holochain-open-dev/stores';
 import { encodeHashToBase64 } from '@holochain/client';
 import { selfTilePlacement } from '../room/layout';
@@ -142,9 +144,39 @@ describe('the compact frame lays out one tile', () => {
     el._peerModuleStates = { value: { [B]: { wal: env('wal', { weaveUrl: 'weave://x' }) } } };
     expect(el._layoutMaximizedDecision()).toEqual({ id: A, source: 'speaker' });
     const host = renderInto(el);
-    expect(host.querySelector('.compact-share-badge')).not.toBeNull();
+    const badge = host.querySelector('.compact-share-badge');
+    expect(badge?.textContent?.trim()).toBe('Screen shared');
     const tiles = Array.from(host.querySelectorAll<HTMLElement>('.stub-tile'));
     expect(tiles.find(t => t.dataset.agent === A)?.classList.contains('maximized')).toBe(true);
+  });
+
+  it('the badge counts visible shares only: a share hidden for me shows none', () => {
+    const el = stubRender(makeRoomView());
+    el.compact = true;
+    el._getActiveShares = () => [{ key: 'share-wal-' + B }];
+    el._getVisibleShares = () => [];
+    expect(renderInto(el).querySelector('.compact-share-badge')).toBeNull();
+  });
+
+  it('a hand-maximized share does not empty the frame: the speaker shows', () => {
+    const el = stubRender(makeRoomView());
+    const share = 'share-wal-' + B;
+    el._speaker = { value: A };
+    el._maximizedVideo = share;
+    expect(el._layoutMaximizedDecision()).toEqual({ id: share, source: 'hand' }); // control: full view
+    el.compact = true;
+    expect(el._layoutMaximizedDecision()).toEqual({ id: A, source: 'speaker' });
+    const tiles = Array.from(renderInto(el).querySelectorAll<HTMLElement>('.stub-tile'));
+    expect(tiles.find(t => t.dataset.agent === A)?.classList.contains('maximized')).toBe(true);
+    // The hand state is kept: expanding shows the share again.
+    expect(el._maximizedVideo).toBe(share);
+  });
+
+  it('a hand-maximized share, no speaker: the first tile', () => {
+    const el = makeRoomView([B, A]);
+    el._maximizedVideo = 'share-wal-' + B;
+    el.compact = true;
+    expect(el._layoutMaximizedDecision()).toEqual({ id: A, source: 'compact-fallback' });
   });
 });
 
@@ -241,6 +273,19 @@ describe('the compact render', () => {
   });
 });
 
+describe('the per-tile maximize icons', () => {
+  it('do not render in compact (source pin: the tile templates need a full store)', () => {
+    const src = readFileSync(join(__dirname, '../room/room-view.ts'), 'utf8');
+    const marker = 'title="${this._maximizedVideo ===';
+    const at: number[] = [];
+    for (let i = src.indexOf(marker); i >= 0; i = src.indexOf(marker, i + 1)) at.push(i);
+    expect(at.length).toBe(4); // two on a peer tile, two on the own tile
+    for (const i of at) {
+      expect(src.slice(i - 120, i)).toContain('this.compact ? nothing');
+    }
+  });
+});
+
 describe('compact on and off', () => {
   it('asks for minimized tracking when on and releases it when off', () => {
     const el = makeRoomView();
@@ -282,9 +327,8 @@ describe('compact on and off', () => {
     expect(order.indexOf('minimized:false')).toBeLessThan(order.indexOf('disconnect'));
   });
 
-  it('compact reflects to the attribute', async () => {
+  it('compact reflects to the attribute', () => {
     const el = makeRoomView();
-    el.compact = true;
     // reflect is declared on the property; Lit writes it during update.
     const opts = (el.constructor as any).elementProperties.get('compact');
     expect(opts.reflect).toBe(true);

@@ -177,18 +177,23 @@ export type LayoutMaximized = {
  * section 3). A hand-maximized tile wins until the user un-maximizes it,
  * and the hand state stays apart from the speaker so the speaker view
  * resumes after. The compact frame (a minimized call) always shows a
- * tile and ignores shares. The full speaker view stands down while any
+ * people tile and ignores shares, a hand-maximized share included. The full speaker view stands down while any
  * share is on screen, and shows the normal grid before anyone spoke.
  */
 export function decideLayoutMaximized(input: {
   hand: string | undefined;
+  /** The hand value is a share key (isShareMaximizeKey). The compact frame
+   *  shows no shares, so it ignores such a hand: else the frame is empty. */
+  handIsShare: boolean;
   speakerViewOn: boolean;
   compact: boolean;
   speaker: AgentPubKeyB64 | undefined;
   visibleShareCount: number;
   firstTile: AgentPubKeyB64 | undefined;
 }): LayoutMaximized {
-  if (input.hand !== undefined) return { id: input.hand, source: 'hand' };
+  if (input.hand !== undefined && !(input.compact && input.handIsShare)) {
+    return { id: input.hand, source: 'hand' };
+  }
   if (input.compact) {
     if (input.speaker !== undefined) return { id: input.speaker, source: 'speaker' };
     return { id: input.firstTile ?? OWN_TILE_ID, source: 'compact-fallback' };

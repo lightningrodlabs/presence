@@ -563,6 +563,7 @@ export class RoomView extends LitElement {
     const compact = this.compact;
     return decideLayoutMaximized({
       hand: this._maximizedVideo,
+      handIsShare: this._maximizedVideo !== undefined && isShareMaximizeKey(this._maximizedVideo),
       speakerViewOn: this._speakerViewOn,
       compact,
       speaker: this._speaker.value,
@@ -3702,13 +3703,14 @@ export class RoomView extends LitElement {
   /** The compact frame's controls: mute, expand, leave, and a badge while
    *  a share is on (the frame keeps the speaker; expanding shows the share). */
   private _renderCompactControls() {
-    const sharing = this._getActiveShares().length > 0;
+    // Visible shares only: one this user hid is not news.
+    const sharing = this._getVisibleShares().length > 0;
     const micOn = this._micOn;
     const expand = () =>
       this.dispatchEvent(new CustomEvent('expand-call', { bubbles: true, composed: true }));
     return html`
       ${sharing
-        ? html`<div class="compact-share-badge secondary-font">${msg('Sharing')}</div>`
+        ? html`<div class="compact-share-badge secondary-font">${msg('Screen shared')}</div>`
         : html``}
       <div class="compact-controls">
         <button
@@ -4814,6 +4816,7 @@ export class RoomView extends LitElement {
               style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
             >
               <div class="row" style="margin-bottom: 4px;">
+                ${this.compact ? nothing : html`
                 <sl-icon
                   title="${this._maximizedVideo === pubkeyB64
                     ? 'minimize'
@@ -4832,6 +4835,7 @@ export class RoomView extends LitElement {
                     }
                   }}
                 ></sl-icon>
+                `}
                 ${this.renderModuleIconStrip(pubkeyB64, moduleContext)}
               </div>
               <div class="row" style="align-items: center;">
@@ -4909,6 +4913,7 @@ export class RoomView extends LitElement {
                 style="height: 36px;"
               ></avatar-with-nickname>
               ${this.renderModuleSwitcher(pubkeyB64)}
+              ${this.compact ? nothing : html`
               <sl-icon
                 title="${this._maximizedVideo === pubkeyB64
                   ? 'minimize'
@@ -4927,6 +4932,7 @@ export class RoomView extends LitElement {
                   }
                 }}
               ></sl-icon>
+              `}
               ${this._renderAudioLevelMeter(pubkeyB64, tile)}
               ${this._showConnectionDetails
                 ? html`
@@ -5441,6 +5447,7 @@ export class RoomView extends LitElement {
             style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
           >
             <div class="row" style="margin-bottom: 4px;">
+              ${this.compact ? nothing : html`
               <sl-icon
                 title="${this._maximizedVideo === 'my-own-stream'
                   ? 'minimize'
@@ -5459,6 +5466,7 @@ export class RoomView extends LitElement {
                   }
                 }}
               ></sl-icon>
+              `}
               ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
             </div>
             <div class="row" style="align-items: center;">
@@ -5484,6 +5492,7 @@ export class RoomView extends LitElement {
               style="height: 36px;"
             ></avatar-with-nickname>
             ${this.renderModuleSwitcher(myPubKeyB64, true)}
+            ${this.compact ? nothing : html`
             <sl-icon
               title="${this._maximizedVideo === 'my-own-stream'
                 ? 'minimize'
@@ -5502,6 +5511,7 @@ export class RoomView extends LitElement {
                 }
               }}
             ></sl-icon>
+            `}
           </div>
         `}
   </div>
