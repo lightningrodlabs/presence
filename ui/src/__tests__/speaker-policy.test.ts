@@ -189,6 +189,7 @@ describe('decideSpeaker', () => {
       runStart,
       lastSound,
       soundMs,
+      ended: false,
       confidence: 1,
     });
     const at = (now: number, a: number, b: number) =>
@@ -196,17 +197,26 @@ describe('decideSpeaker', () => {
         now,
         peers: { A: { level: a, muted: false }, B: { level: b, muted: false } },
       }) satisfies SpeakerSample;
-    const state = {
-      holder: 'A',
-      heldSince: 0,
-      runs: { A: run(0, 0, 1500), B: run(1900, 2950, 1100) },
-    };
 
-    it('samples 1 s apart: quiet for 3 s hands over at 3 s, not 30 s', () => {
-      expect(decideSpeaker(state, at(2000, 0, 0)).reason).toBe('held');
-      const d = decideSpeaker(state, at(3000, 0, 0));
-      expect(d.speaker).toBe('B');
-      expect(d.reason).toBe('handover');
+    it('samples 1 s apart: B becomes talking and A\'s 3 s of quiet hands over at 3 s', () => {
+      let state = initialSpeakerState;
+      const steps: Record<number, SpeakerDecision> = {};
+      for (let t = 0; t <= 8000; t += 1000) {
+        const d = decideSpeaker(
+          state,
+          at(t, t <= 5000 ? L : 0, t >= 2000 ? L : 0)
+        );
+        steps[t] = d;
+        state = d.state;
+      }
+      expect(steps[4000].speaker).toBeUndefined();
+      expect(steps[5000].speaker).toBe('A');
+      expect(steps[5000].reason).toBe('first-talker');
+      // A's last sound was at 5000; B has credited 1100 ms by 7000.
+      expect(steps[7000].reason).toBe('held');
+      expect(steps[7000].speaker).toBe('A');
+      expect(steps[8000].speaker).toBe('B');
+      expect(steps[8000].reason).toBe('handover');
     });
 
     it('two sound samples 5 s apart do not make a peer talking', () => {
@@ -218,23 +228,29 @@ describe('decideSpeaker', () => {
 
     it('credits at most twice the interval for one gap', () => {
       const s0 = { holder: undefined, heldSince: undefined, runs: { A: run(0, 0, 100) } };
-      const d = decideSpeaker(s0, at(300, L, 0));
-      expect(d.state.runs.A.soundMs).toBe(300);
-      const d2 = decideSpeaker(s0, at(390, L, 0));
-      expect(d2.state.runs.A.soundMs).toBe(300);
+      expect(decideSpeaker(s0, at(300, L, 0)).state.runs.A.soundMs).toBe(300);
+      expect(decideSpeaker(s0, at(390, L, 0)).state.runs.A.soundMs).toBe(300);
+      expect(decideSpeaker(s0, at(9000, L, 0)).state.runs.A.soundMs).toBe(300);
     });
 
-    it('a silent gap of exactly SPEAKER_GAP_MS ends a run; one ms less keeps it', () => {
+    it('a silent sample exactly SPEAKER_GAP_MS after the last sound ends the run; 100 ms sooner does not', () => {
       const s0 = { holder: undefined, heldSince: undefined, runs: { A: run(0, 900, 1000) } };
-      // last sound 900; silence = now - 900 - interval
-      const keeps = decideSpeaker(s0, at(900 + SPEAKER_SAMPLE_INTERVAL_MS + SPEAKER_GAP_MS - 1, L, 0));
-      expect(keeps.state.runs.A.runStart).toBe(0);
-      const ends = decideSpeaker(s0, at(900 + SPEAKER_SAMPLE_INTERVAL_MS + SPEAKER_GAP_MS, L, 0));
-      expect(ends.state.runs.A.runStart).toBe(ends.state.runs.A.lastSound);
+      const keeps = decideSpeaker(s0, at(900 + SPEAKER_GAP_MS - 100, 0, 0));
+      expect(keeps.state.runs.A.ended).toBe(false);
+      const ends = decideSpeaker(s0, at(900 + SPEAKER_GAP_MS, 0, 0));
+      expect(ends.state.runs.A.ended).toBe(true);
+      // A sound sample after an ended run starts a new one.
+      const again = decideSpeaker(ends.state, at(2000, L, 0));
+      expect(again.state.runs.A.runStart).toBe(2000);
+      expect(again.state.runs.A.soundMs).toBe(SPEAKER_SAMPLE_INTERVAL_MS);
     });
 
     it('quiet of SPEAKER_QUIET_MS - 100 does not hand over; SPEAKER_QUIET_MS does', () => {
-      const s0 = { ...state, runs: { A: run(0, 0, 1500), B: run(1900, 2950, 1100) } };
+      const s0 = {
+        holder: 'A',
+        heldSince: 0,
+        runs: { A: run(0, 0, 1500), B: run(1900, 2950, 1100) },
+      };
       expect(decideSpeaker(s0, at(SPEAKER_QUIET_MS - 100, 0, 0)).reason).toBe('held');
       expect(decideSpeaker(s0, at(SPEAKER_QUIET_MS, 0, 0)).reason).toBe('handover');
     });

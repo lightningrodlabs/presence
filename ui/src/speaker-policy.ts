@@ -32,10 +32,11 @@ export const SPEAKER_QUIET_MS = 3000;
  */
 export const SPEAKER_GAP_MS = 300;
 /**
- * The sampler's nominal cadence, and the sound a run's first sample stands
- * for. Time is always read from `sample.now`; a throttled sampler is not
- * assumed to run at this rate. Serves the speaker view's display; NOT
- * liveness.
+ * The sampler's nominal cadence. It is the sound a run's first sample stands
+ * for, and twice it caps the sound credited for the gap between two sound
+ * samples. Silence and quiet are measured from `sample.now`, never from a
+ * count of samples, so a throttled sampler does not stretch them. Serves
+ * the speaker view's display; NOT liveness.
  */
 export const SPEAKER_SAMPLE_INTERVAL_MS = 100;
 
@@ -56,6 +57,12 @@ export type SpeakerState = {
       lastSound: number;
       /** Sound credited to the run so far (see `decideSpeaker`). */
       soundMs: number;
+      /**
+       * A silent sample was observed at least SPEAKER_GAP_MS after the last
+       * sound. Only an observed silent sample ends a run: the sampler cannot
+       * tell silence from "not sampled".
+       */
+      ended: boolean;
       confidence: number;
     }
   >;
@@ -94,32 +101,18 @@ function span(run: Run): number {
   return run.soundMs;
 }
 
-/**
- * Silence since the last sound sample, not counting the one sample interval
- * that separates two adjacent samples.
- */
-function silentFor(run: Run, now: number): number {
-  return Math.max(0, now - run.lastSound - SPEAKER_SAMPLE_INTERVAL_MS);
-}
-
-/** A run is alive until its silence reaches the gap. */
-function runAlive(run: Run, now: number): boolean {
-  return silentFor(run, now) < SPEAKER_GAP_MS;
-}
-
-/** Talking: a live run of at least `SPEAKER_START_MS` of sound (hard minimum). */
-function isTalking(run: Run, now: number): boolean {
-  return runAlive(run, now) && span(run) >= SPEAKER_START_MS;
+/** Talking: a run not ended, with at least `SPEAKER_START_MS` of sound (hard minimum). */
+function isTalking(run: Run): boolean {
+  return !run.ended && span(run) >= SPEAKER_START_MS;
 }
 
 function earliestTalker(
-  runs: SpeakerState['runs'],
-  now: number
+  runs: SpeakerState['runs']
 ): AgentPubKeyB64 | undefined {
   let best: AgentPubKeyB64 | undefined;
   for (const peer of Object.keys(runs)) {
     const run = runs[peer];
-    if (!isTalking(run, now)) continue;
+    if (!isTalking(run)) continue;
     if (best === undefined || run.runStart < runs[best].runStart) best = peer;
   }
   return best;
@@ -139,7 +132,7 @@ export function decideSpeaker(
     const sounding = !muted && level >= SPEAKER_LEVEL_THRESHOLD;
     if (sounding) {
       const run: Run =
-        old && runAlive(old, now)
+        old && !old.ended
           ? {
               ...old,
               lastSound: now,
@@ -153,6 +146,7 @@ export function decideSpeaker(
               runStart: now,
               lastSound: now,
               soundMs: SPEAKER_SAMPLE_INTERVAL_MS,
+              ended: false,
               confidence: 0,
             };
       const elapsed = span(run);
@@ -167,7 +161,10 @@ export function decideSpeaker(
       run.confidence = Math.max(run.confidence, raw);
       runs[peer] = run;
     } else if (old) {
-      runs[peer] = old;
+      runs[peer] =
+        !old.ended && now - old.lastSound >= SPEAKER_GAP_MS
+          ? { ...old, ended: true }
+          : old;
     }
   }
 
@@ -184,11 +181,11 @@ export function decideSpeaker(
   };
 
   if (holder !== undefined && !(holder in sample.peers)) {
-    const next = earliestTalker(runs, now);
+    const next = earliestTalker(runs);
     take(next);
     reason = 'speaker-left';
   } else if (holder === undefined) {
-    const next = earliestTalker(runs, now);
+    const next = earliestTalker(runs);
     if (next !== undefined) {
       take(next);
       reason = 'first-talker';
@@ -199,7 +196,7 @@ export function decideSpeaker(
     const holderRun = runs[holder];
     const quiet = holderRun === undefined ? Infinity : now - holderRun.lastSound;
     if (quiet >= SPEAKER_QUIET_MS) {
-      const next = earliestTalker(runs, now);
+      const next = earliestTalker(runs);
       if (next !== undefined && next !== holder) {
         take(next);
         reason = 'handover';
