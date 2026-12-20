@@ -118,6 +118,7 @@ import {
   decideSelfViewMode,
   decideLayoutMaximized,
   type LayoutMaximized,
+  OWN_TILE_ID,
   type SelfViewMode,
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
@@ -1988,7 +1989,7 @@ export class RoomView extends LitElement {
       // The speaker (or the compact frame's tile) fills the room; the own
       // tile then floats as a thumbnail, unless it is that tile.
       speakerViewActive:
-        layout.id !== undefined && layout.source !== 'hand' && layout.id !== 'my-own-stream',
+        layout.id !== undefined && layout.source !== 'hand' && layout.id !== OWN_TILE_ID,
     });
   }
 
@@ -4181,10 +4182,13 @@ export class RoomView extends LitElement {
    * Chips for the shares this user hid, one per share: kind icon in the
    * kind's color, the sharer, and an eye. A click shows the share again.
    * Rendered as the first child of .screen-share-panel, and not at all
-   * while a tile is maximized.
+   * while a tile is maximized by hand.
    */
   private _renderHiddenShareChips() {
-    if (this._layoutMaximized()) return html``;
+    // Only a hand maximize hides the chips. Under the speaker view they
+    // stay: hidden shares do not stop the speaker view, and the chips are
+    // the only way back to a hidden share.
+    if (this._maximizedVideo) return html``;
     const hidden = this._getActiveShares().filter(s =>
       this._hiddenShares.has(shareMaximizeKey(s.moduleId, s.agentPubKeyB64)),
     );

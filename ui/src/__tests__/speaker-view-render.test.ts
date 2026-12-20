@@ -10,11 +10,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { render } from 'lit';
 import { writable } from '@holochain-open-dev/stores';
+import { encodeHashToBase64 } from '@holochain/client';
 import '../room/room-view';
 
 const myPubKey = new Uint8Array(39).fill(1);
-const A = 'uhCAkA';
-const B = 'uhCAkB';
+// Real encodings: the hidden-share chip decodes the sharer's key.
+const A = encodeHashToBase64(new Uint8Array(39).fill(2));
+const B = encodeHashToBase64(new Uint8Array(39).fill(3));
 
 function makeRoomView(): any {
   const el = document.createElement('room-view') as any;
@@ -121,6 +123,78 @@ describe('the speaker view lays out the speaker', () => {
     el._selfViewChoice = 'grid';
     el.toggleMaximized(B);
     expect(el._selfPlacement()).toBe('grid');
+  });
+});
+
+const env = (moduleId: string, payload: object) => ({ moduleId, active: true, payload: JSON.stringify(payload), updatedAt: 1 });
+const B_WAL = 'share-wal-' + B;
+
+describe('the speaker view with shares', () => {
+  function speakerViewWithShare() {
+    const el = makeRoomView();
+    el._speakerViewOn = true;
+    el._speaker = { value: A };
+    el._peerModuleStates = { value: { [B]: { wal: env('wal', { weaveUrl: 'weave://x', annotationsEpoch: 1 }) } } };
+    return el;
+  }
+
+  it('a visible share stands the speaker view down', () => {
+    const el = speakerViewWithShare();
+    expect(el.idToLayout(A)).not.toBe('maximized');
+    expect(el.idToLayout(B)).not.toBe('hidden');
+  });
+
+  it('a hidden share keeps its chip under the speaker view, and the chip shows it again', () => {
+    const el = speakerViewWithShare();
+    el.toggleShareHidden(B_WAL);
+    expect(el.idToLayout(A)).toBe('maximized'); // hidden shares do not stop the speaker view
+    const host = document.createElement('div');
+    render(el.renderSharedPanel(), host);
+    const chip = host.querySelector('.hidden-share-chip') as HTMLElement;
+    expect(chip).not.toBeNull();
+    chip.click();
+    expect(el._hiddenShares.size).toBe(0);
+    expect(el.idToLayout(A)).not.toBe('maximized');
+  });
+
+  it('control: a hand maximize still hides the chips', () => {
+    const el = speakerViewWithShare();
+    el.toggleShareHidden(B_WAL);
+    el.toggleMaximized(A);
+    const host = document.createElement('div');
+    render(el.renderSharedPanel(), host);
+    expect(host.querySelector('.hidden-share-chip')).toBeNull();
+  });
+});
+
+describe('a speaker change re-applies the video streams', () => {
+  it('updated() re-applies when the maximized id in effect changes, with no property change', () => {
+    vi.useFakeTimers();
+    try {
+      const el = makeRoomView();
+      el._updateGrid = vi.fn();
+      el._ensurePeerVideoStreams = vi.fn();
+      el._applyAudioOutput = vi.fn();
+      el._requestNewSpeakerLabels = vi.fn();
+      el._reapplyVideoStreams = vi.fn();
+      el._speakerViewOn = true;
+      el.updated(new Map());
+      vi.runAllTimers();
+      expect(el._reapplyVideoStreams).not.toHaveBeenCalled(); // control: nothing changed
+      el._speaker = { value: A };
+      el.updated(new Map());
+      vi.runAllTimers();
+      expect(el._reapplyVideoStreams).toHaveBeenCalledTimes(1);
+      el.updated(new Map());
+      vi.runAllTimers();
+      expect(el._reapplyVideoStreams).toHaveBeenCalledTimes(1); // same speaker: no re-apply
+      el._speaker = { value: B };
+      el.updated(new Map());
+      vi.runAllTimers();
+      expect(el._reapplyVideoStreams).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
