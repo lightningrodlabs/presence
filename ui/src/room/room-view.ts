@@ -3444,37 +3444,55 @@ export class RoomView extends LitElement {
                     @mouseover=${(e: any) => e.stopPropagation()}
                     @focus=${() => {}}
                   >
-                    <div class="input-source-title">${msg('Self View')}</div>
-                    ${(
-                      [
-                        ['grid', msg('Full size')],
-                        ['thumbnail', msg('Thumbnail')],
-                        ['hidden', msg('Hidden')],
-                      ] as const
-                    ).map(
-                      ([mode, label]) => html`
+                    <div class="input-source-title">
+                      ${msg('Layout')}
+                    </div>
                     <div
-                      class="audio-source column self-view-option"
-                      data-mode=${mode}
-                      role="menuitemradio"
-                      aria-checked=${this._selfView === mode ? 'true' : 'false'}
+                      class="audio-source column"
                       tabindex="0"
                       @click=${() => {
-                        this._selfView = mode;
+                        this._circleView = true;
+                        writeLocalStorage('presence:circleView', true);
+                        this.closeClosables();
                       }}
                       @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') this._selfView = mode;
+                        if (e.key === 'Enter') {
+                          this._circleView = true;
+                          writeLocalStorage('presence:circleView', true);
+                          this.closeClosables();
+                        }
                       }}
                     >
                       <div class="row">
-                        <div style="${this._selfView === mode ? '' : 'color: transparent'}">
+                        <div style="${this._circleView ? '' : 'color: transparent'}">
                           &#10003;&nbsp;
                         </div>
-                        <div>${label}</div>
+                        <div>${msg('Circle')}</div>
                       </div>
-                    </div>`,
-                    )}
-
+                    </div>
+                    <div
+                      class="audio-source column"
+                      tabindex="0"
+                      @click=${() => {
+                        this._circleView = false;
+                        writeLocalStorage('presence:circleView', false);
+                        this.closeClosables();
+                      }}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') {
+                          this._circleView = false;
+                          writeLocalStorage('presence:circleView', false);
+                          this.closeClosables();
+                        }
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${!this._circleView ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Rectangle')}</div>
+                      </div>
+                    </div>
                     <div
                       class="audio-source column speaker-view-option"
                       role="menuitemcheckbox"
@@ -3511,6 +3529,38 @@ export class RoomView extends LitElement {
                         <div>${msg('Hide when video off')}</div>
                       </div>
                     </div>
+
+                    <div class="input-source-title" style="margin-top: 6px;">${msg('Self View')}</div>
+                    ${(
+                      [
+                        ['grid', msg('Full size')],
+                        ['thumbnail', msg('Thumbnail')],
+                        ['hidden', msg('Hidden')],
+                      ] as const
+                    ).map(
+                      ([mode, label]) => html`
+                    <div
+                      class="audio-source column self-view-option"
+                      data-mode=${mode}
+                      role="menuitemradio"
+                      aria-checked=${this._selfView === mode ? 'true' : 'false'}
+                      tabindex="0"
+                      @click=${() => {
+                        this._selfView = mode;
+                      }}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this._selfView = mode;
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._selfView === mode ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${label}</div>
+                      </div>
+                    </div>`,
+                    )}
+
 
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('Auto-join')}
@@ -3559,56 +3609,6 @@ export class RoomView extends LitElement {
                     </div>
 
                     ${this._host.kind === 'moss' ? this._renderHearthSwitch() : ''}
-
-                    <div class="input-source-title" style="margin-top: 6px;">
-                      ${msg('View Shape')}
-                    </div>
-                    <div
-                      class="audio-source column"
-                      tabindex="0"
-                      @click=${() => {
-                        this._circleView = true;
-                        writeLocalStorage('presence:circleView', true);
-                        this.closeClosables();
-                      }}
-                      @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this._circleView = true;
-                          writeLocalStorage('presence:circleView', true);
-                          this.closeClosables();
-                        }
-                      }}
-                    >
-                      <div class="row">
-                        <div style="${this._circleView ? '' : 'color: transparent'}">
-                          &#10003;&nbsp;
-                        </div>
-                        <div>${msg('Circle')}</div>
-                      </div>
-                    </div>
-                    <div
-                      class="audio-source column"
-                      tabindex="0"
-                      @click=${() => {
-                        this._circleView = false;
-                        writeLocalStorage('presence:circleView', false);
-                        this.closeClosables();
-                      }}
-                      @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this._circleView = false;
-                          writeLocalStorage('presence:circleView', false);
-                          this.closeClosables();
-                        }
-                      }}
-                    >
-                      <div class="row">
-                        <div style="${!this._circleView ? '' : 'color: transparent'}">
-                          &#10003;&nbsp;
-                        </div>
-                        <div>${msg('Rectangle')}</div>
-                      </div>
-                    </div>
                   </div>
     `;
   }
