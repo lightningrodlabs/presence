@@ -294,6 +294,7 @@ export class StreamsStore {
   private _speakerWanters = new Set<'speaker-view' | 'minimized'>();
   private _speakerInterval: number | undefined;
   private _speakerState: SpeakerState = initialSpeakerState;
+  private _speakerClosed = false;
 
   /** The conductor's connections, for the log (`network-stats.ts`).
    *  Undefined without a `deps.network`. */
@@ -1838,6 +1839,7 @@ export class StreamsStore {
    *  pendingInits). */
   private _teardownTimers(): void {
     this._loopLag?.stop();
+    this._speakerClosed = true;
     this._speakerWanters.clear();
     this._stopSpeakerSampling();
     if (this.pingInterval) this.clock.clearInterval(this.pingInterval);
@@ -3951,20 +3953,11 @@ export class StreamsStore {
     }
   }
 
-  /**
-   * The tile meter's one level read, range 0.0–1.0: the ACTIVE carrier's
-   * level for this peer (`decideMeterLevel`, carrier-stats-policy.ts) —
-   * the WebRTC analyser's when the slot is connected, else the last
-   * signals voice-frame peak while that frame is within
-   * `SIGNALS_LEVEL_HOLD_MS`. Polled at 10 fps by the audio-level-meter
-   * element; this method only gathers the snapshot. Replaces the
-   * element's own `getWebrtcAudioLevel(...) || signalsAudioLevels.get(...)`
-   * composition (both store members are deleted with it), which froze the
-   * meter at a stale signals peak when a peer muted.
-   */
   /** Turn the speaker sampler on or off for one wanter; it runs while any
-   *  wanter is on. Off for all: timer cleared, state reset. */
+   *  wanter is on. Off for all: timer cleared, state reset. A no-op after
+   *  `disconnect()`, so a late view call cannot re-arm a timer nothing clears. */
   setSpeakerTracking(who: 'speaker-view' | 'minimized', on: boolean): void {
+    if (this._speakerClosed) return;
     if (on) this._speakerWanters.add(who);
     else this._speakerWanters.delete(who);
     if (this._speakerWanters.size > 0) {
@@ -3998,9 +3991,9 @@ export class StreamsStore {
           parseConversationPayload(states[peer]?.['conversation'])?.micMuted === true,
       };
     }
-    const d = decideSpeaker(this._speakerState, { now: this.clock.now(), peers });
     const prev = this._speakerState;
     const now = this.clock.now();
+    const d = decideSpeaker(prev, { now, peers });
     const heldMs = prev.heldSince === undefined ? 0 : now - prev.heldSince;
     const lastSound =
       prev.holder === undefined ? undefined : prev.runs[prev.holder]?.lastSound;
@@ -4015,6 +4008,17 @@ export class StreamsStore {
     this._speaker.set({ speaker: d.speaker, confidence: d.confidence });
   }
 
+  /**
+   * The tile meter's one level read, range 0.0–1.0: the ACTIVE carrier's
+   * level for this peer (`decideMeterLevel`, carrier-stats-policy.ts) —
+   * the WebRTC analyser's when the slot is connected, else the last
+   * signals voice-frame peak while that frame is within
+   * `SIGNALS_LEVEL_HOLD_MS`. Polled at 10 fps by the audio-level-meter
+   * element; this method only gathers the snapshot. Replaces the
+   * element's own `getWebrtcAudioLevel(...) || signalsAudioLevels.get(...)`
+   * composition (both store members are deleted with it), which froze the
+   * meter at a stale signals peak when a peer muted.
+   */
   audioLevelFor(peerB64: AgentPubKeyB64): number {
     return decideMeterLevel({
       slot: get(this._openConnections)[peerB64],

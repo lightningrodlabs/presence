@@ -7071,6 +7071,14 @@ describe('the speaker sampler', () => {
     expect(get(s.store.speaker).speaker).toBe(peerB);
   });
 
+  it('after disconnect() a late setSpeakerTracking arms nothing', () => {
+    const s = makeStarted();
+    s.store.disconnect('wiring-test');
+    live.length = 0;
+    s.store.setSpeakerTracking('speaker-view', true);
+    expect(s.clock.pendingTimerCount).toBe(0);
+  });
+
   it('a muted peer is not a talker', () => {
     const s = makeStarted();
     present(s);
