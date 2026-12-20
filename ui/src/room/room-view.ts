@@ -3036,10 +3036,9 @@ export class RoomView extends LitElement {
     `;
   }
 
-  /** The people/attachments button's click. Under the skin the thread header
-   *  replaces the tab strip, so nothing else leaves the Hearth tab: this
-   *  button is the way back to the people list. Classic keeps its mode (the
-   *  tab strip changes it). */
+  /** The people/attachments button's click. Under the skin it is the
+   *  toolbar's People button, so it opens the People tab, as the Thread
+   *  button opens Thread. Classic keeps its mode (the tab strip changes it). */
   _openAttachmentsButtonPanel() {
     if (this.skin === 'resonance') this._panelMode = 'people';
     this._showAttachmentsPanel = true;
@@ -3227,8 +3226,8 @@ export class RoomView extends LitElement {
           @pointercancel=${this._onSidePanelDragEnd}
           @lostpointercapture=${this._onSidePanelDragEnd}
         ></div>
-        ${this._hearthThreadSkin()
-          ? this._renderHearthThreadHeader()
+        ${this.skin === 'resonance'
+          ? this._renderSkinPanelHeader()
           : html`
         <div class="row close-panel">
           <div
@@ -3348,40 +3347,74 @@ export class RoomView extends LitElement {
     `;
   }
 
-  /** The Resonance skin shows the Hearth as the design's "Call thread" panel. */
-  _hearthThreadSkin(): boolean {
-    return this.skin === 'resonance' && !!this.hearth && this._effectivePanelMode() === 'hearth';
-  }
-
-  /** The thread panel's header: title, subtitle, the settings gear and close. */
-  _renderHearthThreadHeader() {
+  /** The side panel's header under the skin, in every tab: the design's
+   *  segmented control (Call-people-desktop: People and Thread, plus Assets
+   *  where the host has assets), the Hearth settings gear while Thread is
+   *  selected, and a close X. It replaces the classic close row and tab
+   *  strip, whose colours and sizes suit only classic's light-blue panel. */
+  _renderSkinPanelHeader() {
+    const mode = this._effectivePanelMode();
+    const tab = (
+      key: 'people' | 'assets' | 'hearth',
+      label: string,
+      icon: RzIconName,
+      extra: unknown = nothing
+    ) => html`
+      <button
+        class="skin-tab ${key}-tab"
+        role="tab"
+        aria-selected=${mode === key ? 'true' : 'false'}
+        @click=${() => {
+          this._panelMode = key;
+        }}
+      >
+        ${rzIcon(icon, 15)}<span>${label}</span>${extra}
+      </button>
+    `;
     return html`
-      <div class="thread-header">
-        <div class="thread-heading">
-          <b class="thread-title">${msg('Hearth')}</b>
-          <span class="thread-subtitle">${msg('Only people here now get these messages')}</span>
+      <div class="skin-panel-head">
+        <div class="skin-panel-row">
+          <div class="skin-tabs" role="tablist">
+            ${tab('people', msg('People'), 'users')}
+            ${this._host.assets ? tab('assets', msg('Assets'), 'clip') : nothing}
+            ${this.hearth
+              ? tab(
+                  'hearth',
+                  msg('Thread'),
+                  'chat',
+                  this._hearthUnread.count > 0
+                    ? html`<span class="skin-tab-count">${this._hearthUnread.count}</span>`
+                    : nothing
+                )
+              : nothing}
+          </div>
+          ${mode === 'hearth'
+            ? html`<button
+                class="thread-btn thread-gear ${this._hearthSettingsOpen ? 'open' : ''}"
+                aria-label=${msg('Hearth settings')}
+                title=${msg('Hearth settings')}
+                aria-expanded=${this._hearthSettingsOpen ? 'true' : 'false'}
+                @click=${() => {
+                  this._hearthSettingsOpen = !this._hearthSettingsOpen;
+                }}
+              >
+                ${rzIcon('settings', 20)}
+              </button>`
+            : nothing}
+          <button
+            class="thread-btn thread-close"
+            aria-label=${msg('Close')}
+            title=${msg('Close')}
+            @click=${() => {
+              this._showAttachmentsPanel = false;
+            }}
+          >
+            ${rzIcon('x', 20)}
+          </button>
         </div>
-        <button
-          class="thread-btn thread-gear ${this._hearthSettingsOpen ? 'open' : ''}"
-          aria-label=${msg('Hearth settings')}
-          title=${msg('Hearth settings')}
-          aria-expanded=${this._hearthSettingsOpen ? 'true' : 'false'}
-          @click=${() => {
-            this._hearthSettingsOpen = !this._hearthSettingsOpen;
-          }}
-        >
-          ${rzIcon('settings', 20)}
-        </button>
-        <button
-          class="thread-btn thread-close"
-          aria-label=${msg('Close')}
-          title=${msg('Close')}
-          @click=${() => {
-            this._showAttachmentsPanel = false;
-          }}
-        >
-          ${rzIcon('x', 20)}
-        </button>
+        ${mode === 'hearth'
+          ? html`<span class="thread-subtitle">${msg('Only people here now get these messages')}</span>`
+          : nothing}
       </div>
     `;
   }
@@ -6236,51 +6269,87 @@ export class RoomView extends LitElement {
       :host([skin='resonance']) .attachment-panel {
         padding-left: 0;
       }
-      /* The panel's chrome on --bg-chrome. Classic colours it #0d1543 for
-         its light-blue panel, which is unreadable on the skin's dark one. */
-      :host([skin='resonance']) .close-panel {
-        color: var(--ink-2);
-      }
-      :host([skin='resonance']) .close-btn:hover {
-        color: var(--ink);
-      }
-      :host([skin='resonance']) .sidepanel-tab {
-        color: var(--ink-2);
-        background: var(--surface);
-      }
-      /* As the space panel's segments: the selected one is --accent. */
-      :host([skin='resonance']) .sidepanel-tab.tab-selected {
-        color: var(--on-accent);
-        background: var(--accent);
-      }
+      /* The people list's headings and dividers on --bg-chrome. Classic
+         colours them #0d1543 for its light-blue panel, unreadable on the
+         skin's dark one. (The skin draws its own header,
+         _renderSkinPanelHeader, in place of the close row and tab strip.) */
       :host([skin='resonance']) .connectivity-title {
         color: var(--mute);
       }
       :host([skin='resonance']) .divider {
         background: var(--line);
       }
-      .thread-header {
-        display: flex;
-        align-items: center;
-        gap: 8px;
+      /* The skin's side panel header (Call-people-desktop): the segmented
+         control on --surface with the selected segment --accent, as the
+         space panel's Channels and Rooms. */
+      .skin-panel-head {
         align-self: stretch;
         box-sizing: border-box;
-        padding: 14px 12px 12px 16px;
-        border-bottom: 1px solid var(--line);
+        padding: 12px 8px 8px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
         font-family: var(--font);
       }
-      .thread-heading {
+      .skin-panel-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .skin-tabs {
         flex: 1;
         min-width: 0;
         display: flex;
-        flex-direction: column;
-        gap: 2px;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 14px;
+        background: var(--surface);
       }
-      .thread-title {
-        font: 700 16px/1.2 var(--font);
-        color: var(--ink);
+      .skin-tab {
+        all: unset;
+        box-sizing: border-box;
+        flex: 1 1 0;
+        min-width: 0;
+        height: 34px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        font: 700 13.5px/1 var(--font);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .skin-tab > span:first-of-type {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .skin-tab[aria-selected='true'] {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .skin-tab:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .skin-tab-count {
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        box-sizing: border-box;
+        border-radius: 9px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font: 700 11px/18px var(--font);
+        text-align: center;
+      }
+      .skin-tab[aria-selected='true'] .skin-tab-count {
+        background: var(--on-accent);
+        color: var(--accent);
       }
       .thread-subtitle {
+        padding-left: 4px;
         font: 400 12px/1.3 var(--font);
         color: var(--mute);
       }
