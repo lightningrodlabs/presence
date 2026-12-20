@@ -3728,9 +3728,9 @@ export class RoomView extends LitElement {
       this.dispatchEvent(new CustomEvent('expand-call', { bubbles: true, composed: true }));
     return html`
       ${sharing
-        ? html`<div class="compact-share-badge secondary-font">${msg('Screen shared')}</div>`
+        ? html`<div class="compact-share-badge secondary-font${this._tileIsCircle() ? ' circle' : ''}">${msg('Screen shared')}</div>`
         : html``}
-      <div class="compact-controls">
+      <div class="compact-controls${this._tileIsCircle() ? ' circle' : ''}">
         <button
           class="compact-btn compact-mute ${micOn ? '' : 'btn-off'}"
           aria-label=${micOn ? msg('Turn Audio Off') : msg('Turn Audio On')}
@@ -5744,6 +5744,15 @@ export class RoomView extends LitElement {
         padding-right: 0;
         --toolbar-reserve: 0px;
       }
+      /* The frame (presence-app's .call-layer.minimized) is the tile's
+         edge, with its own radius and shadow: the tile fills it with no
+         border or margin of its own. Its grid border made the rectangle
+         tile 4px taller than the frame, so only the side borders showed. */
+      :host([compact]) .video-container.maximized {
+        box-sizing: border-box;
+        border: none;
+        margin: 0;
+      }
       :host([compact]) .screen-share-panel,
       :host([compact]) .side-panel-dock {
         display: none;
@@ -5756,6 +5765,11 @@ export class RoomView extends LitElement {
         display: flex;
         gap: 8px;
         z-index: 5;
+      }
+      /* In the 180px circle frame the row (124px) must sit where the
+         circle is wide enough: its lower edge 61px below the centre. */
+      .compact-controls.circle {
+        bottom: 30px;
       }
       .compact-btn {
         width: 36px;
@@ -5795,6 +5809,12 @@ export class RoomView extends LitElement {
         color: #fff;
         font-size: 12px;
         pointer-events: none;
+      }
+      /* The circle frame cuts the corners: centred at the top. */
+      .compact-share-badge.circle {
+        top: 22px;
+        left: 50%;
+        transform: translateX(-50%);
       }
       @media (prefers-reduced-motion: reduce) {
         :host {

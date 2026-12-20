@@ -226,6 +226,15 @@ describe('the compact render', () => {
     expect(compact.querySelector('.compact-controls')).not.toBeNull();
   });
 
+  it('the compact controls sit higher in a circle frame', () => {
+    const el = stubRender(makeRoomView());
+    el.compact = true;
+    el._circleView = true;
+    expect(renderInto(el).querySelector('.compact-controls')!.classList.contains('circle')).toBe(true);
+    el._circleView = false; // control
+    expect(renderInto(el).querySelector('.compact-controls')!.classList.contains('circle')).toBe(false);
+  });
+
   it('does not render the video-off strip', () => {
     const el = stubRender(makeRoomView());
     el.streamsStore.peerCameraMayBeOn = (k: string) => k !== B;

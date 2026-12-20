@@ -88,7 +88,10 @@ describe('the minimized call (stand-alone)', () => {
     const minimized = el.shadowRoot.querySelector('room-container');
     expect(minimized).toBe(container);
     expect(minimized.hasAttribute('compact')).toBe(true);
-    expect(minimized.parentElement.className).toBe('call-layer minimized');
+    expect(minimized.parentElement.classList.contains('call-layer')).toBe(true);
+    expect(minimized.parentElement.classList.contains('minimized')).toBe(true);
+    // Circle view is the default: the frame is a circle.
+    expect(minimized.parentElement.classList.contains('circle')).toBe(true);
     expect(disconnect).not.toHaveBeenCalled();
 
     fire(container, 'expand-call');
@@ -102,6 +105,15 @@ describe('the minimized call (stand-alone)', () => {
     expect(expanded.hasAttribute('compact')).toBe(false);
     expect(expanded.parentElement.className).toBe('call-layer full');
     expect(disconnect).not.toHaveBeenCalled();
+  });
+
+  it('rectangle view: the minimized frame is not a circle (control)', async () => {
+    window.localStorage.setItem('presence:circleView', 'false');
+    const { el, container } = await inCall();
+    fire(container, 'minimize-call');
+    await el.updateComplete;
+    expect(container.parentElement.classList.contains('minimized')).toBe(true);
+    expect(container.parentElement.classList.contains('circle')).toBe(false);
   });
 
   it('Leave from the compact frame closes the call and the lobby stays', async () => {

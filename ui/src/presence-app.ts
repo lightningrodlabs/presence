@@ -737,6 +737,10 @@ export class PresenceApp extends LitElement {
   private _renderCallLayer() {
     if (!this._callOpen || !this.host) return html``;
     const minimized = this._callView === 'minimized';
+    // The frame takes the tile's shape. The view-shape choice is set in the
+    // full view's menu, so it is read when the call minimizes; the key and
+    // default are room-view's (_circleView).
+    const circle = minimized && readLocalStorage<boolean>('presence:circleView', true) !== false;
     const pos =
       minimized && this._minimizedCallPos
         ? clampPanelPosition(this._minimizedCallPos, this._minimizedCallSize, {
@@ -746,7 +750,7 @@ export class PresenceApp extends LitElement {
         : null;
     return html`
       <div
-        class="call-layer ${minimized ? 'minimized' : 'full'}"
+        class="call-layer ${minimized ? 'minimized' : 'full'}${circle ? ' circle' : ''}"
         style=${pos ? `left: ${pos.x}px; top: ${pos.y}px; right: auto; bottom: auto;` : ''}
         @pointerdown=${(e: PointerEvent) => {
           if (this._callView !== 'minimized') return;
@@ -2270,6 +2274,12 @@ export class PresenceApp extends LitElement {
         box-shadow: 0 4px 16px 2px #020b16b8;
         touch-action: none;
         cursor: grab;
+      }
+      /* Circle view: the frame is the circle the tile is. */
+      .call-layer.minimized.circle {
+        width: 180px;
+        height: 180px;
+        border-radius: 50%;
       }
 
       /* The leave-to-join question. Presence loads no Shoelace theme, so
