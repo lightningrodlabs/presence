@@ -10556,7 +10556,7 @@ dependencies = [
 [[package]]
 name = "wasmer"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "bindgen",
  "bytes",
@@ -10590,7 +10590,7 @@ dependencies = [
 [[package]]
 name = "wasmer-compiler"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "backtrace",
  "bytes",
@@ -10625,7 +10625,7 @@ dependencies = [
 [[package]]
 name = "wasmer-compiler-cranelift"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "cranelift-codegen",
  "cranelift-entity",
@@ -10646,7 +10646,7 @@ dependencies = [
 [[package]]
 name = "wasmer-derive"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "proc-macro-error2",
  "proc-macro2",
@@ -10657,7 +10657,7 @@ dependencies = [
 [[package]]
 name = "wasmer-middlewares"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "wasmer",
  "wasmer-types",
@@ -10667,7 +10667,7 @@ dependencies = [
 [[package]]
 name = "wasmer-types"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "bytecheck",
  "enum-iterator",
@@ -10685,7 +10685,7 @@ dependencies = [
 [[package]]
 name = "wasmer-vm"
 version = "7.1.0"
-source = "git+https://github.com/lightningrodlabs/wasmer?rev=4cb8b24303#4cb8b24303f5552b15acbe464c6f00c1386dd159"
+source = "git+https://github.com/lightningrodlabs/wasmer?rev=6b13fa8aa42e60d07f3372746a14d7f400aaac29#6b13fa8aa42e60d07f3372746a14d7f400aaac29"
 dependencies = [
  "backtrace",
  "bytesize",

@@ -89,10 +89,10 @@ debug = false
 # the root workspace, so it must be here, not in the Holochain or runtime fork.
 # Remove it when the Holochain fork moves to a wasmer release with the fix.
 [patch.crates-io]
-wasmer = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
-wasmer-compiler = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
-wasmer-compiler-cranelift = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
-wasmer-derive = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
-wasmer-middlewares = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
-wasmer-types = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
-wasmer-vm = { git = "https://github.com/lightningrodlabs/wasmer", rev = "4cb8b24303" }
+wasmer = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
+wasmer-compiler = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
+wasmer-compiler-cranelift = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
+wasmer-derive = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
+wasmer-middlewares = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
+wasmer-types = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
+wasmer-vm = { git = "https://github.com/lightningrodlabs/wasmer", rev = "6b13fa8aa42e60d07f3372746a14d7f400aaac29" }
