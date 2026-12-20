@@ -19,37 +19,37 @@ describe('partitionVideoOff', () => {
   }> = [
     {
       name: 'strip off: every peer stays in the grid',
-      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: false, speaker: undefined },
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: false, keepInGrid: undefined },
       want: { grid: ['A', 'B'], strip: [] },
     },
     {
       name: 'on, A has video, B off: B goes to the strip',
-      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: true, speaker: undefined },
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: true, keepInGrid: undefined },
       want: { grid: ['A'], strip: ['B'] },
     },
     {
       name: 'on, nobody has video: the normal grid and no strip',
-      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, speaker: undefined },
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, keepInGrid: undefined },
       want: { grid: ['A', 'B'], strip: [] },
     },
     {
-      name: 'on, the speaker B with the camera off stays in the grid; the other camera-off peers go to the strip',
-      input: { tiles: ['A', 'B', 'C'], cameraMayBeOn: { A: false, B: false, C: false }, stripOn: true, speaker: 'B' },
+      name: 'on, the kept (maximized) peer B with the camera off stays in the grid; the other camera-off peers go to the strip',
+      input: { tiles: ['A', 'B', 'C'], cameraMayBeOn: { A: false, B: false, C: false }, stripOn: true, keepInGrid: 'B' },
       want: { grid: ['B'], strip: ['A', 'C'] },
     },
     {
-      name: 'the speaker with video and another peer with video: both in the grid',
-      input: { tiles: ['A', 'B', 'C'], cameraMayBeOn: { A: true, B: true, C: false }, stripOn: true, speaker: 'B' },
+      name: 'the kept peer with video and another peer with video: both in the grid',
+      input: { tiles: ['A', 'B', 'C'], cameraMayBeOn: { A: true, B: true, C: false }, stripOn: true, keepInGrid: 'B' },
       want: { grid: ['A', 'B'], strip: ['C'] },
     },
     {
       name: 'unknown cameraOn (peerCameraMayBeOn true) stays in the grid',
-      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: true, speaker: undefined },
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: true, keepInGrid: undefined },
       want: { grid: ['A'], strip: ['B'] },
     },
     {
       name: 'a peer missing from cameraMayBeOn counts as may-be-on',
-      input: { tiles: ['A', 'B'], cameraMayBeOn: { B: false }, stripOn: true, speaker: undefined },
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { B: false }, stripOn: true, keepInGrid: undefined },
       want: { grid: ['A'], strip: ['B'] },
     },
     {
@@ -58,13 +58,13 @@ describe('partitionVideoOff', () => {
         tiles: ['D', 'A', 'C', 'B'],
         cameraMayBeOn: { A: false, B: true, C: true, D: false },
         stripOn: true,
-        speaker: undefined,
+        keepInGrid: undefined,
       },
       want: { grid: ['C', 'B'], strip: ['D', 'A'] },
     },
     {
-      name: 'a speaker who is not a grid peer does not keep the strip on',
-      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, speaker: 'Z' },
+      name: 'a kept id that is not a grid peer (e.g. the own tile) does not keep the strip on',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, keepInGrid: 'Z' },
       want: { grid: ['A', 'B'], strip: [] },
     },
   ];
@@ -193,12 +193,23 @@ describe('the video-off strip in the room', () => {
     expect(el._videoOffPartition().strip).toEqual([A, C]);
   });
 
-  it('a hand-maximized peer is not the speaker: it goes to the strip by its camera', () => {
+  it('a hand-maximized peer whose camera goes off stays maximized, not in the strip', () => {
+    const cam: Record<string, boolean> = { [A]: true, [B]: true, [C]: false };
+    const el = makeRoomView(cam);
+    el.streamsStore.peerCameraMayBeOn = (k: string) => cam[k] !== false;
+    el._videoOffStripOn = true;
+    el.toggleMaximized(B);
+    cam[B] = false; // B's camera turns off
+    expect(el.idToLayout(B)).toBe('maximized');
+    expect(el._videoOffPartition()).toEqual({ grid: [A, B], strip: [C] });
+    el.toggleMaximized(B); // control: un-maximized, B goes by its camera
+    expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [B, C] });
+  });
+
+  it('the own tile maximized keeps nobody in the grid by its id', () => {
     const el = makeRoomView({ [A]: true, [B]: false, [C]: false });
     el._videoOffStripOn = true;
-    el._speakerViewOn = true;
-    el._speaker = { value: A };
-    el.toggleMaximized(B);
+    el.toggleMaximized('my-own-stream');
     expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [B, C] });
   });
 

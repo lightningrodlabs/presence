@@ -566,8 +566,8 @@ export class RoomView extends LitElement {
 
   /** Which present peers are grid tiles and which are in the video-off
    *  strip: the partitionVideoOff authority (layout.ts) over this
-   *  element's live inputs. Only the speaker view's floor holder is "the
-   *  speaker"; a hand-maximized peer goes by its camera. */
+   *  element's live inputs. The layout-maximized peer stays in the grid
+   *  whatever the source, so a maximized tile never leaves for the strip. */
   _videoOffPartition(): { grid: AgentPubKeyB64[]; strip: AgentPubKeyB64[] } {
     const tiles = this._orderedTiles()
       .filter(t => t.kind === 'present')
@@ -581,7 +581,7 @@ export class RoomView extends LitElement {
       tiles,
       cameraMayBeOn,
       stripOn: this._videoOffStripOn,
-      speaker: layout.source === 'speaker' ? layout.id : undefined,
+      keepInGrid: layout.id !== OWN_TILE_ID ? layout.id : undefined,
     });
   }
 
