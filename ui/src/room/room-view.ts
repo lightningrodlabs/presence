@@ -6300,6 +6300,15 @@ export class RoomView extends LitElement {
         flex-direction: column;
         align-items: center;
         flex: none;
+        /* The avatar's name tooltip lives in agent-avatar's shadow root,
+           out of reach of .tooltip-filled: the same colors, inherited. */
+        --sl-tooltip-background-color: #c3c9eb;
+        --sl-tooltip-arrow-size: 6px;
+        --sl-tooltip-border-radius: 5px;
+        --sl-tooltip-padding: 4px;
+        --sl-tooltip-font-size: 14px;
+        --sl-tooltip-color: #0d1543;
+        --sl-tooltip-font-family: 'Ubuntu', sans-serif;
       }
       .video-off-strip-meta {
         align-items: center;
