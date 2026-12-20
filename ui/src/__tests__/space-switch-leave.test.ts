@@ -131,6 +131,7 @@ async function callInProgress(opts: { hang?: boolean } = {}) {
   await vi.waitFor(() => expect(q(root, 'presence-app')).not.toBeNull());
   const app = q(root, 'presence-app');
   app._pageView = PageView.Room;
+  app._callOpen = true; // a joined call (presence-app's `_callOpen`)
   app._selectedRoleName = 'presence';
   await app.updateComplete;
   const container = app.shadowRoot.querySelector('room-container');

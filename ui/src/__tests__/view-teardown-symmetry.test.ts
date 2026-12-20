@@ -305,6 +305,7 @@ describe('PresenceApp removed during a call (a rebind the page did not start)', 
     };
     el.firstUpdated = () => {}; // the lobby load is not under test
     el._pageView = PageView.Room;
+    el._callOpen = true; // a joined call (presence-app's `_callOpen`)
     el._selectedRoleName = 'presence';
     document.body.appendChild(el);
     await el.updateComplete;
