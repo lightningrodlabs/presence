@@ -44,7 +44,9 @@ describe('the fill-tiles CSS (room-view.ts)', () => {
     expect(src).toMatch(/const fill = decideTileFill\(\{\s*circle: this\._circleView,\s*tileCount: n,\s*selfInGrid: this\._selfPlacement\(\) === 'grid',/);
   });
   it('a filled grid tile is drawn as a rectangle, and the own thumbnail keeps the view', () => {
-    expect(src).toMatch(/return this\._circleView && !\(inGrid && this\._fillTiles\);/);
+    // The compact frame never fills, so it ignores a fill left from the
+    // full view (post-run review M4, pinned in room-view-compact.test.ts).
+    expect(src).toMatch(/return this\._circleView && !\(inGrid && this\._fillTiles && !this\.compact\);/);
     expect(src).not.toMatch(/\$\{this\._circleView \? '' : ' square-view'\}/);
     expect(src).toContain("this._tileIsCircle(selfPlacement !== 'thumbnail') ? '' : ' square-view'");
   });
