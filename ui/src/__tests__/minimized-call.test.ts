@@ -181,3 +181,223 @@ describe('where the call cannot minimize', () => {
     expect(container.canMinimize).toBe(false);
   });
 });
+
+/**
+ * Leave-to-join (spec 2026-12-19 section 6). While a call is open (here,
+ * minimized over the lobby), entering another room or leaving the space asks
+ * first. The guard runs before `_enterRoom` writes any state and before the
+ * room ownership is asked: an 'already-open' answer would show a notice whose
+ * Back releases the LIVE call's lock, and an 'acquired' answer would replace
+ * the open call's lock release (room-ownership.ts). So a cancel must leave
+ * the ownership untouched, and a confirm must release the call's lock (by its
+ * Leave) before the next acquire.
+ */
+describe('leave-to-join confirmation', () => {
+  const OTHER = 'uhC0kother';
+
+  /** A call open and minimized, with a stand-in ownership whose calls are
+   *  recorded. Its `leave()` does what RoomContainer.leave does through
+   *  room-view's quitRoom: it fires `quit-room`. */
+  async function minimizedWithOwnership(
+    outcome: 'acquired' | 'already-open' = 'acquired',
+    host: Record<string, unknown> = {},
+  ) {
+    const callWal = { hrl: [new Uint8Array(39).fill(3), new Uint8Array(39)] };
+    const r = await inCall(host, { roleName: 'presence', wal: callWal });
+    const { el, container } = r;
+    el._currentRoomName = 'Main Room';
+    fire(container, 'minimize-call');
+    await el.updateComplete;
+    const ownership = {
+      acquire: vi.fn(async (_dna: string, _opts?: unknown) => outcome),
+      release: vi.fn(),
+    };
+    el._roomOwnership = ownership;
+    container.leave = vi.fn(async () => {
+      fire(container, 'quit-room', { leaveSettled: Promise.resolve() });
+    });
+    el._roomNameForRole = async (role: string) => (role === 'other-room' ? 'Garden' : 'Main Room');
+    return { ...r, ownership, callWal };
+  }
+
+  /** What a room card's handler does: set the lobby selection, then enter. */
+  function pickRoom(el: any): Promise<void> {
+    el._selectedRoleName = 'other-room';
+    el._selectedWal = { hrl: [new Uint8Array(39).fill(4), new Uint8Array(39)] };
+    return el._enterRoom(OTHER);
+  }
+
+  async function dialog(el: any): Promise<HTMLElement> {
+    await vi.waitFor(() => {
+      expect(el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).not.toBeNull();
+    });
+    await el.updateComplete;
+    return el.shadowRoot.querySelector('sl-dialog.leave-call-confirm');
+  }
+
+  it('entering another room asks, with the room text', async () => {
+    const { el } = await minimizedWithOwnership();
+    void pickRoom(el);
+    const d = await dialog(el);
+    expect(d.textContent).toContain('Leave Main Room to join Garden?');
+    expect(d.querySelector('.confirm-leave')).not.toBeNull();
+    expect(d.querySelector('.cancel-leave')).not.toBeNull();
+  });
+
+  it('cancel: the call stays open, its lock is held, nothing of the call layer changes', async () => {
+    const { el, container, ownership, disconnect, callWal } = await minimizedWithOwnership('already-open');
+    const entering = pickRoom(el);
+    const d = await dialog(el);
+    (d.querySelector('.cancel-leave') as HTMLElement).click();
+    await entering;
+    await el.updateComplete;
+
+    expect(el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).toBeNull();
+    expect(ownership.acquire).not.toHaveBeenCalled();
+    expect(ownership.release).not.toHaveBeenCalled();
+    expect(container.leave).not.toHaveBeenCalled();
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(el._callOpen).toBe(true);
+    expect(el._callView).toBe('minimized');
+    expect(el._pageView).toBe(PageView.Home);
+    expect(el._roomAlreadyOpen).toBe(false);
+    expect(el._currentRoomDnaB64).toBe('uhC0kroom');
+    const after = el.shadowRoot.querySelector('room-container');
+    expect(after).toBe(container);
+    expect(after.roleName).toBe('presence');
+    expect(after.wal).toBe(callWal);
+    // The lobby selection goes back to the open call's room.
+    expect(el._selectedRoleName).toBe('presence');
+    expect(el._selectedWal).toBe(callWal);
+  });
+
+  it('confirm: Leave runs and releases the call\'s lock, then the new room is acquired and opened', async () => {
+    const { el, container, ownership } = await minimizedWithOwnership('acquired');
+    const entering = pickRoom(el);
+    const d = await dialog(el);
+    (d.querySelector('.confirm-leave') as HTMLElement).click();
+    await entering;
+    await el.updateComplete;
+
+    expect(container.leave).toHaveBeenCalledTimes(1);
+    expect(ownership.release).toHaveBeenCalledTimes(1);
+    expect(ownership.acquire).toHaveBeenCalledTimes(1);
+    expect(ownership.acquire.mock.calls[0][0]).toBe(OTHER);
+    expect(ownership.release.mock.invocationCallOrder[0]).toBeLessThan(
+      ownership.acquire.mock.invocationCallOrder[0],
+    );
+    expect(el._callOpen).toBe(true);
+    expect(el._callView).toBe('full');
+    expect(el._pageView).toBe(PageView.Room);
+    expect(el._callRoleName).toBe('other-room');
+    expect(el._currentRoomDnaB64).toBe(OTHER);
+  });
+
+  it('confirm into a room open elsewhere: the notice shows and its Back releases no live call', async () => {
+    const { el, ownership } = await minimizedWithOwnership('already-open');
+    const entering = pickRoom(el);
+    const d = await dialog(el);
+    (d.querySelector('.confirm-leave') as HTMLElement).click();
+    await entering;
+    await el.updateComplete;
+
+    expect(el._callOpen).toBe(false);
+    expect(el._roomAlreadyOpen).toBe(true);
+    expect(ownership.release).toHaveBeenCalledTimes(1); // the call's Leave
+    expect(ownership.release.mock.invocationCallOrder[0]).toBeLessThan(
+      ownership.acquire.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('a Leave that does not end the call enters nothing', async () => {
+    const { el, container, ownership } = await minimizedWithOwnership();
+    container.leave = vi.fn(async () => {});
+    const entering = pickRoom(el);
+    const d = await dialog(el);
+    (d.querySelector('.confirm-leave') as HTMLElement).click();
+    await entering;
+    expect(ownership.acquire).not.toHaveBeenCalled();
+    expect(el._callRoleName).toBe('presence');
+    expect(el._currentRoomDnaB64).toBe('uhC0kroom');
+  });
+
+  it('entering the room already open expands the call, with no dialog and no acquire', async () => {
+    const { el, ownership } = await minimizedWithOwnership();
+    el._selectedRoleName = 'presence';
+    await el._enterRoom('uhC0kroom');
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).toBeNull();
+    expect(ownership.acquire).not.toHaveBeenCalled();
+    expect(el._callView).toBe('full');
+    expect(el._pageView).toBe(PageView.Room);
+  });
+
+  it('the lobby back control asks with the space text; confirm leaves the call before leaving the space', async () => {
+    const leaveSpace = vi.fn(async () => {});
+    const { el, container } = await minimizedWithOwnership('acquired', { leaveSpace });
+    const leaving = el._leaveSpace();
+    const d = await dialog(el);
+    expect(d.textContent).toContain('Leave Main Room to open your spaces?');
+    expect(leaveSpace).not.toHaveBeenCalled();
+    (d.querySelector('.confirm-leave') as HTMLElement).click();
+    await leaving;
+    expect(container.leave).toHaveBeenCalledTimes(1);
+    expect(leaveSpace).toHaveBeenCalledTimes(1);
+    expect((container.leave as any).mock.invocationCallOrder[0]).toBeLessThan(
+      leaveSpace.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('the lobby back control: cancel stays in the space with the call open', async () => {
+    const leaveSpace = vi.fn(async () => {});
+    const { el, container } = await minimizedWithOwnership('acquired', { leaveSpace });
+    const leaving = el._leaveSpace();
+    const d = await dialog(el);
+    (d.querySelector('.cancel-leave') as HTMLElement).click();
+    await leaving;
+    expect(leaveSpace).not.toHaveBeenCalled();
+    expect(container.leave).not.toHaveBeenCalled();
+    expect(el._callOpen).toBe(true);
+  });
+
+  it('with no call open there is no dialog: a room is entered and the space is left at once', async () => {
+    const leaveSpace = vi.fn(async () => {});
+    const el = document.createElement('presence-app') as any;
+    el.host = {
+      kind: 'standalone',
+      view: { type: 'main' },
+      appClient: { appInfo: () => new Promise(() => {}) },
+      profiles: {},
+      leaveSpace,
+    };
+    el.firstUpdated = () => {};
+    el._pageView = PageView.Home;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    const ownership = { acquire: vi.fn(async () => 'acquired'), release: vi.fn() };
+    el._roomOwnership = ownership;
+    el._roomNameForRole = async () => 'Garden';
+
+    await el._leaveSpace();
+    expect(leaveSpace).toHaveBeenCalledTimes(1);
+
+    el._selectedRoleName = 'other-room';
+    await el._enterRoom(OTHER);
+    await el.updateComplete;
+    expect(ownership.acquire).toHaveBeenCalledTimes(1);
+    expect(el._callOpen).toBe(true);
+    expect(el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).toBeNull();
+  });
+
+  it('where the call cannot minimize (Moss), the guard does nothing', async () => {
+    const r = await inCall({ kind: 'moss' });
+    const ownership = { acquire: vi.fn(async () => 'acquired'), release: vi.fn() };
+    r.el._roomOwnership = ownership;
+    r.el._roomNameForRole = async () => 'Garden';
+    r.el._selectedRoleName = 'other-room';
+    await r.el._enterRoom(OTHER);
+    await r.el.updateComplete;
+    expect(r.el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).toBeNull();
+    expect(ownership.acquire).toHaveBeenCalledTimes(1);
+  });
+});

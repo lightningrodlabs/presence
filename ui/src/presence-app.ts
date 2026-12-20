@@ -28,7 +28,7 @@ import {
 import { provide } from '@lit/context';
 import { GroupProfile, NULL_HASH, WAL } from '@theweave/api';
 import { generateSillyPassword } from 'silly-password-generator';
-import { msg } from '@lit/localize';
+import { msg, str } from '@lit/localize';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import {
@@ -44,6 +44,7 @@ import {
 
 import '@shoelace-style/shoelace/dist/components/input/input';
 import '@shoelace-style/shoelace/dist/components/icon/icon';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog';
 import './shared/wal-to-pocket-btn';
 
 import { clientContext } from './contexts';
@@ -165,6 +166,10 @@ export class PresenceApp extends LitElement {
 
   @state()
   _callWal: WAL | undefined;
+
+  /** The open leave-to-join question (`_confirmLeaveCall`), if any. */
+  @state()
+  _leaveConfirm: { text: string; answer: (leave: boolean) => void } | undefined;
 
   /** The minimized frame's dragged position, kept on the device. */
   @state()
@@ -312,6 +317,8 @@ export class PresenceApp extends LitElement {
   _unsubscribe: (() => void) | undefined;
 
   disconnectedCallback(): void {
+    this._leaveConfirm?.answer(false);
+    this._leaveConfirm = undefined;
     this._releaseMinimizedCallDrag();
     this._mainRoomPresence.stop();
     if (this._unsubscribe) this._unsubscribe();
@@ -588,6 +595,27 @@ export class PresenceApp extends LitElement {
     dnaHashB64: string,
     opts: { waitMs?: number } = {}
   ) {
+    // Leave-to-join (spec 2026-12-19 section 6). It runs before any state
+    // write and before the ownership is asked: with the call still open, an
+    // 'already-open' answer would show a notice whose Back releases the open
+    // call's lock, and an 'acquired' answer would replace that lock's release.
+    if (this._callOpen && this._canMinimize) {
+      if (dnaHashB64 === this._currentRoomDnaB64) {
+        this._expandCall();
+        return;
+      }
+      const name = await this._roomNameForRole(this._selectedRoleName);
+      const leave = await this._confirmLeaveCall({ kind: 'room', name });
+      if (!leave) {
+        // The room card set the lobby selection; it goes back to the call's room.
+        this._selectedRoleName = this._callRoleName;
+        this._selectedWal = this._callWal;
+        return;
+      }
+      await this.leaveCurrentRoom();
+      // A Leave that did not end the call: entering now would take a second lock.
+      if (this._callOpen) return;
+    }
     this._currentRoomDnaB64 = dnaHashB64;
     // Resolve the room name (non-blocking) so the enter pane can show it if the
     // room is later closed or taken over.
@@ -759,11 +787,58 @@ export class PresenceApp extends LitElement {
   /** Back to the host's list of spaces (`PresenceHost.leaveSpace`). The
    *  host then replaces this element. */
   private async _leaveSpace(): Promise<void> {
+    if (this._callOpen && this._canMinimize) {
+      const leave = await this._confirmLeaveCall({ kind: 'space', name: msg('your spaces') });
+      if (!leave) return;
+      await this.leaveCurrentRoom();
+    }
     try {
       await this.host.leaveSpace?.();
     } catch (e) {
       this.notifyError(msg('Could not go back to the spaces: ') + String(e));
     }
+  }
+
+  /** Asks whether to leave the open call for another room or space. Resolves
+   *  true on Leave, false on Cancel or when the dialog is closed. A second
+   *  question answers the first with false. */
+  private _confirmLeaveCall(target: { kind: 'room' | 'space'; name: string }): Promise<boolean> {
+    const current = this._currentRoomName ?? msg('this room');
+    const text =
+      target.kind === 'room'
+        ? msg(str`Leave ${current} to join ${target.name}?`)
+        : msg(str`Leave ${current} to open ${target.name}?`);
+    this._leaveConfirm?.answer(false);
+    return new Promise<boolean>(resolve => {
+      const confirm = {
+        text,
+        answer: (leave: boolean) => {
+          if (this._leaveConfirm === confirm) this._leaveConfirm = undefined;
+          resolve(leave);
+        },
+      };
+      this._leaveConfirm = confirm;
+    });
+  }
+
+  private _renderLeaveConfirm() {
+    const confirm = this._leaveConfirm;
+    if (!confirm) return html``;
+    return html`<sl-dialog
+      class="leave-call-confirm"
+      open
+      label=${msg('Leave the call?')}
+      @sl-hide=${(e: Event) => {
+        if (e.target !== e.currentTarget) return;
+        confirm.answer(false);
+      }}
+    >
+      <p>${confirm.text}</p>
+      <div slot="footer" class="leave-call-buttons">
+        <button class="cancel-leave" @click=${() => confirm.answer(false)}>${msg('Cancel')}</button>
+        <button class="confirm-leave" @click=${() => confirm.answer(true)}>${msg('Leave')}</button>
+      </div>
+    </sl-dialog>`;
   }
 
   private _releaseRoomLock() {
@@ -1509,7 +1584,7 @@ export class PresenceApp extends LitElement {
   }
 
   render() {
-    return html`${this._renderPage()}${this._renderCallLayer()}`;
+    return html`${this._renderPage()}${this._renderCallLayer()}${this._renderLeaveConfirm()}`;
   }
 
   /** Which page shows. The open call is not part of it (`_renderCallLayer`). */
@@ -2170,6 +2245,53 @@ export class PresenceApp extends LitElement {
         box-shadow: 0 4px 16px 2px #020b16b8;
         touch-action: none;
         cursor: grab;
+      }
+
+      /* The leave-to-join question. Presence loads no Shoelace theme, so
+         every theme variable sl-dialog reads is set here (as the share code
+         dialog does). Its z-index is above the minimized call (1000). */
+      sl-dialog.leave-call-confirm {
+        --width: min(420px, calc(100vw - 24px));
+        --sl-panel-background-color: #eef0fa;
+        --sl-overlay-background-color: rgba(10, 14, 32, 0.6);
+        --sl-color-neutral-0: #eef0fa;
+        --sl-border-radius-medium: 12px;
+        --sl-shadow-x-large: 0 8px 32px rgba(0, 0, 0, 0.45);
+        --sl-font-size-large: 20px;
+        --sl-font-size-medium: 16px;
+        --sl-line-height-dense: 1.4;
+        --sl-spacing-2x-small: 2px;
+        --sl-spacing-x-small: 8px;
+        --sl-spacing-large: 20px;
+        --sl-spacing-2x-large: 48px;
+        --sl-z-index-dialog: 1100;
+        color: #1b2240;
+        font-family: system-ui, sans-serif;
+      }
+      sl-dialog.leave-call-confirm::part(close-button__base) {
+        color: #1b2240;
+        font-size: 20px;
+        padding: 6px;
+      }
+      .leave-call-buttons {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+      }
+      .leave-call-buttons button {
+        padding: 8px 20px;
+        border: none;
+        border-radius: 8px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .leave-call-buttons .cancel-leave {
+        background: #d4d8ea;
+        color: #1b2240;
+      }
+      .leave-call-buttons .confirm-leave {
+        background: #b3261e;
+        color: #ffffff;
       }
 
       .room-container {
