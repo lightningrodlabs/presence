@@ -164,6 +164,8 @@ describe('the video-off strip in the room', () => {
     const items = Array.from(strip.querySelectorAll<HTMLElement>('.video-off-strip-item'));
     expect(items.map(i => i.dataset.agent)).toEqual([B, C]);
     expect(strip.querySelectorAll('agent-avatar').length).toBe(2);
+    // The strip's avatars carry no name: hover shows it.
+    for (const a of Array.from(strip.querySelectorAll('agent-avatar'))) expect((a as any).nameTooltip).toBe(true);
     // The conversation module's mic icon (muted for B, on for C).
     const micTitle = (i: HTMLElement) => i.querySelector('sl-icon')?.getAttribute('title') ?? '';
     expect(micTitle(items[0])).toMatch(/^Muted/);

@@ -36,6 +36,11 @@ export class AgentAvatar extends LitElement {
   @property({ type: Number })
   size = 40;
 
+  /** Show the nickname in a tooltip on hover (the video-off strip, whose
+   *  avatars carry no name of their own). */
+  @property({ type: Boolean })
+  nameTooltip = false;
+
   /** Dependencies */
 
   /**
@@ -82,7 +87,21 @@ export class AgentAvatar extends LitElement {
     `;
   }
 
+  /** Wraps the avatar in a tooltip with the nickname when `nameTooltip`
+   *  is set and the profile has one. */
+  withNameTooltip(inner: unknown, profile: EntryRecord<Profile> | undefined) {
+    const nickname = profile?.entry?.nickname;
+    if (!this.nameTooltip || !nickname) return inner;
+    return html`<sl-tooltip content=${nickname} hoist>${inner}</sl-tooltip>`;
+  }
+
   render() {
+    const status = this._agentProfile.value.status;
+    const profile = status === "complete" ? this._agentProfile.value.value : undefined;
+    return this.withNameTooltip(this.renderAvatar(), profile);
+  }
+
+  renderAvatar() {
     if (this.store.config.avatarMode === "identicon")
       return this.renderIdenticon();
     switch (this._agentProfile.value.status) {

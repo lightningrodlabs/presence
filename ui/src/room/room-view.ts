@@ -4581,7 +4581,7 @@ export class RoomView extends LitElement {
             };
             return html`
               <div class="video-off-strip-item" role="listitem" data-agent=${k}>
-                <agent-avatar .agentPubKey=${decodeHashFromBase64(k)} .size=${44}></agent-avatar>
+                <agent-avatar .agentPubKey=${decodeHashFromBase64(k)} .size=${44} .nameTooltip=${true}></agent-avatar>
                 <div class="row video-off-strip-meta">
                   ${this.renderModuleIconStrip(k, context, 'conversation')}
                   ${this._renderAudioLevelMeter(k, tile)}
