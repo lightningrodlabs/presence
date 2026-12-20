@@ -86,16 +86,18 @@ export const VIDEO_OFF_STRIP_HEIGHT = 72;
  * layout-maximized peer, whatever the source: the speaker, a hand
  * maximize or the compact frame's fallback) stays in the grid even with
  * the camera off, so a maximized tile never vanishes into the strip. If no
- * grid peer would be left with video and nobody is kept, nobody moves: the
- * room is the normal avatar grid. Order
- * inside each list follows `tiles`. The own tile is not an input: it never
- * moves to the strip and our own video does not count.
+ * video would be left on screen (no grid peer with video, nobody kept, and
+ * `selfHasVideo` false), nobody moves: the room is the normal avatar grid.
+ * `selfHasVideo` is our own camera on and our own tile on screen; with it,
+ * a call with one camera-off peer moves that peer to the strip. Order
+ * inside each list follows `tiles`. The own tile never moves to the strip.
  */
 export function partitionVideoOff(input: {
   tiles: AgentPubKeyB64[];
   cameraMayBeOn: Record<AgentPubKeyB64, boolean>;
   stripOn: boolean;
   keepInGrid: AgentPubKeyB64 | undefined;
+  selfHasVideo?: boolean;
 }): { grid: AgentPubKeyB64[]; strip: AgentPubKeyB64[] } {
   if (!input.stripOn) return { grid: [...input.tiles], strip: [] };
   const kept = input.keepInGrid !== undefined && input.tiles.includes(input.keepInGrid)
@@ -103,7 +105,7 @@ export function partitionVideoOff(input: {
     : undefined;
   const hasVideo = (k: AgentPubKeyB64) => input.cameraMayBeOn[k] !== false;
   const grid = input.tiles.filter(k => k === kept || hasVideo(k));
-  if (kept === undefined && grid.length === 0) {
+  if (kept === undefined && grid.length === 0 && !input.selfHasVideo) {
     return { grid: [...input.tiles], strip: [] };
   }
   return { grid, strip: input.tiles.filter(k => !grid.includes(k)) };

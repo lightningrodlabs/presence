@@ -63,6 +63,16 @@ describe('partitionVideoOff', () => {
       want: { grid: ['C', 'B'], strip: ['D', 'A'] },
     },
     {
+      name: 'own video on screen, the only peer has the camera off: the peer goes to the strip',
+      input: { tiles: ['A'], cameraMayBeOn: { A: false }, stripOn: true, keepInGrid: undefined, selfHasVideo: true },
+      want: { grid: [], strip: ['A'] },
+    },
+    {
+      name: 'own video not on screen, the only peer has the camera off: nobody moves',
+      input: { tiles: ['A'], cameraMayBeOn: { A: false }, stripOn: true, keepInGrid: undefined, selfHasVideo: false },
+      want: { grid: ['A'], strip: [] },
+    },
+    {
       name: 'a kept id that is not a grid peer (e.g. the own tile) does not keep the strip on',
       input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, keepInGrid: 'Z' },
       want: { grid: ['A', 'B'], strip: [] },

@@ -609,6 +609,9 @@ export class RoomView extends LitElement {
       // The compact frame renders no strip.
       stripOn: this._videoOffStripOn && !this.compact,
       keepInGrid: layout.id !== OWN_TILE_ID ? layout.id : undefined,
+      // Read the choice, not _selfPlacement(): that one counts the grid
+      // peers, which this partition decides.
+      selfHasVideo: this._selfView !== 'hidden' && this._cameraOn,
     });
   }
 
@@ -3505,7 +3508,7 @@ export class RoomView extends LitElement {
                         <div style="${this._videoOffStripOn ? '' : 'color: transparent'}">
                           &#10003;&nbsp;
                         </div>
-                        <div>${msg('Camera-off people in a strip')}</div>
+                        <div>${msg('Hide when video off')}</div>
                       </div>
                     </div>
 

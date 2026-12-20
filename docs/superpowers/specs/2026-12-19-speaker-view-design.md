@@ -141,7 +141,7 @@ More rules, the designer's call after the builder check:
 
 ### 4. Video-off strip (room view)
 
-*Landing: landed with amendments. The ring that follows the level is the existing level meter. The layout-maximized peer, by any source, stays in the grid (ruling). Strip items have no double-click. When no peer would be left in the grid and none is kept there, nobody moves: the grid stays the normal avatar grid and there is no strip (`partitionVideoOff`). The Resonance row is not-landed.**
+*Landing: landed with amendments. The ring that follows the level is the existing level meter. The layout-maximized peer, by any source, stays in the grid (ruling). Strip items have no double-click. When no peer would be left in the grid, none is kept there and our own video is not on screen, nobody moves: the grid stays the normal avatar grid and there is no strip (`partitionVideoOff`). Changed 2026-12-20 after the first local run: our own video counts (`selfHasVideo`), so a two-person call with a camera-off peer moves that peer to the strip. The menu row reads "Hide when video off". The Resonance row is not-landed.**
 
 A device setting `presence:videoOffStrip` (boolean, default off), toggle in the call settings menu, both looks.
 
@@ -153,7 +153,7 @@ When on:
 - With the speaker view also on, the speaker shows large even with the camera off, and the strip holds the other camera-off people.
 - Tile counts (`_tileCount`, `gridTileCount`) count only grid tiles.
 
-- The own tile follows the self-view setting and never moves to the strip. Our own video does not count toward "nobody has video".
+- The own tile follows the self-view setting and never moves to the strip. Our own video on screen counts as video (changed 2026-12-20, see the landing mark above).
 
 Sketch:
 
