@@ -113,6 +113,7 @@ export class StandaloneAbout extends LitElement {
       .logo {
         width: 40px;
         height: 40px;
+        border-radius: 50%;
       }
       .title {
         font-family: 'Pacifico', sans-serif;
