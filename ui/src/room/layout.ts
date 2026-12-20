@@ -72,6 +72,41 @@ export function gridTileCount(input: {
   );
 }
 
+/** Height of the video-off strip (room-view.ts), which the room keeps
+ *  free above the toolbar so no tile runs under it. A layout size, NOT
+ *  liveness. */
+export const VIDEO_OFF_STRIP_HEIGHT = 72;
+
+/**
+ * The video-off strip (spec 2026-12-19, section 4): the ONE decision of
+ * which peers leave the grid for the strip under it. With the strip on,
+ * a peer whose camera is off (`cameraMayBeOn` false, from
+ * `peerCameraMayBeOn` over `expectedPeerCamera`) goes to the strip; an
+ * unknown camera counts as may-be-on and stays. The speaker (the speaker
+ * view's floor holder, never a hand-maximized tile) stays in the grid even
+ * with the camera off. If no grid peer would be left with video and there
+ * is no speaker, nobody moves: the room is the normal avatar grid. Order
+ * inside each list follows `tiles`. The own tile is not an input: it never
+ * moves to the strip and our own video does not count.
+ */
+export function partitionVideoOff(input: {
+  tiles: AgentPubKeyB64[];
+  cameraMayBeOn: Record<AgentPubKeyB64, boolean>;
+  stripOn: boolean;
+  speaker: AgentPubKeyB64 | undefined;
+}): { grid: AgentPubKeyB64[]; strip: AgentPubKeyB64[] } {
+  if (!input.stripOn) return { grid: [...input.tiles], strip: [] };
+  const speaker = input.speaker !== undefined && input.tiles.includes(input.speaker)
+    ? input.speaker
+    : undefined;
+  const hasVideo = (k: AgentPubKeyB64) => input.cameraMayBeOn[k] !== false;
+  const grid = input.tiles.filter(k => k === speaker || hasVideo(k));
+  if (speaker === undefined && grid.length === 0) {
+    return { grid: [...input.tiles], strip: [] };
+  }
+  return { grid, strip: input.tiles.filter(k => !grid.includes(k)) };
+}
+
 /** The user's "Self view" choice: a grid tile, a small overlay, or none. */
 export type SelfViewMode = 'grid' | 'thumbnail' | 'hidden';
 

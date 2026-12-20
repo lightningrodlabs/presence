@@ -64,7 +64,15 @@ describe('toolbarReserve (field report 2026-12-17: a gap above the toolbar that 
 
   it('room-view pads the grid, the split and a maximized share by it', () => {
     const src = readFileSync(join(__dirname, '../room/room-view.ts'), 'utf8');
-    expect(src.match(/padding-bottom: var\(--toolbar-reserve, 90px\)/g)?.length).toBe(3);
+    // Plus the video-off strip's height while it shows (spec 2026-12-19,
+    // section 4): the grid, the split, a maximized share, and a maximized
+    // people tile with the strip.
+    expect(
+      src.match(
+        /padding-bottom: calc\(var\(--toolbar-reserve, 90px\) \+ var\(--video-off-strip-reserve, 0px\)\)/g,
+      )?.length,
+    ).toBe(4);
+    expect(src).not.toMatch(/padding-bottom: var\(--toolbar-reserve, 90px\)/);
     expect(src).not.toMatch(/padding-bottom: 90px/);
   });
 });

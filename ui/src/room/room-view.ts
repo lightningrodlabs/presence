@@ -55,6 +55,7 @@ import './elements/shared-wal-embed';
 import { roomStoreContext, streamsStoreContext } from '../contexts';
 import { sharedStyles } from '../sharedStyles';
 import './elements/avatar-with-nickname';
+import '../lobby/agent-avatar';
 import { RoomInfo, SharedWalPayload, StoreEventPayload, StreamAndTrackInfo } from '../types';
 import { RoomStore } from './room-store';
 import './elements/attachment-element';
@@ -117,6 +118,8 @@ import {
   selfTilePlacement,
   decideSelfViewMode,
   decideLayoutMaximized,
+  partitionVideoOff,
+  VIDEO_OFF_STRIP_HEIGHT,
   type LayoutMaximized,
   OWN_TILE_ID,
   type SelfViewMode,
@@ -549,6 +552,42 @@ export class RoomView extends LitElement {
   /** The id every layout read uses in place of _maximizedVideo. */
   _layoutMaximized(): string | undefined {
     return this._layoutMaximizedDecision().id;
+  }
+
+  /** The device setting `presence:videoOffStrip`: peers whose camera is
+   *  off leave the grid for a strip under it (partitionVideoOff). */
+  @state()
+  _videoOffStripOn = readLocalStorage<boolean>('presence:videoOffStrip', false) === true;
+
+  _setVideoOffStrip(on: boolean) {
+    this._videoOffStripOn = on;
+    writeLocalStorage('presence:videoOffStrip', on);
+  }
+
+  /** Which present peers are grid tiles and which are in the video-off
+   *  strip: the partitionVideoOff authority (layout.ts) over this
+   *  element's live inputs. Only the speaker view's floor holder is "the
+   *  speaker"; a hand-maximized peer goes by its camera. */
+  _videoOffPartition(): { grid: AgentPubKeyB64[]; strip: AgentPubKeyB64[] } {
+    const tiles = this._orderedTiles()
+      .filter(t => t.kind === 'present')
+      .map(t => t.pubkey);
+    const cameraMayBeOn: Record<AgentPubKeyB64, boolean> = {};
+    if (this._videoOffStripOn) {
+      for (const k of tiles) cameraMayBeOn[k] = this.streamsStore.peerCameraMayBeOn(k);
+    }
+    const layout = this._layoutMaximizedDecision();
+    return partitionVideoOff({
+      tiles,
+      cameraMayBeOn,
+      stripOn: this._videoOffStripOn,
+      speaker: layout.source === 'speaker' ? layout.id : undefined,
+    });
+  }
+
+  /** The present peers that are grid tiles (the rest are in the strip). */
+  _gridPeers(): AgentPubKeyB64[] {
+    return this._videoOffPartition().grid;
   }
 
   /** The stored "Self view" choice (`presence:selfView`), or null until the
@@ -1970,7 +2009,8 @@ export class RoomView extends LitElement {
    */
   private _tileCount(): number {
     return gridTileCount({
-      visiblePeerCount: this._visiblePeers().length,
+      // Peers in the video-off strip take no grid slot.
+      visiblePeerCount: this._gridPeers().length,
       phantomCount: this.streamsStore.phantomAgents().length,
       selfInGrid: this._selfPlacement() === 'grid',
     });
@@ -2015,7 +2055,9 @@ export class RoomView extends LitElement {
       0,
       container.getBoundingClientRect().top + window.scrollY
     );
-    const reserve = measuredReserve ?? GRID_TOOLBAR_RESERVE;
+    const reserve =
+      (measuredReserve ?? GRID_TOOLBAR_RESERVE) +
+      (this._videoOffPartition().strip.length > 0 ? VIDEO_OFF_STRIP_HEIGHT : 0);
     const H = Math.max(0, doc.clientHeight - headerHeight - reserve);
 
     // Count tiles actually laid out — the one rule is gridTileCount
@@ -3392,6 +3434,24 @@ export class RoomView extends LitElement {
                       </div>
                     </div>
 
+                    <div
+                      class="audio-source column video-off-strip-option"
+                      role="menuitemcheckbox"
+                      aria-checked=${this._videoOffStripOn ? 'true' : 'false'}
+                      tabindex="0"
+                      @click=${() => this._setVideoOffStrip(!this._videoOffStripOn)}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this._setVideoOffStrip(!this._videoOffStripOn);
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._videoOffStripOn ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Camera-off people in a strip')}</div>
+                      </div>
+                    </div>
+
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('Auto-join')}
                     </div>
@@ -4022,13 +4082,18 @@ export class RoomView extends LitElement {
     return mod.renderToolbarButton(myState, toggle, this.streamsStore);
   }
 
-  renderModuleIconStrip(pubkeyB64: AgentPubKeyB64, context: ModuleRenderContext) {
+  renderModuleIconStrip(
+    pubkeyB64: AgentPubKeyB64,
+    context: ModuleRenderContext,
+    onlyModule?: string,
+  ) {
     const modules = context.isMe
       ? (this._myModuleStates.value || {})
       : (this._peerModuleStates.value?.[pubkeyB64] || {});
     const allIcons: ModuleIconDefinition[] = [];
 
     for (const [moduleId, envelope] of Object.entries(modules)) {
+      if (onlyModule !== undefined && moduleId !== onlyModule) continue;
       // Peer-facing acquiring envelopes are filtered at the dispatch surface:
       // a self-view of a loading module can show a local "acquiring" badge,
       // but peers should not yet believe the module is live.
@@ -4366,6 +4431,49 @@ export class RoomView extends LitElement {
    * @param pubkeyb64
    * @returns
    */
+  /**
+   * The video-off strip (spec 2026-12-19, section 4): one small avatar per
+   * peer whose camera is off (partitionVideoOff), with the tile's mute
+   * icon (the conversation module's icon, which also toggles soft mute)
+   * and its level meter. Rendered under .videos-container; the room keeps
+   * its height free (--video-off-strip-reserve). Nothing when empty.
+   */
+  _renderVideoOffStrip(strip: AgentPubKeyB64[] = this._videoOffPartition().strip) {
+    if (strip.length === 0) return html``;
+    const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
+    return html`
+      <div class="video-off-strip" role="list" aria-label=${msg('Camera off')}
+        style="height: ${VIDEO_OFF_STRIP_HEIGHT}px;">
+        ${repeat(
+          strip,
+          k => k,
+          k => {
+            const tile = this.streamsStore.peerTileFor(k);
+            const context: ModuleRenderContext = {
+              isMe: false,
+              connected: true,
+              circleView: true,
+              streamsStore: this.streamsStore,
+              myPubKeyB64,
+              // No connection: the strip shows the mic icon only, not the
+              // tile's reconnect controls.
+              extra: {},
+            };
+            return html`
+              <div class="video-off-strip-item" role="listitem" data-agent=${k}>
+                <agent-avatar .agentPubKey=${decodeHashFromBase64(k)} .size=${44}></agent-avatar>
+                <div class="row video-off-strip-meta">
+                  ${this.renderModuleIconStrip(k, context, 'conversation')}
+                  ${this._renderAudioLevelMeter(k, tile)}
+                </div>
+              </div>
+            `;
+          },
+        )}
+      </div>
+    `;
+  }
+
   /**
    * The tile's audio indicator: the level meter while the peer's mic is
    * on (lit while audio flows, dark while it does not), and nothing while
@@ -5303,6 +5411,8 @@ export class RoomView extends LitElement {
     // Simple people grid (no screen share, not maximized): JS picks the grid
     // shape (--cols/--rows) and CSS sizes tiles in cqw/cqh to maximize area.
     const autoGrid = !splitMode && !layoutMaximized;
+    const videoOff = this._videoOffPartition();
+    const inStrip = new Set(videoOff.strip);
     return html`
       <div
         class="custom-log-dialog"
@@ -5380,8 +5490,12 @@ export class RoomView extends LitElement {
       <div
         class="videos-container${splitMode ? ' split-mode' : ''}${autoGrid
           ? ' auto-grid'
-          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}"
-        style="${autoGrid && this._gridCols > 0
+          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}${videoOff.strip.length > 0
+          ? ' with-video-off-strip'
+          : ''}"
+        style="${videoOff.strip.length > 0
+          ? `--video-off-strip-reserve: ${VIDEO_OFF_STRIP_HEIGHT}px; `
+          : ''}${autoGrid && this._gridCols > 0
           ? (() => {
               // Same tile-count authority as _updateGrid and idToLayout.
               const n = this._tileCount();
@@ -5417,9 +5531,12 @@ export class RoomView extends LitElement {
           this._orderedTiles(),
           tile => tile.pubkey,
           tile =>
-            tile.kind === 'present'
-              ? this._renderPeerTile(tile.pubkey)
-              : this._renderPhantomTile(tile.pubkey)
+            // A peer in the video-off strip renders there, not here.
+            inStrip.has(tile.pubkey)
+              ? nothing
+              : tile.kind === 'present'
+                ? this._renderPeerTile(tile.pubkey)
+                : this._renderPhantomTile(tile.pubkey)
         )}
         <!-- In split mode the panel button is rendered twice and CSS shows
              one: in a portrait window (share above, people below) the one
@@ -5432,6 +5549,7 @@ export class RoomView extends LitElement {
           : undefined}
         </div>
       </div>
+      ${this._renderVideoOffStrip(videoOff.strip)}
       ${this._selfPlacement() === 'thumbnail' ? this._renderSelfTile() : html``}
       ${this.renderToggles()}
       <!-- Always mounted, so the panel slides: the dock clips the slide,
@@ -5960,6 +6078,47 @@ export class RoomView extends LitElement {
         position: relative;
       }
 
+      /* The video-off strip (_renderVideoOffStrip): just above the fixed
+         toolbar, as wide as the room. Its height is VIDEO_OFF_STRIP_HEIGHT
+         (layout.ts), which .videos-container keeps free through
+         --video-off-strip-reserve, so no tile runs under it. */
+      .video-off-strip {
+        position: fixed;
+        left: 0;
+        right: var(--side-panel-width, 0px);
+        bottom: var(--toolbar-reserve, 90px);
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        justify-content: safe center;
+        gap: 12px;
+        padding: 0 10px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        z-index: 3;
+      }
+      .video-off-strip-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex: none;
+      }
+      .video-off-strip-meta {
+        align-items: center;
+        height: 20px;
+      }
+      /* The module icon carries an inline 30px size; the strip's is smaller. */
+      .video-off-strip-meta sl-icon {
+        height: 20px !important;
+        width: 20px !important;
+      }
+      /* A maximized people tile (speaker view) ends above the strip too. */
+      .videos-container.with-video-off-strip:not(.split-mode):not(.auto-grid) {
+        box-sizing: border-box;
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
+      }
+
       .error-message {
         position: fixed;
         bottom: 10px;
@@ -6407,7 +6566,7 @@ export class RoomView extends LitElement {
         /* The fixed toolbar's strip: shares, the resize handle and the
            people panel all end above it, so the toolbar covers none of
            them. Same reserve as the auto grid. */
-        padding-bottom: var(--toolbar-reserve, 90px);
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
         box-sizing: border-box;
       }
       @media (min-aspect-ratio: 1/1) {
@@ -6451,7 +6610,7 @@ export class RoomView extends LitElement {
         right: 0;
         bottom: 0;
         /* A maximized share ends above the fixed toolbar. */
-        padding-bottom: var(--toolbar-reserve, 90px);
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
         z-index: 2;
         /* With a PEOPLE tile maximized every share in here is hidden and
            the panel is an empty box over that tile: it must not take the
@@ -6636,7 +6795,7 @@ export class RoomView extends LitElement {
         contain: layout;
         box-sizing: border-box;
         /* The fixed toolbar's strip (toolbarReserve, layout.ts). */
-        padding-bottom: var(--toolbar-reserve, 90px);
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
         overflow-y: auto;
         overflow-x: hidden;
         /* both-edges: the strip a classic scrollbar takes (Linux, Windows)

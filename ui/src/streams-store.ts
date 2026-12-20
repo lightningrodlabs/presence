@@ -32,7 +32,7 @@ import {
   computeSignalsTargets,
   decideWebrtcEligibility,
 } from './transport/carrier-coverage';
-import { describePeerTile, decideSilenceStamps, expectedPeerCamera, webrtcVideoLive } from './peer-tile-policy';
+import { describePeerTile, decideSilenceStamps, expectedPeerCamera, peerCameraMayBeOn, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
   decideMeterLevel,
@@ -3769,6 +3769,14 @@ export class StreamsStore {
   /** Signals targets whose payload declines our video, as last logged by
    *  `_reconcileVideoSending`. Log state only; `signalsVideoTargets` decides. */
   private _signalsVideoDeclined = new Set<AgentPubKeyB64>();
+
+  /** Whether this peer's camera may be on, as the tile reads it:
+   *  `peerCameraMayBeOn` over `expectedPeerCamera` (unknown counts as on;
+   *  our own receive-video switch off counts as off). Read by room-view's
+   *  video-off strip (`partitionVideoOff`, room/layout.ts). */
+  peerCameraMayBeOn(peerB64: AgentPubKeyB64): boolean {
+    return peerCameraMayBeOn(this._expectedPeerCamera(peerB64));
+  }
 
   /** `expectedPeerCamera` over the peer's payload and our own switch. */
   private _expectedPeerCamera(peerB64: AgentPubKeyB64): boolean | undefined {

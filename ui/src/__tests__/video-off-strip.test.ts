@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+/**
+ * The video-off strip (spec 2026-12-19, section 4). `partitionVideoOff`
+ * (room/layout.ts) is the ONE decision of which peers leave the grid for
+ * the strip; the room view renders it and counts only the grid.
+ */
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { render } from 'lit';
+import { writable } from '@holochain-open-dev/stores';
+import { encodeHashToBase64 } from '@holochain/client';
+import { partitionVideoOff } from '../room/layout';
+import '../room/room-view';
+
+describe('partitionVideoOff', () => {
+  const table: Array<{
+    name: string;
+    input: Parameters<typeof partitionVideoOff>[0];
+    want: ReturnType<typeof partitionVideoOff>;
+  }> = [
+    {
+      name: 'strip off: every peer stays in the grid',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: false, speaker: undefined },
+      want: { grid: ['A', 'B'], strip: [] },
+    },
+    {
+      name: 'on, A has video, B off: B goes to the strip',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: true, speaker: undefined },
+      want: { grid: ['A'], strip: ['B'] },
+    },
+    {
+      name: 'on, nobody has video: the normal grid and no strip',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, speaker: undefined },
+      want: { grid: ['A', 'B'], strip: [] },
+    },
+    {
+      name: 'on, the speaker B with the camera off stays in the grid; the other camera-off peers go to the strip',
+      input: { tiles: ['A', 'B', 'C'], cameraMayBeOn: { A: false, B: false, C: false }, stripOn: true, speaker: 'B' },
+      want: { grid: ['B'], strip: ['A', 'C'] },
+    },
+    {
+      name: 'the speaker with video and another peer with video: both in the grid',
+      input: { tiles: ['A', 'B', 'C'], cameraMayBeOn: { A: true, B: true, C: false }, stripOn: true, speaker: 'B' },
+      want: { grid: ['A', 'B'], strip: ['C'] },
+    },
+    {
+      name: 'unknown cameraOn (peerCameraMayBeOn true) stays in the grid',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: true, B: false }, stripOn: true, speaker: undefined },
+      want: { grid: ['A'], strip: ['B'] },
+    },
+    {
+      name: 'a peer missing from cameraMayBeOn counts as may-be-on',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { B: false }, stripOn: true, speaker: undefined },
+      want: { grid: ['A'], strip: ['B'] },
+    },
+    {
+      name: 'order inside each list follows tiles',
+      input: {
+        tiles: ['D', 'A', 'C', 'B'],
+        cameraMayBeOn: { A: false, B: true, C: true, D: false },
+        stripOn: true,
+        speaker: undefined,
+      },
+      want: { grid: ['C', 'B'], strip: ['D', 'A'] },
+    },
+    {
+      name: 'a speaker who is not a grid peer does not keep the strip on',
+      input: { tiles: ['A', 'B'], cameraMayBeOn: { A: false, B: false }, stripOn: true, speaker: 'Z' },
+      want: { grid: ['A', 'B'], strip: [] },
+    },
+  ];
+
+  it.each(table)('$name', ({ input, want }) => {
+    expect(partitionVideoOff(input)).toEqual(want);
+  });
+});
+
+const myPubKey = new Uint8Array(39).fill(1);
+const ME = encodeHashToBase64(myPubKey);
+const A = encodeHashToBase64(new Uint8Array(39).fill(2));
+const B = encodeHashToBase64(new Uint8Array(39).fill(3));
+const C = encodeHashToBase64(new Uint8Array(39).fill(4));
+
+const conv = (micMuted: boolean) => ({
+  conversation: { moduleId: 'conversation', active: true, payload: JSON.stringify({ micMuted }), updatedAt: 1 },
+});
+
+function makeRoomView(cameraOn: Record<string, boolean>): any {
+  const el = document.createElement('room-view') as any;
+  el.streamsStore = {
+    _myModuleStates: writable({}),
+    _peerModuleStates: writable({}),
+    _screenShareConnectionsIncoming: writable({}),
+    clock: { now: () => 0 },
+    phantomAgents: () => [],
+    disconnect: vi.fn(),
+    setSpeakerTracking: vi.fn(),
+    peerCameraMayBeOn: (k: string) => cameraOn[k] !== false,
+    isSoftMuted: () => false,
+    toggleSoftMute: vi.fn(),
+    peerTileFor: () => ({ audio: 'flowing', quality: 'good' }),
+  };
+  el.roomStore = { client: { client: { myPubKey } } };
+  el._host = { kind: 'standalone' };
+  el._myModuleStates = { value: {} };
+  el._peerModuleStates = { value: { [A]: conv(false), [B]: conv(true), [C]: conv(false) } };
+  el._presentPeers = { value: [A, B, C] };
+  el._speaker = { value: undefined };
+  el._agentJoinedAt = { value: undefined };
+  return el;
+}
+
+afterEach(() => window.localStorage.clear());
+
+describe('the video-off strip row of the view settings menu', () => {
+  it('toggles presence:videoOffStrip', () => {
+    const el = makeRoomView({});
+    const host = document.createElement('div');
+    render(el._renderViewSettingsMenu(), host);
+    const row = host.querySelector('.video-off-strip-option') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.getAttribute('aria-checked')).toBe('false');
+    row.click();
+    expect(window.localStorage.getItem('presence:videoOffStrip')).toBe('true');
+    expect(el._videoOffStripOn).toBe(true);
+    render(el._renderViewSettingsMenu(), host);
+    expect(row.getAttribute('aria-checked')).toBe('true');
+    row.click();
+    expect(window.localStorage.getItem('presence:videoOffStrip')).toBe('false');
+    expect(el._videoOffStripOn).toBe(false);
+  });
+
+  it('reads the stored setting (default off)', () => {
+    expect(makeRoomView({})._videoOffStripOn).toBe(false);
+    window.localStorage.setItem('presence:videoOffStrip', 'true');
+    expect(makeRoomView({})._videoOffStripOn).toBe(true);
+  });
+});
+
+describe('the video-off strip in the room', () => {
+  function stripRoom() {
+    // A has video, B and C have the camera off.
+    const el = makeRoomView({ [A]: true, [B]: false, [C]: false });
+    el._videoOffStripOn = true;
+    el._selfViewChoice = 'grid';
+    return el;
+  }
+
+  it('renders one avatar, the mute icon and a level meter per strip peer', () => {
+    const el = stripRoom();
+    const host = document.createElement('div');
+    render(el._renderVideoOffStrip(), host);
+    const strip = host.querySelector('.video-off-strip') as HTMLElement;
+    expect(strip).not.toBeNull();
+    const items = Array.from(strip.querySelectorAll<HTMLElement>('.video-off-strip-item'));
+    expect(items.map(i => i.dataset.agent)).toEqual([B, C]);
+    expect(strip.querySelectorAll('agent-avatar').length).toBe(2);
+    // The conversation module's mic icon (muted for B, on for C).
+    const micTitle = (i: HTMLElement) => i.querySelector('sl-icon')?.getAttribute('title') ?? '';
+    expect(micTitle(items[0])).toMatch(/^Muted/);
+    expect(micTitle(items[1])).toMatch(/^Mic on/);
+    // Only the mic icon: no connection controls in the strip.
+    expect(items[0].querySelectorAll('sl-icon').length).toBe(1);
+    expect(strip.querySelectorAll('audio-level-meter').length).toBe(2);
+    // The own tile is never in the strip.
+    expect(items.some(i => i.dataset.agent === ME)).toBe(false);
+  });
+
+  it('the grid holds only the grid peers, and _tileCount counts them', () => {
+    const el = stripRoom();
+    expect(el._gridPeers()).toEqual([A]);
+    // A + the own tile.
+    expect(el._tileCount()).toBe(2);
+    el._videoOffStripOn = false; // control
+    expect(el._gridPeers()).toEqual([A, B, C]);
+    expect(el._tileCount()).toBe(4);
+  });
+
+  it('nobody has video: no strip, the normal grid', () => {
+    const el = makeRoomView({ [A]: false, [B]: false, [C]: false });
+    el._videoOffStripOn = true;
+    const host = document.createElement('div');
+    render(el._renderVideoOffStrip(), host);
+    expect(host.querySelector('.video-off-strip')).toBeNull();
+    expect(el._gridPeers()).toEqual([A, B, C]);
+  });
+
+  it('the speaker (from the speaker view) stays in the grid with the camera off', () => {
+    const el = makeRoomView({ [A]: false, [B]: false, [C]: false });
+    el._videoOffStripOn = true;
+    el._speakerViewOn = true;
+    el._speaker = { value: B };
+    expect(el._gridPeers()).toEqual([B]);
+    expect(el._videoOffPartition().strip).toEqual([A, C]);
+  });
+
+  it('a hand-maximized peer is not the speaker: it goes to the strip by its camera', () => {
+    const el = makeRoomView({ [A]: true, [B]: false, [C]: false });
+    el._videoOffStripOn = true;
+    el._speakerViewOn = true;
+    el._speaker = { value: A };
+    el.toggleMaximized(B);
+    expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [B, C] });
+  });
+
+  it('the room renders the strip under .videos-container and grid tiles only for grid peers', () => {
+    const el = stripRoom();
+    el._renderPeerTile = (k: string) => {
+      const d = document.createElement('div');
+      d.className = 'stub-tile';
+      d.dataset.agent = k;
+      return d;
+    };
+    el._renderSelfTile = () => '';
+    el._renderPhantomTile = () => '';
+    el.renderToggles = () => '';
+    el.renderAttachmentPanel = () => '';
+    el.renderAttachmentButton = () => '';
+    el._renderHearthImage = () => '';
+    el._renderTranscriptionPane = () => '';
+    el._renderTranscriptionRequestPrompt = () => '';
+    el._carrierBannerText = () => '';
+    el._systemAudioNoticeText = () => '';
+    el.roomName = () => '';
+    el._getActiveShares = () => [];
+    el._getVisibleShares = () => [];
+    const host = document.createElement('div');
+    render(el.render(), host);
+    const tiles = Array.from(host.querySelectorAll<HTMLElement>('.videos-container .stub-tile'));
+    expect(tiles.map(t => t.dataset.agent)).toEqual([A]);
+    const container = host.querySelector('.videos-container') as HTMLElement;
+    const strip = host.querySelector('.video-off-strip') as HTMLElement;
+    expect(strip).not.toBeNull();
+    expect(container.contains(strip)).toBe(false);
+    expect(container.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container.classList.contains('with-video-off-strip')).toBe(true);
+  });
+});
