@@ -29,6 +29,8 @@ import {
   mdiCubeOutline,
   mdiPaperclip,
   mdiPhoneHangup,
+  mdiArrowCollapse,
+  mdiArrowExpand,
   mdiPencilCircleOutline,
   mdiSubtitlesOutline,
   mdiVideo,
@@ -228,6 +230,20 @@ export class RoomView extends LitElement {
   /** The room's Hearth, from room-container; undefined when it is off. */
   @property({ attribute: false })
   hearth: RoomHearth | undefined;
+
+  /** The minimized call's frame (spec 2026-12-19, section 5): one tile
+   *  (decideLayoutMaximized with compact) and three buttons, mute, expand
+   *  and leave. Set by room-container; reflected so CSS can hide the rest. */
+  @property({ type: Boolean, reflect: true })
+  compact = false;
+
+  /** The host lets this call minimize: the toolbar shows `.minimize-call`. */
+  @property({ type: Boolean })
+  canMinimize = false;
+
+  /** Whether the side panel was open when the frame went compact, so
+   *  expanding opens it again. */
+  private _panelOpenBeforeCompact = false;
 
   /** The host's save of a received Hearth file; absent where the host has none. */
   @property({ attribute: false })
@@ -533,19 +549,28 @@ export class RoomView extends LitElement {
     this.streamsStore.setSpeakerTracking('speaker-view', this._speakerViewOn);
   }
 
+  /** The compact frame shows the speaker whatever the setting, so it asks
+   *  for tracking of its own while compact. */
+  _syncMinimizedTracking() {
+    this.streamsStore.setSpeakerTracking('minimized', this.compact);
+  }
+
   /** The maximized tile in effect and why: the decideLayoutMaximized
    *  authority (layout.ts) over this element's live inputs. The hand
    *  state (_maximizedVideo) stays apart, so un-maximizing by hand
    *  returns to the speaker. */
   _layoutMaximizedDecision(): LayoutMaximized {
-    const compact = false; // the compact frame (minimized call) comes later
+    const compact = this.compact;
     return decideLayoutMaximized({
       hand: this._maximizedVideo,
       speakerViewOn: this._speakerViewOn,
       compact,
       speaker: this._speaker.value,
       visibleShareCount: this._getVisibleShares().length,
-      firstTile: compact ? this._orderedTiles()[0]?.pubkey : undefined,
+      // The first peer in tile order: a phantom is not in the call.
+      firstTile: compact
+        ? this._orderedTiles().find(t => t.kind === 'present')?.pubkey
+        : undefined,
     });
   }
 
@@ -580,7 +605,8 @@ export class RoomView extends LitElement {
     return partitionVideoOff({
       tiles,
       cameraMayBeOn,
-      stripOn: this._videoOffStripOn,
+      // The compact frame renders no strip.
+      stripOn: this._videoOffStripOn && !this.compact,
       keepInGrid: layout.id !== OWN_TILE_ID ? layout.id : undefined,
     });
   }
@@ -896,6 +922,19 @@ export class RoomView extends LitElement {
 
   willUpdate(changed: Map<string, unknown>) {
     if (changed.has('hearth') && this.isConnected) this._syncHearthUnread();
+    if (changed.has('compact')) {
+      const wasCompact = changed.get('compact') === true;
+      if (this.compact && !wasCompact) {
+        // The frame has no side panel; expanding opens it again.
+        this._panelOpenBeforeCompact = this._showAttachmentsPanel;
+        this._showAttachmentsPanel = false;
+      } else if (!this.compact && wasCompact) {
+        if (this._panelOpenBeforeCompact) this._showAttachmentsPanel = true;
+        this._panelOpenBeforeCompact = false;
+      }
+      // Not on the first update with compact off: nothing to release.
+      if (this.compact || wasCompact) this._syncMinimizedTracking();
+    }
     // The Hearth's settings close with its tab.
     if (
       this._hearthSettingsOpen &&
@@ -2030,6 +2069,7 @@ export class RoomView extends LitElement {
       // tile then floats as a thumbnail, unless it is that tile.
       speakerViewActive:
         layout.id !== undefined && layout.source !== 'hand' && layout.id !== OWN_TILE_ID,
+      ownIsFrameTile: this.compact && layout.id === OWN_TILE_ID,
     });
   }
 
@@ -2257,6 +2297,7 @@ export class RoomView extends LitElement {
     this.removeEventListener('click', this.sideClickListener);
     // Before the disconnect: setSpeakerTracking is a no-op after it.
     this.streamsStore.setSpeakerTracking('speaker-view', false);
+    this.streamsStore.setSpeakerTracking('minimized', false);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
     // controllers — without it every StoreSubscriber on this element
@@ -3624,6 +3665,81 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** The microphone toggle: the toolbar's mic button and the compact
+   *  frame's mute button. */
+  async _toggleMic() {
+    if (this._micOn) {
+      await this.streamsStore.audioOff();
+    } else {
+      await this.streamsStore.audioOn(true);
+    }
+  }
+
+  /** The minimize button, beside Leave, when the host lets the call
+   *  minimize (`canMinimize`). Fires `minimize-call`. */
+  private _renderMinimizeButton() {
+    if (!this.canMinimize) return html``;
+    const minimize = () =>
+      this.dispatchEvent(new CustomEvent('minimize-call', { bubbles: true, composed: true }));
+    return html`
+      <sl-tooltip content="${msg('Minimize call')}" hoist>
+        <div
+          class="toggle-btn minimize-call"
+          tabindex="0"
+          role="button"
+          aria-label=${msg('Minimize call')}
+          @click=${minimize}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') minimize();
+          }}
+        >
+          <sl-icon class="toggle-btn-icon" .src=${wrapPathInSvg(mdiArrowCollapse)}></sl-icon>
+        </div>
+      </sl-tooltip>
+    `;
+  }
+
+  /** The compact frame's controls: mute, expand, leave, and a badge while
+   *  a share is on (the frame keeps the speaker; expanding shows the share). */
+  private _renderCompactControls() {
+    const sharing = this._getActiveShares().length > 0;
+    const micOn = this._micOn;
+    const expand = () =>
+      this.dispatchEvent(new CustomEvent('expand-call', { bubbles: true, composed: true }));
+    return html`
+      ${sharing
+        ? html`<div class="compact-share-badge secondary-font">${msg('Sharing')}</div>`
+        : html``}
+      <div class="compact-controls">
+        <button
+          class="compact-btn compact-mute ${micOn ? '' : 'btn-off'}"
+          aria-label=${micOn ? msg('Turn Audio Off') : msg('Turn Audio On')}
+          title=${micOn ? msg('Turn Audio Off') : msg('Turn Audio On')}
+          @click=${() => this._toggleMic()}
+        >
+          <sl-icon .src=${wrapPathInSvg(micOn ? mdiMicrophone : mdiMicrophoneOff)}></sl-icon>
+        </button>
+        <button
+          class="compact-btn compact-expand"
+          aria-label=${msg('Expand call')}
+          title=${msg('Expand call')}
+          @click=${expand}
+        >
+          <sl-icon .src=${wrapPathInSvg(mdiArrowExpand)}></sl-icon>
+        </button>
+        <button
+          class="compact-btn compact-leave"
+          aria-label=${msg('Leave Call')}
+          title=${msg('Leave Call')}
+          ?disabled=${this._quitting}
+          @click=${() => this.quitRoom()}
+        >
+          <sl-icon .src=${wrapPathInSvg(mdiPhoneHangup)}></sl-icon>
+        </button>
+      </div>
+    `;
+  }
+
   /** The microphone button with its chevron menu. */
   _renderMicButton() {
     return html`
@@ -3639,21 +3755,9 @@ export class RoomView extends LitElement {
             )}"
             title="${this._intentDiff('mic')?.copy ?? ''}"
             tabindex="0"
-            @click=${async () => {
-              if (this._micOn) {
-                await this.streamsStore.audioOff();
-              } else {
-                await this.streamsStore.audioOn(true);
-              }
-            }}
+            @click=${() => this._toggleMic()}
             @keypress=${async (e: KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                if (this._micOn) {
-                  await this.streamsStore.audioOff();
-                } else {
-                  await this.streamsStore.audioOn(true);
-                }
-              }
+              if (e.key === 'Enter') await this._toggleMic();
             }}
           >
             <sl-icon
@@ -3800,6 +3904,7 @@ export class RoomView extends LitElement {
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
         </div>
+        ${this._renderMinimizeButton()}
         ${this._renderLeaveButton()}
       </div>
       ${this._showMoreSheet ? this._renderMoreSheet() : html``}
@@ -3899,6 +4004,8 @@ export class RoomView extends LitElement {
         ${this._renderConnectionButton()}
 
         ${this._renderSettingsButton()}
+
+        ${this._renderMinimizeButton()}
 
         ${this._renderLeaveButton()}
       </div>
@@ -5413,6 +5520,9 @@ export class RoomView extends LitElement {
     const autoGrid = !splitMode && !layoutMaximized;
     const videoOff = this._videoOffPartition();
     const inStrip = new Set(videoOff.strip);
+    // The minimized call's frame: one tile and its three buttons; no
+    // toolbar, side panel, room name, banners or transcription pane.
+    const compact = this.compact;
     return html`
       <div
         class="custom-log-dialog"
@@ -5455,6 +5565,7 @@ export class RoomView extends LitElement {
           </div>
         </div>
       </div>
+      ${compact ? html`` : html`
       ${this._renderTranscriptionPane()}
       <div class="row center-content room-name">
         ${this.private
@@ -5487,6 +5598,7 @@ export class RoomView extends LitElement {
           ? html`<div class="carrier-banner system-audio-banner">${notice}</div>`
           : html``;
       })()}
+      `}
       <div
         class="videos-container${splitMode ? ' split-mode' : ''}${autoGrid
           ? ' auto-grid'
@@ -5549,18 +5661,18 @@ export class RoomView extends LitElement {
           : undefined}
         </div>
       </div>
-      ${this._renderVideoOffStrip(videoOff.strip)}
-      ${this._selfPlacement() === 'thumbnail' ? this._renderSelfTile() : html``}
-      ${this.renderToggles()}
+      ${compact ? this._renderCompactControls() : this._renderVideoOffStrip(videoOff.strip)}
+      ${this._selfPlacement() === 'thumbnail' && !compact ? this._renderSelfTile() : html``}
+      ${compact ? html`` : this.renderToggles()}
       <!-- Always mounted, so the panel slides: the dock clips the slide,
            which moves in from the right when the panel opens. -->
       <div class="side-panel-dock ${this._showAttachmentsPanel ? 'open' : ''}">
         <div class="side-panel-slide">
-          ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
+          ${this._showAttachmentsPanel && !compact ? this.renderAttachmentPanel() : undefined}
         </div>
       </div>
-      ${this._renderHearthImage()}
-      ${this._showAttachmentsPanel
+      ${compact ? undefined : this._renderHearthImage()}
+      ${this._showAttachmentsPanel || compact
         ? undefined
         : this.renderAttachmentButton(splitMode ? 'room-split' : 'room')}
 
@@ -5598,6 +5710,70 @@ export class RoomView extends LitElement {
       }
       :host([side-panel-dragging]) {
         --side-panel-slide-time: 0s;
+      }
+
+      /* The minimized call's frame (compact): the one tile fills the host
+         and the three buttons float over its bottom. No toolbar to keep
+         free; shares and the side panel are not shown (render() leaves
+         out the rest). */
+      :host([compact]) {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        padding-right: 0;
+        --toolbar-reserve: 0px;
+      }
+      :host([compact]) .screen-share-panel,
+      :host([compact]) .side-panel-dock {
+        display: none;
+      }
+      .compact-controls {
+        position: absolute;
+        bottom: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 8px;
+        z-index: 5;
+      }
+      .compact-btn {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      .compact-btn sl-icon {
+        width: 20px;
+        height: 20px;
+      }
+      .compact-btn.btn-off {
+        background: rgba(170, 30, 30, 0.8);
+      }
+      .compact-btn.compact-leave {
+        background: #b71c1c;
+      }
+      .compact-btn:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .compact-share-badge {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        z-index: 5;
+        padding: 2px 8px;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+        font-size: 12px;
+        pointer-events: none;
       }
       @media (prefers-reduced-motion: reduce) {
         :host {

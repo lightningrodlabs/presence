@@ -206,7 +206,7 @@ describe('speaker tracking follows the element', () => {
     el.streamsStore.disconnect = vi.fn(() => order.push('disconnect'));
     el.disconnectedCallback();
     expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('speaker-view', false);
-    expect(order).toEqual(['tracking', 'disconnect']);
+    expect(order).toEqual(['tracking', 'tracking', 'disconnect']); // speaker-view, minimized
   });
 
   it('_syncSpeakerTracking asks for tracking when the setting is on', () => {

@@ -83,6 +83,14 @@ describe('RoomView.disconnectedCallback (leaks 1–3)', () => {
       'room-view-disconnectedCallback'
     );
   });
+
+  it('releases both speaker-tracking wants (speaker view and the compact frame)', () => {
+    const el = makeRoomView();
+    el.compact = true;
+    el.disconnectedCallback();
+    expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('speaker-view', false);
+    expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('minimized', false);
+  });
 });
 
 describe('RoomView intent-diff subscription (Task 6)', () => {

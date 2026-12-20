@@ -64,6 +64,15 @@ export class RoomContainer extends LitElement {
   @property()
   wal!: WAL;
 
+  /** The minimized call's frame: passed to room-view, which then shows
+   *  one tile and three buttons (RoomView.compact). */
+  @property({ type: Boolean, reflect: true })
+  compact = false;
+
+  /** The host lets this call minimize (RoomView.canMinimize). */
+  @property({ type: Boolean })
+  canMinimize = false;
+
   @state()
   _private = false;
 
@@ -283,6 +292,8 @@ export class RoomContainer extends LitElement {
     return html`
       <room-view
         ?private=${this._private}
+        .compact=${this.compact}
+        .canMinimize=${this.canMinimize}
         .wal=${this.wal}
         .hearth=${this.roomHearth}
         .saveFile=${this._host.saveFile

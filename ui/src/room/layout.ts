@@ -146,7 +146,11 @@ export function selfTilePlacement(input: {
    *  the own one: a full-size own tile shows as a thumbnail meanwhile
    *  (spec 2026-12-19, section 3, the builder's choice). */
   speakerViewActive: boolean;
+  /** The compact frame (minimized call) shows the own tile, because the
+   *  user is alone: it is the frame's one tile whatever the self view. */
+  ownIsFrameTile?: boolean;
 }): SelfTilePlacement {
+  if (input.ownIsFrameTile) return 'grid';
   if (input.selfView === 'hidden') return 'hidden';
   if (input.speakerViewActive) return 'thumbnail';
   if (input.selfView === 'thumbnail' && input.otherTileCount > 0) return 'thumbnail';
