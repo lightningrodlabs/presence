@@ -246,7 +246,7 @@ describe('hidden shares and the room layout (review I3, I4)', () => {
 
   it('split mode counts visible shares (source pin)', () => {
     const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
-    expect(src).toMatch(/const splitMode = this\._getVisibleShares\(\)\.length > 0 && !this\._maximizedVideo;/);
+    expect(src).toMatch(/const splitMode = this\._getVisibleShares\(\)\.length > 0 && !layoutMaximized;/);
   });
 });
 

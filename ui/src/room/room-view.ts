@@ -8,7 +8,7 @@ import {
   EntryHash,
 } from '@holochain/client';
 
-import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
+import { AsyncStatus, StoreSubscriber, derived } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
   mdiForumOutline,
@@ -116,6 +116,8 @@ import {
   gridTileCount,
   selfTilePlacement,
   decideSelfViewMode,
+  decideLayoutMaximized,
+  type LayoutMaximized,
   type SelfViewMode,
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
@@ -499,6 +501,54 @@ export class RoomView extends LitElement {
     () => this.streamsStore.intentDiffs,
     () => [this.streamsStore]
   );
+
+  /** The speaker view's floor holder (StreamsStore.speaker). Sampled only
+   *  while some wanter asked for tracking (_syncSpeakerTracking). The store
+   *  emits on every sample (its confidence moves); the derived id emits
+   *  only when the holder changes, so the room does not re-render 10 times
+   *  a second. */
+  _speaker = new StoreSubscriber(
+    this,
+    () => derived(this.streamsStore.speaker, s => s.speaker),
+    () => [this.streamsStore]
+  );
+
+  /** The device setting `presence:speakerView`: the room shows the
+   *  speaker's tile alone (decideLayoutMaximized). */
+  @state()
+  _speakerViewOn = readLocalStorage<boolean>('presence:speakerView', false) === true;
+
+  _setSpeakerView(on: boolean) {
+    this._speakerViewOn = on;
+    writeLocalStorage('presence:speakerView', on);
+    this._syncSpeakerTracking();
+  }
+
+  /** Ask the store to sample the speaker while the setting is on. */
+  _syncSpeakerTracking() {
+    this.streamsStore.setSpeakerTracking('speaker-view', this._speakerViewOn);
+  }
+
+  /** The maximized tile in effect and why: the decideLayoutMaximized
+   *  authority (layout.ts) over this element's live inputs. The hand
+   *  state (_maximizedVideo) stays apart, so un-maximizing by hand
+   *  returns to the speaker. */
+  _layoutMaximizedDecision(): LayoutMaximized {
+    const compact = false; // the compact frame (minimized call) comes later
+    return decideLayoutMaximized({
+      hand: this._maximizedVideo,
+      speakerViewOn: this._speakerViewOn,
+      compact,
+      speaker: this._speaker.value,
+      visibleShareCount: this._getVisibleShares().length,
+      firstTile: compact ? this._orderedTiles()[0]?.pubkey : undefined,
+    });
+  }
+
+  /** The id every layout read uses in place of _maximizedVideo. */
+  _layoutMaximized(): string | undefined {
+    return this._layoutMaximizedDecision().id;
+  }
 
   /** The stored "Self view" choice (`presence:selfView`), or null until the
    *  user picks one. Read through `_selfView`. */
@@ -1610,6 +1660,7 @@ export class RoomView extends LitElement {
     window.addEventListener('resize', this._onWindowResize);
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
+    this._syncSpeakerTracking();
     this._probeAsrAvailability();
     // Relay controller-level transcription errors to the error overlay.
     // The controller writes `lastError` on any failure path (session
@@ -1795,10 +1846,22 @@ export class RoomView extends LitElement {
     }
   }
 
+  /** The maximized id at the last updated(), to see a speaker change. */
+  private _lastLayoutMaximized: string | undefined;
+
   updated(changedProperties: Map<string, unknown>) {
     // Re-apply video srcObjects after maximize/minimize, which destroys video
     // rendering context via the display:contents transition.
-    if (changedProperties.has('_maximizedVideo') || changedProperties.has('_hiddenShares')) {
+    // The speaker view changes the maximized tile with no property of its
+    // own changing, so the id in effect is compared too.
+    const layoutMaximized = this._layoutMaximized();
+    const layoutChanged = layoutMaximized !== this._lastLayoutMaximized;
+    this._lastLayoutMaximized = layoutMaximized;
+    if (
+      changedProperties.has('_maximizedVideo') ||
+      changedProperties.has('_hiddenShares') ||
+      layoutChanged
+    ) {
       setTimeout(() => this._reapplyVideoStreams(), MAXIMIZE_REAPPLY_DELAY_MS);
     }
     this._pruneHiddenShares();
@@ -1918,16 +1981,21 @@ export class RoomView extends LitElement {
     const peers = this._visiblePeers().length;
     const phantoms = this.streamsStore.phantomAgents().length;
     const shares = this._getVisibleShares().length;
+    const layout = this._layoutMaximizedDecision();
     return selfTilePlacement({
       selfView: this._selfView,
       otherTileCount: peers + phantoms + shares,
+      // The speaker (or the compact frame's tile) fills the room; the own
+      // tile then floats as a thumbnail, unless it is that tile.
+      speakerViewActive:
+        layout.id !== undefined && layout.source !== 'hand' && layout.id !== 'my-own-stream',
     });
   }
 
   private _updateGrid() {
     // Every layout (grid, split, a maximized tile) ends above the toolbar.
     const measuredReserve = this._updateToolbarReserve();
-    if (this._maximizedVideo || this._getVisibleShares().length > 0) {
+    if (this._layoutMaximized() || this._getVisibleShares().length > 0) {
       this._setGrid(0, 0);
       if (this._fillTiles) this._fillTiles = false;
       return;
@@ -2144,6 +2212,8 @@ export class RoomView extends LitElement {
       this.hearth?.setVisible(false);
     }
     this.removeEventListener('click', this.sideClickListener);
+    // Before the disconnect: setSpeakerTracking is a no-op after it.
+    this.streamsStore.setSpeakerTracking('speaker-view', false);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
     // controllers — without it every StoreSubscriber on this element
@@ -2152,8 +2222,9 @@ export class RoomView extends LitElement {
   }
 
   idToLayout(id: string, isShared: boolean = false) {
-    if (id === this._maximizedVideo) return 'maximized';
-    if (this._maximizedVideo) return 'hidden';
+    const maximized = this._layoutMaximized();
+    if (id === maximized) return 'maximized';
+    if (maximized) return 'hidden';
     // Hidden shares take no room, so they do not count.
     const activeShareCount = this._getVisibleShares().length;
     const hasShared = activeShareCount > 0;
@@ -3301,6 +3372,25 @@ export class RoomView extends LitElement {
                     </div>`,
                     )}
 
+                    <div
+                      class="audio-source column speaker-view-option"
+                      role="menuitemcheckbox"
+                      aria-checked=${this._speakerViewOn ? 'true' : 'false'}
+                      tabindex="0"
+                      style="margin-top: 6px;"
+                      @click=${() => this._setSpeakerView(!this._speakerViewOn)}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this._setSpeakerView(!this._speakerViewOn);
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._speakerViewOn ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Speaker view')}</div>
+                      </div>
+                    </div>
+
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('Auto-join')}
                     </div>
@@ -4094,7 +4184,7 @@ export class RoomView extends LitElement {
    * while a tile is maximized.
    */
   private _renderHiddenShareChips() {
-    if (this._maximizedVideo) return html``;
+    if (this._layoutMaximized()) return html``;
     const hidden = this._getActiveShares().filter(s =>
       this._hiddenShares.has(shareMaximizeKey(s.moduleId, s.agentPubKeyB64)),
     );
@@ -5204,10 +5294,11 @@ export class RoomView extends LitElement {
     const hasShared = activeShares.length > 0;
     // Shares this user hid take no room: with every share hidden the room
     // is the plain people grid and the panel holds only the chips.
-    const splitMode = this._getVisibleShares().length > 0 && !this._maximizedVideo;
+    const layoutMaximized = this._layoutMaximized();
+    const splitMode = this._getVisibleShares().length > 0 && !layoutMaximized;
     // Simple people grid (no screen share, not maximized): JS picks the grid
     // shape (--cols/--rows) and CSS sizes tiles in cqw/cqh to maximize area.
-    const autoGrid = !splitMode && !this._maximizedVideo;
+    const autoGrid = !splitMode && !layoutMaximized;
     return html`
       <div
         class="custom-log-dialog"

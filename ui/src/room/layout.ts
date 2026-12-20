@@ -1,3 +1,5 @@
+import type { AgentPubKeyB64 } from '@holochain/client';
+
 /**
  * Pure tile-grid layout math, shared by the live room view and the standalone
  * layout harness so the harness can never drift from production behavior.
@@ -103,10 +105,57 @@ export function decideSelfViewMode(input: {
 export function selfTilePlacement(input: {
   selfView: SelfViewMode;
   otherTileCount: number;
+  /** The speaker view (or the compact frame) maximizes a tile that is not
+   *  the own one: a full-size own tile shows as a thumbnail meanwhile
+   *  (spec 2026-12-19, section 3, the builder's choice). */
+  speakerViewActive: boolean;
 }): SelfTilePlacement {
   if (input.selfView === 'hidden') return 'hidden';
+  if (input.speakerViewActive) return 'thumbnail';
   if (input.selfView === 'thumbnail' && input.otherTileCount > 0) return 'thumbnail';
   return 'grid';
+}
+
+/** The own tile's layout id (room-view.ts). */
+export const OWN_TILE_ID = 'my-own-stream';
+
+/**
+ * The tile the room lays out maximized, and why. `hand`: the user
+ * maximized it. `speaker`: the speaker view (or the compact frame) shows
+ * the floor holder. `compact-fallback`: the compact frame before anyone
+ * spoke shows the first tile in tile order, or the own tile when alone.
+ * `none`: the normal layout.
+ */
+export type LayoutMaximized = {
+  id: string | undefined;
+  source: 'hand' | 'speaker' | 'compact-fallback' | 'none';
+};
+
+/**
+ * The ONE decision of the maximized tile in effect (spec 2026-12-19,
+ * section 3). A hand-maximized tile wins until the user un-maximizes it,
+ * and the hand state stays apart from the speaker so the speaker view
+ * resumes after. The compact frame (a minimized call) always shows a
+ * tile and ignores shares. The full speaker view stands down while any
+ * share is on screen, and shows the normal grid before anyone spoke.
+ */
+export function decideLayoutMaximized(input: {
+  hand: string | undefined;
+  speakerViewOn: boolean;
+  compact: boolean;
+  speaker: AgentPubKeyB64 | undefined;
+  visibleShareCount: number;
+  firstTile: AgentPubKeyB64 | undefined;
+}): LayoutMaximized {
+  if (input.hand !== undefined) return { id: input.hand, source: 'hand' };
+  if (input.compact) {
+    if (input.speaker !== undefined) return { id: input.speaker, source: 'speaker' };
+    return { id: input.firstTile ?? OWN_TILE_ID, source: 'compact-fallback' };
+  }
+  if (input.speakerViewOn && input.visibleShareCount === 0 && input.speaker !== undefined) {
+    return { id: input.speaker, source: 'speaker' };
+  }
+  return { id: undefined, source: 'none' };
 }
 
 /** Column/row shape for n tiles in a W:H box of the given tile aspect. */

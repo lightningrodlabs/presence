@@ -39,8 +39,8 @@ import { makeFakeHearthHost } from '../hearth/hearth-host.testing';
 
 function makeRoomView(): any {
   const el = document.createElement('room-view') as any;
-  // The only store member disconnectedCallback touches.
-  el.streamsStore = { disconnect: vi.fn() };
+  // The only store members disconnectedCallback touches.
+  el.streamsStore = { disconnect: vi.fn(), setSpeakerTracking: vi.fn() };
   return el;
 }
 

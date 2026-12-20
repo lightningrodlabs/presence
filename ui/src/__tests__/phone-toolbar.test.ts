@@ -191,11 +191,11 @@ describe('phoneGridShape', () => {
 
 describe('selfTilePlacement (iOS test build, 2026-12-16: on a phone the own tile took as much room as a peer)', () => {
   it.each([
-    ['thumbnail with others on screen: thumbnail', { selfView: 'thumbnail', otherTileCount: 2 }, 'thumbnail'],
-    ['thumbnail alone in the room: grid, so the own tile fills it', { selfView: 'thumbnail', otherTileCount: 0 }, 'grid'],
-    ['grid: grid', { selfView: 'grid', otherTileCount: 2 }, 'grid'],
-    ['hidden: hidden', { selfView: 'hidden', otherTileCount: 2 }, 'hidden'],
-    ['hidden alone in the room: hidden', { selfView: 'hidden', otherTileCount: 0 }, 'hidden'],
+    ['thumbnail with others on screen: thumbnail', { selfView: 'thumbnail', otherTileCount: 2, speakerViewActive: false }, 'thumbnail'],
+    ['thumbnail alone in the room: grid, so the own tile fills it', { selfView: 'thumbnail', otherTileCount: 0, speakerViewActive: false }, 'grid'],
+    ['grid: grid', { selfView: 'grid', otherTileCount: 2, speakerViewActive: false }, 'grid'],
+    ['hidden: hidden', { selfView: 'hidden', otherTileCount: 2, speakerViewActive: false }, 'hidden'],
+    ['hidden alone in the room: hidden', { selfView: 'hidden', otherTileCount: 0, speakerViewActive: false }, 'hidden'],
   ] as const)('%s', (_name, input, want) => {
     expect(selfTilePlacement(input)).toBe(want);
   });
