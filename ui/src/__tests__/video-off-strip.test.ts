@@ -5,6 +5,8 @@
  * the strip; the room view renders it and counts only the grid.
  */
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { render } from 'lit';
 import { writable } from '@holochain-open-dev/stores';
 import { encodeHashToBase64 } from '@holochain/client';
@@ -144,6 +146,26 @@ describe('the video-off strip row of the view settings menu', () => {
     expect(makeRoomView({})._videoOffStripOn).toBe(false);
     window.localStorage.setItem('presence:videoOffStrip', 'true');
     expect(makeRoomView({})._videoOffStripOn).toBe(true);
+  });
+});
+
+describe('the Layout section of the view settings menu (review M8)', () => {
+  it('titles and rows in order: Layout (Circle, Rectangle, Speaker view, the strip), Self View, Auto-join', () => {
+    const el = makeRoomView({});
+    const host = document.createElement('div');
+    render(el._renderViewSettingsMenu(), host);
+    const titles = Array.from(host.querySelectorAll('.input-source-title')).map(t => t.textContent!.trim());
+    expect(titles.slice(0, 3)).toEqual(['Layout', 'Self View', 'Auto-join']);
+    const shapes = Array.from(host.querySelectorAll<HTMLElement>('.view-shape-option'));
+    expect(shapes.map(r => r.dataset.shape)).toEqual(['circle', 'rectangle']);
+    // The view shape rows are a radio pair, like the Self View rows.
+    expect(shapes.map(r => r.getAttribute('role'))).toEqual(['menuitemradio', 'menuitemradio']);
+    expect(shapes.map(r => r.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    const all = Array.from(host.querySelectorAll<HTMLElement>('.audio-source, .input-source-title'));
+    const idx = (sel: string) => all.findIndex(n => n.matches(sel));
+    expect(idx('.view-shape-option')).toBeLessThan(idx('.speaker-view-option'));
+    expect(idx('.speaker-view-option')).toBeLessThan(idx('.video-off-strip-option'));
+    expect(idx('.video-off-strip-option')).toBeLessThan(idx('.self-view-option'));
   });
 });
 
@@ -339,5 +361,19 @@ describe('the video-off strip in the room', () => {
     expect(container.contains(strip)).toBe(false);
     expect(container.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.classList.contains('with-video-off-strip')).toBe(true);
+  });
+});
+
+describe("the strip's name tooltip colors (review M7)", () => {
+  it('are the one .tooltip-filled definition, not a second copy', () => {
+    const src = readFileSync(join(__dirname, '../room/room-view.ts'), 'utf8');
+    // One definition of the tooltip variables in the file...
+    expect(src.match(/--sl-tooltip-background-color:/g)?.length).toBe(1);
+    // ...whose selector list carries the strip item, so the variables
+    // inherit into agent-avatar's shadow root.
+    const rule = src.match(/([^{}]*)\{[^{}]*--sl-tooltip-background-color:/);
+    const selectors = rule![1].replace(/\/\*[\s\S]*?\*\//g, '').split(',').map(t => t.trim());
+    expect(selectors).toContain('.tooltip-filled');
+    expect(selectors).toContain('.video-off-strip-item');
   });
 });

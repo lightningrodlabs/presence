@@ -3459,7 +3459,10 @@ export class RoomView extends LitElement {
                       ${msg('Layout')}
                     </div>
                     <div
-                      class="audio-source column"
+                      class="audio-source column view-shape-option"
+                      data-shape="circle"
+                      role="menuitemradio"
+                      aria-checked=${this._circleView ? 'true' : 'false'}
                       tabindex="0"
                       @click=${() => {
                         this._circleView = true;
@@ -3482,7 +3485,10 @@ export class RoomView extends LitElement {
                       </div>
                     </div>
                     <div
-                      class="audio-source column"
+                      class="audio-source column view-shape-option"
+                      data-shape="rectangle"
+                      role="menuitemradio"
+                      aria-checked=${!this._circleView ? 'true' : 'false'}
                       tabindex="0"
                       @click=${() => {
                         this._circleView = false;
@@ -3571,7 +3577,6 @@ export class RoomView extends LitElement {
                       </div>
                     </div>`,
                     )}
-
 
                     <div class="input-source-title" style="margin-top: 6px;">
                       ${msg('Auto-join')}
@@ -5786,7 +5791,7 @@ export class RoomView extends LitElement {
         z-index: 5;
       }
       /* In the 180px circle frame the row (124px) must sit where the
-         circle is wide enough: its lower edge 61px below the centre. */
+         circle is wide enough: its lower edge 60px below the centre. */
       .compact-controls.circle {
         bottom: 30px;
       }
@@ -5830,10 +5835,17 @@ export class RoomView extends LitElement {
         pointer-events: none;
       }
       /* The circle frame cuts the corners: centred at the top. */
+      /* At 22px from the top the circle is about 118px wide, so a longer
+         translation is cut with an ellipsis, not wrapped or clipped. */
       .compact-share-badge.circle {
         top: 22px;
         left: 50%;
         transform: translateX(-50%);
+        max-width: 110px;
+        box-sizing: border-box;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       @media (prefers-reduced-motion: reduce) {
         :host {
@@ -6340,14 +6352,8 @@ export class RoomView extends LitElement {
         align-items: center;
         flex: none;
         /* The avatar's name tooltip lives in agent-avatar's shadow root,
-           out of reach of .tooltip-filled: the same colors, inherited. */
-        --sl-tooltip-background-color: #c3c9eb;
-        --sl-tooltip-arrow-size: 6px;
-        --sl-tooltip-border-radius: 5px;
-        --sl-tooltip-padding: 4px;
-        --sl-tooltip-font-size: 14px;
-        --sl-tooltip-color: #0d1543;
-        --sl-tooltip-font-family: 'Ubuntu', sans-serif;
+           out of reach of .tooltip-filled: the item takes the same rule
+           (below), and the variables inherit. */
       }
       .video-off-strip-meta {
         align-items: center;
@@ -7916,7 +7922,10 @@ export class RoomView extends LitElement {
         color: #8dff76;
       }
 
-      .tooltip-filled {
+      /* The room's tooltip colors. The video-off strip item carries them
+         too, for the name tooltip in agent-avatar's shadow root. */
+      .tooltip-filled,
+      .video-off-strip-item {
         --sl-tooltip-background-color: #c3c9eb;
         --sl-tooltip-arrow-size: 6px;
         --sl-tooltip-border-radius: 5px;
