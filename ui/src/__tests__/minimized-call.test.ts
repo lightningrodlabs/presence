@@ -24,7 +24,10 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-async function inCall(host: Record<string, unknown> = {}) {
+async function inCall(
+  host: Record<string, unknown> = {},
+  room: { roleName: string; wal?: unknown } = { roleName: 'presence' },
+) {
   const el = document.createElement('presence-app') as any;
   el.host = {
     kind: 'standalone',
@@ -37,7 +40,8 @@ async function inCall(host: Record<string, unknown> = {}) {
   el._pageView = PageView.Home;
   document.body.appendChild(el);
   await el.updateComplete;
-  el._selectedRoleName = 'presence';
+  el._selectedRoleName = room.roleName;
+  el._selectedWal = room.wal;
   await el._enterRoom('uhC0kroom');
   await el.updateComplete;
   const container = el.shadowRoot.querySelector('room-container') as any;
@@ -128,6 +132,25 @@ describe('the minimized call (stand-alone)', () => {
     container.leave = vi.fn(async () => {});
     await el.leaveCurrentRoom();
     expect(container.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it('a room picked in the lobby while minimized does not reach the open call', async () => {
+    const callWal = { hrl: [new Uint8Array(39).fill(3), new Uint8Array(39)] };
+    const { el, container } = await inCall({}, { roleName: 'presence', wal: callWal });
+    expect(container.roleName).toBe('presence');
+    expect(container.wal).toBe(callWal);
+    fire(container, 'minimize-call');
+    await el.updateComplete;
+
+    // A room card's handler sets these before it calls _enterRoom.
+    el._selectedRoleName = 'other-room';
+    el._selectedWal = { hrl: [new Uint8Array(39).fill(4), new Uint8Array(39)] };
+    await el.updateComplete;
+
+    const after = el.shadowRoot.querySelector('room-container');
+    expect(after).toBe(container);
+    expect(after.roleName).toBe('presence');
+    expect(after.wal).toBe(callWal);
   });
 
   it('the minimized frame takes its stored position', async () => {

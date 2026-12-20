@@ -132,6 +132,7 @@ async function callInProgress(opts: { hang?: boolean } = {}) {
   const app = q(root, 'presence-app');
   app._pageView = PageView.Room;
   app._callOpen = true; // a joined call (presence-app's `_callOpen`)
+  app._callRoleName = 'presence'; // the open call's room
   app._selectedRoleName = 'presence';
   await app.updateComplete;
   const container = app.shadowRoot.querySelector('room-container');

@@ -157,6 +157,15 @@ export class PresenceApp extends LitElement {
   @state()
   _callView: 'full' | 'minimized' = 'full';
 
+  /** The open call's room, kept from when the call opened. The call layer
+   *  binds these, never the lobby's `_selectedRoleName`/`_selectedWal`,
+   *  which a room card click changes while the call is minimized. */
+  @state()
+  _callRoleName: RoleName | undefined;
+
+  @state()
+  _callWal: WAL | undefined;
+
   /** The minimized frame's dragged position, kept on the device. */
   @state()
   _minimizedCallPos = readLocalStorage<PanelPos | null>('presence:minimizedCallPos', null);
@@ -599,6 +608,8 @@ export class PresenceApp extends LitElement {
     } else {
       this._callOpen = true;
       this._callView = 'full';
+      this._callRoleName = this._selectedRoleName;
+      this._callWal = this._selectedWal;
     }
     this._pageView = PageView.Room;
   }
@@ -633,6 +644,8 @@ export class PresenceApp extends LitElement {
     this._releaseMinimizedCallDrag();
     this._callOpen = false;
     this._callView = 'full';
+    this._callRoleName = undefined;
+    this._callWal = undefined;
   }
 
   private _minimizeCall(): void {
@@ -696,8 +709,8 @@ export class PresenceApp extends LitElement {
       >
         <room-container
           class="room-container"
-          .roleName=${this._selectedRoleName}
-          .wal=${this._selectedWal}
+          .roleName=${this._callRoleName}
+          .wal=${this._callWal}
           .compact=${minimized}
           .canMinimize=${this._canMinimize}
           @minimize-call=${() => this._minimizeCall()}
