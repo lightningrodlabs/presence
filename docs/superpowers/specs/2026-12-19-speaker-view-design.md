@@ -1,6 +1,6 @@
 # Speaker view, video-off strip and minimized call
 
-Date: 2026-12-19. Status: built on branch `feat/speaker-view` (landing marks below), not merged, final review not yet run.
+Date: 2026-12-19. Status: built on branch `feat/speaker-view` (landing marks below), not merged. The final whole-branch review ran 2026-12-19, and its fix wave was not re-reviewed.
 
 ## Intent
 
@@ -110,7 +110,7 @@ The table must cover these cases:
 
 ### 2. Speaker sampler (store)
 
-*Landing: landed. `setSpeakerTracking(who, on)` arms the sampler for two wanters, `'speaker-view'` and `'minimized'`, and a late call after `disconnect()` arms nothing.**
+*Landing: landed. `setSpeakerTracking(who, on)` arms the sampler for two wanters, `'speaker-view'` and `'minimized'`, and a late call after `disconnect()` arms nothing. A peer this user soft-muted (`_softMutedPeers`) counts as muted in the sample, so it cannot take the speaker view (final review).**
 
 `StreamsStore` gets a `speaker` readable store with the decision's output, and one sampler that runs every `SPEAKER_SAMPLE_INTERVAL_MS` on the injected clock. It runs only while the speaker view is on or the call is minimized, and stops in `disconnect()` (pin it in the disconnect-symmetry test). The sampler's inputs: `_presentPeers` minus self and minus blocked agents, `audioLevelFor`, and each peer's `micMuted`.
 
@@ -120,7 +120,7 @@ Wiring test in `streams-store-wiring.test.ts`: drive levels through the fakes an
 
 ### 3. Speaker view setting (room view)
 
-*Landing: landed with amendments. It is a separate layout input (`decideLayoutMaximized`), not `_maximizedVideo`. Self shows as a thumbnail while the speaker view is on. Hidden-share chips stay under the speaker view (ruling). The Resonance row is not-landed and follows the skin's rebase.**
+*Landing: landed with amendments. It is a separate layout input (`decideLayoutMaximized`), not `_maximizedVideo`. A full-size own tile shows as a thumbnail only while the speaker view or the compact frame actually maximizes another peer's tile (`selfTilePlacement` with `speakerViewActive`): not before anyone spoke in the full view, not under a hand maximize, and not while a share is visible. A hidden own tile stays hidden. Hidden-share chips stay under the speaker view (ruling). The Resonance row is not-landed and follows the skin's rebase.**
 
 A device setting `presence:speakerView` (boolean, default off), with a toggle in the call settings menu, in both looks.
 
@@ -141,7 +141,7 @@ More rules, the designer's call after the builder check:
 
 ### 4. Video-off strip (room view)
 
-*Landing: landed with amendments. The ring that follows the level is the existing level meter. The layout-maximized peer, by any source, stays in the grid (ruling). Strip items have no double-click. The Resonance row is not-landed.**
+*Landing: landed with amendments. The ring that follows the level is the existing level meter. The layout-maximized peer, by any source, stays in the grid (ruling). Strip items have no double-click. When no peer would be left in the grid and none is kept there, nobody moves: the grid stays the normal avatar grid and there is no strip (`partitionVideoOff`). The Resonance row is not-landed.**
 
 A device setting `presence:videoOffStrip` (boolean, default off), toggle in the call settings menu, both looks.
 
@@ -183,7 +183,7 @@ Scope (the room owner's decision, 2026-12-19): the stand-alone app only, in both
 
 ### 6. Leave-to-join confirmation
 
-*Landing: landed with amendments. The selection is read at the click and the latest click wins. The space prompt names "your spaces", because the back control goes to the list of spaces.**
+*Landing: landed with amendments. The selection is read at the click and the latest click wins. The space prompt names "your spaces", because the back control goes to the list of spaces. Only the lobby back control (`_leaveSpace`) asks. The home screen half needs no guard: the home screen replaces `presence-app`, so it cannot show while a call is open. A confirm given while a Leave from the frame is still finalizing waits for that Leave (`RoomView.quitRoom` returns the running Leave) and then joins or opens the spaces (final review I1).**
 
 The check is local to one `presence-app`. Moss room windows are out of scope (section 5), so no cross-window signal is needed.
 
