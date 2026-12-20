@@ -40,3 +40,33 @@ describe('agent-avatar nameTooltip', () => {
     expect(c.querySelector('sl-tooltip')).toBeNull();
   });
 });
+
+/** The wiring in render() (review M3): a real <agent-avatar> over a stub
+ *  ProfilesView whose profile read is complete. */
+describe('<agent-avatar> render() wires the tooltip', () => {
+  async function mounted(opts: { nameTooltip: boolean; avatarMode: string }): Promise<AgentAvatar> {
+    const { readable } = await import('@holochain-open-dev/stores');
+    const el = document.createElement('agent-avatar') as AgentAvatar;
+    el.agentPubKey = new Uint8Array(39).fill(7);
+    el.nameTooltip = opts.nameTooltip;
+    el.store = {
+      config: { avatarMode: opts.avatarMode },
+      profiles: { get: () => readable({ status: 'complete', value: profile }) },
+    } as any;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    return el;
+  }
+
+  it.each(['avatar', 'identicon'])('avatar mode %s: the nickname tooltip renders', async mode => {
+    const el = await mounted({ nameTooltip: true, avatarMode: mode });
+    expect(el.shadowRoot!.querySelector('sl-tooltip')?.getAttribute('content')).toBe('Alice');
+    el.remove();
+  });
+
+  it('control: nameTooltip off renders no tooltip', async () => {
+    const el = await mounted({ nameTooltip: false, avatarMode: 'avatar' });
+    expect(el.shadowRoot!.querySelector('sl-tooltip')).toBeNull();
+    el.remove();
+  });
+});
