@@ -1,5 +1,7 @@
 # Handoff: iOS stand-alone app aborts when a zome host function returns an error
 
+Status: HISTORICAL. This is the diagnosis written before the fix, about the first three reports. The fix, the fourth report, the review and the answers to "Not checked" are in the CLAUDE.md bullet "iOS abort on a host function error".
+
 Date: 2026-12-19. Branch to start from: `main-0.7`. This is a diagnosis, not a fix. Nothing is changed in the repository.
 
 ## Symptom
@@ -12,7 +14,7 @@ Report 3: Crashed three times in a row
 ```
  The app was up for about 27 s, 2.2 s and 2.1 s. So after the first crash, the app crashes at each start.
 
-The three reports are in `~/Downloads/testflight_feedback (1).zip`, `(2).zip` and `(3).zip`. Each holds `crashlog.crash` and `feedback.json`.
+The three reports are TestFlight feedback archives. Each holds `crashlog.crash` and `feedback.json`.
 
 ## Stack (the same in all three reports)
 
@@ -33,7 +35,7 @@ On iOS the conductor runs zomes on wasmer's wasmi backend (an interpreter), beca
 
 `wasmer-7.1.0/src/backend/wasmi/error.rs`, around line 68: `into_wasm_trap` builds the trap message with `format!("🐛{err_ptr:p}")`. The message has no trailing NUL byte. It then calls `wasm_byte_vec_new` and `wasm_trap_new`.
 
-`wasmi_c_api_impl-1.1.0/src/trap.rs:46`:
+`wasmi_c_api_impl-1.1.0/src/trap.rs:51`:
 
 ```rust
 let message = message.as_slice();
