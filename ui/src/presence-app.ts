@@ -12,7 +12,7 @@ import '@fontsource/ubuntu/300.css';
 import '@fontsource/ubuntu/400.css';
 import '@fontsource/ubuntu/500.css';
 import '@fontsource/ubuntu/700.css';
-import { LitElement, PropertyValues, css, html } from 'lit';
+import { LitElement, PropertyValues, css, html, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
@@ -70,6 +70,7 @@ import { exportLogs, clearAllLogs } from './logging';
 import { saveJsonFile, formattedDate, readLocalStorage, writeLocalStorage } from './utils';
 import { startTileDrag } from './room/tile-drag';
 import { clampPanelPosition, type PanelPos } from './room/floating-panel';
+import { MINIMIZED_FRAME_SIZE, type MinimizedFrameShape } from './room/layout';
 import { fetchCloudflareTurnCredentials } from './cloudflare-turn';
 import { DescendentRoom } from './types';
 import { systemClock } from './clock';
@@ -179,8 +180,10 @@ export class PresenceApp extends LitElement {
   @state()
   _minimizedCallPos = readLocalStorage<PanelPos | null>('presence:minimizedCallPos', null);
 
-  /** The frame's last measured size, for keeping it on screen. */
-  private _minimizedCallSize = { w: 320, h: 180 };
+  /** The minimized frame's shape, as room-view sent it with `minimize-call`
+   *  (the tile's shape; room-view's view-shape choice is the one read). */
+  @state()
+  _minimizedShape: MinimizedFrameShape = 'rectangle';
 
   private _releaseMinimizedCallDrag: () => void = () => {};
 
@@ -699,8 +702,9 @@ export class PresenceApp extends LitElement {
     this._callWal = undefined;
   }
 
-  private _minimizeCall(): void {
+  private _minimizeCall(shape: MinimizedFrameShape | undefined): void {
     if (!this._callOpen || !this._canMinimize) return;
+    this._minimizedShape = shape === 'circle' ? 'circle' : 'rectangle';
     this._callView = 'minimized';
     this._pageView = PageView.Home;
   }
@@ -717,10 +721,6 @@ export class PresenceApp extends LitElement {
    *  screen at every render. */
   private _startMinimizedCallDrag(e: PointerEvent): void {
     this._releaseMinimizedCallDrag();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      this._minimizedCallSize = { w: rect.width, h: rect.height };
-    }
     this._releaseMinimizedCallDrag = startTileDrag(e, {
       onMove: pos => {
         this._minimizedCallPos = pos;
@@ -737,13 +737,13 @@ export class PresenceApp extends LitElement {
   private _renderCallLayer() {
     if (!this._callOpen || !this.host) return html``;
     const minimized = this._callView === 'minimized';
-    // The frame takes the tile's shape. The view-shape choice is set in the
-    // full view's menu, so it is read when the call minimizes; the key and
-    // default are room-view's (_circleView).
-    const circle = minimized && readLocalStorage<boolean>('presence:circleView', true) !== false;
+    // The frame takes the tile's shape, which room-view sent with
+    // `minimize-call` (review M4). It is kept on screen at the size of the
+    // shape it shows, not a size measured for another shape (review M5).
+    const circle = minimized && this._minimizedShape === 'circle';
     const pos =
       minimized && this._minimizedCallPos
-        ? clampPanelPosition(this._minimizedCallPos, this._minimizedCallSize, {
+        ? clampPanelPosition(this._minimizedCallPos, MINIMIZED_FRAME_SIZE[this._minimizedShape], {
             w: window.innerWidth,
             h: window.innerHeight,
           })
@@ -768,7 +768,8 @@ export class PresenceApp extends LitElement {
           .wal=${this._callWal}
           .compact=${minimized}
           .canMinimize=${this._canMinimize}
-          @minimize-call=${() => this._minimizeCall()}
+          @minimize-call=${(e: CustomEvent<{ shape?: MinimizedFrameShape }>) =>
+            this._minimizeCall(e.detail?.shape)}
           @expand-call=${() => this._expandCall()}
           @quit-room=${async (e: CustomEvent<{ leaveSettled?: Promise<void> }>) => {
             this._holdLeave(e.detail?.leaveSettled);
@@ -2264,8 +2265,8 @@ export class PresenceApp extends LitElement {
         position: fixed;
         right: calc(16px + env(safe-area-inset-right, 0px));
         bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-        width: 320px;
-        height: 180px;
+        width: ${unsafeCSS(MINIMIZED_FRAME_SIZE.rectangle.w)}px;
+        height: ${unsafeCSS(MINIMIZED_FRAME_SIZE.rectangle.h)}px;
         max-width: calc(100vw - 32px);
         display: flex;
         z-index: 1000;
@@ -2277,8 +2278,8 @@ export class PresenceApp extends LitElement {
       }
       /* Circle view: the frame is the circle the tile is. */
       .call-layer.minimized.circle {
-        width: 180px;
-        height: 180px;
+        width: ${unsafeCSS(MINIMIZED_FRAME_SIZE.circle.w)}px;
+        height: ${unsafeCSS(MINIMIZED_FRAME_SIZE.circle.h)}px;
         border-radius: 50%;
       }
 

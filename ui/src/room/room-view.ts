@@ -132,6 +132,7 @@ import {
   toolbarReserve,
   SIDE_PANEL_DEFAULT_WIDTH,
   placeSidePanel,
+  type MinimizedFrameShape,
 } from './layout';
 import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
@@ -2171,7 +2172,10 @@ export class RoomView extends LitElement {
    *  tiles fill the room (decideTileFill), where every grid tile is a
    *  rectangle. The own thumbnail keeps the view's shape. */
   private _tileIsCircle(inGrid = true): boolean {
-    return this._circleView && !(inGrid && this._fillTiles);
+    // The compact frame never fills (its tile is maximized), so a _fillTiles
+    // left from the full view must not draw one rectangle frame before
+    // _updateGrid clears it (review M4).
+    return this._circleView && !(inGrid && this._fillTiles && !this.compact);
   }
 
   /** Writes `--toolbar-reserve` on the host from the toolbar's measured
@@ -3705,8 +3709,16 @@ export class RoomView extends LitElement {
    *  minimize (`canMinimize`). Fires `minimize-call`. */
   private _renderMinimizeButton() {
     if (!this.canMinimize) return html``;
+    // The frame takes the tile's shape: room-view's view-shape choice is
+    // the ONE read of it, sent with the event (review M4).
     const minimize = () =>
-      this.dispatchEvent(new CustomEvent('minimize-call', { bubbles: true, composed: true }));
+      this.dispatchEvent(
+        new CustomEvent<{ shape: MinimizedFrameShape }>('minimize-call', {
+          detail: { shape: this._circleView ? 'circle' : 'rectangle' },
+          bubbles: true,
+          composed: true,
+        }),
+      );
     return html`
       <sl-tooltip content="${msg('Minimize call')}" hoist>
         <div

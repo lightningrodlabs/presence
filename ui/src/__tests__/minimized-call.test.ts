@@ -78,7 +78,7 @@ describe('the minimized call (stand-alone)', () => {
   it('minimize shows the lobby and keeps the same room-container, compact; expand restores it', async () => {
     const { el, container, disconnect } = await inCall();
 
-    fire(container, 'minimize-call');
+    fire(container, 'minimize-call', { shape: 'circle' });
     await el.updateComplete;
     await container.updateComplete;
     expect(el._pageView).toBe(PageView.Home);
@@ -90,7 +90,7 @@ describe('the minimized call (stand-alone)', () => {
     expect(minimized.hasAttribute('compact')).toBe(true);
     expect(minimized.parentElement.classList.contains('call-layer')).toBe(true);
     expect(minimized.parentElement.classList.contains('minimized')).toBe(true);
-    // Circle view is the default: the frame is a circle.
+    // room-view sent a circle: the frame is a circle.
     expect(minimized.parentElement.classList.contains('circle')).toBe(true);
     expect(disconnect).not.toHaveBeenCalled();
 
@@ -108,12 +108,40 @@ describe('the minimized call (stand-alone)', () => {
   });
 
   it('rectangle view: the minimized frame is not a circle (control)', async () => {
-    window.localStorage.setItem('presence:circleView', 'false');
     const { el, container } = await inCall();
-    fire(container, 'minimize-call');
+    fire(container, 'minimize-call', { shape: 'rectangle' });
     await el.updateComplete;
     expect(container.parentElement.classList.contains('minimized')).toBe(true);
     expect(container.parentElement.classList.contains('circle')).toBe(false);
+  });
+
+  it('the frame shape is the one room-view sends, not a second read of its storage key (review M4)', async () => {
+    window.localStorage.setItem('presence:circleView', 'false');
+    const { el, container } = await inCall();
+    fire(container, 'minimize-call', { shape: 'circle' });
+    await el.updateComplete;
+    expect(container.parentElement.classList.contains('circle')).toBe(true);
+  });
+
+  describe('the frame is kept on screen at the size of the shape it shows (review M5)', () => {
+    const MARGIN = 8; // PANEL_EDGE_MARGIN (floating-panel.ts)
+    async function minimizedAt(shape: 'circle' | 'rectangle', x: number) {
+      window.localStorage.setItem('presence:minimizedCallPos', JSON.stringify({ x, y: 100 }));
+      const { el, container } = await inCall();
+      fire(container, 'minimize-call', { shape });
+      await el.updateComplete;
+      return parseFloat(container.parentElement.style.left);
+    }
+
+    it('a circle at the right edge stays there after a reload', async () => {
+      const x = window.innerWidth - 180 - MARGIN;
+      expect(await minimizedAt('circle', x)).toBe(x);
+    });
+
+    it('a rectangle at the same place is moved in by its own width (control)', async () => {
+      const x = window.innerWidth - 180 - MARGIN;
+      expect(await minimizedAt('rectangle', x)).toBe(window.innerWidth - 320 - MARGIN);
+    });
   });
 
   it('Leave from the compact frame closes the call and the lobby stays', async () => {

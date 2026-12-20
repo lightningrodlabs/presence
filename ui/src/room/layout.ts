@@ -321,3 +321,15 @@ export function placeSidePanel(wanted: number, windowWidth: number): SidePanelPl
   }
   return { mode: 'overlay', width: Math.round(Math.min(w, win)), reason: 'window-too-narrow' };
 }
+
+/** The minimized call frame's shape: the tile's shape, which is the
+ *  view-shape choice (room-view's `_circleView`). room-view sends it with
+ *  `minimize-call`, and presence-app draws the frame from it (review M4). */
+export type MinimizedFrameShape = 'circle' | 'rectangle';
+
+/** The minimized frame's size per shape, in px: presence-app's CSS and its
+ *  on-screen clamp both read it (review M5). A layout size, NOT liveness. */
+export const MINIMIZED_FRAME_SIZE: Record<MinimizedFrameShape, { w: number; h: number }> = {
+  circle: { w: 180, h: 180 },
+  rectangle: { w: 320, h: 180 },
+};

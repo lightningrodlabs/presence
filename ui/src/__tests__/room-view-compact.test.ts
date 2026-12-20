@@ -236,6 +236,16 @@ describe('the compact render', () => {
     expect(renderInto(el).querySelector('.compact-controls')!.classList.contains('circle')).toBe(false);
   });
 
+  it('a filled two-seat circle call minimizes to a circle tile at once, not one rectangle frame first (review M4)', () => {
+    const el = stubRender(makeRoomView());
+    el._circleView = true;
+    el._fillTiles = true; // the full view filled the room with rectangles
+    expect(el._tileIsCircle()).toBe(false); // control: the full view
+    el.compact = true;
+    expect(el._tileIsCircle()).toBe(true);
+    expect(renderInto(el).querySelector('.compact-controls')!.classList.contains('circle')).toBe(true);
+  });
+
   it('does not render the video-off strip', () => {
     const el = stubRender(makeRoomView());
     el.streamsStore.peerCameraMayBeOn = (k: string) => k !== B;
@@ -369,6 +379,21 @@ describe('the minimize button', () => {
     btn.dispatchEvent(new MouseEvent('click'));
     expect(events.length).toBe(1);
     expect(events[0].bubbles && events[0].composed).toBe(true);
+  });
+
+  it('minimize-call carries the frame shape, the view-shape choice (review M4)', () => {
+    const el = stubRender(makeRoomView());
+    el.canMinimize = true;
+    const events: CustomEvent[] = [];
+    const outer = document.createElement('div');
+    outer.addEventListener('minimize-call', e => events.push(e as CustomEvent));
+    outer.appendChild(el);
+    el._circleView = true;
+    el._fillTiles = true; // a filled tile: the frame still follows the choice
+    (toolbar(el).querySelector('.minimize-call') as HTMLElement).dispatchEvent(new MouseEvent('click'));
+    el._circleView = false; // control
+    (toolbar(el).querySelector('.minimize-call') as HTMLElement).dispatchEvent(new MouseEvent('click'));
+    expect(events.map(e => e.detail?.shape)).toEqual(['circle', 'rectangle']);
   });
 
   it('renders in the phone toolbar too', () => {
