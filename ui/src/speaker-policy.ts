@@ -16,13 +16,27 @@ import type { AgentPubKeyB64 } from '@holochain/client';
  * Declared NOT liveness; tune from the `SpeakerSwitch` log.
  */
 export const SPEAKER_LEVEL_THRESHOLD = 0.05;
-/** Steady sound needed before a peer counts as talking. */
+/**
+ * Steady sound needed before a peer counts as talking. Serves the speaker
+ * view's display; NOT liveness.
+ */
 export const SPEAKER_START_MS = 1000;
-/** Quiet needed before the floor holder loses the floor. */
+/**
+ * Quiet needed before the floor holder loses the floor. Serves the speaker
+ * view's display; NOT liveness.
+ */
 export const SPEAKER_QUIET_MS = 3000;
-/** Silence shorter than this does not end a run (gaps between words). */
+/**
+ * Silence shorter than this does not end a run (gaps between words). Serves
+ * the speaker view's display; NOT liveness.
+ */
 export const SPEAKER_GAP_MS = 300;
-/** The sampler's cadence; also the span one sound sample stands for. */
+/**
+ * The sampler's nominal cadence, and the sound a run's first sample stands
+ * for. Time is always read from `sample.now`; a throttled sampler is not
+ * assumed to run at this rate. Serves the speaker view's display; NOT
+ * liveness.
+ */
 export const SPEAKER_SAMPLE_INTERVAL_MS = 100;
 
 export type SpeakerSample = {
@@ -37,7 +51,13 @@ export type SpeakerState = {
    */
   runs: Record<
     AgentPubKeyB64,
-    { runStart: number; lastSound: number; confidence: number }
+    {
+      runStart: number;
+      lastSound: number;
+      /** Sound credited to the run so far (see `decideSpeaker`). */
+      soundMs: number;
+      confidence: number;
+    }
   >;
   holder: AgentPubKeyB64 | undefined;
   heldSince: number | undefined;
@@ -69,9 +89,9 @@ export const initialSpeakerState: SpeakerState = {
 
 type Run = SpeakerState['runs'][AgentPubKeyB64];
 
-/** Sound time of a run: each sound sample stands for one sample interval. */
+/** Sound time of a run. */
 function span(run: Run): number {
-  return run.lastSound - run.runStart + SPEAKER_SAMPLE_INTERVAL_MS;
+  return run.soundMs;
 }
 
 /**
@@ -120,8 +140,21 @@ export function decideSpeaker(
     if (sounding) {
       const run: Run =
         old && runAlive(old, now)
-          ? { ...old, lastSound: now }
-          : { runStart: now, lastSound: now, confidence: 0 };
+          ? {
+              ...old,
+              lastSound: now,
+              // The real gap since the last sound sample, capped so one
+              // sample after a stall cannot jump a run past SPEAKER_START_MS.
+              soundMs:
+                old.soundMs +
+                Math.min(now - old.lastSound, 2 * SPEAKER_SAMPLE_INTERVAL_MS),
+            }
+          : {
+              runStart: now,
+              lastSound: now,
+              soundMs: SPEAKER_SAMPLE_INTERVAL_MS,
+              confidence: 0,
+            };
       const elapsed = span(run);
       let raw = 1;
       if (elapsed < SPEAKER_START_MS) {

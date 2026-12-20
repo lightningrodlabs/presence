@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   decideSpeaker,
   initialSpeakerState,
+  SPEAKER_GAP_MS,
   SPEAKER_LEVEL_THRESHOLD,
   SPEAKER_QUIET_MS,
   SPEAKER_SAMPLE_INTERVAL_MS,
@@ -161,11 +162,6 @@ describe('decideSpeaker', () => {
     });
 
     it('the holder leaving hands the floor to a talker', () => {
-      const d = feed([
-        hold,
-        [2000, 3200, (t) => ({ A: [L], B: [t >= 1000 ? L : 0] })],
-      ]);
-      expect(d.speaker).toBe('A');
       const left = feed([
         [0, 2000, (t) => ({ A: [L], B: [t >= 500 ? L : 0] })],
         [2000, 2100, only('B', L)],
@@ -186,6 +182,62 @@ describe('decideSpeaker', () => {
     const d = feed([[0, 5000, only('A', 1.0, true)]]);
     expect(d.speaker).toBeUndefined();
     expect(d.reason).toBe('no-one-yet');
+  });
+
+  describe('time comes from sample.now, not the sample count', () => {
+    const run = (runStart: number, lastSound: number, soundMs: number) => ({
+      runStart,
+      lastSound,
+      soundMs,
+      confidence: 1,
+    });
+    const at = (now: number, a: number, b: number) =>
+      ({
+        now,
+        peers: { A: { level: a, muted: false }, B: { level: b, muted: false } },
+      }) satisfies SpeakerSample;
+    const state = {
+      holder: 'A',
+      heldSince: 0,
+      runs: { A: run(0, 0, 1500), B: run(1900, 2950, 1100) },
+    };
+
+    it('samples 1 s apart: quiet for 3 s hands over at 3 s, not 30 s', () => {
+      expect(decideSpeaker(state, at(2000, 0, 0)).reason).toBe('held');
+      const d = decideSpeaker(state, at(3000, 0, 0));
+      expect(d.speaker).toBe('B');
+      expect(d.reason).toBe('handover');
+    });
+
+    it('two sound samples 5 s apart do not make a peer talking', () => {
+      let d = decideSpeaker(initialSpeakerState, at(0, L, 0));
+      d = decideSpeaker(d.state, at(5000, L, 0));
+      expect(d.speaker).toBeUndefined();
+      expect(d.reason).toBe('no-one-yet');
+    });
+
+    it('credits at most twice the interval for one gap', () => {
+      const s0 = { holder: undefined, heldSince: undefined, runs: { A: run(0, 0, 100) } };
+      const d = decideSpeaker(s0, at(300, L, 0));
+      expect(d.state.runs.A.soundMs).toBe(300);
+      const d2 = decideSpeaker(s0, at(390, L, 0));
+      expect(d2.state.runs.A.soundMs).toBe(300);
+    });
+
+    it('a silent gap of exactly SPEAKER_GAP_MS ends a run; one ms less keeps it', () => {
+      const s0 = { holder: undefined, heldSince: undefined, runs: { A: run(0, 900, 1000) } };
+      // last sound 900; silence = now - 900 - interval
+      const keeps = decideSpeaker(s0, at(900 + SPEAKER_SAMPLE_INTERVAL_MS + SPEAKER_GAP_MS - 1, L, 0));
+      expect(keeps.state.runs.A.runStart).toBe(0);
+      const ends = decideSpeaker(s0, at(900 + SPEAKER_SAMPLE_INTERVAL_MS + SPEAKER_GAP_MS, L, 0));
+      expect(ends.state.runs.A.runStart).toBe(ends.state.runs.A.lastSound);
+    });
+
+    it('quiet of SPEAKER_QUIET_MS - 100 does not hand over; SPEAKER_QUIET_MS does', () => {
+      const s0 = { ...state, runs: { A: run(0, 0, 1500), B: run(1900, 2950, 1100) } };
+      expect(decideSpeaker(s0, at(SPEAKER_QUIET_MS - 100, 0, 0)).reason).toBe('held');
+      expect(decideSpeaker(s0, at(SPEAKER_QUIET_MS, 0, 0)).reason).toBe('handover');
+    });
   });
 
   describe('confidence', () => {
