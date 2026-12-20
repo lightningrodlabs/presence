@@ -216,6 +216,23 @@ describe('a person row', () => {
   });
 });
 
+describe('the people tab scrolls (owner report 2026-12-19, both looks)', () => {
+  it('fills the panel below its header and scrolls its own overflow (source pin; jsdom has no layout)', async () => {
+    // It was height: 100% with no overflow under the panel's header, so a
+    // long list ran past the panel's bottom and the dock's overflow: hidden
+    // clipped it with no scrollbar. The Hearth panel beside it already
+    // takes the rest of the column this way (.hearth-panel).
+    const src = (await import('node:fs')).readFileSync('src/room/room-view.ts', 'utf8');
+    const at = src.indexOf('class="column people-tab"');
+    expect(at).toBeGreaterThan(-1);
+    const style = src.slice(at, src.indexOf('>', at)).match(/style="([^"]*)"/)![1];
+    expect(style).toMatch(/flex: 1 1 auto;/);
+    expect(style).toMatch(/min-height: 0;/);
+    expect(style).toMatch(/overflow-y: auto;/);
+    expect(style).not.toMatch(/height: 100%/);
+  });
+});
+
 describe('the side panel opens on the people tab', () => {
   it('people is the default tab', () => {
     expect(makeView()._panelMode).toBe('people');

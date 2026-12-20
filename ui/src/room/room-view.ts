@@ -3185,7 +3185,7 @@ export class RoomView extends LitElement {
     return html`
       <div
         class="column people-tab"
-        style="padding: 0 10px; box-sizing: border-box; width: 100%; align-items: stretch; margin-top: 10px; height: 100%;"
+        style="padding: 0 10px; box-sizing: border-box; width: 100%; align-items: stretch; margin-top: 10px; flex: 1 1 auto; min-height: 0; overflow-y: auto;"
       >
         ${group('present', msg('In the room'), groups.present, pubkey =>
           row(
