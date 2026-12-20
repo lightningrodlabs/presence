@@ -2,7 +2,7 @@ import { svg, type SVGTemplateResult } from 'lit';
 import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
 import {
   Activity, Ban, Check, ChevronDown, ChevronLeft, Clock, Ellipsis, Eye, FileText, Hand,
-  Hash, LayoutGrid, Layers, Link2, Lock, LogIn, Maximize, MessageSquare, Mic, MicOff,
+  Hash, LayoutGrid, Layers, Link2, Lock, LogIn, Maximize, Minimize2, MessageSquare, Mic, MicOff,
   Paperclip, Phone, PhoneOff, Plus, RefreshCw, ScreenShare, Search, Send, Settings,
   Timer, Users, Video, VideoOff, VolumeX, X,
 } from 'lucide';
@@ -16,7 +16,7 @@ const ICONS = {
   settings: Settings, back: ChevronLeft, chev: ChevronDown, x: X, users: Users,
   layers: Layers, lock: Lock, hash: Hash, door: LogIn, send: Send, clip: Paperclip,
   share: ScreenShare, link: Link2, file: FileText, check: Check, refresh: RefreshCw,
-  maximize: Maximize, clock: Clock, timer: Timer, volx: VolumeX, ban: Ban,
+  maximize: Maximize, minimize: Minimize2, clock: Clock, timer: Timer, volx: VolumeX, ban: Ban,
   grid: LayoutGrid, eye: Eye, activity: Activity,
 } satisfies Record<string, IconNode>;
 

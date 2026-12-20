@@ -3875,18 +3875,37 @@ export class RoomView extends LitElement {
 
   /** The minimize button, beside Leave, when the host lets the call
    *  minimize (`canMinimize`). Fires `minimize-call`. */
+  /** Fires `minimize-call`. The frame takes the tile's shape: room-view's
+   *  view-shape choice is the ONE read of it, sent with the event (review M4). */
+  private _minimizeCall() {
+    this.dispatchEvent(
+      new CustomEvent<{ shape: MinimizedFrameShape }>('minimize-call', {
+        detail: { shape: this._circleView ? 'circle' : 'rectangle' },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  /** Resonance skin: the design's back arrow beside the room name ("back to
+   *  the space, the call keeps going"), which minimizes the call. Only where
+   *  the host lets the call minimize. */
+  _renderSkinBack() {
+    if (this.skin !== 'resonance' || !this.canMinimize) return nothing;
+    return html`<button
+      class="skin-back"
+      aria-label=${msg('Back to the space, the call keeps going')}
+      title=${msg('Back to the space, the call keeps going')}
+      @click=${(e: Event) => {
+        e.stopPropagation();
+        this._minimizeCall();
+      }}
+    >${rzIcon('back', 20)}</button>`;
+  }
+
   private _renderMinimizeButton() {
     if (!this.canMinimize) return html``;
-    // The frame takes the tile's shape: room-view's view-shape choice is
-    // the ONE read of it, sent with the event (review M4).
-    const minimize = () =>
-      this.dispatchEvent(
-        new CustomEvent<{ shape: MinimizedFrameShape }>('minimize-call', {
-          detail: { shape: this._circleView ? 'circle' : 'rectangle' },
-          bubbles: true,
-          composed: true,
-        }),
-      );
+    const minimize = () => this._minimizeCall();
     return html`
       <sl-tooltip content="${msg('Minimize call')}" hoist>
         <div
@@ -4111,7 +4130,7 @@ export class RoomView extends LitElement {
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
         </div>`)}
-        ${this._renderMinimizeButton()}
+        ${this.skin === 'resonance' ? nothing : this._renderMinimizeButton()}
         ${this._skinSlot('leave', this._renderLeaveButton())}
       </div>
       ${this._showMoreSheet ? this._renderMoreSheet() : html``}
@@ -4386,6 +4405,8 @@ export class RoomView extends LitElement {
         ${slot('stats', this._renderConnectionButton())}
 
         ${slot('settings', this._renderSettingsButton())}
+
+        ${slot('minimize', this._renderMinimizeButton())}
 
         ${slot('leave', this._renderLeaveButton())}
       </div>
@@ -5949,6 +5970,7 @@ export class RoomView extends LitElement {
       ${compact ? html`` : html`
       ${this._renderTranscriptionPane()}
       <div class="row center-content room-name">
+        ${this._renderSkinBack()}
         ${this.private
           ? html`<sl-icon
               .src=${wrapPathInSvg(mdiLock)}
@@ -8478,6 +8500,29 @@ export class RoomView extends LitElement {
         color: var(--ink);
         z-index: 2;
       }
+      /* The design's back arrow, on the room name's left (_renderSkinBack). */
+      :host([skin='resonance']) .room-name:has(.skin-back) {
+        padding-left: 32px;
+      }
+      :host([skin='resonance']) .skin-back {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--ink);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      :host([skin='resonance']) .skin-back:hover {
+        background: var(--line, rgba(127, 127, 127, 0.15));
+      }
       :host([skin='resonance']) .room-people {
         font-size: 12px;
         font-weight: 500;
@@ -8750,6 +8795,7 @@ function skinButton(
     case 'stats': return { label: msg('Stats'), icon: 'activity', toggle: true };
     case 'settings': return { label: msg('More'), icon: 'more', toggle: false };
     case 'more': return { label: msg('More'), icon: 'more', toggle: false };
+    case 'minimize': return { label: msg('Minimize'), icon: 'minimize', toggle: false };
     case 'leave': return { label: msg('Leave'), icon: 'leave', toggle: false };
     default: return undefined;
   }
