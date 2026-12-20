@@ -48,6 +48,11 @@ export class RzChannelView extends LitElement {
   @property({ attribute: false })
   channelStore: ChannelStorage | undefined;
 
+  /** Our own call in the main room is open (minimized over this view):
+   *  the "Call in progress" banner would point at the call we are in. */
+  @property({ type: Boolean })
+  inCall = false;
+
   @state()
   _liveCount = 0;
 
@@ -171,7 +176,7 @@ export class RzChannelView extends LitElement {
           ${rzIcon('phone', 18)}<span class="start-call-label">Start call</span>
         </button>
       </header>
-      ${this._liveCount > 0
+      ${this._liveCount > 0 && !this.inCall
         ? html`<div class="banner" role="status">
             ${rzIcon('phone', 18)}<span class="banner-text"
               >Call in progress</span

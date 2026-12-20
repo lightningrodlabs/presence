@@ -1859,6 +1859,7 @@ export class PresenceApp extends LitElement {
             .channelStore=${this._channelStore}
             .rooms=${this._rzRooms}
             .memberCount=${this._rzMemberCount}
+            .callRoleName=${this._callOpen ? this._callRoleName : undefined}
             @rz-enter-room=${(e: CustomEvent<Pick<RzRoom, 'roleName' | 'networkSeed'>>) =>
               this._enterRzRoom(e.detail).catch(err => console.warn('Enter room failed', err))}
             @rz-new-room=${(e: CustomEvent<{ name: string; private: boolean }>) =>

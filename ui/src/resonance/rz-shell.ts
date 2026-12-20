@@ -59,6 +59,12 @@ export class RzShell extends LitElement {
   @property({ type: Number })
   memberCount = 1;
 
+  /** The role of the open call, if any (it is minimized while the shell
+   *  shows). The channel view drops its "Call in progress" banner when
+   *  that call is the main room's. */
+  @property()
+  callRoleName: string | undefined;
+
   /** The open channel, shown in the main pane. */
   @state()
   selectedChannel: string | undefined;
@@ -222,6 +228,7 @@ export class RzShell extends LitElement {
               .spaceName=${spaceName}
               .memberCount=${this.memberCount}
               .mainRoomRole=${MAIN_ROOM_ROLE}
+              .inCall=${this.callRoleName === MAIN_ROOM_ROLE}
               .channelStore=${this.channelStore}
               @rz-channel-read=${() => this._storeVersion++}
               @rz-back=${(e: Event) => {

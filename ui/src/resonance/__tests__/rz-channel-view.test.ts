@@ -142,6 +142,18 @@ describe('rz-channel-view', () => {
     expect(fired).toBe(1);
   });
 
+  it('our own call is open (minimized): no "Call in progress" banner', async () => {
+    const { el } = await mountView();
+    const badge = el.shadowRoot.querySelector('rz-live-badge') as HTMLElement;
+    badge.dispatchEvent(new CustomEvent('rz-live-count', { detail: { count: 2 } }));
+    el.inCall = true;
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('.banner')).toBeNull();
+    el.inCall = false; // control
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('.banner')).not.toBeNull();
+  });
+
   it('keeps one draft per channel: switching clears the box, a send goes to that channel, switching back restores', async () => {
     const { el, theirs } = await mountView('general');
     const seen: Array<{ text: string; channel?: string }> = [];
