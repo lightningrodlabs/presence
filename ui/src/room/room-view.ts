@@ -4549,13 +4549,6 @@ export class RoomView extends LitElement {
   }
 
   /**
-   * Renders connection statuses of agents with icons in a row.
-   *
-   * @param type
-   * @param pubkeyb64
-   * @returns
-   */
-  /**
    * The video-off strip (spec 2026-12-19, section 4): one small avatar per
    * peer whose camera is off (partitionVideoOff), with the tile's mute
    * icon (the conversation module's icon, which also toggles soft mute)
