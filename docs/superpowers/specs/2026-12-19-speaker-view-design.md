@@ -1,6 +1,6 @@
 # Speaker view, video-off strip and minimized call
 
-Date: 2026-12-19. Status: design, not built.
+Date: 2026-12-19. Status: built on branch `feat/speaker-view` (landing marks below), not merged, final review not yet run.
 
 ## Intent
 
@@ -13,6 +13,8 @@ A call in Presence shows every tile at once. The room owner wants three changes,
 Why: in a call with many people the grid is noise, and today the only way back to the space chats ends the call. The design's phone call screen (`Call.dc.html`) has a back arrow labelled "Back to #marketing, call keeps going". No code implements it.
 
 ## Goals
+
+*Landing: all five goals landed. The per-peer confidence is returned and not yet used by any view.*
 
 - One authority decides who the speaker is. The room view and the minimized frame read the same answer.
 - The decision is a pure function with a table test, in the shape of `ui/src/transport/media-event-policy.ts`.
@@ -61,6 +63,8 @@ The room owner picked A, with the change that the decision returns a confidence 
 
 ### 1. Speaker decision (pure)
 
+*Landing: landed with amendments. `SPEAKER_LEVEL_THRESHOLD` is 0.05. A sound sample stands for one sample interval, credit between sound samples is capped at twice the interval, and a run ends only on an observed silent sample at least `SPEAKER_GAP_MS` after the last sound (ruling: the sampler cannot tell silence from not being sampled). The reasons are `held`, `held-no-talker`, `handover`, `first-talker`, `speaker-left` and `no-one-yet`.**
+
 New file `ui/src/speaker-policy.ts`, in `no-ambient-clock.test.ts`, table-tested in `ui/src/__tests__/speaker-policy.test.ts`.
 
 Constants. Each one serves the speaker view's display and is declared NOT liveness.
@@ -106,6 +110,8 @@ The table must cover these cases:
 
 ### 2. Speaker sampler (store)
 
+*Landing: landed. `setSpeakerTracking(who, on)` arms the sampler for two wanters, `'speaker-view'` and `'minimized'`, and a late call after `disconnect()` arms nothing.**
+
 `StreamsStore` gets a `speaker` readable store with the decision's output, and one sampler that runs every `SPEAKER_SAMPLE_INTERVAL_MS` on the injected clock. It runs only while the speaker view is on or the call is minimized, and stops in `disconnect()` (pin it in the disconnect-symmetry test). The sampler's inputs: `_presentPeers` minus self and minus blocked agents, `audioLevelFor`, and each peer's `micMuted`.
 
 On each change of floor holder, log one custom line: `SpeakerSwitch reason=<reason> heldMs=<how long the old holder had the floor> quietMs=<how long the old holder was quiet>`. No names (custom logs reach peers in a `DiagnosticResponse`).
@@ -113,6 +119,8 @@ On each change of floor holder, log one custom line: `SpeakerSwitch reason=<reas
 Wiring test in `streams-store-wiring.test.ts`: drive levels through the fakes and assert the switch.
 
 ### 3. Speaker view setting (room view)
+
+*Landing: landed with amendments. It is a separate layout input (`decideLayoutMaximized`), not `_maximizedVideo`. Self shows as a thumbnail while the speaker view is on. Hidden-share chips stay under the speaker view (ruling). The Resonance row is not-landed and follows the skin's rebase.**
 
 A device setting `presence:speakerView` (boolean, default off), with a toggle in the call settings menu, in both looks.
 
@@ -132,6 +140,8 @@ More rules, the designer's call after the builder check:
 - A share that starts while the call is minimized does not replace the speaker in the frame. The frame shows a small "sharing" badge, and expanding shows the share.
 
 ### 4. Video-off strip (room view)
+
+*Landing: landed with amendments. The ring that follows the level is the existing level meter. The layout-maximized peer, by any source, stays in the grid (ruling). Strip items have no double-click. The Resonance row is not-landed.**
 
 A device setting `presence:videoOffStrip` (boolean, default off), toggle in the call settings menu, both looks.
 
@@ -158,6 +168,8 @@ Sketch:
 
 ### 5. Minimized call (presence-app)
 
+*Landing: landed for the classic lobby, with amendments. The call layer binds the room the call opened with (ruling). A hand-maximized share is ignored in the compact frame (ruling). A hand maximize carried from the full view wins in the frame. The classic phone gets a toolbar minimize button. The phone back arrow and the frame over `<rz-shell>` are not-landed (skin branch).**
+
 Scope (the room owner's decision, 2026-12-19): the stand-alone app only, in both looks. The call minimizes over the Resonance space screen or over the classic lobby. Moss is out of scope for now: it opens each room in its own Moss window (`_openRoomWindow`), and a Moss user can already reach Moss's chats while that window stays open. Moss keeps its room windows unchanged. The speaker view and the video-off strip work in Moss too.
 
 - `presence-app.ts` gets a "call open" state separate from `_pageView`, and a call view state `'full' | 'minimized'`.
@@ -170,6 +182,8 @@ Scope (the room owner's decision, 2026-12-19): the stand-alone app only, in both
 - Room ownership (`room-ownership.ts`) is not affected: the container stays mounted, so the lock is held as before.
 
 ### 6. Leave-to-join confirmation
+
+*Landing: landed with amendments. The selection is read at the click and the latest click wins. The space prompt names "your spaces", because the back control goes to the list of spaces.**
 
 The check is local to one `presence-app`. Moss room windows are out of scope (section 5), so no cross-window signal is needed.
 
