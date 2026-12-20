@@ -39,6 +39,7 @@ function makeRoomView(present: string[] = [A, B]): any {
     disconnect: vi.fn(),
     setSpeakerTracking: vi.fn(),
     peerCameraMayBeOn: () => true,
+    ownCameraOn: () => false,
     audioOn: vi.fn(async () => {}),
     audioOff: vi.fn(async () => {}),
   };

@@ -609,9 +609,12 @@ export class RoomView extends LitElement {
       // The compact frame renders no strip.
       stripOn: this._videoOffStripOn && !this.compact,
       keepInGrid: layout.id !== OWN_TILE_ID ? layout.id : undefined,
-      // Read the choice, not _selfPlacement(): that one counts the grid
-      // peers, which this partition decides.
-      selfHasVideo: this._selfView !== 'hidden' && this._cameraOn,
+      // Read the choice, not _selfPlacement(): _selfPlacement counts the
+      // grid peers, which this partition decides (review I1). Our camera
+      // is the fact we broadcast as cameraOn (wanted AND live), the same
+      // one peerCameraMayBeOn reads for the peers (review M1).
+      selfHasVideo:
+        this._videoOffStripOn && this._selfView !== 'hidden' && this.streamsStore.ownCameraOn(),
     });
   }
 
@@ -2077,7 +2080,11 @@ export class RoomView extends LitElement {
   /** Where the own tile goes: the selfTilePlacement authority (layout.ts)
    *  over this element's live inputs. */
   _selfPlacement() {
-    const peers = this._visiblePeers().length;
+    // Grid peers only: peers in the video-off strip are not a tile the own
+    // thumbnail could float over, so with every peer in the strip the own
+    // tile takes the grid (review I1). No recursion: the partition reads
+    // the self view choice, not this placement.
+    const peers = this._gridPeers().length;
     const phantoms = this.streamsStore.phantomAgents().length;
     const shares = this._getVisibleShares().length;
     const layout = this._layoutMaximizedDecision();

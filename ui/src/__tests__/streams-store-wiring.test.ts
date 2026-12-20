@@ -4468,11 +4468,14 @@ describe('peer tile (spec 2026-09-30): cameraOn on the wire, silence stamps on t
     await started.store.videoOn();
     await flush();
     expect(myConversation(started)?.cameraOn).toBe(false);
+    // ownCameraOn is the same fact (room-view's selfHasVideo reads it).
+    expect(started.store.ownCameraOn()).toBe(false);
 
     fail = false;
     await started.store.videoOn(); // a failed open turned the camera off: asking again is a click
     await flush();
     expect(myConversation(started)?.cameraOn).toBe(true);
+    expect(started.store.ownCameraOn()).toBe(true);
   });
 });
 

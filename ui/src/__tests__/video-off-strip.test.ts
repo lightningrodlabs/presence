@@ -105,6 +105,7 @@ function makeRoomView(cameraOn: Record<string, boolean>): any {
     disconnect: vi.fn(),
     setSpeakerTracking: vi.fn(),
     peerCameraMayBeOn: (k: string) => cameraOn[k] !== false,
+    ownCameraOn: () => false,
     isSoftMuted: () => false,
     toggleSoftMute: vi.fn(),
     peerTileFor: () => ({ audio: 'flowing', quality: 'good' }),
@@ -223,6 +224,88 @@ describe('the video-off strip in the room', () => {
     el._videoOffStripOn = true;
     el.toggleMaximized('my-own-stream');
     expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [B, C] });
+  });
+
+  /** Render the room with stub tiles: each grid tile and the own tile is
+   *  a div carrying its agent, so a test reads where each one landed. */
+  function renderStubbed(el: any): HTMLElement {
+    el._renderPeerTile = (k: string) => {
+      const d = document.createElement('div');
+      d.className = 'stub-tile';
+      d.dataset.agent = k;
+      return d;
+    };
+    el._renderSelfTile = () => {
+      const d = document.createElement('div');
+      d.className = 'stub-self';
+      return d;
+    };
+    el._renderPhantomTile = () => '';
+    el.renderToggles = () => '';
+    el.renderAttachmentPanel = () => '';
+    el.renderAttachmentButton = () => '';
+    el._renderHearthImage = () => '';
+    el._renderTranscriptionPane = () => '';
+    el._renderTranscriptionRequestPrompt = () => '';
+    el._carrierBannerText = () => '';
+    el._systemAudioNoticeText = () => '';
+    el.roomName = () => '';
+    el._getActiveShares = () => [];
+    el._getVisibleShares = () => [];
+    const host = document.createElement('div');
+    render(el.render(), host);
+    return host;
+  }
+
+  describe('two seats, the self view a thumbnail, the peer camera off (review I1)', () => {
+    function twoSeats(ownCameraOn: boolean, peerCameraOn: boolean) {
+      const el = makeRoomView({ [A]: peerCameraOn });
+      el._presentPeers = { value: [A] };
+      el._peerModuleStates = { value: { [A]: conv(false) } };
+      el._videoOffStripOn = true;
+      el._selfViewChoice = 'thumbnail';
+      el._localIntent = { value: { camera: { wanted: ownCameraOn }, mic: { wanted: true, muted: false } } };
+      el.streamsStore.ownCameraOn = () => ownCameraOn;
+      return el;
+    }
+
+    it('our camera on: the peer goes to the strip and the own tile takes the grid, not a thumbnail', () => {
+      const el = twoSeats(true, false);
+      expect(el._videoOffPartition()).toEqual({ grid: [], strip: [A] });
+      expect(el._selfPlacement()).toBe('grid');
+      const host = renderStubbed(el);
+      const container = host.querySelector('.videos-container') as HTMLElement;
+      expect(container.querySelector('.stub-self')).not.toBeNull();
+      expect(host.querySelectorAll('.stub-self').length).toBe(1);
+      expect(el._tileCount()).toBe(1);
+    });
+
+    it('control: the peer camera on, the own tile stays a thumbnail outside the grid', () => {
+      const el = twoSeats(true, true);
+      expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [] });
+      expect(el._selfPlacement()).toBe('thumbnail');
+      const host = renderStubbed(el);
+      const container = host.querySelector('.videos-container') as HTMLElement;
+      expect(container.querySelector('.stub-self')).toBeNull();
+      expect(host.querySelectorAll('.stub-self').length).toBe(1);
+    });
+
+    it('our camera wanted but not live (a refused or pending acquire): nobody moves (review M1)', () => {
+      const el = twoSeats(true, false);
+      // The intent says wanted; the capture is not live, so we broadcast
+      // cameraOn false and the room reads the same fact for us.
+      el.streamsStore.ownCameraOn = () => false;
+      expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [] });
+      const host = renderStubbed(el);
+      expect(host.querySelector('.video-off-strip')).toBeNull();
+    });
+
+    it('our camera off: nobody has video, nobody moves (selfHasVideo reads the store)', () => {
+      const el = twoSeats(false, false);
+      expect(el._videoOffPartition()).toEqual({ grid: [A], strip: [] });
+      const host = renderStubbed(el);
+      expect(host.querySelector('.video-off-strip')).toBeNull();
+    });
   });
 
   it('the room renders the strip under .videos-container and grid tiles only for grid peers', () => {

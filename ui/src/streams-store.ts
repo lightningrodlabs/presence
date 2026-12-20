@@ -2108,15 +2108,26 @@ export class StreamsStore {
   }
 
   /**
+   * Our own camera as peers see it: wanted AND the capture live. The ONE
+   * definition of `cameraOn` for our side; `_syncCameraOnPayload`
+   * broadcasts it and room-view's video-off strip reads it for our own tile
+   * (`selfHasVideo`), so we and the peers count "camera on" the same way.
+   */
+  ownCameraOn(): boolean {
+    return (
+      get(this._localIntent).camera.wanted &&
+      this.cameraSource.lifecycle.state === 'live'
+    );
+  }
+
+  /**
    * The ONE writer of `cameraOn` on my conversation payload: camera wanted
    * AND the capture live (final-review I3 — `videoOn` used to write intent,
    * so a denied camera made every peer's tile wait for video forever).
    * Called on the presence tick and at both gesture sites.
    */
   private _syncCameraOnPayload(activate = false): void {
-    const want =
-      get(this._localIntent).camera.wanted &&
-      this.cameraSource.lifecycle.state === 'live';
+    const want = this.ownCameraOn();
     const mine = get(this._myModuleStates)['conversation'];
     // The tick never activates the conversation module; a gesture may (as
     // the pre-reconciler gesture writes did via `_syncConversationPayload`).
