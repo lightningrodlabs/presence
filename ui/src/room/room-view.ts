@@ -908,6 +908,7 @@ export class RoomView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._quitting = false;
+    this._quitPromise = undefined;
     this._syncHearthUnread();
     // Here, not in firstUpdated, so a reconnected element listens again.
     this._listenPhoneQuery();
@@ -975,9 +976,23 @@ export class RoomView extends LitElement {
     this.hearth?.setVisible(shown);
   }
 
-  async quitRoom() {
-    if (this._quitting) return;
+  /**
+   * Leave the room. While a Leave is already running (`_quitting`) this
+   * returns that Leave's promise, so a caller (`RoomContainer.leave`, and
+   * through it `PresenceApp.leaveCurrentRoom`) waits for the Leave in
+   * flight instead of returning before its LeaveUi was sent.
+   */
+  quitRoom(): Promise<void> {
+    if (this._quitting) return this._quitPromise ?? Promise.resolve();
     this._quitting = true;
+    this._quitPromise = this._runQuit();
+    return this._quitPromise;
+  }
+
+  /** The running Leave, set by `quitRoom`, reset with `_quitting`. */
+  private _quitPromise: Promise<void> | undefined;
+
+  private async _runQuit(): Promise<void> {
     // Transcript finalization before leaving: both steps await host round
     // trips (Moss ASR, profile zome calls) with no timeout of their own,
     // so they share one bounded budget, QUIT_FINALIZE_MAX_MS. Past it the

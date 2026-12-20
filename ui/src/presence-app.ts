@@ -814,6 +814,8 @@ export class PresenceApp extends LitElement {
       const leave = await this._confirmLeaveCall({ kind: 'space', name: msg('your spaces') });
       if (!leave) return;
       await this.leaveCurrentRoom();
+      // A Leave that did not end the call: the space stays, as in _enterRoom.
+      if (this._callOpen) return;
     }
     try {
       await this.host.leaveSpace?.();

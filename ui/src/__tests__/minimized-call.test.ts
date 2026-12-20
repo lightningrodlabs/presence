@@ -18,8 +18,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PageView } from '../presence-app';
+import '../room/room-view';
+import { transcriptionController } from '../room/modules/transcription';
+import { ManualClock } from '../clock.testing';
+
+async function flush() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
 
 afterEach(() => {
+  vi.restoreAllMocks();
   document.body.innerHTML = '';
   window.localStorage.clear();
 });
@@ -361,6 +369,19 @@ describe('leave-to-join confirmation', () => {
     expect(el._callOpen).toBe(true);
   });
 
+  it('the lobby back control: a Leave that does not end the call leaves no space', async () => {
+    const leaveSpace = vi.fn(async () => {});
+    const { el, container } = await minimizedWithOwnership('acquired', { leaveSpace });
+    container.leave = vi.fn(async () => {});
+    const leaving = el._leaveSpace();
+    const d = await dialog(el);
+    (d.querySelector('.confirm-leave') as HTMLElement).click();
+    await leaving;
+    expect(container.leave).toHaveBeenCalledTimes(1);
+    expect(leaveSpace).not.toHaveBeenCalled();
+    expect(el._callOpen).toBe(true);
+  });
+
   it('with no call open there is no dialog: a room is entered and the space is left at once', async () => {
     const leaveSpace = vi.fn(async () => {});
     const el = document.createElement('presence-app') as any;
@@ -400,6 +421,113 @@ describe('leave-to-join confirmation', () => {
     await r.el.updateComplete;
     expect(r.el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).toBeNull();
     expect(ownership.acquire).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Final review I1: a Leave already running in the frame (its transcript
+ * finalization still waiting) must hold the confirm of the lobby back
+ * control and of a room card. Real: `RoomView.quitRoom` and
+ * `RoomContainer.leave`. Stand-ins: the room view's store, its
+ * transcription finalization (a promise the test releases), and the
+ * `quit-room` bubbling from the view to the container (the view is not
+ * rendered inside the loading container, so the test forwards the event).
+ */
+describe('a Leave already running in the frame', () => {
+  const OTHER = 'uhC0kother';
+
+  async function minimizedWithFrameLeave(host: Record<string, unknown> = {}) {
+    const r = await inCall(host, { roleName: 'presence' });
+    const { el, container } = r;
+    el._currentRoomName = 'Main Room';
+    fire(container, 'minimize-call');
+    await el.updateComplete;
+    const ownership = {
+      acquire: vi.fn(async (_dna: string, _opts?: unknown) => 'acquired'),
+      release: vi.fn(),
+    };
+    el._roomOwnership = ownership;
+    el._roomNameForRole = async (role: string) => (role === 'other-room' ? 'Garden' : 'Main Room');
+
+    const view = document.createElement('room-view') as any;
+    const disconnect = vi.fn();
+    view.streamsStore = {
+      clock: new ManualClock(1_000),
+      disconnect,
+      logger: { endSession: vi.fn() },
+    };
+    view._myModuleStates = {
+      value: {
+        transcription: {
+          moduleId: 'transcription',
+          active: true,
+          payload: JSON.stringify({ enabled: true, requested: true }),
+          updatedAt: 1,
+        },
+      },
+    };
+    view._transcriptLog = { value: new Map() };
+    view._speakerLabels.refresh = vi.fn(async () => {});
+    let finish!: () => void;
+    vi.spyOn(transcriptionController, 'stopAndAnnounce').mockImplementation(
+      () => new Promise<void>(res => (finish = res)),
+    );
+    view.addEventListener('quit-room', (e: CustomEvent) => fire(container, 'quit-room', e.detail));
+    Object.defineProperty(container, 'renderRoot', {
+      configurable: true,
+      value: { querySelector: (sel: string) => (sel === 'room-view' ? view : null) },
+    });
+
+    // The Leave click in the frame: its finalization waits.
+    void view.quitRoom();
+    await flush();
+    expect(el._callOpen).toBe(true);
+    return { ...r, ownership, view, disconnect, finishLeave: () => finish() };
+  }
+
+  async function confirmDialog(el: any): Promise<void> {
+    await vi.waitFor(() => {
+      expect(el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).not.toBeNull();
+    });
+    await el.updateComplete;
+    (el.shadowRoot.querySelector('sl-dialog.leave-call-confirm .confirm-leave') as HTMLElement).click();
+  }
+
+  it('the lobby back control: confirm leaves the space only after the running Leave ended', async () => {
+    const leaveSpace = vi.fn(async () => {});
+    const { el, disconnect, finishLeave } = await minimizedWithFrameLeave({ leaveSpace });
+    const leaving = el._leaveSpace();
+    await confirmDialog(el);
+    await flush();
+    expect(leaveSpace).not.toHaveBeenCalled();
+    expect(disconnect).not.toHaveBeenCalled();
+
+    finishLeave();
+    await leaving;
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(el._callOpen).toBe(false);
+    expect(leaveSpace).toHaveBeenCalledTimes(1);
+    expect(disconnect.mock.invocationCallOrder[0]).toBeLessThan(leaveSpace.mock.invocationCallOrder[0]);
+  });
+
+  it('a room card: confirm joins the clicked room once the running Leave ended', async () => {
+    const { el, ownership, finishLeave } = await minimizedWithFrameLeave();
+    el._selectedRoleName = 'other-room';
+    el._selectedWal = { hrl: [new Uint8Array(39).fill(4), new Uint8Array(39)] };
+    const entering = el._enterRoom(OTHER);
+    await confirmDialog(el);
+    await flush();
+    expect(ownership.acquire).not.toHaveBeenCalled();
+
+    finishLeave();
+    await entering;
+    await el.updateComplete;
+    expect(ownership.release).toHaveBeenCalledTimes(1);
+    expect(ownership.acquire).toHaveBeenCalledTimes(1);
+    expect(ownership.acquire.mock.calls[0][0]).toBe(OTHER);
+    expect(el._callOpen).toBe(true);
+    expect(el._callRoleName).toBe('other-room');
+    expect(el._pageView).toBe(PageView.Room);
   });
 });
 
