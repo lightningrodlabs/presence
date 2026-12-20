@@ -42,7 +42,6 @@ describe('the people button after the Hearth (finding 1)', () => {
     expect(el._showAttachmentsPanel).toBe(true);
     expect(el._panelMode).toBe('people');
     expect(el._effectivePanelMode()).toBe('people');
-    expect(el._hearthThreadSkin()).toBe(false);
   });
 
   it('control: classic keeps the mode it had', () => {

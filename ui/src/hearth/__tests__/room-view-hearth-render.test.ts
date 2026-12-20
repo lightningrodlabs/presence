@@ -446,15 +446,22 @@ async function openHearthTab(el: any) {
   return el;
 }
 
-describe('room-view: the Hearth panel header under the skin', () => {
-  it('shows Hearth, the subtitle, a gear and a close X in place of the tab strip', async () => {
+describe('room-view: the side panel header under the skin (Call-people-desktop segments)', () => {
+  const segments = (el: any) =>
+    [...el.shadowRoot.querySelectorAll('.skin-tabs .skin-tab')] as HTMLElement[];
+  const label = (b: HTMLElement) => b.textContent!.replace(/\s+/g, ' ').trim();
+
+  it('on the Thread tab: segments People and Thread (Thread selected), the subtitle, a gear and a close X', async () => {
     const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
-    const header = $(el, '.thread-header')!;
-    expect(header).not.toBeNull();
-    expect($(el, '.thread-title')!.textContent!.trim()).toBe('Hearth');
+    const head = $(el, '.skin-panel-head')!;
+    expect(head).not.toBeNull();
+    expect(segments(el).map(label)).toEqual(['People', 'Thread']);
+    expect(segments(el).map(b => b.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+    expect(segments(el).every(b => b.getAttribute('role') === 'tab')).toBe(true);
     expect($(el, '.thread-subtitle')!.textContent!.trim()).toBe('Only people here now get these messages');
-    expect(header.querySelector('.thread-gear svg')).not.toBeNull();
-    expect(header.querySelector('.thread-close svg')).not.toBeNull();
+    expect(head.querySelector('.thread-gear svg')).not.toBeNull();
+    expect(head.querySelector('.thread-close svg')).not.toBeNull();
+    // The classic strip and close row are not drawn under the skin.
     expect($(el, '.sidepanel-tabs')).toBeNull();
     expect($(el, '.close-panel')).toBeNull();
     const panel = $(el, 'hearth-panel') as any;
@@ -463,10 +470,34 @@ describe('room-view: the Hearth panel header under the skin', () => {
     expect(panel.sendIcon).toBeTruthy();
   });
 
-  it('control: classic keeps the tab strip, no header and no skin attribute', async () => {
+  it('on the People tab: the same segments with People selected, a close X and no gear or subtitle', async () => {
+    const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
+    el._panelMode = 'people';
+    await el.updateComplete;
+    expect(segments(el).map(b => b.getAttribute('aria-selected'))).toEqual(['true', 'false']);
+    expect($(el, '.thread-gear')).toBeNull();
+    expect($(el, '.thread-subtitle')).toBeNull();
+    expect($(el, '.thread-close')).not.toBeNull();
+  });
+
+  it('a segment switches the tab; Thread shows the unread count', async () => {
+    const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
+    segments(el)[0].click();
+    await el.updateComplete;
+    expect(el._panelMode).toBe('people');
+    el.hearth.unread.set({ count: 3, mentioned: false });
+    await el.updateComplete;
+    expect(segments(el)[1].querySelector('.skin-tab-count')!.textContent!.trim()).toBe('3');
+    segments(el)[1].click();
+    await el.updateComplete;
+    expect(el._panelMode).toBe('hearth');
+  });
+
+  it('control: classic keeps the tab strip and its close row, no skin header and no skin attribute', async () => {
     const el = await openHearthTab(await mountRoomView('standalone', stubHearth()));
-    expect($(el, '.thread-header')).toBeNull();
+    expect($(el, '.skin-panel-head')).toBeNull();
     expect($(el, '.sidepanel-tabs')).not.toBeNull();
+    expect($(el, '.close-panel')).not.toBeNull();
     expect(($(el, 'hearth-panel') as any).skin).toBeUndefined();
   });
 
@@ -481,14 +512,6 @@ describe('room-view: the Hearth panel header under the skin', () => {
     ($(el, '.thread-close') as HTMLElement).click();
     await el.updateComplete;
     expect(el._showAttachmentsPanel).toBe(false);
-  });
-
-  it('the people tab keeps the tab strip under the skin (the header is the Hearth\'s)', async () => {
-    const el = await openHearthTab(await mountRoomView('standalone', stubHearth(), 'resonance'));
-    el._panelMode = 'people';
-    await el.updateComplete;
-    expect($(el, '.thread-header')).toBeNull();
-    expect($(el, '.sidepanel-tabs')).not.toBeNull();
   });
 
   it('source pins: 360 px width, --bg-chrome ground, --line border; own messages have no dead .mine hook', () => {
