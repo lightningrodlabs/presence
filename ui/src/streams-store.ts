@@ -15,6 +15,13 @@ import {
   PING_INTERVAL,
   PRESENT_STALENESS_MS,
 } from './presence-policy';
+import {
+  decideSpeaker,
+  initialSpeakerState,
+  SPEAKER_SAMPLE_INTERVAL_MS,
+  type SpeakerSample,
+  type SpeakerState,
+} from './speaker-policy';
 import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
 import { initialPeerRecord, nextConnectionEpoch, prunePendingInits, type PeerRecord } from './peer-record';
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
@@ -25,7 +32,7 @@ import {
   computeSignalsTargets,
   decideWebrtcEligibility,
 } from './transport/carrier-coverage';
-import { describePeerTile, decideSilenceStamps, expectedPeerCamera, webrtcVideoLive } from './peer-tile-policy';
+import { describePeerTile, decideSilenceStamps, expectedPeerCamera, peerCameraMayBeOn, webrtcVideoLive } from './peer-tile-policy';
 import type { PeerTileState } from './peer-tile-policy';
 import {
   decideMeterLevel,
@@ -273,6 +280,21 @@ export class StreamsStore {
   /** This page's timer lag, for the stats log (`loop-lag.ts`). Armed in
    *  `_startPresenceTicking`, disarmed in `_teardownTimers`. */
   private _loopLag: LoopLagMonitor | undefined;
+
+  /** The speaker view's floor holder (`speaker-policy.ts`), sampled while
+   *  any view wants it (`setSpeakerTracking`). Writable kept private. */
+  private _speaker: Writable<{
+    speaker: AgentPubKeyB64 | undefined;
+    confidence: Record<AgentPubKeyB64, number>;
+  }> = writable({ speaker: undefined, confidence: {} });
+  readonly speaker: Readable<{
+    speaker: AgentPubKeyB64 | undefined;
+    confidence: Record<AgentPubKeyB64, number>;
+  }> = { subscribe: this._speaker.subscribe };
+  private _speakerWanters = new Set<'speaker-view' | 'minimized'>();
+  private _speakerInterval: number | undefined;
+  private _speakerState: SpeakerState = initialSpeakerState;
+  private _speakerClosed = false;
 
   /** The conductor's connections, for the log (`network-stats.ts`).
    *  Undefined without a `deps.network`. */
@@ -1817,6 +1839,9 @@ export class StreamsStore {
    *  pendingInits). */
   private _teardownTimers(): void {
     this._loopLag?.stop();
+    this._speakerClosed = true;
+    this._speakerWanters.clear();
+    this._stopSpeakerSampling();
     if (this.pingInterval) this.clock.clearInterval(this.pingInterval);
     if (this._presenceTickInterval !== undefined) {
       this.clock.clearInterval(this._presenceTickInterval);
@@ -2083,15 +2108,26 @@ export class StreamsStore {
   }
 
   /**
+   * Our own camera as peers see it: wanted AND the capture live. The ONE
+   * definition of `cameraOn` for our side; `_syncCameraOnPayload`
+   * broadcasts it and room-view's video-off strip reads it for our own tile
+   * (`selfHasVideo`), so we and the peers count "camera on" the same way.
+   */
+  ownCameraOn(): boolean {
+    return (
+      get(this._localIntent).camera.wanted &&
+      this.cameraSource.lifecycle.state === 'live'
+    );
+  }
+
+  /**
    * The ONE writer of `cameraOn` on my conversation payload: camera wanted
    * AND the capture live (final-review I3 — `videoOn` used to write intent,
    * so a denied camera made every peer's tile wait for video forever).
    * Called on the presence tick and at both gesture sites.
    */
   private _syncCameraOnPayload(activate = false): void {
-    const want =
-      get(this._localIntent).camera.wanted &&
-      this.cameraSource.lifecycle.state === 'live';
+    const want = this.ownCameraOn();
     const mine = get(this._myModuleStates)['conversation'];
     // The tick never activates the conversation module; a gesture may (as
     // the pre-reconciler gesture writes did via `_syncConversationPayload`).
@@ -3745,6 +3781,14 @@ export class StreamsStore {
    *  `_reconcileVideoSending`. Log state only; `signalsVideoTargets` decides. */
   private _signalsVideoDeclined = new Set<AgentPubKeyB64>();
 
+  /** Whether this peer's camera may be on, as the tile reads it:
+   *  `peerCameraMayBeOn` over `expectedPeerCamera` (unknown counts as on;
+   *  our own receive-video switch off counts as off). Read by room-view's
+   *  video-off strip (`partitionVideoOff`, room/layout.ts). */
+  peerCameraMayBeOn(peerB64: AgentPubKeyB64): boolean {
+    return peerCameraMayBeOn(this._expectedPeerCamera(peerB64));
+  }
+
   /** `expectedPeerCamera` over the peer's payload and our own switch. */
   private _expectedPeerCamera(peerB64: AgentPubKeyB64): boolean | undefined {
     const peerConv = get(this._peerModuleStates)[peerB64]?.['conversation'];
@@ -3926,6 +3970,66 @@ export class StreamsStore {
     } else {
       for (const r of this._peerRecords.values()) r.pendingInits = undefined;
     }
+  }
+
+  /** Turn the speaker sampler on or off for one wanter; it runs while any
+   *  wanter is on. Off for all: timer cleared, state reset. A no-op after
+   *  `disconnect()`, so a late view call cannot re-arm a timer nothing clears. */
+  setSpeakerTracking(who: 'speaker-view' | 'minimized', on: boolean): void {
+    if (this._speakerClosed) return;
+    if (on) this._speakerWanters.add(who);
+    else this._speakerWanters.delete(who);
+    if (this._speakerWanters.size > 0) {
+      if (this._speakerInterval === undefined) {
+        this._speakerInterval = this.clock.setInterval(
+          () => this._sampleSpeaker(),
+          SPEAKER_SAMPLE_INTERVAL_MS
+        );
+      }
+    } else {
+      this._stopSpeakerSampling();
+    }
+  }
+
+  private _stopSpeakerSampling(): void {
+    if (this._speakerInterval !== undefined) {
+      this.clock.clearInterval(this._speakerInterval);
+      this._speakerInterval = undefined;
+    }
+    this._speakerState = initialSpeakerState;
+    this._speaker.set({ speaker: undefined, confidence: {} });
+  }
+
+  private _sampleSpeaker(): void {
+    const states = get(this._peerModuleStates);
+    const softMuted = get(this._softMutedPeers);
+    const peers: SpeakerSample['peers'] = {};
+    for (const peer of get(this._presentPeers)) {
+      peers[peer] = {
+        level: this.audioLevelFor(peer),
+        // A peer this user soft-muted (toggleSoftMute) still sounds in the
+        // level reads, which soft mute does not touch, but must not take
+        // the speaker view: it counts as muted here.
+        muted:
+          softMuted.has(peer) ||
+          parseConversationPayload(states[peer]?.['conversation'])?.micMuted === true,
+      };
+    }
+    const prev = this._speakerState;
+    const now = this.clock.now();
+    const d = decideSpeaker(prev, { now, peers });
+    const heldMs = prev.heldSince === undefined ? 0 : now - prev.heldSince;
+    const lastSound =
+      prev.holder === undefined ? undefined : prev.runs[prev.holder]?.lastSound;
+    const quietMs = lastSound === undefined ? 0 : now - lastSound;
+    this._speakerState = d.state;
+    if (d.switched) {
+      // No pubkeys: custom logs reach peers in a DiagnosticResponse.
+      this.logger.logCustomMessage(
+        `SpeakerSwitch reason=${d.reason} heldMs=${heldMs} quietMs=${quietMs}`
+      );
+    }
+    this._speaker.set({ speaker: d.speaker, confidence: d.confidence });
   }
 
   /**

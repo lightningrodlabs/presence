@@ -8,7 +8,7 @@ import {
   EntryHash,
 } from '@holochain/client';
 
-import { AsyncStatus, StoreSubscriber } from '@holochain-open-dev/stores';
+import { AsyncStatus, StoreSubscriber, derived } from '@holochain-open-dev/stores';
 import {
   mdiAccount,
   mdiForumOutline,
@@ -29,6 +29,8 @@ import {
   mdiCubeOutline,
   mdiPaperclip,
   mdiPhoneHangup,
+  mdiArrowCollapse,
+  mdiArrowExpand,
   mdiPencilCircleOutline,
   mdiSubtitlesOutline,
   mdiVideo,
@@ -55,6 +57,7 @@ import './elements/shared-wal-embed';
 import { roomStoreContext, streamsStoreContext } from '../contexts';
 import { sharedStyles } from '../sharedStyles';
 import './elements/avatar-with-nickname';
+import '../lobby/agent-avatar';
 import { RoomInfo, SharedWalPayload, StoreEventPayload, StreamAndTrackInfo } from '../types';
 import { RoomStore } from './room-store';
 import './elements/attachment-element';
@@ -116,6 +119,11 @@ import {
   gridTileCount,
   selfTilePlacement,
   decideSelfViewMode,
+  decideLayoutMaximized,
+  partitionVideoOff,
+  VIDEO_OFF_STRIP_HEIGHT,
+  type LayoutMaximized,
+  OWN_TILE_ID,
   type SelfViewMode,
   GRID_MIN_TILE_WIDTH,
   GRID_TOOLBAR_RESERVE,
@@ -124,6 +132,7 @@ import {
   toolbarReserve,
   SIDE_PANEL_DEFAULT_WIDTH,
   placeSidePanel,
+  type MinimizedFrameShape,
 } from './layout';
 import { orderTiles, OrderedTile } from './tile-order-policy';
 import { countAudiblePeers, decidePairRelay, relayReportsFor } from '../peer-link-policy';
@@ -222,6 +231,20 @@ export class RoomView extends LitElement {
   /** The room's Hearth, from room-container; undefined when it is off. */
   @property({ attribute: false })
   hearth: RoomHearth | undefined;
+
+  /** The minimized call's frame (spec 2026-12-19, section 5): one tile
+   *  (decideLayoutMaximized with compact) and three buttons, mute, expand
+   *  and leave. Set by room-container; reflected so CSS can hide the rest. */
+  @property({ type: Boolean, reflect: true })
+  compact = false;
+
+  /** The host lets this call minimize: the toolbar shows `.minimize-call`. */
+  @property({ type: Boolean })
+  canMinimize = false;
+
+  /** Whether the side panel was open when the frame went compact, so
+   *  expanding opens it again. */
+  private _panelOpenBeforeCompact = false;
 
   /** The host's save of a received Hearth file; absent where the host has none. */
   @property({ attribute: false })
@@ -499,6 +522,107 @@ export class RoomView extends LitElement {
     () => this.streamsStore.intentDiffs,
     () => [this.streamsStore]
   );
+
+  /** The speaker view's floor holder (StreamsStore.speaker). Sampled only
+   *  while some wanter asked for tracking (_syncSpeakerTracking). The store
+   *  emits on every sample (its confidence moves); the derived id emits
+   *  only when the holder changes, so the room does not re-render 10 times
+   *  a second. */
+  _speaker = new StoreSubscriber(
+    this,
+    () => derived(this.streamsStore.speaker, s => s.speaker),
+    () => [this.streamsStore]
+  );
+
+  /** The device setting `presence:speakerView`: the room shows the
+   *  speaker's tile alone (decideLayoutMaximized). */
+  @state()
+  _speakerViewOn = readLocalStorage<boolean>('presence:speakerView', false) === true;
+
+  _setSpeakerView(on: boolean) {
+    this._speakerViewOn = on;
+    writeLocalStorage('presence:speakerView', on);
+    this._syncSpeakerTracking();
+  }
+
+  /** Ask the store to sample the speaker while the setting is on. */
+  _syncSpeakerTracking() {
+    this.streamsStore.setSpeakerTracking('speaker-view', this._speakerViewOn);
+  }
+
+  /** The compact frame shows the speaker whatever the setting, so it asks
+   *  for tracking of its own while compact. */
+  _syncMinimizedTracking() {
+    this.streamsStore.setSpeakerTracking('minimized', this.compact);
+  }
+
+  /** The maximized tile in effect and why: the decideLayoutMaximized
+   *  authority (layout.ts) over this element's live inputs. The hand
+   *  state (_maximizedVideo) stays apart, so un-maximizing by hand
+   *  returns to the speaker. */
+  _layoutMaximizedDecision(): LayoutMaximized {
+    const compact = this.compact;
+    return decideLayoutMaximized({
+      hand: this._maximizedVideo,
+      handIsShare: this._maximizedVideo !== undefined && isShareMaximizeKey(this._maximizedVideo),
+      speakerViewOn: this._speakerViewOn,
+      compact,
+      speaker: this._speaker.value,
+      visibleShareCount: this._getVisibleShares().length,
+      // The first peer in tile order: a phantom is not in the call.
+      firstTile: compact
+        ? this._orderedTiles().find(t => t.kind === 'present')?.pubkey
+        : undefined,
+    });
+  }
+
+  /** The id every layout read uses in place of _maximizedVideo. */
+  _layoutMaximized(): string | undefined {
+    return this._layoutMaximizedDecision().id;
+  }
+
+  /** The device setting `presence:videoOffStrip`: peers whose camera is
+   *  off leave the grid for a strip under it (partitionVideoOff). */
+  @state()
+  _videoOffStripOn = readLocalStorage<boolean>('presence:videoOffStrip', false) === true;
+
+  _setVideoOffStrip(on: boolean) {
+    this._videoOffStripOn = on;
+    writeLocalStorage('presence:videoOffStrip', on);
+  }
+
+  /** Which present peers are grid tiles and which are in the video-off
+   *  strip: the partitionVideoOff authority (layout.ts) over this
+   *  element's live inputs. The layout-maximized peer stays in the grid
+   *  whatever the source, so a maximized tile never leaves for the strip. */
+  _videoOffPartition(): { grid: AgentPubKeyB64[]; strip: AgentPubKeyB64[] } {
+    const tiles = this._orderedTiles()
+      .filter(t => t.kind === 'present')
+      .map(t => t.pubkey);
+    const cameraMayBeOn: Record<AgentPubKeyB64, boolean> = {};
+    if (this._videoOffStripOn) {
+      for (const k of tiles) cameraMayBeOn[k] = this.streamsStore.peerCameraMayBeOn(k);
+    }
+    const layout = this._layoutMaximizedDecision();
+    return partitionVideoOff({
+      tiles,
+      cameraMayBeOn,
+      // The compact frame renders no strip.
+      stripOn: this._videoOffStripOn && !this.compact,
+      keepInGrid: layout.id !== OWN_TILE_ID ? layout.id : undefined,
+      // Read the choice, not _selfPlacement(): _selfPlacement counts the
+      // grid peers, which this partition decides (review I1). Our camera
+      // is the fact we broadcast as cameraOn (wanted AND live), the same
+      // one peerCameraMayBeOn reads for the peers (review M1).
+      selfHasVideo:
+        this._videoOffStripOn && this._selfView !== 'hidden' && this.streamsStore.ownCameraOn(),
+    });
+  }
+
+  /** The present peers that are grid tiles (the rest are in the strip). */
+  _gridPeers(): AgentPubKeyB64[] {
+    return this._videoOffPartition().grid;
+  }
 
   /** The stored "Self view" choice (`presence:selfView`), or null until the
    *  user picks one. Read through `_selfView`. */
@@ -791,6 +915,7 @@ export class RoomView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this._quitting = false;
+    this._quitPromise = undefined;
     this._syncHearthUnread();
     // Here, not in firstUpdated, so a reconnected element listens again.
     this._listenPhoneQuery();
@@ -806,6 +931,19 @@ export class RoomView extends LitElement {
 
   willUpdate(changed: Map<string, unknown>) {
     if (changed.has('hearth') && this.isConnected) this._syncHearthUnread();
+    if (changed.has('compact')) {
+      const wasCompact = changed.get('compact') === true;
+      if (this.compact && !wasCompact) {
+        // The frame has no side panel; expanding opens it again.
+        this._panelOpenBeforeCompact = this._showAttachmentsPanel;
+        this._showAttachmentsPanel = false;
+      } else if (!this.compact && wasCompact) {
+        if (this._panelOpenBeforeCompact) this._showAttachmentsPanel = true;
+        this._panelOpenBeforeCompact = false;
+      }
+      // Not on the first update with compact off: nothing to release.
+      if (this.compact || wasCompact) this._syncMinimizedTracking();
+    }
     // The Hearth's settings close with its tab.
     if (
       this._hearthSettingsOpen &&
@@ -845,9 +983,23 @@ export class RoomView extends LitElement {
     this.hearth?.setVisible(shown);
   }
 
-  async quitRoom() {
-    if (this._quitting) return;
+  /**
+   * Leave the room. While a Leave is already running (`_quitting`) this
+   * returns that Leave's promise, so a caller (`RoomContainer.leave`, and
+   * through it `PresenceApp.leaveCurrentRoom`) waits for the Leave in
+   * flight instead of returning before its LeaveUi was sent.
+   */
+  quitRoom(): Promise<void> {
+    if (this._quitting) return this._quitPromise ?? Promise.resolve();
     this._quitting = true;
+    this._quitPromise = this._runQuit();
+    return this._quitPromise;
+  }
+
+  /** The running Leave, set by `quitRoom`, reset with `_quitting`. */
+  private _quitPromise: Promise<void> | undefined;
+
+  private async _runQuit(): Promise<void> {
     // Transcript finalization before leaving: both steps await host round
     // trips (Moss ASR, profile zome calls) with no timeout of their own,
     // so they share one bounded budget, QUIT_FINALIZE_MAX_MS. Past it the
@@ -1610,6 +1762,7 @@ export class RoomView extends LitElement {
     window.addEventListener('resize', this._onWindowResize);
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
+    this._syncSpeakerTracking();
     this._probeAsrAvailability();
     // Relay controller-level transcription errors to the error overlay.
     // The controller writes `lastError` on any failure path (session
@@ -1795,10 +1948,22 @@ export class RoomView extends LitElement {
     }
   }
 
+  /** The maximized id at the last updated(), to see a speaker change. */
+  private _lastLayoutMaximized: string | undefined;
+
   updated(changedProperties: Map<string, unknown>) {
     // Re-apply video srcObjects after maximize/minimize, which destroys video
     // rendering context via the display:contents transition.
-    if (changedProperties.has('_maximizedVideo') || changedProperties.has('_hiddenShares')) {
+    // The speaker view changes the maximized tile with no property of its
+    // own changing, so the id in effect is compared too.
+    const layoutMaximized = this._layoutMaximized();
+    const layoutChanged = layoutMaximized !== this._lastLayoutMaximized;
+    this._lastLayoutMaximized = layoutMaximized;
+    if (
+      changedProperties.has('_maximizedVideo') ||
+      changedProperties.has('_hiddenShares') ||
+      layoutChanged
+    ) {
       setTimeout(() => this._reapplyVideoStreams(), MAXIMIZE_REAPPLY_DELAY_MS);
     }
     this._pruneHiddenShares();
@@ -1906,7 +2071,8 @@ export class RoomView extends LitElement {
    */
   private _tileCount(): number {
     return gridTileCount({
-      visiblePeerCount: this._visiblePeers().length,
+      // Peers in the video-off strip take no grid slot.
+      visiblePeerCount: this._gridPeers().length,
       phantomCount: this.streamsStore.phantomAgents().length,
       selfInGrid: this._selfPlacement() === 'grid',
     });
@@ -1915,19 +2081,29 @@ export class RoomView extends LitElement {
   /** Where the own tile goes: the selfTilePlacement authority (layout.ts)
    *  over this element's live inputs. */
   _selfPlacement() {
-    const peers = this._visiblePeers().length;
+    // Grid peers only: peers in the video-off strip are not a tile the own
+    // thumbnail could float over, so with every peer in the strip the own
+    // tile takes the grid (review I1). No recursion: the partition reads
+    // the self view choice, not this placement.
+    const peers = this._gridPeers().length;
     const phantoms = this.streamsStore.phantomAgents().length;
     const shares = this._getVisibleShares().length;
+    const layout = this._layoutMaximizedDecision();
     return selfTilePlacement({
       selfView: this._selfView,
       otherTileCount: peers + phantoms + shares,
+      // The speaker (or the compact frame's tile) fills the room; the own
+      // tile then floats as a thumbnail, unless it is that tile.
+      speakerViewActive:
+        layout.id !== undefined && layout.source !== 'hand' && layout.id !== OWN_TILE_ID,
+      ownIsFrameTile: this.compact && layout.id === OWN_TILE_ID,
     });
   }
 
   private _updateGrid() {
     // Every layout (grid, split, a maximized tile) ends above the toolbar.
     const measuredReserve = this._updateToolbarReserve();
-    if (this._maximizedVideo || this._getVisibleShares().length > 0) {
+    if (this._layoutMaximized() || this._getVisibleShares().length > 0) {
       this._setGrid(0, 0);
       if (this._fillTiles) this._fillTiles = false;
       return;
@@ -1946,7 +2122,9 @@ export class RoomView extends LitElement {
       0,
       container.getBoundingClientRect().top + window.scrollY
     );
-    const reserve = measuredReserve ?? GRID_TOOLBAR_RESERVE;
+    const reserve =
+      (measuredReserve ?? GRID_TOOLBAR_RESERVE) +
+      (this._videoOffPartition().strip.length > 0 ? VIDEO_OFF_STRIP_HEIGHT : 0);
     const H = Math.max(0, doc.clientHeight - headerHeight - reserve);
 
     // Count tiles actually laid out — the one rule is gridTileCount
@@ -1994,7 +2172,10 @@ export class RoomView extends LitElement {
    *  tiles fill the room (decideTileFill), where every grid tile is a
    *  rectangle. The own thumbnail keeps the view's shape. */
   private _tileIsCircle(inGrid = true): boolean {
-    return this._circleView && !(inGrid && this._fillTiles);
+    // The compact frame never fills (its tile is maximized), so a _fillTiles
+    // left from the full view must not draw one rectangle frame before
+    // _updateGrid clears it (review M4).
+    return this._circleView && !(inGrid && this._fillTiles && !this.compact);
   }
 
   /** Writes `--toolbar-reserve` on the host from the toolbar's measured
@@ -2144,6 +2325,9 @@ export class RoomView extends LitElement {
       this.hearth?.setVisible(false);
     }
     this.removeEventListener('click', this.sideClickListener);
+    // Before the disconnect: setSpeakerTracking is a no-op after it.
+    this.streamsStore.setSpeakerTracking('speaker-view', false);
+    this.streamsStore.setSpeakerTracking('minimized', false);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
     // controllers — without it every StoreSubscriber on this element
@@ -2152,8 +2336,9 @@ export class RoomView extends LitElement {
   }
 
   idToLayout(id: string, isShared: boolean = false) {
-    if (id === this._maximizedVideo) return 'maximized';
-    if (this._maximizedVideo) return 'hidden';
+    const maximized = this._layoutMaximized();
+    if (id === maximized) return 'maximized';
+    if (maximized) return 'hidden';
     // Hidden shares take no room, so they do not count.
     const activeShareCount = this._getVisibleShares().length;
     const hasShared = activeShareCount > 0;
@@ -3270,7 +3455,99 @@ export class RoomView extends LitElement {
                     @mouseover=${(e: any) => e.stopPropagation()}
                     @focus=${() => {}}
                   >
-                    <div class="input-source-title">${msg('Self View')}</div>
+                    <div class="input-source-title">
+                      ${msg('Layout')}
+                    </div>
+                    <div
+                      class="audio-source column view-shape-option"
+                      data-shape="circle"
+                      role="menuitemradio"
+                      aria-checked=${this._circleView ? 'true' : 'false'}
+                      tabindex="0"
+                      @click=${() => {
+                        this._circleView = true;
+                        writeLocalStorage('presence:circleView', true);
+                        this.closeClosables();
+                      }}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') {
+                          this._circleView = true;
+                          writeLocalStorage('presence:circleView', true);
+                          this.closeClosables();
+                        }
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._circleView ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Circle')}</div>
+                      </div>
+                    </div>
+                    <div
+                      class="audio-source column view-shape-option"
+                      data-shape="rectangle"
+                      role="menuitemradio"
+                      aria-checked=${!this._circleView ? 'true' : 'false'}
+                      tabindex="0"
+                      @click=${() => {
+                        this._circleView = false;
+                        writeLocalStorage('presence:circleView', false);
+                        this.closeClosables();
+                      }}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') {
+                          this._circleView = false;
+                          writeLocalStorage('presence:circleView', false);
+                          this.closeClosables();
+                        }
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${!this._circleView ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Rectangle')}</div>
+                      </div>
+                    </div>
+                    <div
+                      class="audio-source column speaker-view-option"
+                      role="menuitemcheckbox"
+                      aria-checked=${this._speakerViewOn ? 'true' : 'false'}
+                      tabindex="0"
+                      style="margin-top: 6px;"
+                      @click=${() => this._setSpeakerView(!this._speakerViewOn)}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this._setSpeakerView(!this._speakerViewOn);
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._speakerViewOn ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Speaker view')}</div>
+                      </div>
+                    </div>
+
+                    <div
+                      class="audio-source column video-off-strip-option"
+                      role="menuitemcheckbox"
+                      aria-checked=${this._videoOffStripOn ? 'true' : 'false'}
+                      tabindex="0"
+                      @click=${() => this._setVideoOffStrip(!this._videoOffStripOn)}
+                      @keypress=${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter') this._setVideoOffStrip(!this._videoOffStripOn);
+                      }}
+                    >
+                      <div class="row">
+                        <div style="${this._videoOffStripOn ? '' : 'color: transparent'}">
+                          &#10003;&nbsp;
+                        </div>
+                        <div>${msg('Hide when video off')}</div>
+                      </div>
+                    </div>
+
+                    <div class="input-source-title" style="margin-top: 6px;">${msg('Self View')}</div>
                     ${(
                       [
                         ['grid', msg('Full size')],
@@ -3348,56 +3625,6 @@ export class RoomView extends LitElement {
                     </div>
 
                     ${this._host.kind === 'moss' ? this._renderHearthSwitch() : ''}
-
-                    <div class="input-source-title" style="margin-top: 6px;">
-                      ${msg('View Shape')}
-                    </div>
-                    <div
-                      class="audio-source column"
-                      tabindex="0"
-                      @click=${() => {
-                        this._circleView = true;
-                        writeLocalStorage('presence:circleView', true);
-                        this.closeClosables();
-                      }}
-                      @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this._circleView = true;
-                          writeLocalStorage('presence:circleView', true);
-                          this.closeClosables();
-                        }
-                      }}
-                    >
-                      <div class="row">
-                        <div style="${this._circleView ? '' : 'color: transparent'}">
-                          &#10003;&nbsp;
-                        </div>
-                        <div>${msg('Circle')}</div>
-                      </div>
-                    </div>
-                    <div
-                      class="audio-source column"
-                      tabindex="0"
-                      @click=${() => {
-                        this._circleView = false;
-                        writeLocalStorage('presence:circleView', false);
-                        this.closeClosables();
-                      }}
-                      @keypress=${(e: KeyboardEvent) => {
-                        if (e.key === 'Enter') {
-                          this._circleView = false;
-                          writeLocalStorage('presence:circleView', false);
-                          this.closeClosables();
-                        }
-                      }}
-                    >
-                      <div class="row">
-                        <div style="${!this._circleView ? '' : 'color: transparent'}">
-                          &#10003;&nbsp;
-                        </div>
-                        <div>${msg('Rectangle')}</div>
-                      </div>
-                    </div>
                   </div>
     `;
   }
@@ -3473,6 +3700,90 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** The microphone toggle: the toolbar's mic button and the compact
+   *  frame's mute button. */
+  async _toggleMic() {
+    if (this._micOn) {
+      await this.streamsStore.audioOff();
+    } else {
+      await this.streamsStore.audioOn(true);
+    }
+  }
+
+  /** The minimize button, beside Leave, when the host lets the call
+   *  minimize (`canMinimize`). Fires `minimize-call`. */
+  private _renderMinimizeButton() {
+    if (!this.canMinimize) return html``;
+    // The frame takes the tile's shape: room-view's view-shape choice is
+    // the ONE read of it, sent with the event (review M4).
+    const minimize = () =>
+      this.dispatchEvent(
+        new CustomEvent<{ shape: MinimizedFrameShape }>('minimize-call', {
+          detail: { shape: this._circleView ? 'circle' : 'rectangle' },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    return html`
+      <sl-tooltip content="${msg('Minimize call')}" hoist>
+        <div
+          class="toggle-btn minimize-call"
+          tabindex="0"
+          role="button"
+          aria-label=${msg('Minimize call')}
+          @click=${minimize}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') minimize();
+          }}
+        >
+          <sl-icon class="toggle-btn-icon" .src=${wrapPathInSvg(mdiArrowCollapse)}></sl-icon>
+        </div>
+      </sl-tooltip>
+    `;
+  }
+
+  /** The compact frame's controls: mute, expand, leave, and a badge while
+   *  a share is on (the frame keeps the speaker; expanding shows the share). */
+  private _renderCompactControls() {
+    // Visible shares only: one this user hid is not news.
+    const sharing = this._getVisibleShares().length > 0;
+    const micOn = this._micOn;
+    const expand = () =>
+      this.dispatchEvent(new CustomEvent('expand-call', { bubbles: true, composed: true }));
+    return html`
+      ${sharing
+        ? html`<div class="compact-share-badge secondary-font${this._tileIsCircle() ? ' circle' : ''}">${msg('Screen shared')}</div>`
+        : html``}
+      <div class="compact-controls${this._tileIsCircle() ? ' circle' : ''}">
+        <button
+          class="compact-btn compact-mute ${micOn ? '' : 'btn-off'}"
+          aria-label=${micOn ? msg('Turn Audio Off') : msg('Turn Audio On')}
+          title=${micOn ? msg('Turn Audio Off') : msg('Turn Audio On')}
+          @click=${() => this._toggleMic()}
+        >
+          <sl-icon .src=${wrapPathInSvg(micOn ? mdiMicrophone : mdiMicrophoneOff)}></sl-icon>
+        </button>
+        <button
+          class="compact-btn compact-expand"
+          aria-label=${msg('Expand call')}
+          title=${msg('Expand call')}
+          @click=${expand}
+        >
+          <sl-icon .src=${wrapPathInSvg(mdiArrowExpand)}></sl-icon>
+        </button>
+        <button
+          class="compact-btn compact-leave"
+          aria-label=${msg('Leave Call')}
+          title=${msg('Leave Call')}
+          ?disabled=${this._quitting}
+          @click=${() => this.quitRoom()}
+        >
+          <sl-icon .src=${wrapPathInSvg(mdiPhoneHangup)}></sl-icon>
+        </button>
+      </div>
+    `;
+  }
+
   /** The microphone button with its chevron menu. */
   _renderMicButton() {
     return html`
@@ -3488,21 +3799,9 @@ export class RoomView extends LitElement {
             )}"
             title="${this._intentDiff('mic')?.copy ?? ''}"
             tabindex="0"
-            @click=${async () => {
-              if (this._micOn) {
-                await this.streamsStore.audioOff();
-              } else {
-                await this.streamsStore.audioOn(true);
-              }
-            }}
+            @click=${() => this._toggleMic()}
             @keypress=${async (e: KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                if (this._micOn) {
-                  await this.streamsStore.audioOff();
-                } else {
-                  await this.streamsStore.audioOn(true);
-                }
-              }
+              if (e.key === 'Enter') await this._toggleMic();
             }}
           >
             <sl-icon
@@ -3649,6 +3948,7 @@ export class RoomView extends LitElement {
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
         </div>
+        ${this._renderMinimizeButton()}
         ${this._renderLeaveButton()}
       </div>
       ${this._showMoreSheet ? this._renderMoreSheet() : html``}
@@ -3748,6 +4048,8 @@ export class RoomView extends LitElement {
         ${this._renderConnectionButton()}
 
         ${this._renderSettingsButton()}
+
+        ${this._renderMinimizeButton()}
 
         ${this._renderLeaveButton()}
       </div>
@@ -3931,13 +4233,18 @@ export class RoomView extends LitElement {
     return mod.renderToolbarButton(myState, toggle, this.streamsStore);
   }
 
-  renderModuleIconStrip(pubkeyB64: AgentPubKeyB64, context: ModuleRenderContext) {
+  renderModuleIconStrip(
+    pubkeyB64: AgentPubKeyB64,
+    context: ModuleRenderContext,
+    onlyModule?: string,
+  ) {
     const modules = context.isMe
       ? (this._myModuleStates.value || {})
       : (this._peerModuleStates.value?.[pubkeyB64] || {});
     const allIcons: ModuleIconDefinition[] = [];
 
     for (const [moduleId, envelope] of Object.entries(modules)) {
+      if (onlyModule !== undefined && moduleId !== onlyModule) continue;
       // Peer-facing acquiring envelopes are filtered at the dispatch surface:
       // a self-view of a loading module can show a local "acquiring" badge,
       // but peers should not yet believe the module is live.
@@ -4091,9 +4398,12 @@ export class RoomView extends LitElement {
    * Chips for the shares this user hid, one per share: kind icon in the
    * kind's color, the sharer, and an eye. A click shows the share again.
    * Rendered as the first child of .screen-share-panel, and not at all
-   * while a tile is maximized.
+   * while a tile is maximized by hand.
    */
   private _renderHiddenShareChips() {
+    // Only a hand maximize hides the chips. Under the speaker view they
+    // stay: hidden shares do not stop the speaker view, and the chips are
+    // the only way back to a hidden share.
     if (this._maximizedVideo) return html``;
     const hidden = this._getActiveShares().filter(s =>
       this._hiddenShares.has(shareMaximizeKey(s.moduleId, s.agentPubKeyB64)),
@@ -4266,12 +4576,48 @@ export class RoomView extends LitElement {
   }
 
   /**
-   * Renders connection statuses of agents with icons in a row.
-   *
-   * @param type
-   * @param pubkeyb64
-   * @returns
+   * The video-off strip (spec 2026-12-19, section 4): one small avatar per
+   * peer whose camera is off (partitionVideoOff), with the tile's mute
+   * icon (the conversation module's icon, which also toggles soft mute)
+   * and its level meter. Rendered under .videos-container; the room keeps
+   * its height free (--video-off-strip-reserve). Nothing when empty.
    */
+  _renderVideoOffStrip(strip: AgentPubKeyB64[] = this._videoOffPartition().strip) {
+    if (strip.length === 0) return html``;
+    const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
+    return html`
+      <div class="video-off-strip" role="list" aria-label=${msg('Camera off')}
+        style="height: ${VIDEO_OFF_STRIP_HEIGHT}px;">
+        ${repeat(
+          strip,
+          k => k,
+          k => {
+            const tile = this.streamsStore.peerTileFor(k);
+            const context: ModuleRenderContext = {
+              isMe: false,
+              connected: true,
+              circleView: true,
+              streamsStore: this.streamsStore,
+              myPubKeyB64,
+              // No connection: the strip shows the mic icon only, not the
+              // tile's reconnect controls.
+              extra: {},
+            };
+            return html`
+              <div class="video-off-strip-item" role="listitem" data-agent=${k}>
+                <agent-avatar .agentPubKey=${decodeHashFromBase64(k)} .size=${44} .nameTooltip=${true}></agent-avatar>
+                <div class="row video-off-strip-meta">
+                  ${this.renderModuleIconStrip(k, context, 'conversation')}
+                  ${this._renderAudioLevelMeter(k, tile)}
+                </div>
+              </div>
+            `;
+          },
+        )}
+      </div>
+    `;
+  }
+
   /**
    * The tile's audio indicator: the level meter while the peer's mic is
    * on (lit while audio flows, dark while it does not), and nothing while
@@ -4505,6 +4851,7 @@ export class RoomView extends LitElement {
               style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
             >
               <div class="row" style="margin-bottom: 4px;">
+                ${this.compact ? nothing : html`
                 <sl-icon
                   title="${this._maximizedVideo === pubkeyB64
                     ? 'minimize'
@@ -4523,6 +4870,7 @@ export class RoomView extends LitElement {
                     }
                   }}
                 ></sl-icon>
+                `}
                 ${this.renderModuleIconStrip(pubkeyB64, moduleContext)}
               </div>
               <div class="row" style="align-items: center;">
@@ -4600,6 +4948,7 @@ export class RoomView extends LitElement {
                 style="height: 36px;"
               ></avatar-with-nickname>
               ${this.renderModuleSwitcher(pubkeyB64)}
+              ${this.compact ? nothing : html`
               <sl-icon
                 title="${this._maximizedVideo === pubkeyB64
                   ? 'minimize'
@@ -4618,6 +4967,7 @@ export class RoomView extends LitElement {
                   }
                 }}
               ></sl-icon>
+              `}
               ${this._renderAudioLevelMeter(pubkeyB64, tile)}
               ${this._showConnectionDetails
                 ? html`
@@ -5132,6 +5482,7 @@ export class RoomView extends LitElement {
             style="display: flex; flex-direction: column; align-items: center; position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: none; white-space: nowrap;"
           >
             <div class="row" style="margin-bottom: 4px;">
+              ${this.compact ? nothing : html`
               <sl-icon
                 title="${this._maximizedVideo === 'my-own-stream'
                   ? 'minimize'
@@ -5150,6 +5501,7 @@ export class RoomView extends LitElement {
                   }
                 }}
               ></sl-icon>
+              `}
               ${this.renderModuleIconStrip(myPubKeyB64, myModuleContext)}
             </div>
             <div class="row" style="align-items: center;">
@@ -5175,6 +5527,7 @@ export class RoomView extends LitElement {
               style="height: 36px;"
             ></avatar-with-nickname>
             ${this.renderModuleSwitcher(myPubKeyB64, true)}
+            ${this.compact ? nothing : html`
             <sl-icon
               title="${this._maximizedVideo === 'my-own-stream'
                 ? 'minimize'
@@ -5193,6 +5546,7 @@ export class RoomView extends LitElement {
                 }
               }}
             ></sl-icon>
+            `}
           </div>
         `}
   </div>
@@ -5204,10 +5558,16 @@ export class RoomView extends LitElement {
     const hasShared = activeShares.length > 0;
     // Shares this user hid take no room: with every share hidden the room
     // is the plain people grid and the panel holds only the chips.
-    const splitMode = this._getVisibleShares().length > 0 && !this._maximizedVideo;
+    const layoutMaximized = this._layoutMaximized();
+    const splitMode = this._getVisibleShares().length > 0 && !layoutMaximized;
     // Simple people grid (no screen share, not maximized): JS picks the grid
     // shape (--cols/--rows) and CSS sizes tiles in cqw/cqh to maximize area.
-    const autoGrid = !splitMode && !this._maximizedVideo;
+    const autoGrid = !splitMode && !layoutMaximized;
+    const videoOff = this._videoOffPartition();
+    const inStrip = new Set(videoOff.strip);
+    // The minimized call's frame: one tile and its three buttons; no
+    // toolbar, side panel, room name, banners or transcription pane.
+    const compact = this.compact;
     return html`
       <div
         class="custom-log-dialog"
@@ -5250,6 +5610,7 @@ export class RoomView extends LitElement {
           </div>
         </div>
       </div>
+      ${compact ? html`` : html`
       ${this._renderTranscriptionPane()}
       <div class="row center-content room-name">
         ${this.private
@@ -5282,11 +5643,16 @@ export class RoomView extends LitElement {
           ? html`<div class="carrier-banner system-audio-banner">${notice}</div>`
           : html``;
       })()}
+      `}
       <div
         class="videos-container${splitMode ? ' split-mode' : ''}${autoGrid
           ? ' auto-grid'
-          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}"
-        style="${autoGrid && this._gridCols > 0
+          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}${videoOff.strip.length > 0
+          ? ' with-video-off-strip'
+          : ''}"
+        style="${videoOff.strip.length > 0
+          ? `--video-off-strip-reserve: ${VIDEO_OFF_STRIP_HEIGHT}px; `
+          : ''}${autoGrid && this._gridCols > 0
           ? (() => {
               // Same tile-count authority as _updateGrid and idToLayout.
               const n = this._tileCount();
@@ -5322,9 +5688,12 @@ export class RoomView extends LitElement {
           this._orderedTiles(),
           tile => tile.pubkey,
           tile =>
-            tile.kind === 'present'
-              ? this._renderPeerTile(tile.pubkey)
-              : this._renderPhantomTile(tile.pubkey)
+            // A peer in the video-off strip renders there, not here.
+            inStrip.has(tile.pubkey)
+              ? nothing
+              : tile.kind === 'present'
+                ? this._renderPeerTile(tile.pubkey)
+                : this._renderPhantomTile(tile.pubkey)
         )}
         <!-- In split mode the panel button is rendered twice and CSS shows
              one: in a portrait window (share above, people below) the one
@@ -5337,17 +5706,18 @@ export class RoomView extends LitElement {
           : undefined}
         </div>
       </div>
-      ${this._selfPlacement() === 'thumbnail' ? this._renderSelfTile() : html``}
-      ${this.renderToggles()}
+      ${compact ? this._renderCompactControls() : this._renderVideoOffStrip(videoOff.strip)}
+      ${this._selfPlacement() === 'thumbnail' && !compact ? this._renderSelfTile() : html``}
+      ${compact ? html`` : this.renderToggles()}
       <!-- Always mounted, so the panel slides: the dock clips the slide,
            which moves in from the right when the panel opens. -->
       <div class="side-panel-dock ${this._showAttachmentsPanel ? 'open' : ''}">
         <div class="side-panel-slide">
-          ${this._showAttachmentsPanel ? this.renderAttachmentPanel() : undefined}
+          ${this._showAttachmentsPanel && !compact ? this.renderAttachmentPanel() : undefined}
         </div>
       </div>
-      ${this._renderHearthImage()}
-      ${this._showAttachmentsPanel
+      ${compact ? undefined : this._renderHearthImage()}
+      ${this._showAttachmentsPanel || compact
         ? undefined
         : this.renderAttachmentButton(splitMode ? 'room-split' : 'room')}
 
@@ -5385,6 +5755,97 @@ export class RoomView extends LitElement {
       }
       :host([side-panel-dragging]) {
         --side-panel-slide-time: 0s;
+      }
+
+      /* The minimized call's frame (compact): the one tile fills the host
+         and the three buttons float over its bottom. No toolbar to keep
+         free; shares and the side panel are not shown (render() leaves
+         out the rest). */
+      :host([compact]) {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        padding-right: 0;
+        --toolbar-reserve: 0px;
+      }
+      /* The frame (presence-app's .call-layer.minimized) is the tile's
+         edge, with its own radius and shadow: the tile fills it with no
+         border or margin of its own. Its grid border made the rectangle
+         tile 4px taller than the frame, so only the side borders showed. */
+      :host([compact]) .video-container.maximized {
+        box-sizing: border-box;
+        border: none;
+        margin: 0;
+      }
+      :host([compact]) .screen-share-panel,
+      :host([compact]) .side-panel-dock {
+        display: none;
+      }
+      .compact-controls {
+        position: absolute;
+        bottom: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 8px;
+        z-index: 5;
+      }
+      /* In the 180px circle frame the row (124px) must sit where the
+         circle is wide enough: its lower edge 60px below the centre. */
+      .compact-controls.circle {
+        bottom: 30px;
+      }
+      .compact-btn {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      .compact-btn sl-icon {
+        width: 20px;
+        height: 20px;
+      }
+      .compact-btn.btn-off {
+        background: rgba(170, 30, 30, 0.8);
+      }
+      .compact-btn.compact-leave {
+        background: #b71c1c;
+      }
+      .compact-btn:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .compact-share-badge {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        z-index: 5;
+        padding: 2px 8px;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.6);
+        color: #fff;
+        font-size: 12px;
+        pointer-events: none;
+      }
+      /* The circle frame cuts the corners: centred at the top. */
+      /* At 22px from the top the circle is about 118px wide, so a longer
+         translation is cut with an ellipsis, not wrapped or clipped. */
+      .compact-share-badge.circle {
+        top: 22px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: 110px;
+        box-sizing: border-box;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       @media (prefers-reduced-motion: reduce) {
         :host {
@@ -5865,6 +6326,50 @@ export class RoomView extends LitElement {
         position: relative;
       }
 
+      /* The video-off strip (_renderVideoOffStrip): just above the fixed
+         toolbar, as wide as the room. Its height is VIDEO_OFF_STRIP_HEIGHT
+         (layout.ts), which .videos-container keeps free through
+         --video-off-strip-reserve, so no tile runs under it. */
+      .video-off-strip {
+        position: fixed;
+        left: 0;
+        right: var(--side-panel-width, 0px);
+        bottom: var(--toolbar-reserve, 90px);
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        justify-content: safe center;
+        gap: 12px;
+        padding: 0 10px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        z-index: 3;
+      }
+      .video-off-strip-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex: none;
+        /* The avatar's name tooltip lives in agent-avatar's shadow root,
+           out of reach of .tooltip-filled: the item takes the same rule
+           (below), and the variables inherit. */
+      }
+      .video-off-strip-meta {
+        align-items: center;
+        height: 20px;
+      }
+      /* The module icon carries an inline 30px size; the strip's is smaller. */
+      .video-off-strip-meta sl-icon {
+        height: 20px !important;
+        width: 20px !important;
+      }
+      /* A maximized people tile (speaker view) ends above the strip too. */
+      .videos-container.with-video-off-strip:not(.split-mode):not(.auto-grid) {
+        box-sizing: border-box;
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
+      }
+
       .error-message {
         position: fixed;
         bottom: 10px;
@@ -6312,7 +6817,7 @@ export class RoomView extends LitElement {
         /* The fixed toolbar's strip: shares, the resize handle and the
            people panel all end above it, so the toolbar covers none of
            them. Same reserve as the auto grid. */
-        padding-bottom: var(--toolbar-reserve, 90px);
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
         box-sizing: border-box;
       }
       @media (min-aspect-ratio: 1/1) {
@@ -6356,7 +6861,7 @@ export class RoomView extends LitElement {
         right: 0;
         bottom: 0;
         /* A maximized share ends above the fixed toolbar. */
-        padding-bottom: var(--toolbar-reserve, 90px);
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
         z-index: 2;
         /* With a PEOPLE tile maximized every share in here is hidden and
            the panel is an empty box over that tile: it must not take the
@@ -6541,7 +7046,7 @@ export class RoomView extends LitElement {
         contain: layout;
         box-sizing: border-box;
         /* The fixed toolbar's strip (toolbarReserve, layout.ts). */
-        padding-bottom: var(--toolbar-reserve, 90px);
+        padding-bottom: calc(var(--toolbar-reserve, 90px) + var(--video-off-strip-reserve, 0px));
         overflow-y: auto;
         overflow-x: hidden;
         /* both-edges: the strip a classic scrollbar takes (Linux, Windows)
@@ -7417,7 +7922,10 @@ export class RoomView extends LitElement {
         color: #8dff76;
       }
 
-      .tooltip-filled {
+      /* The room's tooltip colors. The video-off strip item carries them
+         too, for the name tooltip in agent-avatar's shadow root. */
+      .tooltip-filled,
+      .video-off-strip-item {
         --sl-tooltip-background-color: #c3c9eb;
         --sl-tooltip-arrow-size: 6px;
         --sl-tooltip-border-radius: 5px;

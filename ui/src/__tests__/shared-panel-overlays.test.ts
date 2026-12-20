@@ -246,7 +246,7 @@ describe('hidden shares and the room layout (review I3, I4)', () => {
 
   it('split mode counts visible shares (source pin)', () => {
     const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
-    expect(src).toMatch(/const splitMode = this\._getVisibleShares\(\)\.length > 0 && !this\._maximizedVideo;/);
+    expect(src).toMatch(/const splitMode = this\._getVisibleShares\(\)\.length > 0 && !layoutMaximized;/);
   });
 });
 
@@ -271,7 +271,7 @@ describe('share chrome that is gone (source pins)', () => {
   });
   it('split mode and a maximized share end above the toolbar', () => {
     const css = src.replace(/\s+/g, ' ');
-    expect(css).toMatch(/\.videos-container\.split-mode \{[^}]*padding-bottom: var\(--toolbar-reserve, 90px\)/);
-    expect(css).toMatch(/\.videos-container:not\(\.split-mode\) \.screen-share-panel \{[^}]*padding-bottom: var\(--toolbar-reserve, 90px\)/);
+    expect(css).toMatch(/\.videos-container\.split-mode \{[^}]*padding-bottom: calc\(var\(--toolbar-reserve, 90px\) \+ var\(--video-off-strip-reserve, 0px\)\)/);
+    expect(css).toMatch(/\.videos-container:not\(\.split-mode\) \.screen-share-panel \{[^}]*padding-bottom: calc\(var\(--toolbar-reserve, 90px\) \+ var\(--video-off-strip-reserve, 0px\)\)/);
   });
 });

@@ -1,3 +1,5 @@
+import type { AgentPubKeyB64 } from '@holochain/client';
+
 /**
  * Pure tile-grid layout math, shared by the live room view and the standalone
  * layout harness so the harness can never drift from production behavior.
@@ -70,6 +72,45 @@ export function gridTileCount(input: {
   );
 }
 
+/** Height of the video-off strip (room-view.ts), which the room keeps
+ *  free above the toolbar so no tile runs under it. A layout size, NOT
+ *  liveness. */
+export const VIDEO_OFF_STRIP_HEIGHT = 72;
+
+/**
+ * The video-off strip (spec 2026-12-19, section 4): the ONE decision of
+ * which peers leave the grid for the strip under it. With the strip on,
+ * a peer whose camera is off (`cameraMayBeOn` false, from
+ * `peerCameraMayBeOn` over `expectedPeerCamera`) goes to the strip; an
+ * unknown camera counts as may-be-on and stays. `keepInGrid` (the
+ * layout-maximized peer, whatever the source: the speaker, a hand
+ * maximize or the compact frame's fallback) stays in the grid even with
+ * the camera off, so a maximized tile never vanishes into the strip. If no
+ * video would be left on screen (no grid peer with video, nobody kept, and
+ * `selfHasVideo` false), nobody moves: the room is the normal avatar grid.
+ * `selfHasVideo` is our own camera on and our own tile on screen; with it,
+ * a call with one camera-off peer moves that peer to the strip. Order
+ * inside each list follows `tiles`. The own tile never moves to the strip.
+ */
+export function partitionVideoOff(input: {
+  tiles: AgentPubKeyB64[];
+  cameraMayBeOn: Record<AgentPubKeyB64, boolean>;
+  stripOn: boolean;
+  keepInGrid: AgentPubKeyB64 | undefined;
+  selfHasVideo?: boolean;
+}): { grid: AgentPubKeyB64[]; strip: AgentPubKeyB64[] } {
+  if (!input.stripOn) return { grid: [...input.tiles], strip: [] };
+  const kept = input.keepInGrid !== undefined && input.tiles.includes(input.keepInGrid)
+    ? input.keepInGrid
+    : undefined;
+  const hasVideo = (k: AgentPubKeyB64) => input.cameraMayBeOn[k] !== false;
+  const grid = input.tiles.filter(k => k === kept || hasVideo(k));
+  if (kept === undefined && grid.length === 0 && !input.selfHasVideo) {
+    return { grid: [...input.tiles], strip: [] };
+  }
+  return { grid, strip: input.tiles.filter(k => !grid.includes(k)) };
+}
+
 /** The user's "Self view" choice: a grid tile, a small overlay, or none. */
 export type SelfViewMode = 'grid' | 'thumbnail' | 'hidden';
 
@@ -103,10 +144,66 @@ export function decideSelfViewMode(input: {
 export function selfTilePlacement(input: {
   selfView: SelfViewMode;
   otherTileCount: number;
+  /** The speaker view (or the compact frame) maximizes a tile that is not
+   *  the own one: a full-size own tile shows as a thumbnail meanwhile
+   *  (spec 2026-12-19, section 3, the builder's choice). */
+  speakerViewActive: boolean;
+  /** The compact frame (minimized call) shows the own tile, because the
+   *  user is alone: it is the frame's one tile whatever the self view. */
+  ownIsFrameTile?: boolean;
 }): SelfTilePlacement {
+  if (input.ownIsFrameTile) return 'grid';
   if (input.selfView === 'hidden') return 'hidden';
+  if (input.speakerViewActive) return 'thumbnail';
   if (input.selfView === 'thumbnail' && input.otherTileCount > 0) return 'thumbnail';
   return 'grid';
+}
+
+/** The own tile's layout id (room-view.ts). */
+export const OWN_TILE_ID = 'my-own-stream';
+
+/**
+ * The tile the room lays out maximized, and why. `hand`: the user
+ * maximized it. `speaker`: the speaker view (or the compact frame) shows
+ * the floor holder. `compact-fallback`: the compact frame before anyone
+ * spoke shows the first tile in tile order, or the own tile when alone.
+ * `none`: the normal layout.
+ */
+export type LayoutMaximized = {
+  id: string | undefined;
+  source: 'hand' | 'speaker' | 'compact-fallback' | 'none';
+};
+
+/**
+ * The ONE decision of the maximized tile in effect (spec 2026-12-19,
+ * section 3). A hand-maximized tile wins until the user un-maximizes it,
+ * and the hand state stays apart from the speaker so the speaker view
+ * resumes after. The compact frame (a minimized call) always shows a
+ * people tile and ignores shares, a hand-maximized share included. The full speaker view stands down while any
+ * share is on screen, and shows the normal grid before anyone spoke.
+ */
+export function decideLayoutMaximized(input: {
+  hand: string | undefined;
+  /** The hand value is a share key (isShareMaximizeKey). The compact frame
+   *  shows no shares, so it ignores such a hand: else the frame is empty. */
+  handIsShare: boolean;
+  speakerViewOn: boolean;
+  compact: boolean;
+  speaker: AgentPubKeyB64 | undefined;
+  visibleShareCount: number;
+  firstTile: AgentPubKeyB64 | undefined;
+}): LayoutMaximized {
+  if (input.hand !== undefined && !(input.compact && input.handIsShare)) {
+    return { id: input.hand, source: 'hand' };
+  }
+  if (input.compact) {
+    if (input.speaker !== undefined) return { id: input.speaker, source: 'speaker' };
+    return { id: input.firstTile ?? OWN_TILE_ID, source: 'compact-fallback' };
+  }
+  if (input.speakerViewOn && input.visibleShareCount === 0 && input.speaker !== undefined) {
+    return { id: input.speaker, source: 'speaker' };
+  }
+  return { id: undefined, source: 'none' };
 }
 
 /** Column/row shape for n tiles in a W:H box of the given tile aspect. */
@@ -224,3 +321,15 @@ export function placeSidePanel(wanted: number, windowWidth: number): SidePanelPl
   }
   return { mode: 'overlay', width: Math.round(Math.min(w, win)), reason: 'window-too-narrow' };
 }
+
+/** The minimized call frame's shape: the tile's shape, which is the
+ *  view-shape choice (room-view's `_circleView`). room-view sends it with
+ *  `minimize-call`, and presence-app draws the frame from it (review M4). */
+export type MinimizedFrameShape = 'circle' | 'rectangle';
+
+/** The minimized frame's size per shape, in px: presence-app's CSS and its
+ *  on-screen clamp both read it (review M5). A layout size, NOT liveness. */
+export const MINIMIZED_FRAME_SIZE: Record<MinimizedFrameShape, { w: number; h: number }> = {
+  circle: { w: 180, h: 180 },
+  rectangle: { w: 320, h: 180 },
+};

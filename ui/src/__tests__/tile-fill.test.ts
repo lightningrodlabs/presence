@@ -44,7 +44,9 @@ describe('the fill-tiles CSS (room-view.ts)', () => {
     expect(src).toMatch(/const fill = decideTileFill\(\{\s*circle: this\._circleView,\s*tileCount: n,\s*selfInGrid: this\._selfPlacement\(\) === 'grid',/);
   });
   it('a filled grid tile is drawn as a rectangle, and the own thumbnail keeps the view', () => {
-    expect(src).toMatch(/return this\._circleView && !\(inGrid && this\._fillTiles\);/);
+    // The compact frame never fills, so it ignores a fill left from the
+    // full view (post-run review M4, pinned in room-view-compact.test.ts).
+    expect(src).toMatch(/return this\._circleView && !\(inGrid && this\._fillTiles && !this\.compact\);/);
     expect(src).not.toMatch(/\$\{this\._circleView \? '' : ' square-view'\}/);
     expect(src).toContain("this._tileIsCircle(selfPlacement !== 'thumbnail') ? '' : ' square-view'");
   });
@@ -64,7 +66,15 @@ describe('toolbarReserve (field report 2026-12-17: a gap above the toolbar that 
 
   it('room-view pads the grid, the split and a maximized share by it', () => {
     const src = readFileSync(join(__dirname, '../room/room-view.ts'), 'utf8');
-    expect(src.match(/padding-bottom: var\(--toolbar-reserve, 90px\)/g)?.length).toBe(3);
+    // Plus the video-off strip's height while it shows (spec 2026-12-19,
+    // section 4): the grid, the split, a maximized share, and a maximized
+    // people tile with the strip.
+    expect(
+      src.match(
+        /padding-bottom: calc\(var\(--toolbar-reserve, 90px\) \+ var\(--video-off-strip-reserve, 0px\)\)/g,
+      )?.length,
+    ).toBe(4);
+    expect(src).not.toMatch(/padding-bottom: var\(--toolbar-reserve, 90px\)/);
     expect(src).not.toMatch(/padding-bottom: 90px/);
   });
 });

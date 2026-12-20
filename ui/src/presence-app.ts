@@ -12,7 +12,7 @@ import '@fontsource/ubuntu/300.css';
 import '@fontsource/ubuntu/400.css';
 import '@fontsource/ubuntu/500.css';
 import '@fontsource/ubuntu/700.css';
-import { LitElement, PropertyValues, css, html } from 'lit';
+import { LitElement, PropertyValues, css, html, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
@@ -28,7 +28,7 @@ import {
 import { provide } from '@lit/context';
 import { GroupProfile, NULL_HASH, WAL } from '@theweave/api';
 import { generateSillyPassword } from 'silly-password-generator';
-import { msg } from '@lit/localize';
+import { msg, str } from '@lit/localize';
 import { v4 as uuidv4 } from 'uuid';
 import { wrapPathInSvg } from '@holochain-open-dev/elements';
 import {
@@ -44,6 +44,7 @@ import {
 
 import '@shoelace-style/shoelace/dist/components/input/input';
 import '@shoelace-style/shoelace/dist/components/icon/icon';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog';
 import './shared/wal-to-pocket-btn';
 
 import { clientContext } from './contexts';
@@ -66,7 +67,10 @@ import './room/transcripts/transcripts-button';
 import { sharedStyles } from './sharedStyles';
 import { RoomClient } from './room/room-client';
 import { exportLogs, clearAllLogs } from './logging';
-import { saveJsonFile, formattedDate } from './utils';
+import { saveJsonFile, formattedDate, readLocalStorage, writeLocalStorage } from './utils';
+import { startTileDrag } from './room/tile-drag';
+import { clampPanelPosition, type PanelPos } from './room/floating-panel';
+import { MINIMIZED_FRAME_SIZE, type MinimizedFrameShape } from './room/layout';
 import { fetchCloudflareTurnCredentials } from './cloudflare-turn';
 import { DescendentRoom } from './types';
 import { systemClock } from './clock';
@@ -87,6 +91,9 @@ import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
 declare const __APP_VERSION__: string;
+
+/** Presses on these inside the minimized frame start no drag. */
+const MINIMIZED_CALL_CONTROLS = 'button, sl-dropdown, sl-icon-button, a, input';
 
 export enum PageView {
   Loading,
@@ -140,6 +147,51 @@ export class PresenceApp extends LitElement {
 
   @state()
   _roomAlreadyOpen = false;
+
+  /** A call is open: the `room-container` is mounted, in the call layer.
+   *  `_pageView` says which page shows; a call open behind the lobby is
+   *  `_pageView === PageView.Home && _callOpen`. */
+  @state()
+  _callOpen = false;
+
+  /** How the open call shows: the whole window, or a small frame over the
+   *  page (spec 2026-12-19 section 5). */
+  @state()
+  _callView: 'full' | 'minimized' = 'full';
+
+  /** The open call's room, kept from when the call opened. The call layer
+   *  binds these, never the lobby's `_selectedRoleName`/`_selectedWal`,
+   *  which a room card click changes while the call is minimized. */
+  @state()
+  _callRoleName: RoleName | undefined;
+
+  @state()
+  _callWal: WAL | undefined;
+
+  /** Counts the guarded `_enterRoom` calls, so the latest click wins. */
+  private _enterRoomAsk = 0;
+
+  /** The open leave-to-join question (`_confirmLeaveCall`), if any. A new
+   *  question answers the open one as Cancel, so at most one is pending. */
+  @state()
+  _leaveConfirm: { text: string; answer: (leave: boolean) => void } | undefined;
+
+  /** The minimized frame's dragged position, kept on the device. */
+  @state()
+  _minimizedCallPos = readLocalStorage<PanelPos | null>('presence:minimizedCallPos', null);
+
+  /** The minimized frame's shape, as room-view sent it with `minimize-call`
+   *  (the tile's shape; room-view's view-shape choice is the one read). */
+  @state()
+  _minimizedShape: MinimizedFrameShape = 'rectangle';
+
+  private _releaseMinimizedCallDrag: () => void = () => {};
+
+  /** The call can minimize over the lobby: the stand-alone app only, and not
+   *  a room in its own window (Moss opens each room in its own window). */
+  get _canMinimize(): boolean {
+    return this.host?.kind === 'standalone' && !this.externalWindow;
+  }
 
   /**
    * The cross-pane ownership protocol (room-ownership.ts) over the
@@ -272,6 +324,9 @@ export class PresenceApp extends LitElement {
   _unsubscribe: (() => void) | undefined;
 
   disconnectedCallback(): void {
+    this._leaveConfirm?.answer(false);
+    this._leaveConfirm = undefined;
+    this._releaseMinimizedCallDrag();
     this._mainRoomPresence.stop();
     if (this._unsubscribe) this._unsubscribe();
     if (this._cfTurnRefreshTimer) window.clearTimeout(this._cfTurnRefreshTimer);
@@ -547,6 +602,46 @@ export class PresenceApp extends LitElement {
     dnaHashB64: string,
     opts: { waitMs?: number } = {}
   ) {
+    // Leave-to-join (spec 2026-12-19 section 6). It runs before any state
+    // write and before the ownership is asked: with the call still open, an
+    // 'already-open' answer would show a notice whose Back releases the open
+    // call's lock, and an 'acquired' answer would replace that lock's release.
+    if (this._callOpen && this._canMinimize) {
+      if (dnaHashB64 === this._currentRoomDnaB64) {
+        this._expandCall();
+        return;
+      }
+      // Read at the click: the awaits below let other clicks, or a takeover
+      // that ends the call, change the lobby selection and the call fields.
+      const ask = ++this._enterRoomAsk;
+      const target = { roleName: this._selectedRoleName, wal: this._selectedWal };
+      const call = { roleName: this._callRoleName, wal: this._callWal };
+      const restoreCallSelection = () => {
+        // Only the selection this click wrote goes back, never a later one.
+        if (
+          this._selectedRoleName === target.roleName &&
+          this._selectedWal === target.wal
+        ) {
+          this._selectedRoleName = call.roleName;
+          this._selectedWal = call.wal;
+        }
+      };
+      const name = await this._roomNameForRole(target.roleName);
+      // A later click asked to enter another room: the latest click wins.
+      if (ask !== this._enterRoomAsk) return;
+      const leave = await this._confirmLeaveCall({ kind: 'room', name });
+      if (!leave) {
+        // The room card set the lobby selection; it goes back to the call's
+        // room (the enter pane after a takeover pairs it with that room's DNA).
+        restoreCallSelection();
+        return;
+      }
+      await this.leaveCurrentRoom();
+      // A Leave that did not end the call: entering now would take a second lock.
+      if (this._callOpen) return;
+      this._selectedRoleName = target.roleName;
+      this._selectedWal = target.wal;
+    }
     this._currentRoomDnaB64 = dnaHashB64;
     // Resolve the room name (non-blocking) so the enter pane can show it if the
     // room is later closed or taken over.
@@ -558,11 +653,17 @@ export class PresenceApp extends LitElement {
       waitMs: opts.waitMs,
       onKicked: () => {
         this._roomAlreadyOpen = false;
+        this._closeCall();
         this._pageView = PageView.EnterRoom;
       },
     });
     if (outcome === 'already-open') {
       this._roomAlreadyOpen = true;
+    } else {
+      this._callOpen = true;
+      this._callView = 'full';
+      this._callRoleName = this._selectedRoleName;
+      this._callWal = this._selectedWal;
     }
     this._pageView = PageView.Room;
   }
@@ -574,7 +675,7 @@ export class PresenceApp extends LitElement {
    * because after a rebind the old room's `LeaveUi` cannot be sent.
    */
   async leaveCurrentRoom(): Promise<void> {
-    if (this._pageView !== PageView.Room) {
+    if (!this._callOpen) {
       // A plain Leave just before (the button): wait for its LeaveUi too.
       await this._leaveInFlight;
       return;
@@ -591,6 +692,105 @@ export class PresenceApp extends LitElement {
    * before the conductor took that send.
    */
   private _leaveInFlight: Promise<void> | undefined;
+
+  /** The call ended: the call layer goes, and with it the room-container. */
+  private _closeCall(): void {
+    this._releaseMinimizedCallDrag();
+    this._callOpen = false;
+    this._callView = 'full';
+    this._callRoleName = undefined;
+    this._callWal = undefined;
+  }
+
+  private _minimizeCall(shape: MinimizedFrameShape | undefined): void {
+    if (!this._callOpen || !this._canMinimize) return;
+    this._minimizedShape = shape === 'circle' ? 'circle' : 'rectangle';
+    this._callView = 'minimized';
+    this._pageView = PageView.Home;
+  }
+
+  private _expandCall(): void {
+    if (!this._callOpen) return;
+    this._releaseMinimizedCallDrag();
+    this._callView = 'full';
+    this._pageView = PageView.Room;
+  }
+
+  /** Drags the minimized frame (`startTileDrag`), as room-view drags the
+   *  self-view thumbnail. The position is kept on the device and clamped on
+   *  screen at every render. */
+  private _startMinimizedCallDrag(e: PointerEvent): void {
+    this._releaseMinimizedCallDrag();
+    this._releaseMinimizedCallDrag = startTileDrag(e, {
+      onMove: pos => {
+        this._minimizedCallPos = pos;
+      },
+      onDrop: () => writeLocalStorage('presence:minimizedCallPos', this._minimizedCallPos),
+    });
+  }
+
+  /**
+   * The open call's one place in the template: after the page, whatever the
+   * page or the call view, so the `room-container` is never removed or moved
+   * while the call is open (its disconnectedCallback ends the call).
+   */
+  private _renderCallLayer() {
+    if (!this._callOpen || !this.host) return html``;
+    const minimized = this._callView === 'minimized';
+    // The frame takes the tile's shape, which room-view sent with
+    // `minimize-call` (review M4). It is kept on screen at the size of the
+    // shape it shows, not a size measured for another shape (review M5).
+    const circle = minimized && this._minimizedShape === 'circle';
+    const pos =
+      minimized && this._minimizedCallPos
+        ? clampPanelPosition(this._minimizedCallPos, MINIMIZED_FRAME_SIZE[this._minimizedShape], {
+            w: window.innerWidth,
+            h: window.innerHeight,
+          })
+        : null;
+    return html`
+      <div
+        class="call-layer ${minimized ? 'minimized' : 'full'}${circle ? ' circle' : ''}"
+        style=${pos ? `left: ${pos.x}px; top: ${pos.y}px; right: auto; bottom: auto;` : ''}
+        @pointerdown=${(e: PointerEvent) => {
+          if (this._callView !== 'minimized') return;
+          // A press on the frame's own buttons is theirs. startTileDrag checks
+          // e.target, which the room's shadow root retargets to the container.
+          const onControl = e
+            .composedPath()
+            .some(n => n instanceof Element && n.matches(MINIMIZED_CALL_CONTROLS));
+          if (!onControl) this._startMinimizedCallDrag(e);
+        }}
+      >
+        <room-container
+          class="room-container"
+          .roleName=${this._callRoleName}
+          .wal=${this._callWal}
+          .compact=${minimized}
+          .canMinimize=${this._canMinimize}
+          @minimize-call=${(e: CustomEvent<{ shape?: MinimizedFrameShape }>) =>
+            this._minimizeCall(e.detail?.shape)}
+          @expand-call=${() => this._expandCall()}
+          @quit-room=${async (e: CustomEvent<{ leaveSettled?: Promise<void> }>) => {
+            this._holdLeave(e.detail?.leaveSettled);
+            this._releaseRoomLock();
+            this._closeCall();
+            if (this.externalWindow) {
+              console.log('Closing window.');
+              try {
+                await this.host.requestClose?.();
+              } catch (e) {
+                console.warn('requestClose failed', e);
+              }
+              this._pageView = PageView.EnterRoom;
+            } else {
+              this._pageView = PageView.Home;
+            }
+          }}
+        ></room-container>
+      </div>
+    `;
+  }
 
   private _holdLeave(settled: Promise<void> | undefined): void {
     if (!settled) return;
@@ -615,11 +815,60 @@ export class PresenceApp extends LitElement {
   /** Back to the host's list of spaces (`PresenceHost.leaveSpace`). The
    *  host then replaces this element. */
   private async _leaveSpace(): Promise<void> {
+    if (this._callOpen && this._canMinimize) {
+      const leave = await this._confirmLeaveCall({ kind: 'space', name: msg('your spaces') });
+      if (!leave) return;
+      await this.leaveCurrentRoom();
+      // A Leave that did not end the call: the space stays, as in _enterRoom.
+      if (this._callOpen) return;
+    }
     try {
       await this.host.leaveSpace?.();
     } catch (e) {
       this.notifyError(msg('Could not go back to the spaces: ') + String(e));
     }
+  }
+
+  /** Asks whether to leave the open call for another room or space. Resolves
+   *  true on Leave, false on Cancel or when the dialog is closed. A second
+   *  question answers the first with false. */
+  private _confirmLeaveCall(target: { kind: 'room' | 'space'; name: string }): Promise<boolean> {
+    const current = this._currentRoomName ?? msg('this room');
+    const text =
+      target.kind === 'room'
+        ? msg(str`Leave ${current} to join ${target.name}?`)
+        : msg(str`Leave ${current} to open ${target.name}?`);
+    this._leaveConfirm?.answer(false);
+    return new Promise<boolean>(resolve => {
+      const confirm = {
+        text,
+        answer: (leave: boolean) => {
+          if (this._leaveConfirm === confirm) this._leaveConfirm = undefined;
+          resolve(leave);
+        },
+      };
+      this._leaveConfirm = confirm;
+    });
+  }
+
+  private _renderLeaveConfirm() {
+    const confirm = this._leaveConfirm;
+    if (!confirm) return html``;
+    return html`<sl-dialog
+      class="leave-call-confirm"
+      open
+      label=${msg('Leave the call?')}
+      @sl-hide=${(e: Event) => {
+        if (e.target !== e.currentTarget) return;
+        confirm.answer(false);
+      }}
+    >
+      <p>${confirm.text}</p>
+      <div slot="footer" class="leave-call-buttons">
+        <button class="cancel-leave" @click=${() => confirm.answer(false)}>${msg('Cancel')}</button>
+        <button class="confirm-leave" @click=${() => confirm.answer(true)}>${msg('Leave')}</button>
+      </div>
+    </sl-dialog>`;
   }
 
   private _releaseRoomLock() {
@@ -1365,6 +1614,11 @@ export class PresenceApp extends LitElement {
   }
 
   render() {
+    return html`${this._renderPage()}${this._renderCallLayer()}${this._renderLeaveConfirm()}`;
+  }
+
+  /** Which page shows. The open call is not part of it (`_renderCallLayer`). */
+  private _renderPage() {
     switch (this._pageView) {
       case PageView.Loading:
         return html`<div
@@ -1581,28 +1835,8 @@ export class PresenceApp extends LitElement {
             </div>
           `;
         }
-        return html`
-          <room-container
-            class="room-container"
-            .roleName=${this._selectedRoleName}
-            .wal=${this._selectedWal}
-            @quit-room=${async (e: CustomEvent<{ leaveSettled?: Promise<void> }>) => {
-              this._holdLeave(e.detail?.leaveSettled);
-              this._releaseRoomLock();
-              if (this.externalWindow) {
-                console.log('Closing window.');
-                try {
-                  await this.host.requestClose?.();
-                } catch (e) {
-                  console.warn('requestClose failed', e);
-                }
-                this._pageView = PageView.EnterRoom;
-              } else {
-                this._pageView = PageView.Home;
-              }
-            }}
-          ></room-container>
-        `;
+        // The open call renders in the call layer (`_renderCallLayer`).
+        return html``;
       case PageView.EnterRoom:
         return html`
           <div class="room-already-open secondary-font">
@@ -2012,6 +2246,88 @@ export class PresenceApp extends LitElement {
         max-width: 560px;
         text-align: center;
         box-shadow: 1px 1px 8px 2px #020b16b8;
+      }
+
+      /* The open call. Full: the page's only child, as the room-container
+         was before the call layer. */
+      .call-layer.full {
+        display: flex;
+        flex: 1;
+        width: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+
+      /* Minimized: a small frame over the page, bottom-right inside the
+         safe-area insets by default, dragged by any point (startTileDrag
+         needs touch-action: none). */
+      .call-layer.minimized {
+        position: fixed;
+        right: calc(16px + env(safe-area-inset-right, 0px));
+        bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+        width: ${unsafeCSS(MINIMIZED_FRAME_SIZE.rectangle.w)}px;
+        height: ${unsafeCSS(MINIMIZED_FRAME_SIZE.rectangle.h)}px;
+        max-width: calc(100vw - 32px);
+        display: flex;
+        z-index: 1000;
+        border-radius: 12px;
+        overflow: hidden;
+        box-shadow: 0 4px 16px 2px #020b16b8;
+        touch-action: none;
+        cursor: grab;
+      }
+      /* Circle view: the frame is the circle the tile is. */
+      .call-layer.minimized.circle {
+        width: ${unsafeCSS(MINIMIZED_FRAME_SIZE.circle.w)}px;
+        height: ${unsafeCSS(MINIMIZED_FRAME_SIZE.circle.h)}px;
+        border-radius: 50%;
+      }
+
+      /* The leave-to-join question. Presence loads no Shoelace theme, so
+         every theme variable sl-dialog reads is set here (as the share code
+         dialog does). Its z-index is above the minimized call (1000). */
+      sl-dialog.leave-call-confirm {
+        --width: min(420px, calc(100vw - 24px));
+        --sl-panel-background-color: #eef0fa;
+        --sl-overlay-background-color: rgba(10, 14, 32, 0.6);
+        --sl-color-neutral-0: #eef0fa;
+        --sl-border-radius-medium: 12px;
+        --sl-shadow-x-large: 0 8px 32px rgba(0, 0, 0, 0.45);
+        --sl-font-size-large: 20px;
+        --sl-font-size-medium: 16px;
+        --sl-line-height-dense: 1.4;
+        --sl-spacing-2x-small: 2px;
+        --sl-spacing-x-small: 8px;
+        --sl-spacing-large: 20px;
+        --sl-spacing-2x-large: 48px;
+        --sl-z-index-dialog: 1100;
+        color: #1b2240;
+        font-family: system-ui, sans-serif;
+      }
+      sl-dialog.leave-call-confirm::part(close-button__base) {
+        color: #1b2240;
+        font-size: 20px;
+        padding: 6px;
+      }
+      .leave-call-buttons {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+      }
+      .leave-call-buttons button {
+        padding: 8px 20px;
+        border: none;
+        border-radius: 8px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .leave-call-buttons .cancel-leave {
+        background: #d4d8ea;
+        color: #1b2240;
+      }
+      .leave-call-buttons .confirm-leave {
+        background: #b3261e;
+        color: #ffffff;
       }
 
       .room-container {

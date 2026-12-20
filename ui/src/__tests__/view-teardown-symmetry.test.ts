@@ -39,8 +39,8 @@ import { makeFakeHearthHost } from '../hearth/hearth-host.testing';
 
 function makeRoomView(): any {
   const el = document.createElement('room-view') as any;
-  // The only store member disconnectedCallback touches.
-  el.streamsStore = { disconnect: vi.fn() };
+  // The only store members disconnectedCallback touches.
+  el.streamsStore = { disconnect: vi.fn(), setSpeakerTracking: vi.fn() };
   return el;
 }
 
@@ -82,6 +82,14 @@ describe('RoomView.disconnectedCallback (leaks 1–3)', () => {
     expect(el.streamsStore.disconnect).toHaveBeenCalledWith(
       'room-view-disconnectedCallback'
     );
+  });
+
+  it('releases both speaker-tracking wants (speaker view and the compact frame)', () => {
+    const el = makeRoomView();
+    el.compact = true;
+    el.disconnectedCallback();
+    expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('speaker-view', false);
+    expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('minimized', false);
   });
 });
 
@@ -297,6 +305,8 @@ describe('PresenceApp removed during a call (a rebind the page did not start)', 
     };
     el.firstUpdated = () => {}; // the lobby load is not under test
     el._pageView = PageView.Room;
+    el._callOpen = true; // a joined call (presence-app's `_callOpen`)
+    el._callRoleName = 'presence'; // the open call's room
     el._selectedRoleName = 'presence';
     document.body.appendChild(el);
     await el.updateComplete;

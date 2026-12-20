@@ -124,6 +124,35 @@ describe('quitRoom re-entrancy guard', () => {
     expect(el._quitting).toBe(true);
   });
 
+  it('a second quitRoom during the wait resolves only when the running Leave settled (speaker view final review I1)', async () => {
+    const clock = new ManualClock(1_000);
+    const el = makeQuittingRoomView(clock);
+    let release!: () => void;
+    vi.spyOn(transcriptionController, 'stopAndAnnounce').mockImplementation(
+      () => new Promise<void>(r => (release = r)),
+    );
+    el._speakerLabels.refresh = vi.fn(async () => {});
+    let sendSettled!: () => void;
+    el.streamsStore.disconnect = vi.fn(() => new Promise<void>(r => (sendSettled = r)));
+
+    const first = el.quitRoom();
+    await flush();
+    let secondDone = false;
+    const second = el.quitRoom().then(() => (secondDone = true));
+    await flush();
+    expect(secondDone).toBe(false);
+
+    release();
+    await flush();
+    expect(el.streamsStore.disconnect).toHaveBeenCalledTimes(1);
+    // The LeaveUi send has not settled: the second caller still waits.
+    expect(secondDone).toBe(false);
+
+    sendSettled();
+    await Promise.all([first, second]);
+    expect(secondDone).toBe(true);
+  });
+
   it('the Leave button renders disabled while quitting, and not otherwise', () => {
     const el = makeQuittingRoomView(new ManualClock(1_000));
     const renderLeave = () => {

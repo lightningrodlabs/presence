@@ -46,6 +46,8 @@ describe('lobby back control', () => {
   it("leaveCurrentRoom awaits the room container's leave", async () => {
     const el = await mountLobby({ appClient: { appInfo: () => new Promise(() => {}) } });
     el._pageView = PageView.Room;
+    el._callOpen = true; // a joined call (presence-app's `_callOpen`)
+    el._callRoleName = 'presence'; // the open call's room
     el._selectedRoleName = 'presence';
     await el.updateComplete;
     const container = el.shadowRoot.querySelector('room-container');

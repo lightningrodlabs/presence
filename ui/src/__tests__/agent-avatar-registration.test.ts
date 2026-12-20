@@ -17,10 +17,12 @@
  *    Before this round room-view used <agent-avatar> in its template but
  *    imported no registration; the tag resolved only because presence-app
  *    transitively loaded lobby/list-online-agents → lobby/agent-avatar,
- *    and Lit renders an unknown tag inert, with no error. Since the logs
- *    chart was deleted (2026-12-18) room-view's own template renders no
- *    <agent-avatar>; the Hearth's mention popup does, and imports the
- *    registration itself (hearth/elements/hearth-mention-popup.ts).
+ *    and Lit renders an unknown tag inert, with no error. Two parts of
+ *    room-view's subtree render it: room-view's own video-off strip
+ *    (`_renderVideoOffStrip`, which sets `nameTooltip`), whose registration
+ *    room-view imports itself (`import '../lobby/agent-avatar'`), and the
+ *    Hearth's mention popup (hearth/elements/hearth-mention-popup.ts),
+ *    which imports it too.
  *
  * Imports are dynamic and ordered: a static `import '../lobby/agent-avatar'`
  * here would register the tag itself and make fact 2 vacuously green — the
