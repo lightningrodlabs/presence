@@ -15,6 +15,13 @@ import {
   PING_INTERVAL,
   PRESENT_STALENESS_MS,
 } from './presence-policy';
+import {
+  decideSpeaker,
+  initialSpeakerState,
+  SPEAKER_SAMPLE_INTERVAL_MS,
+  type SpeakerSample,
+  type SpeakerState,
+} from './speaker-policy';
 import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
 import { initialPeerRecord, nextConnectionEpoch, prunePendingInits, type PeerRecord } from './peer-record';
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
@@ -273,6 +280,20 @@ export class StreamsStore {
   /** This page's timer lag, for the stats log (`loop-lag.ts`). Armed in
    *  `_startPresenceTicking`, disarmed in `_teardownTimers`. */
   private _loopLag: LoopLagMonitor | undefined;
+
+  /** The speaker view's floor holder (`speaker-policy.ts`), sampled while
+   *  any view wants it (`setSpeakerTracking`). Writable kept private. */
+  private _speaker: Writable<{
+    speaker: AgentPubKeyB64 | undefined;
+    confidence: Record<AgentPubKeyB64, number>;
+  }> = writable({ speaker: undefined, confidence: {} });
+  readonly speaker: Readable<{
+    speaker: AgentPubKeyB64 | undefined;
+    confidence: Record<AgentPubKeyB64, number>;
+  }> = { subscribe: this._speaker.subscribe };
+  private _speakerWanters = new Set<'speaker-view' | 'minimized'>();
+  private _speakerInterval: number | undefined;
+  private _speakerState: SpeakerState = initialSpeakerState;
 
   /** The conductor's connections, for the log (`network-stats.ts`).
    *  Undefined without a `deps.network`. */
@@ -1817,6 +1838,8 @@ export class StreamsStore {
    *  pendingInits). */
   private _teardownTimers(): void {
     this._loopLag?.stop();
+    this._speakerWanters.clear();
+    this._stopSpeakerSampling();
     if (this.pingInterval) this.clock.clearInterval(this.pingInterval);
     if (this._presenceTickInterval !== undefined) {
       this.clock.clearInterval(this._presenceTickInterval);
@@ -3939,6 +3962,59 @@ export class StreamsStore {
    * composition (both store members are deleted with it), which froze the
    * meter at a stale signals peak when a peer muted.
    */
+  /** Turn the speaker sampler on or off for one wanter; it runs while any
+   *  wanter is on. Off for all: timer cleared, state reset. */
+  setSpeakerTracking(who: 'speaker-view' | 'minimized', on: boolean): void {
+    if (on) this._speakerWanters.add(who);
+    else this._speakerWanters.delete(who);
+    if (this._speakerWanters.size > 0) {
+      if (this._speakerInterval === undefined) {
+        this._speakerInterval = this.clock.setInterval(
+          () => this._sampleSpeaker(),
+          SPEAKER_SAMPLE_INTERVAL_MS
+        );
+      }
+    } else {
+      this._stopSpeakerSampling();
+    }
+  }
+
+  private _stopSpeakerSampling(): void {
+    if (this._speakerInterval !== undefined) {
+      this.clock.clearInterval(this._speakerInterval);
+      this._speakerInterval = undefined;
+    }
+    this._speakerState = initialSpeakerState;
+    this._speaker.set({ speaker: undefined, confidence: {} });
+  }
+
+  private _sampleSpeaker(): void {
+    const states = get(this._peerModuleStates);
+    const peers: SpeakerSample['peers'] = {};
+    for (const peer of get(this._presentPeers)) {
+      peers[peer] = {
+        level: this.audioLevelFor(peer),
+        muted:
+          parseConversationPayload(states[peer]?.['conversation'])?.micMuted === true,
+      };
+    }
+    const d = decideSpeaker(this._speakerState, { now: this.clock.now(), peers });
+    const prev = this._speakerState;
+    const now = this.clock.now();
+    const heldMs = prev.heldSince === undefined ? 0 : now - prev.heldSince;
+    const lastSound =
+      prev.holder === undefined ? undefined : prev.runs[prev.holder]?.lastSound;
+    const quietMs = lastSound === undefined ? 0 : now - lastSound;
+    this._speakerState = d.state;
+    if (d.switched) {
+      // No pubkeys: custom logs reach peers in a DiagnosticResponse.
+      this.logger.logCustomMessage(
+        `SpeakerSwitch reason=${d.reason} heldMs=${heldMs} quietMs=${quietMs}`
+      );
+    }
+    this._speaker.set({ speaker: d.speaker, confidence: d.confidence });
+  }
+
   audioLevelFor(peerB64: AgentPubKeyB64): number {
     return decideMeterLevel({
       slot: get(this._openConnections)[peerB64],

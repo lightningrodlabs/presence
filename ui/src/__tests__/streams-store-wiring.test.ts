@@ -1304,6 +1304,7 @@ describe('start()/disconnect() symmetry', () => {
   it('disconnect notifies peers, destroys each transport exactly once, unsubscribes and disarms timers', async () => {
     const { store, clock, bus, transports } = makeStarted();
     store._knownAgents.set(knownFresh(clock, peerA, peerB));
+    store.setSpeakerTracking('speaker-view', true);
     expect(bus.subscriberCount).toBe(1);
     expect(clock.pendingTimerCount).toBeGreaterThan(0);
 
@@ -6995,5 +6996,96 @@ describe('connection epochs outrank a restarted store (2026-12-16 call, VeR rest
     // ("Dropped stale offer: epoch 1 < current 3" in the 2026-12-16 export).
     const restarted = startedAt(1_015_000);
     expect(await initiate(restarted, 'new-1')).toBeGreaterThan(oldEpoch);
+  });
+});
+
+describe('the speaker sampler', () => {
+  afterEach(() => {
+    for (const p of [peerA, peerB]) {
+      voiceController.peerAudioLevels.delete(p);
+      voiceController.peerLastRecvMs.delete(p);
+    }
+  });
+
+  /** Advance `ms` in 100 ms samples; `talking` peers send level 0.5. */
+  function run(s: Started, ms: number, talking: string[]) {
+    for (let t = 0; t < ms; t += 100) {
+      s.clock.advance(100);
+      for (const p of talking) {
+        voiceController.peerAudioLevels.set(p, 0.5);
+        voiceController.peerLastRecvMs.set(p, s.clock.now());
+      }
+    }
+  }
+
+  function present(s: Started) {
+    s.store._knownAgents.set(knownFresh(s.clock, peerA, peerB));
+  }
+
+  it('tracking off arms no timer and reports no speaker', () => {
+    const s = makeStarted();
+    present(s);
+    const before = s.clock.pendingTimerCount;
+    run(s, 2000, [peerA]);
+    expect(s.clock.pendingTimerCount).toBe(before);
+    expect(get(s.store.speaker).speaker).toBeUndefined();
+    s.store.setSpeakerTracking('speaker-view', true);
+    expect(s.clock.pendingTimerCount).toBe(before + 1);
+  });
+
+  it('on: a peer talking 1.2 s becomes the speaker, with one log line and no pubkey', () => {
+    const s = makeStarted();
+    present(s);
+    s.store.setSpeakerTracking('speaker-view', true);
+    run(s, 1200, [peerA]);
+    expect(get(s.store.speaker).speaker).toBe(peerA);
+    const lines = s.logger.customMessages.filter(m => m.startsWith('SpeakerSwitch'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^SpeakerSwitch reason=first-talker heldMs=\d+ quietMs=\d+$/);
+    expect(lines[0]).not.toContain(peerA);
+  });
+
+  it('runs while any wanter is on; off for all disarms and resets', () => {
+    const s = makeStarted();
+    present(s);
+    const before = s.clock.pendingTimerCount;
+    s.store.setSpeakerTracking('speaker-view', true);
+    s.store.setSpeakerTracking('minimized', true);
+    s.store.setSpeakerTracking('speaker-view', false);
+    expect(s.clock.pendingTimerCount).toBe(before + 1);
+    run(s, 1200, [peerA]);
+    expect(get(s.store.speaker).speaker).toBe(peerA);
+    s.store.setSpeakerTracking('minimized', false);
+    expect(s.clock.pendingTimerCount).toBe(before);
+    expect(get(s.store.speaker)).toEqual({ speaker: undefined, confidence: {} });
+  });
+
+  it('a blocked holder gives way to the next talker', () => {
+    const s = makeStarted();
+    present(s);
+    s.store.setSpeakerTracking('speaker-view', true);
+    run(s, 1200, [peerA]);
+    expect(get(s.store.speaker).speaker).toBe(peerA);
+    s.store.blockAgent(peerA);
+    run(s, 1200, [peerA, peerB]);
+    expect(get(s.store.speaker).speaker).toBe(peerB);
+  });
+
+  it('a muted peer is not a talker', () => {
+    const s = makeStarted();
+    present(s);
+    s.store._peerModuleStates.set({
+      [peerA]: {
+        conversation: {
+          moduleId: 'conversation',
+          active: true,
+          payload: JSON.stringify({ micMuted: true }),
+          updatedAt: s.clock.now(),
+        },
+      },
+    });
+    s.store.setSpeakerTracking('speaker-view', true);
+    run(s, 1500, [peerA]);
+    expect(get(s.store.speaker).speaker).toBeUndefined();
   });
 });
