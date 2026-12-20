@@ -32,7 +32,8 @@ async function inCall(
   el.host = {
     kind: 'standalone',
     view: { type: 'main' },
-    appClient: { appInfo: () => new Promise(() => {}) },
+    // `on`: the enter pane's room-online-agents subscribes to signals.
+    appClient: { appInfo: () => new Promise(() => {}), on: () => () => {} },
     profiles: {},
     ...host,
   };
@@ -399,5 +400,87 @@ describe('leave-to-join confirmation', () => {
     await r.el.updateComplete;
     expect(r.el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).toBeNull();
     expect(ownership.acquire).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Fix round 1 (Task 7 review, Important 1): the guard reads the lobby
+ * selection at its entry, not after its awaits.
+ */
+describe('leave-to-join: the selection is read when the click happens', () => {
+  async function minimized() {
+    const callWal = { hrl: [new Uint8Array(39).fill(3), new Uint8Array(39)] };
+    const r = await inCall({}, { roleName: 'presence', wal: callWal });
+    const { el, container } = r;
+    el._currentRoomName = 'Main Room';
+    fire(container, 'minimize-call');
+    await el.updateComplete;
+    const ownership = {
+      acquire: vi.fn(async (_dna: string, _opts?: unknown) => 'acquired' as const),
+      release: vi.fn(),
+    };
+    el._roomOwnership = ownership;
+    container.leave = vi.fn(async () => {
+      fire(container, 'quit-room', { leaveSettled: Promise.resolve() });
+    });
+    return { ...r, ownership, callWal };
+  }
+
+  const openDialog = async (el: any) => {
+    await vi.waitFor(() => {
+      expect(el.shadowRoot.querySelector('sl-dialog.leave-call-confirm')).not.toBeNull();
+    });
+    await el.updateComplete;
+    return el.shadowRoot.querySelector('sl-dialog.leave-call-confirm') as HTMLElement;
+  };
+
+  it('two quick card clicks: the second room is joined with its own role', async () => {
+    const { el, ownership } = await minimized();
+    // Room names resolve in the order the test chooses.
+    const names: Array<(n: string) => void> = [];
+    el._roomNameForRole = () => new Promise<string>(res => names.push(res));
+
+    // As the real card handlers do: only _selectedRoleName is written.
+    el._selectedRoleName = 'room-a';
+    const a = el._enterRoom('uhC0kroomA');
+    el._selectedRoleName = 'room-b';
+    const b = el._enterRoom('uhC0kroomB');
+    names[0]('Room A');
+    await vi.waitFor(() => expect(names.length).toBe(2));
+    names[1]('Room B');
+
+    const d = await openDialog(el);
+    expect(d.textContent).toContain('Room B');
+    (d.querySelector('.confirm-leave') as HTMLElement).click();
+    await Promise.all([a, b]);
+    await el.updateComplete;
+
+    expect(ownership.acquire).toHaveBeenCalledTimes(1);
+    expect(ownership.acquire.mock.calls[0][0]).toBe('uhC0kroomB');
+    expect(el._callRoleName).toBe('room-b');
+    expect(el.shadowRoot.querySelectorAll('sl-dialog.leave-call-confirm').length).toBe(0);
+  });
+
+  it('a takeover while the question is open, then cancel: the enter pane keeps the call\'s room', async () => {
+    const { el, callWal } = await minimized();
+    el._roomNameForRole = async () => 'Garden';
+    el._selectedRoleName = 'other-room';
+    const entering = el._enterRoom('uhC0kother');
+    const d = await openDialog(el);
+
+    // What onKicked does (another window took the room over).
+    el._roomAlreadyOpen = false;
+    el._closeCall();
+    el._pageView = PageView.EnterRoom;
+
+    (d.querySelector('.cancel-leave') as HTMLElement).click();
+    await entering;
+    expect(el._selectedRoleName).toBe('presence');
+    expect(el._selectedWal).toBe(callWal);
+
+    // The enter pane's Enter: the call opens with the room's own role.
+    await el._enterRoom(el._currentRoomDnaB64);
+    expect(el._callRoleName).toBe('presence');
+    expect(el._callWal).toBe(callWal);
   });
 });

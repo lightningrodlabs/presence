@@ -167,7 +167,11 @@ export class PresenceApp extends LitElement {
   @state()
   _callWal: WAL | undefined;
 
-  /** The open leave-to-join question (`_confirmLeaveCall`), if any. */
+  /** Counts the guarded `_enterRoom` calls, so the latest click wins. */
+  private _enterRoomAsk = 0;
+
+  /** The open leave-to-join question (`_confirmLeaveCall`), if any. A new
+   *  question answers the open one as Cancel, so at most one is pending. */
   @state()
   _leaveConfirm: { text: string; answer: (leave: boolean) => void } | undefined;
 
@@ -604,17 +608,36 @@ export class PresenceApp extends LitElement {
         this._expandCall();
         return;
       }
-      const name = await this._roomNameForRole(this._selectedRoleName);
+      // Read at the click: the awaits below let other clicks, or a takeover
+      // that ends the call, change the lobby selection and the call fields.
+      const ask = ++this._enterRoomAsk;
+      const target = { roleName: this._selectedRoleName, wal: this._selectedWal };
+      const call = { roleName: this._callRoleName, wal: this._callWal };
+      const restoreCallSelection = () => {
+        // Only the selection this click wrote goes back, never a later one.
+        if (
+          this._selectedRoleName === target.roleName &&
+          this._selectedWal === target.wal
+        ) {
+          this._selectedRoleName = call.roleName;
+          this._selectedWal = call.wal;
+        }
+      };
+      const name = await this._roomNameForRole(target.roleName);
+      // A later click asked to enter another room: the latest click wins.
+      if (ask !== this._enterRoomAsk) return;
       const leave = await this._confirmLeaveCall({ kind: 'room', name });
       if (!leave) {
-        // The room card set the lobby selection; it goes back to the call's room.
-        this._selectedRoleName = this._callRoleName;
-        this._selectedWal = this._callWal;
+        // The room card set the lobby selection; it goes back to the call's
+        // room (the enter pane after a takeover pairs it with that room's DNA).
+        restoreCallSelection();
         return;
       }
       await this.leaveCurrentRoom();
       // A Leave that did not end the call: entering now would take a second lock.
       if (this._callOpen) return;
+      this._selectedRoleName = target.roleName;
+      this._selectedWal = target.wal;
     }
     this._currentRoomDnaB64 = dnaHashB64;
     // Resolve the room name (non-blocking) so the enter pane can show it if the
