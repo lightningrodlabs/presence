@@ -124,6 +124,7 @@ import {
   selfTilePlacement,
   decideSelfViewMode,
   decideLayoutMaximized,
+  ownTileInStrip,
   partitionVideoOff,
   VIDEO_OFF_STRIP_HEIGHT,
   type LayoutMaximized,
@@ -629,6 +630,27 @@ export class RoomView extends LitElement {
       selfHasVideo:
         this._videoOffStripOn && this._selfView !== 'hidden' && this.streamsStore.ownCameraOn(),
     });
+  }
+
+  /** Our own tile is in the video-off strip (ownTileInStrip, layout.ts):
+   *  the strip is on, our camera is off and a grid peer has video. */
+  _ownInStrip(): boolean {
+    if (!this._videoOffStripOn || this.compact) return false;
+    const grid = this._videoOffPartition().grid;
+    const cameraMayBeOn: Record<AgentPubKeyB64, boolean> = {};
+    for (const k of grid) cameraMayBeOn[k] = this.streamsStore.peerCameraMayBeOn(k);
+    return ownTileInStrip({
+      stripOn: true,
+      ownCameraOn: this.streamsStore.ownCameraOn(),
+      selfView: this._selfView,
+      grid,
+      cameraMayBeOn,
+    });
+  }
+
+  /** The strip shows: a peer or our own tile is in it. */
+  _stripShown(strip: AgentPubKeyB64[] = this._videoOffPartition().strip): boolean {
+    return strip.length > 0 || this._ownInStrip();
   }
 
   /** The present peers that are grid tiles (the rest are in the strip). */
@@ -2166,7 +2188,8 @@ export class RoomView extends LitElement {
     const shares = this._getVisibleShares().length;
     const layout = this._layoutMaximizedDecision();
     return selfTilePlacement({
-      selfView: this._selfView,
+      // Our tile in the video-off strip is not a tile here.
+      selfView: this._ownInStrip() ? 'hidden' : this._selfView,
       otherTileCount: peers + phantoms + shares,
       // The speaker (or the compact frame's tile) fills the room; the own
       // tile then floats as a thumbnail, unless it is that tile.
@@ -2200,7 +2223,7 @@ export class RoomView extends LitElement {
     );
     const reserve =
       (measuredReserve ?? GRID_TOOLBAR_RESERVE) +
-      (this._videoOffPartition().strip.length > 0 ? VIDEO_OFF_STRIP_HEIGHT : 0);
+      (this._stripShown() ? VIDEO_OFF_STRIP_HEIGHT : 0);
     const H = Math.max(0, doc.clientHeight - headerHeight - reserve);
 
     // Count tiles actually laid out — the one rule is gridTileCount
@@ -4952,11 +4975,19 @@ export class RoomView extends LitElement {
    * its height free (--video-off-strip-reserve). Nothing when empty.
    */
   _renderVideoOffStrip(strip: AgentPubKeyB64[] = this._videoOffPartition().strip) {
-    if (strip.length === 0) return html``;
+    const own = this._ownInStrip();
+    if (strip.length === 0 && !own) return html``;
     const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
+    // Our own tile, first, when our camera is off (ownTileInStrip).
+    const ownItem = own
+      ? html`<div class="video-off-strip-item" role="listitem" data-agent=${myPubKeyB64}>
+          <agent-avatar .agentPubKey=${decodeHashFromBase64(myPubKeyB64)} .size=${44} .nameTooltip=${true}></agent-avatar>
+        </div>`
+      : nothing;
     return html`
       <div class="video-off-strip" role="list" aria-label=${msg('Camera off')}
         style="height: ${VIDEO_OFF_STRIP_HEIGHT}px;">
+        ${ownItem}
         ${repeat(
           strip,
           k => k,
@@ -6020,10 +6051,10 @@ export class RoomView extends LitElement {
       <div
         class="videos-container${splitMode ? ' split-mode' : ''}${autoGrid
           ? ' auto-grid'
-          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}${videoOff.strip.length > 0
+          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}${this._stripShown(videoOff.strip)
           ? ' with-video-off-strip'
           : ''}"
-        style="${videoOff.strip.length > 0
+        style="${this._stripShown(videoOff.strip)
           ? `--video-off-strip-reserve: ${VIDEO_OFF_STRIP_HEIGHT}px; `
           : ''}${autoGrid && this._gridCols > 0
           ? (() => {

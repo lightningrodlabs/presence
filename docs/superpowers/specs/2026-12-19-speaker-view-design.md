@@ -153,7 +153,7 @@ When on:
 - With the speaker view also on, the speaker shows large even with the camera off, and the strip holds the other camera-off people.
 - Tile counts (`_tileCount`, `gridTileCount`) count only grid tiles.
 
-- The own tile follows the self-view setting and never moves to the strip. Our own video on screen counts as video (changed 2026-12-20, see the landing mark above).
+- The own tile follows the self-view setting. Changed 2026-12-20: with the strip on and our camera off, our tile moves to the strip while a peer still has video (`ownTileInStrip`). Our own video on screen counts as video (changed 2026-12-20, see the landing mark above).
 
 Sketch:
 
