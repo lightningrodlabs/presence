@@ -7096,4 +7096,15 @@ describe('the speaker sampler', () => {
     run(s, 1500, [peerA]);
     expect(get(s.store.speaker).speaker).toBeUndefined();
   });
+  it('a peer this user soft-muted is not a talker; an unmuted peer at the same level is', () => {
+    const s = makeStarted();
+    present(s);
+    s.store.toggleSoftMute(peerA);
+    s.store.setSpeakerTracking('speaker-view', true);
+    run(s, 1500, [peerA]);
+    expect(get(s.store.speaker).speaker).toBeUndefined();
+    // Negative control: peerB, not soft-muted, at the same level takes it.
+    run(s, 1500, [peerA, peerB]);
+    expect(get(s.store.speaker).speaker).toBe(peerB);
+  });
 });

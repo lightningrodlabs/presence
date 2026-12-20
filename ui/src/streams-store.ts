@@ -3991,11 +3991,16 @@ export class StreamsStore {
 
   private _sampleSpeaker(): void {
     const states = get(this._peerModuleStates);
+    const softMuted = get(this._softMutedPeers);
     const peers: SpeakerSample['peers'] = {};
     for (const peer of get(this._presentPeers)) {
       peers[peer] = {
         level: this.audioLevelFor(peer),
+        // A peer this user soft-muted (toggleSoftMute) still sounds in the
+        // level reads, which soft mute does not touch, but must not take
+        // the speaker view: it counts as muted here.
         muted:
+          softMuted.has(peer) ||
           parseConversationPayload(states[peer]?.['conversation'])?.micMuted === true,
       };
     }
