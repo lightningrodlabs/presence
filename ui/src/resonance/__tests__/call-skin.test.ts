@@ -293,11 +293,17 @@ describe('call skin: view shape picker', () => {
     el._host = { kind: 'standalone' };
     const host = document.createElement('div');
     render(el._renderViewSettingsMenu(), host);
-    return host.textContent!;
+    return host;
   }
   it('is hidden under the skin and shown in classic', () => {
-    expect(settings('resonance')).not.toContain('View Shape');
-    expect(settings('classic')).toContain('View Shape');
+    expect(settings('resonance').querySelectorAll('.view-shape-option').length).toBe(0);
+    expect(settings('classic').querySelectorAll('.view-shape-option').length).toBe(2);
+  });
+  it('the Layout section keeps speaker view and the strip under the skin', () => {
+    const host = settings('resonance');
+    expect(host.textContent).toContain('Layout');
+    expect(host.querySelector('.speaker-view-option')).not.toBeNull();
+    expect(host.querySelector('.video-off-strip-option')).not.toBeNull();
   });
 });
 
@@ -414,5 +420,60 @@ describe('call skin on a phone', () => {
     expect(host.querySelector('.sheet-buttons')).not.toBeNull();
     expect(host.querySelector('.sheet-grabber')).toBeNull();
     expect(host.querySelector('.sheet-heading')).toBeNull();
+  });
+});
+
+describe('call skin: minimizing the call', () => {
+  function view(skin: string, phone: boolean, canMinimize = true) {
+    const el = makeView(skin) as any;
+    el._phone = phone;
+    el.canMinimize = canMinimize;
+    el._circleView = true;
+    el._renderMoreButton = () => html``;
+    return el;
+  }
+  const keys = (host: Element) =>
+    Array.from(host.querySelectorAll('[data-skin-key]')).map((n) => (n as HTMLElement).dataset.skinKey);
+
+  it('the desktop skin toolbar has a Minimize column before Leave', () => {
+    const el = view('resonance', false);
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    el._applySkinLabels(host);
+    const k = keys(host);
+    expect(k.slice(-2)).toEqual(['minimize', 'leave']);
+    const btn = host.querySelector('[data-skin-key=minimize] .toggle-btn') as HTMLElement;
+    expect(btn.dataset.label).toBe('Minimize');
+  });
+
+  it('control: no Minimize column where the call cannot minimize', () => {
+    const el = view('resonance', false, false);
+    const host = document.createElement('div');
+    render(el.renderToggles(), host);
+    expect(host.querySelector('[data-skin-key=minimize] .toggle-btn')).toBeNull();
+  });
+
+  it('the skin phone row has no minimize button; the back arrow minimizes', () => {
+    const el = view('resonance', true);
+    const row = document.createElement('div');
+    render(el.renderToggles(), row);
+    expect(row.querySelector('.minimize-call')).toBeNull();
+    const host = document.createElement('div');
+    render(el._renderSkinBack(), host);
+    const back = host.querySelector('.skin-back') as HTMLElement;
+    expect(back).not.toBeNull();
+    const fired: any[] = [];
+    el.addEventListener('minimize-call', (e: CustomEvent) => fired.push(e.detail));
+    back.click();
+    // The skin's tiles are always square, whatever the stored shape.
+    expect(fired).toEqual([{ shape: 'rectangle' }]);
+  });
+
+  it('control: no back arrow in classic or where the call cannot minimize', () => {
+    for (const el of [view('classic', true), view('resonance', true, false)]) {
+      const host = document.createElement('div');
+      render(el._renderSkinBack(), host);
+      expect(host.querySelector('.skin-back')).toBeNull();
+    }
   });
 });
