@@ -25,7 +25,8 @@ import { decideTheme, readAppearance } from './skin';
 import { resonanceTokens } from './tokens';
 import { rzIcon } from './icon';
 import { RzLayoutController } from './rz-layout';
-import { ISSUES_URL, openUrl, tauriBridge } from '../host/standalone-host';
+import { ISSUES_URL, backgroundThrottlingControl, openUrl, tauriBridge } from '../host/standalone-host';
+import { backgroundTestResumes } from '../standalone/background-audio-test';
 import '../standalone/standalone-about';
 import './rz-space-list';
 import './rz-space-panel';
@@ -95,6 +96,8 @@ export class RzShell extends LitElement {
     super.connectedCallback();
     const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
     this.setAttribute('data-theme', decideTheme(readAppearance(window.localStorage), prefersDark));
+    // The app was restarted for part 2 of the background audio test.
+    if (backgroundTestResumes(window.localStorage)) this._aboutOpen = true;
     void this._loadSpaces();
     if (this.hasUpdated) this._subscribeMessages();
   }
@@ -258,6 +261,10 @@ export class RzShell extends LitElement {
               const bridge = tauriBridge();
               return bridge ? openUrl(bridge, ISSUES_URL) : Promise.reject(new Error('The Presence app bridge is missing.'));
             }}
+            .throttling=${(() => {
+              const bridge = tauriBridge();
+              return bridge ? backgroundThrottlingControl(bridge) : undefined;
+            })()}
             @close=${() => (this._aboutOpen = false)}
           ></standalone-about>`
         : ''}

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: the conductor's app API and the four space commands, network_in_use, save_text_file (log exports, into the download directory) and save_file (a file a member sent, where the user's save dialog says) and can_save_files (false on Android and iOS); and the speech model commands (asr_*); and opener's open_url for the issue tracker only (the About dialog); nothing broader.",
+  "description": "The main window: the conductor's app API and the four space commands, network_in_use, save_text_file (log exports, into the download directory) and save_file (a file a member sent, where the user's save dialog says) and can_save_files (false on Android and iOS); and the speech model commands (asr_*); and opener's open_url for the issue tracker only (the About dialog); and the background audio test's three commands (throttling.rs); nothing broader.",
   "windows": [
     "main"
   ],
@@ -24,6 +24,9 @@
     "allow-asr-transcribe",
     "allow-save-file",
     "allow-can-save-files",
+    "allow-background-throttling-mode",
+    "allow-arm-background-throttling-off",
+    "allow-restart-app",
     {
       "identifier": "opener:allow-open-url",
       "allow": [

@@ -20,6 +20,9 @@ fn main() {
             "asr_transcribe",
             "save_file",
             "can_save_files",
+            "background_throttling_mode",
+            "arm_background_throttling_off",
+            "restart_app",
         ]),
     ))
     .expect("failed to run tauri-build");

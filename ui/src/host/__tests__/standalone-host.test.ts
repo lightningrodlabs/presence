@@ -370,3 +370,18 @@ describe('parseJoinError', () => {
     expect(parseJoinError(raw)).toEqual(expected);
   });
 });
+
+describe('backgroundThrottlingControl (the background audio test, throttling.rs)', () => {
+  it('reads the mode, arms the next launch and restarts, each by its command', async () => {
+    const { backgroundThrottlingControl } = await import('../standalone-host');
+    const { bridge, calls } = fakeBridge({
+      background_throttling_mode: () => ({ disabled: true, supported: true }),
+      restart_app: () => false,
+    });
+    const control = backgroundThrottlingControl(bridge);
+    expect(await control.mode()).toEqual({ disabled: true, supported: true });
+    await control.armNextLaunch();
+    expect(await control.restart()).toBe(false);
+    expect(calls.map(c => c.cmd)).toEqual(['background_throttling_mode', 'arm_background_throttling_off', 'restart_app']);
+  });
+});

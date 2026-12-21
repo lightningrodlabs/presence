@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BACKGROUND_TEST_KEY,
+  backgroundTestResumes,
+  decideBackgroundTestStep,
   describeBackgroundTest,
+  readBackgroundTestStored,
   segmentVerdict,
   type BackgroundSample,
   type BackgroundTestData,
 } from '../standalone/background-audio-test';
 import '../standalone/background-audio-test-panel';
-import { BACKGROUND_TEST_INSTRUCTION } from '../standalone/background-audio-test-panel';
+import {
+  BACKGROUND_TEST_DONE_COPY,
+  BACKGROUND_TEST_INSTRUCTION,
+  BACKGROUND_TEST_REOPEN_COPY,
+} from '../standalone/background-audio-test-panel';
 
 /** One sample per 250 ms. `rate` is blocks per second, `zero` the share of all-zero blocks. */
 function samplesOf(parts: Array<{ visibility: string; seconds: number; rate: number; zero: number; muted?: boolean }>) {
@@ -35,6 +43,7 @@ const data = (samples: BackgroundSample[]): BackgroundTestData => ({
   userAgent: 'test-agent',
   version: '0.17.6',
   build: '121',
+  mode: 'normal',
 });
 
 describe('segmentVerdict', () => {
@@ -90,30 +99,108 @@ describe('describeBackgroundTest', () => {
   });
 });
 
+describe('decideBackgroundTestStep', () => {
+  it.each([
+    [{ supported: false, mode: 'normal', hasPart1: false }, 'single'],
+    [{ supported: true, mode: 'normal', hasPart1: false }, 'part1'],
+    [{ supported: true, mode: 'normal', hasPart1: true }, 'restart'],
+    [{ supported: true, mode: 'throttling-off', hasPart1: true }, 'part2'],
+    [{ supported: true, mode: 'throttling-off', hasPart1: false }, 'part2'],
+  ] as const)('%o -> %s', (input, want) => expect(decideBackgroundTestStep(input)).toBe(want));
+});
+
 describe('<background-audio-test>', () => {
-  type Panel = HTMLElement & { updateComplete: Promise<unknown>; start: unknown; copy: unknown; version: string; build: string };
-  const mount = async (props: Partial<Panel>) => {
+  type Panel = HTMLElement & { updateComplete: Promise<unknown> } & Record<string, unknown>;
+  const memory = (): Storage => {
+    const m = new Map<string, string>();
+    return {
+      getItem: k => m.get(k) ?? null,
+      setItem: (k, v) => void m.set(k, v),
+      removeItem: k => void m.delete(k),
+      clear: () => m.clear(),
+      key: () => null,
+      get length() {
+        return m.size;
+      },
+    };
+  };
+  const mount = async (props: Record<string, unknown>) => {
     const el = document.createElement('background-audio-test') as Panel;
-    Object.assign(el, props);
+    Object.assign(el, { storage: memory(), ...props });
     document.body.appendChild(el);
-    await el.updateComplete;
+    await vi.waitFor(() => expect(el.shadowRoot!.querySelector('#bg-title')).not.toBeNull());
     return el;
   };
   const $ = (el: Panel, sel: string) => el.shadowRoot!.querySelector(sel) as HTMLElement | null;
+  const visible = () => data(samplesOf([{ visibility: 'visible', seconds: 10, rate: 50, zero: 0 }]));
+  /** A runner that finishes at once. */
+  const instant = () => vi.fn(async () => ({ done: Promise.resolve(visible()), stop: vi.fn() }));
+  const control = (mode: { disabled: boolean; supported: boolean }, restarts = true) => ({
+    mode: vi.fn(async () => mode),
+    armNextLaunch: vi.fn(async () => undefined),
+    restart: vi.fn(async () => restarts),
+  });
 
-  it('runs, shows the instruction, then the report, and copies it', async () => {
+  it('with no throttling policy: one run, the instruction, the report, the copy', async () => {
     let finish!: (d: BackgroundTestData) => void;
-    const stop = vi.fn();
-    const start = vi.fn(async () => ({ done: new Promise<BackgroundTestData>(r => (finish = r)), stop }));
+    const start = vi.fn(async () => ({ done: new Promise<BackgroundTestData>(r => (finish = r)), stop: vi.fn() }));
     const copy = vi.fn(async () => undefined);
     const el = await mount({ start, copy, version: '0.17.6', build: '121' });
+    expect($(el, '#bg-title')!.textContent).toBe('Background audio test');
     $(el, '#bg-start')!.click();
-    await vi.waitFor(() => expect($(el, '#bg-instruction')!.textContent).toBe(BACKGROUND_TEST_INSTRUCTION));
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ version: '0.17.6', build: '121' }));
-    finish(data(samplesOf([{ visibility: 'visible', seconds: 10, rate: 50, zero: 0 }])));
-    await vi.waitFor(() => expect($(el, '#bg-report')!.textContent).toContain('Background audio test'));
+    await vi.waitFor(() => expect($(el, '#bg-note')!.textContent).toBe(BACKGROUND_TEST_INSTRUCTION));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ version: '0.17.6', build: '121', mode: 'normal' }));
+    finish(visible());
+    await vi.waitFor(() => expect($(el, '#bg-report')!.textContent).toContain('mode: normal'));
+    expect($(el, '#bg-restart')).toBeNull();
     $(el, '#bg-copy')!.click();
     await vi.waitFor(() => expect(copy).toHaveBeenCalledWith($(el, '#bg-report')!.textContent));
+    el.remove();
+  });
+
+  it('part 1 stores its report and offers only the restart, which arms the next launch first', async () => {
+    const storage = memory();
+    const throttling = control({ disabled: false, supported: true });
+    const el = await mount({ storage, throttling, start: instant() });
+    expect($(el, '#bg-title')!.textContent).toContain('part 1 of 2');
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect($(el, '#bg-restart')).not.toBeNull());
+    expect($(el, '#bg-start')).toBeNull();
+    expect(readBackgroundTestStored(storage)).toEqual({ part1: expect.stringContaining('mode: normal'), armed: false });
+    expect(backgroundTestResumes(storage)).toBe(false);
+    $(el, '#bg-restart')!.click();
+    await vi.waitFor(() => expect(throttling.restart).toHaveBeenCalled());
+    expect(throttling.armNextLaunch.mock.invocationCallOrder[0]).toBeLessThan(throttling.restart.mock.invocationCallOrder[0]);
+    expect(backgroundTestResumes(storage)).toBe(true);
+    el.remove();
+  });
+
+  it('where the app cannot restart itself (a phone) it says to close and reopen', async () => {
+    const el = await mount({ throttling: control({ disabled: false, supported: true }, false), start: instant() });
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect($(el, '#bg-restart')).not.toBeNull());
+    $(el, '#bg-restart')!.click();
+    await vi.waitFor(() => expect($(el, '#bg-note')!.textContent).toBe(BACKGROUND_TEST_REOPEN_COPY));
+    expect($(el, '#bg-restart')).toBeNull();
+    el.remove();
+  });
+
+  it('part 2 (the launch with throttling off) joins both reports and forgets the stored one', async () => {
+    const storage = memory();
+    storage.setItem(BACKGROUND_TEST_KEY, JSON.stringify({ part1: 'PART ONE TEXT', armed: true }));
+    const start = instant();
+    const el = await mount({ storage, throttling: control({ disabled: true, supported: true }), start });
+    // The dialog is open, so the opener must not open it again.
+    expect(backgroundTestResumes(storage)).toBe(false);
+    expect($(el, '#bg-title')!.textContent).toContain('part 2 of 2');
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect($(el, '#bg-note')!.textContent).toBe(BACKGROUND_TEST_DONE_COPY));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ mode: 'throttling-off' }));
+    const report = $(el, '#bg-report')!.textContent!;
+    expect(report).toContain('=== PART 1 ===\nPART ONE TEXT');
+    expect(report).toContain('=== PART 2 ===');
+    expect(readBackgroundTestStored(storage)).toBeNull();
+    expect($(el, '#bg-start')).toBeNull();
     el.remove();
   });
 
@@ -130,7 +217,7 @@ describe('<background-audio-test>', () => {
   it('a start that fails shows why', async () => {
     const el = await mount({ start: vi.fn(async () => Promise.reject(new Error('Permission denied'))) });
     $(el, '#bg-start')!.click();
-    await vi.waitFor(() => expect($(el, '#bg-report')!.textContent).toContain('Permission denied'));
+    await vi.waitFor(() => expect($(el, '#bg-error')!.textContent).toContain('Permission denied'));
     el.remove();
   });
 });

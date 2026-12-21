@@ -39,6 +39,7 @@ import {
 } from '../share-code';
 import { PROFILE_NICKNAME_MAX_CHARS, type PeerProfileV1 } from '../peer-profile-policy';
 import './standalone-about';
+import { backgroundTestResumes } from './background-audio-test';
 import '../resonance/rz-space-list';
 import { setCachedSpaces } from '../resonance/spaces-cache';
 import { rzIcon } from '../resonance/icon';
@@ -48,6 +49,7 @@ import { decideTheme, readAppearance } from '../resonance/skin';
 import {
   codeScanner,
   ISSUES_URL,
+  backgroundThrottlingControl,
   openUrl,
   spacesApi,
   standaloneOwnProfile,
@@ -124,6 +126,8 @@ export class StandaloneHome extends LitElement {
       this._profile = own.get();
     });
     window.addEventListener('keydown', this._onModalKey);
+    // The app was restarted for part 2 of the background audio test.
+    if (backgroundTestResumes(this.storage)) this._aboutOpen = true;
     void this._load();
   }
 
@@ -565,6 +569,7 @@ export class StandaloneHome extends LitElement {
           .build=${__APP_BUILD__}
           .issuesUrl=${ISSUES_URL}
           .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
+          .throttling=${backgroundThrottlingControl(this.bridge)}
           @close=${() => this._closeAbout()}
         ></standalone-about>`
       : '';
