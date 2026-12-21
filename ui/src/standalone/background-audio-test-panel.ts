@@ -1,35 +1,77 @@
 /**
- * The About dialog's row for the background audio probe
- * (`background-audio-test.ts`): a start button, the instruction and a
- * countdown while it runs, then the report with a copy button.
+ * The About dialog's rows for the background audio probe
+ * (`background-audio-test.ts`). One button at a time:
+ *
+ *   part 1 (normal window)  ->  "Restart for part 2"  ->  part 2 (background
+ *   throttling off, one launch only)  ->  both reports, one Copy button.
+ *
+ * Where the platform has no throttling policy the run has one part. The
+ * step is `decideBackgroundTestStep`. Part 1's report waits in
+ * `localStorage` across the restart.
  */
 import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import type { BackgroundThrottlingControl } from '../host/standalone-host';
 import {
+  decideBackgroundTestStep,
   describeBackgroundTest,
+  readBackgroundTestStored,
   startBackgroundAudioTest,
+  writeBackgroundTestStored,
+  type BackgroundTestMode,
   type BackgroundTestOptions,
   type BackgroundTestRun,
+  type BackgroundTestStep,
 } from './background-audio-test';
 
 export const BACKGROUND_TEST_INSTRUCTION =
-  'Speak or play some sound. Now switch to another app or window for about 10 seconds, then come back.';
+  'Make some sound. Now switch to another app or window for about 10 seconds, then come back.';
+export const BACKGROUND_TEST_REOPEN_COPY =
+  'Now close the app completely and open it again. This test opens by itself for part 2.';
+export const BACKGROUND_TEST_DONE_COPY = 'Both parts are done. Copy the report and send it. The app is back to normal the next time it starts.';
+
+const STEP_TITLE: Record<BackgroundTestStep, string> = {
+  single: 'Background audio test',
+  part1: 'Background audio test, part 1 of 2',
+  restart: 'Background audio test, part 1 of 2 is done',
+  part2: 'Background audio test, part 2 of 2',
+};
 
 @customElement('background-audio-test')
 export class BackgroundAudioTestPanel extends LitElement {
   @property() version = '';
   @property() build = '';
+  /** Absent outside the stand-alone app: the run then has one part. */
+  @property({ attribute: false }) throttling: BackgroundThrottlingControl | undefined;
+  @property({ attribute: false }) storage: Storage = window.localStorage;
   /** A seam for tests. */
   @property({ attribute: false }) start: (opts: BackgroundTestOptions) => Promise<BackgroundTestRun> =
     startBackgroundAudioTest;
   @property({ attribute: false }) copy: (text: string) => Promise<void> = text =>
     navigator.clipboard.writeText(text);
 
-  @state() private _phase: 'idle' | 'running' | 'done' | 'failed' = 'idle';
+  @state() private _mode: BackgroundTestMode = 'normal';
+  @state() private _supported = false;
+  @state() private _ready = false;
+  @state() private _running = false;
   @state() private _remainingS = 0;
-  @state() private _report = '';
+  /** Part 1's report (stored), and the report of the run just made. */
+  @state() private _part1 = '';
+  @state() private _latest = '';
+  @state() private _error = '';
+  @state() private _reopen = false;
   @state() private _copied = false;
   private _run: BackgroundTestRun | undefined;
+
+  connectedCallback() {
+    super.connectedCallback();
+    const stored = readBackgroundTestStored(this.storage);
+    this._part1 = stored?.part1 ?? '';
+    // The restart happened (or was given up): the dialog is open, so the
+    // opener need not open it again.
+    if (stored?.armed) writeBackgroundTestStored(this.storage, { part1: stored.part1, armed: false });
+    void this._readMode();
+  }
 
   disconnectedCallback() {
     this._run?.stop();
@@ -37,14 +79,41 @@ export class BackgroundAudioTestPanel extends LitElement {
     super.disconnectedCallback();
   }
 
+  private async _readMode() {
+    try {
+      const mode = await this.throttling?.mode();
+      this._mode = mode?.disabled ? 'throttling-off' : 'normal';
+      this._supported = mode?.supported === true;
+    } catch (e) {
+      console.warn('Could not read the background throttling mode', e);
+    }
+    this._ready = true;
+  }
+
+  private get _step(): BackgroundTestStep {
+    return decideBackgroundTestStep({ supported: this._supported, mode: this._mode, hasPart1: this._part1 !== '' });
+  }
+
+  private get _report(): string {
+    if (this._mode === 'throttling-off') {
+      return [this._part1 && `=== PART 1 ===\n${this._part1}`, this._latest && `=== PART 2 ===\n${this._latest}`]
+        .filter(Boolean)
+        .join('\n\n');
+    }
+    return this._latest || this._part1;
+  }
+
   private async _start() {
-    this._phase = 'running';
+    const step = this._step;
+    this._running = true;
     this._copied = false;
-    this._report = '';
+    this._error = '';
+    this._latest = '';
     try {
       const run = await this.start({
         version: this.version,
         build: this.build,
+        mode: this._mode,
         onProgress: remainingMs => (this._remainingS = Math.ceil(remainingMs / 1000)),
       });
       if (!this.isConnected) {
@@ -52,14 +121,39 @@ export class BackgroundAudioTestPanel extends LitElement {
         return;
       }
       this._run = run;
-      const data = await run.done;
+      const report = describeBackgroundTest(await run.done);
       this._run = undefined;
-      this._report = describeBackgroundTest(data);
-      this._phase = 'done';
+      this._latest = report;
+      if (step === 'part1') {
+        this._part1 = report;
+        writeBackgroundTestStored(this.storage, { part1: report, armed: false });
+      } else if (step === 'part2') {
+        // Part 1 stays in memory for the combined report. A later launch is
+        // normal again and starts from part 1.
+        writeBackgroundTestStored(this.storage, null);
+      }
     } catch (e) {
-      this._report = `The test could not start: ${e instanceof Error ? e.message : String(e)}`;
-      this._phase = 'failed';
+      this._error = `The test could not start: ${e instanceof Error ? e.message : String(e)}`;
     }
+    this._running = false;
+  }
+
+  private async _restart() {
+    if (!this.throttling) return;
+    this._error = '';
+    try {
+      await this.throttling.armNextLaunch();
+      writeBackgroundTestStored(this.storage, { part1: this._part1, armed: true });
+      if (!(await this.throttling.restart())) this._reopen = true;
+    } catch (e) {
+      this._error = `Could not set up part 2: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  private _again() {
+    writeBackgroundTestStored(this.storage, null);
+    this._part1 = '';
+    this._latest = '';
   }
 
   private async _copy() {
@@ -71,21 +165,41 @@ export class BackgroundAudioTestPanel extends LitElement {
     }
   }
 
+  private _renderAction(step: BackgroundTestStep) {
+    if (this._running) return html`<button id="bg-stop" @click=${() => this._run?.stop()}>Stop (${this._remainingS}s)</button>`;
+    if (step === 'restart') {
+      return this._reopen ? '' : html`<button id="bg-restart" @click=${() => this._restart()}>Restart for part 2</button>`;
+    }
+    if (step === 'part2' && this._latest) return '';
+    return html`<button id="bg-start" @click=${() => this._start()}>${this._latest ? 'Run again' : 'Run'}</button>`;
+  }
+
+  private _renderNote(step: BackgroundTestStep) {
+    if (this._running) return BACKGROUND_TEST_INSTRUCTION;
+    if (this._reopen) return BACKGROUND_TEST_REOPEN_COPY;
+    if (step === 'restart') return 'Part 2 repeats the test with background throttling off. The app restarts for it.';
+    if (step === 'part2') return this._latest ? BACKGROUND_TEST_DONE_COPY : 'Background throttling is off for this launch. Press Run and do the same as in part 1.';
+    return '';
+  }
+
   render() {
+    if (!this._ready) return html``;
+    const step = this._step;
+    const note = this._renderNote(step);
+    const report = this._report;
     return html`
       <div class="row">
-        <span>Background audio test</span>
-        ${this._phase === 'running'
-          ? html`<button id="bg-stop" @click=${() => this._run?.stop()}>Stop (${this._remainingS}s)</button>`
-          : html`<button id="bg-start" @click=${() => this._start()}>
-              ${this._phase === 'idle' ? 'Run' : 'Run again'}
-            </button>`}
+        <span id="bg-title">${STEP_TITLE[step]}</span>
+        ${this._renderAction(step)}
       </div>
-      ${this._phase === 'running' ? html`<div id="bg-instruction" class="note">${BACKGROUND_TEST_INSTRUCTION}</div>` : ''}
-      ${this._report
-        ? html`<pre id="bg-report">${this._report}</pre>
+      ${note ? html`<div id="bg-note" class="note">${note}</div>` : ''}
+      ${this._error ? html`<div id="bg-error" class="note">${this._error}</div>` : ''}
+      ${report && !this._running
+        ? html`<pre id="bg-report">${report}</pre>
             <div class="row">
-              <span class="note">${this._copied ? 'Copied.' : 'Send this report with the build number.'}</span>
+              ${step === 'restart' && !this._reopen
+                ? html`<button id="bg-again" @click=${() => this._again()}>Redo part 1</button>`
+                : html`<span class="note">${this._copied ? 'Copied.' : ''}</span>`}
               <button id="bg-copy" @click=${() => this._copy()}>Copy</button>
             </div>`
         : ''}
@@ -128,6 +242,7 @@ export class BackgroundAudioTestPanel extends LitElement {
       background: transparent;
       color: inherit;
       cursor: pointer;
+      white-space: nowrap;
     }
   `;
 }

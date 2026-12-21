@@ -49,6 +49,55 @@ export interface BackgroundTestData {
   userAgent: string;
   version: string;
   build: string;
+  mode: BackgroundTestMode;
+}
+
+/** What the window of this launch was built with (`throttling.rs`). */
+export type BackgroundTestMode = 'normal' | 'throttling-off';
+
+/**
+ * The two-part run's memory across the restart between its parts, in
+ * `localStorage`: part 1's report, and `armed` from the moment the tester
+ * asked for the restart until the dialog opens again.
+ */
+export const BACKGROUND_TEST_KEY = 'presence:backgroundAudioTest';
+
+export interface BackgroundTestStored {
+  part1: string;
+  armed: boolean;
+}
+
+export function readBackgroundTestStored(storage: Storage): BackgroundTestStored | null {
+  try {
+    const v = JSON.parse(storage.getItem(BACKGROUND_TEST_KEY) ?? 'null');
+    return v && typeof v.part1 === 'string' ? { part1: v.part1, armed: v.armed === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeBackgroundTestStored(storage: Storage, stored: BackgroundTestStored | null): void {
+  if (stored) storage.setItem(BACKGROUND_TEST_KEY, JSON.stringify(stored));
+  else storage.removeItem(BACKGROUND_TEST_KEY);
+}
+
+/** True when the app was restarted for part 2: the opener shows the About dialog. */
+export function backgroundTestResumes(storage: Storage): boolean {
+  return readBackgroundTestStored(storage)?.armed === true;
+}
+
+/** Which step the panel shows. One authority, so the tester sees one button. */
+export type BackgroundTestStep = 'single' | 'part1' | 'restart' | 'part2';
+
+export function decideBackgroundTestStep(input: {
+  /** The platform has the throttling policy (macOS, iOS). */
+  supported: boolean;
+  mode: BackgroundTestMode;
+  hasPart1: boolean;
+}): BackgroundTestStep {
+  if (input.mode === 'throttling-off') return 'part2';
+  if (!input.supported) return 'single';
+  return input.hasPart1 ? 'restart' : 'part1';
 }
 
 interface Segment {
@@ -119,6 +168,7 @@ export function segmentVerdict(seg: {
 export function describeBackgroundTest(data: BackgroundTestData): string {
   const lines: string[] = [];
   lines.push(`Background audio test, Presence ${data.version} (${data.build ? `build ${data.build}` : 'local build'})`);
+  lines.push(`mode: ${data.mode === 'throttling-off' ? 'background throttling OFF' : 'normal'}`);
   lines.push(data.userAgent);
   const segments = segmentsOf(data.samples);
   const hidden = segments.filter(s => s.visibility !== 'visible');
@@ -176,6 +226,7 @@ export interface BackgroundTestRun {
 export interface BackgroundTestOptions {
   version: string;
   build: string;
+  mode: BackgroundTestMode;
   /** Called on every sample with the milliseconds left. */
   onProgress?: (remainingMs: number, sample: BackgroundSample) => void;
 }
@@ -282,7 +333,7 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
     samples.push(read());
     listeners.forEach(off => off());
     release();
-    finish({ samples, events, userAgent: navigator.userAgent, version: opts.version, build: opts.build });
+    finish({ samples, events, userAgent: navigator.userAgent, version: opts.version, build: opts.build, mode: opts.mode });
   };
   samples.push(read());
   const timer = setInterval(() => {

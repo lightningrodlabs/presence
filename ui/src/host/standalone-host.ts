@@ -132,6 +132,27 @@ export function openUrl(bridge: StandaloneBridge, url: string): Promise<void> {
 }
 
 /**
+ * The background audio test's switch (`apps/standalone/src-tauri/src/throttling.rs`):
+ * what this launch's window was built with, arming the next launch, and the
+ * restart. A field probe's seam, not a product setting.
+ */
+export interface BackgroundThrottlingControl {
+  mode(): Promise<{ disabled: boolean; supported: boolean }>;
+  /** The next launch, and only that one, runs with background throttling off. */
+  armNextLaunch(): Promise<void>;
+  /** Restarts the app. Resolves false where the user must close and reopen it. */
+  restart(): Promise<boolean>;
+}
+
+export function backgroundThrottlingControl(bridge: StandaloneBridge): BackgroundThrottlingControl {
+  return {
+    mode: async () => (await bridge.invoke('background_throttling_mode')) as { disabled: boolean; supported: boolean },
+    armNextLaunch: () => bridge.invoke('arm_background_throttling_off').then(() => undefined),
+    restart: async () => (await bridge.invoke('restart_app')) === true,
+  };
+}
+
+/**
  * The QR scanner of the mobile builds (`tauri-plugin-barcode-scanner`,
  * registered under `cfg(mobile)` in `apps/standalone/src-tauri/src/lib.rs`),
  * over a bridge. The plugin's commands are invoked by name, as its own

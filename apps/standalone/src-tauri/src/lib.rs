@@ -8,6 +8,7 @@ mod files;
 mod logging;
 mod network;
 mod spaces;
+mod throttling;
 
 use std::path::{Path, PathBuf};
 
@@ -70,6 +71,9 @@ pub fn run() {
     let network_in_use = network::NetworkInUse::of(&network);
     let webview_data_dir = tauri::is_dev().then(|| dev_webview_data_dir(&paths.holochain_dir));
     let log_file_name = tauri::is_dev().then(|| logging::dev_log_file_name(&paths.holochain_dir));
+    // The background audio test's switch (throttling.rs): one launch only.
+    let throttling = throttling::Throttling::take_beside(&paths.user_network_config);
+    let throttling_disabled = throttling.disabled;
 
     let builder = tauri::Builder::default();
     // The QR scanner behind the home screen's "Scan code" (mobile only; the
@@ -92,6 +96,7 @@ pub fn run() {
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)
         .manage(asr::AsrState::default())
+        .manage(throttling)
         .plugin(tauri_plugin_holochain::init(
             vec_to_locked(vec![]),
             HolochainPluginConfig::new(paths.holochain_dir.clone(), network),
@@ -114,13 +119,16 @@ pub fn run() {
             files::save_file,
             files::can_save_files,
             logging::open_log_folder,
+            throttling::background_throttling_mode,
+            throttling::arm_background_throttling_off,
+            throttling::restart_app,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             log::info!("{}", logging::build_line(&app.package_info().version.to_string()));
             app.listen(EVENT_SETUP_FAILED, |event| {
                 log::error!("holochain setup failed: {}", event.payload());
             });
-            tauri_plugin_holochain::on_ready(app.handle(), |handle| async move {
+            tauri_plugin_holochain::on_ready(app.handle(), move |handle| async move {
                 let mut window = handle
                     .holochain()?
                     .main_window_builder(
@@ -134,6 +142,11 @@ pub fn run() {
                     .await?;
                 if let Some(dir) = webview_data_dir {
                     window = window.data_directory(dir);
+                }
+                if throttling_disabled {
+                    window = window.background_throttling(
+                        tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
+                    );
                 }
                 window.build()?;
                 Ok::<_, tauri_plugin_holochain::Error>(())

@@ -13,6 +13,7 @@ import { APP_NAME, decideTheme, readAppearance, SKIN_KEY, type Skin } from '../r
 import { resonanceScopedTokens } from '../resonance/tokens';
 import { rzLogo } from '../resonance/icon';
 import './background-audio-test-panel';
+import type { BackgroundThrottlingControl } from '../host/standalone-host';
 
 export const COPYRIGHT_COPY = '© 2023–2026 Lightningrod Labs';
 export const LICENSE_COPY = 'Licensed under the Cryptographic Autonomy License version 1.0 (CAL-1.0).';
@@ -34,6 +35,9 @@ export class StandaloneAbout extends LitElement {
   @property() issuesUrl = '';
   /** Opens the issue tracker in the system browser. */
   @property({ attribute: false }) openIssues!: () => Promise<void>;
+
+  /** The background audio test's switch. Absent in tests. */
+  @property({ attribute: false }) throttling: BackgroundThrottlingControl | undefined;
 
   /** Where the look is stored (`presence:skin`). */
   @property({ attribute: false }) storage: Storage = window.localStorage;
@@ -111,7 +115,12 @@ export class StandaloneAbout extends LitElement {
               <option value="resonance" ?selected=${this.skin === 'resonance'}>Resonance</option>
             </select>
           </label>
-          <background-audio-test .version=${this.version} .build=${this.build}></background-audio-test>
+          <background-audio-test
+            .version=${this.version}
+            .build=${this.build}
+            .throttling=${this.throttling}
+            .storage=${this.storage}
+          ></background-audio-test>
           <button id="about-close" @click=${() => this._close()}>Close</button>
         </div>
       </div>
