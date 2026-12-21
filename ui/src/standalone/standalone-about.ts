@@ -12,6 +12,7 @@ import { sharedStyles } from '../sharedStyles';
 import { APP_NAME, decideTheme, readAppearance, SKIN_KEY, type Skin } from '../resonance/skin';
 import { resonanceScopedTokens } from '../resonance/tokens';
 import { rzLogo } from '../resonance/icon';
+import './background-audio-test-panel';
 
 export const COPYRIGHT_COPY = '© 2023–2026 Lightningrod Labs';
 export const LICENSE_COPY = 'Licensed under the Cryptographic Autonomy License version 1.0 (CAL-1.0).';
@@ -110,6 +111,7 @@ export class StandaloneAbout extends LitElement {
               <option value="resonance" ?selected=${this.skin === 'resonance'}>Resonance</option>
             </select>
           </label>
+          <background-audio-test .version=${this.version} .build=${this.build}></background-audio-test>
           <button id="about-close" @click=${() => this._close()}>Close</button>
         </div>
       </div>
@@ -137,6 +139,8 @@ export class StandaloneAbout extends LitElement {
         gap: 10px;
         max-width: 420px;
         width: 100%;
+        max-height: 100%;
+        overflow-y: auto;
         background: var(--surface, #383d5c);
         color: var(--ink, #c8ddf9);
         border-radius: 12px;
