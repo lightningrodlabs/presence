@@ -85,19 +85,20 @@ debug = false
 # zomes on the wasmi backend, where any host function error aborted the app:
 # Trap::into_wasm_trap passed wasm_trap_new a message with no trailing NUL, and
 # that extern "C" function panics on it. 7.2 and later have no wasmi backend,
-# so a version bump is no fix. The fork also deletes the C API handles a store
-# created when the store drops: before, each zome call kept its store and the
-# zomes' linear memory, about 5.5 MB a call, until iOS ended the app (TestFlight
-# builds 120 and earlier; tests/store_release.rs in the fork). All seven crates
+# so a version bump is no fix. The fork also frees, when a store drops,
+# the C API handles and host function closures the store created: before, each
+# zome call kept its store, the zomes' linear memory and its host closures,
+# about 5.5 MB a call, until iOS ended the app (TestFlight builds 121 and
+# earlier; tests/store_release.rs in the fork). All seven crates
 # come from the fork so that the fork's wasmer and its path dependencies stay
 # one set. [patch] applies only in the root workspace, so it must be here, not
 # in the Holochain or runtime fork.
 # Remove it when the Holochain fork moves to a wasmer release with the fix.
 [patch.crates-io]
-wasmer = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
-wasmer-compiler = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
-wasmer-compiler-cranelift = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
-wasmer-derive = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
-wasmer-middlewares = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
-wasmer-types = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
-wasmer-vm = { git = "https://github.com/lightningrodlabs/wasmer", rev = "17037209be38c8082e52b3dbb31a121f1434643a" }
+wasmer = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
+wasmer-compiler = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
+wasmer-compiler-cranelift = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
+wasmer-derive = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
+wasmer-middlewares = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
+wasmer-types = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
+wasmer-vm = { git = "https://github.com/lightningrodlabs/wasmer", rev = "f8264ba4b04349e46c6a43b7f7a6b064e3a6fff0" }
