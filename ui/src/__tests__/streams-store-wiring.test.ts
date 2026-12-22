@@ -21,7 +21,8 @@ import {
 import { ManualClock } from '../clock.testing';
 import { CARRIER_STATS_LOG_INTERVAL_MS } from '../carrier-stats-log';
 import { encodeDiagnosticRange, padDiagnosticRange, parseDiagnosticRange } from '../diagnostic-snapshot-policy';
-import { makeFakeDeps, FakeLogger, FakeKeyValueStore } from '../store-deps.testing';
+import { makeFakeDeps, FakeLogger, FakeKeyValueStore, FAKE_BUILD_IDENTITY } from '../store-deps.testing';
+import { DIAGNOSTIC_SHARING_KEY } from '../diagnostic-sharing';
 import type { FakeDeps, FakeTransport } from '../store-deps.testing';
 import {
   PING_INTERVAL,
@@ -4132,7 +4133,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const store = await StreamsStore.connect(
       fakeRoomStore(),
       new FakeLogger().asPresenceLogger(),
-      { acquireScreen: async () => ({ stream: {} as MediaStream, area: null }) },
+      { kind: 'standalone', acquireScreen: async () => ({ stream: {} as MediaStream, area: null }) },
       'room-key'
     );
     try {
@@ -4151,7 +4152,8 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const fakeLocalModels = {
       asr: { warmUp: async () => {} },
     } as unknown as LocalModelsApi;
-    const host: Pick<PresenceHost, 'acquireScreen' | 'captureAudioSources' | 'localModels'> = {
+    const host: Pick<PresenceHost, 'kind' | 'acquireScreen' | 'captureAudioSources' | 'localModels'> = {
+      kind: 'standalone',
       acquireScreen: fakeAcquireScreen,
       captureAudioSources: fakeCaptureAudioSources,
       localModels: fakeLocalModels,
@@ -4189,7 +4191,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const roomStore = fakeRoomStore();
     const source = { stats: async () => { throw new Error('no conductor'); }, agentInfos: async () => [] };
     (roomStore.client as unknown as { networkSource: unknown }).networkSource = () => source;
-    const store = await StreamsStore.connect(roomStore, new FakeLogger().asPresenceLogger(), {}, 'room-key');
+    const store = await StreamsStore.connect(roomStore, new FakeLogger().asPresenceLogger(), { kind: 'standalone' }, 'room-key');
     try {
       expect((store as unknown as { deps: { network?: unknown } }).deps.network).toBe(source);
     } finally {
@@ -4222,7 +4224,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const store = await StreamsStore.connect(
       roomStore,
       new FakeLogger().asPresenceLogger(),
-      {},
+      { kind: 'standalone' },
       'room-key'
     );
     try {
@@ -4239,6 +4241,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     // implementation may. connect wraps the seam, so the store's bare call
     // (`seam(opts)` in systemAudioOn) still reaches the method on its host.
     class MethodHost {
+      readonly kind = 'standalone' as const;
       readonly calls: unknown[] = [];
       async captureAudioSources(opts: unknown): Promise<null> {
         this.calls.push(opts);
@@ -4249,7 +4252,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const store = await StreamsStore.connect(
       fakeRoomStore(),
       new FakeLogger().asPresenceLogger(),
-      host as unknown as Pick<PresenceHost, 'captureAudioSources'>,
+      host as unknown as Pick<PresenceHost, 'kind' | 'captureAudioSources'>,
       'room-key'
     );
     try {
@@ -4265,7 +4268,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const store = await StreamsStore.connect(
       fakeRoomStore(),
       new FakeLogger().asPresenceLogger(),
-      {},
+      { kind: 'standalone' },
       'room-key'
     );
     try {
@@ -4948,6 +4951,75 @@ describe('the conductor\'s connections in the log (2026-12-07)', () => {
     clock.advance(60_000);
     await flush();
     expect(calls.n).toBe(before);
+  });
+});
+
+describe('diagnostic sharing (2026-12-22)', () => {
+  it('a responder that does not share answers with a refusal: empty lists, declined, no build', async () => {
+    const { bus, local, logger } = makeStarted();
+    local.setItem(DIAGNOSTIC_SHARING_KEY, 'off');
+    logger.rangeLogs = { agentEvents: [], customLogs: [{ timestamp: 200_000, log: 'private' }] };
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', ''));
+    const [response] = bus.sentOfType('DiagnosticResponse');
+    expect(response.to).toEqual([peerA]);
+    const snapshot = JSON.parse(response.payload!);
+    expect(snapshot.declined).toBe('sharing-off');
+    // A requester of 0.17.6 or earlier reads both lengths.
+    expect(snapshot.agentEvents).toEqual([]);
+    expect(snapshot.customLogs).toEqual([]);
+    expect('build' in snapshot).toBe(false);
+  });
+
+  it('a responder that shares answers with its logs and its build (negative control)', async () => {
+    const { bus } = makeStarted();
+    await bus.deliver(message(peerAKey, 'DiagnosticRequest', ''));
+    const snapshot = JSON.parse(bus.sentOfType('DiagnosticResponse')[0].payload!);
+    expect('declined' in snapshot).toBe(false);
+    expect(snapshot.build).toEqual(FAKE_BUILD_IDENTITY);
+  });
+
+  it('the store logs its build first when it starts', () => {
+    const { logger } = makeStarted();
+    expect(logger.customMessages[0]).toBe('Build: Presence 0.0.0-test (local build), stand-alone app on Linux');
+  });
+
+  it('a refusal ends the request for that peer: not pending, not failed, not received, and logged apart', async () => {
+    const { store, bus, clock, logger } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    await bus.deliver(
+      message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1, declined: 'sharing-off',
+      })),
+    );
+    expect(get(store._pendingDiagnosticRequests)).toEqual({});
+    expect(get(store._receivedDiagnosticLogs)).toEqual({});
+    expect(Object.keys(get(store._declinedDiagnosticRequests))).toEqual([peerA]);
+    // No retry and no failure after the attempt timeout.
+    clock.advance(60_000);
+    expect(get(store._failedDiagnosticRequests)).toEqual({});
+    expect(bus.sentOfType('DiagnosticRequest')).toHaveLength(1);
+    expect(logger.customMessages.some(l => l.includes('not shared by'))).toBe(true);
+  });
+
+  it('the merged export names our build, each answering peer\'s build, and who declined', async () => {
+    const { store, bus } = makeStarted();
+    await store.requestDiagnosticLogs();
+    const peerBuild = { host: 'moss', platform: 'windows', version: '0.17.7' };
+    await bus.deliver(
+      message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1, build: peerBuild,
+      })),
+    );
+    await bus.deliver(
+      message(peerBKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerB, sessionId: 't', agentEvents: [], customLogs: [], generatedAt: 1, declined: 'sharing-off',
+      })),
+    );
+    const out = store.exportMergedLogsAll() as Record<string, unknown>;
+    expect(out.localBuild).toEqual(FAKE_BUILD_IDENTITY);
+    expect(out.peerBuilds).toEqual({ [peerA]: peerBuild });
+    expect(out.declinedPeers).toEqual([peerB]);
+    expect(out.respondingPeers).toEqual([peerA]);
   });
 });
 
@@ -5806,6 +5878,10 @@ describe('profile exchange', () => {
       .slice(since)
       .filter(m => m.msgType === 'ModuleData' && JSON.parse(m.payload!).moduleId === PROFILE_MODULE_ID);
 
+  /** What a profile is on the wire while the fakes share diagnostics (the
+   *  default for their stand-alone build). */
+  const withBuild = (p: PeerProfileV1): PeerProfileV1 => ({ ...p, build: FAKE_BUILD_IDENTITY });
+
   function pongData(seat: Seat) {
     const pongs = seat.bus.sentOfType('PongUi');
     return JSON.parse(pongs[pongs.length - 1].payload!).data as Record<string, unknown>;
@@ -5818,12 +5894,12 @@ describe('profile exchange', () => {
     seat.store._knownAgents.set(knownFresh(clock, peerA));
     await seat.bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: clock.now() })));
     const fromPing = pongData(seat);
-    expect(fromPing.profileHash).toBe(profileHash(own));
+    expect(fromPing.profileHash).toBe(profileHash(withBuild(own)));
     expect(Object.keys(fromPing).filter(k => /profile|nickname|avatar/i.test(k))).toEqual(['profileHash']);
 
     await (seat.store as unknown as { _sendImmediatePongToAll(): Promise<void> })._sendImmediatePongToAll();
     const immediate = pongData(seat);
-    expect(immediate.profileHash).toBe(profileHash(own));
+    expect(immediate.profileHash).toBe(profileHash(withBuild(own)));
     expect(Object.keys(immediate).filter(k => /profile|nickname|avatar/i.test(k))).toEqual(['profileHash']);
   });
 
@@ -5837,8 +5913,8 @@ describe('profile exchange', () => {
     await ana.store.pingAgents();
     await bo.store.pingAgents();
     await pump(ana, bo);
-    expect(ana.cache.get(bo.b64)).toEqual({ profile: { nickname: 'Bo', avatar: 'data:image/png;base64,B' }, hash: profileHash({ nickname: 'Bo', avatar: 'data:image/png;base64,B' }) });
-    expect(bo.cache.get(ana.b64)).toEqual({ profile: { nickname: 'Ana' }, hash: profileHash({ nickname: 'Ana' }) });
+    expect(ana.cache.get(bo.b64)).toEqual({ profile: withBuild({ nickname: 'Bo', avatar: 'data:image/png;base64,B' }), hash: profileHash(withBuild({ nickname: 'Bo', avatar: 'data:image/png;base64,B' })) });
+    expect(bo.cache.get(ana.b64)).toEqual({ profile: withBuild({ nickname: 'Ana' }), hash: profileHash(withBuild({ nickname: 'Ana' })) });
 
     const anaMark = ana.bus.sent.length;
     const boMark = bo.bus.sent.length;
@@ -5862,14 +5938,49 @@ describe('profile exchange', () => {
     await bo.store.pingAgents();
     await pump(ana, bo);
     const firstHash = bo.cache.get(ana.b64)?.hash;
-    expect(firstHash).toBe(profileHash({ nickname: 'Ana' }));
+    expect(firstHash).toBe(profileHash(withBuild({ nickname: 'Ana' })));
 
     ana.own.p = { nickname: 'Ana Renamed' };
     clock.advance(PING_INTERVAL);
     await bo.store.pingAgents();
     await pump(ana, bo);
-    expect(pongData(ana).profileHash).toBe(profileHash({ nickname: 'Ana Renamed' }));
-    expect(bo.cache.get(ana.b64)).toEqual({ profile: { nickname: 'Ana Renamed' }, hash: profileHash({ nickname: 'Ana Renamed' }) });
+    expect(pongData(ana).profileHash).toBe(profileHash(withBuild({ nickname: 'Ana Renamed' })));
+    expect(bo.cache.get(ana.b64)).toEqual({ profile: withBuild({ nickname: 'Ana Renamed' }), hash: profileHash(withBuild({ nickname: 'Ana Renamed' })) });
+  });
+
+  it('with diagnostics not shared, the profile carries no build, its hash is the old one, and the pong has no appVersion', async () => {
+    const clock = new ManualClock(1_000_000);
+    const seat = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    seat.local.setItem(DIAGNOSTIC_SHARING_KEY, 'off');
+    seat.store._knownAgents.set(knownFresh(clock, peerA));
+    await seat.bus.deliver(message(peerAKey, 'PingUi', JSON.stringify({ t0: clock.now() })));
+    expect(pongData(seat).profileHash).toBe(profileHash({ nickname: 'Ana' }));
+    expect('appVersion' in pongData(seat)).toBe(false);
+    await seat.bus.deliver(
+      message(peerAKey, 'ModuleData', JSON.stringify({ moduleId: PROFILE_MODULE_ID, chunk: JSON.stringify({ t: 'ask' }) })),
+    );
+    const sent = profileData(seat);
+    expect(JSON.parse(JSON.parse(sent[0].payload!).chunk)).toEqual({ t: 'profile', h: profileHash({ nickname: 'Ana' }), profile: { nickname: 'Ana' } });
+  });
+
+  it('turning sharing off changes the pong hash at once, so a peer drops the build it held', async () => {
+    const clock = new ManualClock(1_000_000);
+    const ana = makeSeat(clock, myPubKey, { nickname: 'Ana' });
+    const bo = makeSeat(clock, peerAKey, { nickname: 'Bo' });
+    ana.store._knownAgents.set(knownFresh(clock, bo.b64));
+    bo.store._knownAgents.set(knownFresh(clock, ana.b64));
+    await bo.store.pingAgents();
+    await pump(ana, bo);
+    // Negative control: while sharing, the peer holds the build.
+    expect(bo.store.peerBuildFor(ana.b64)).toEqual(FAKE_BUILD_IDENTITY);
+    expect('appVersion' in pongData(ana)).toBe(true);
+
+    ana.local.setItem(DIAGNOSTIC_SHARING_KEY, 'off');
+    clock.advance(PING_INTERVAL);
+    await bo.store.pingAgents();
+    await pump(ana, bo);
+    expect(bo.store.peerBuildFor(ana.b64)).toBeUndefined();
+    expect(bo.cache.get(ana.b64)).toEqual({ profile: { nickname: 'Ana' }, hash: profileHash({ nickname: 'Ana' }) });
   });
 
   it('with no ownProfile dep, the pong has no profileHash key and an ask gets no answer', async () => {
@@ -5907,7 +6018,7 @@ describe('profile exchange', () => {
     const sent = profileData(seat);
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toEqual([peerA]);
-    expect(JSON.parse(JSON.parse(sent[0].payload!).chunk)).toEqual({ t: 'profile', h: profileHash({ nickname: 'Ana' }), profile: { nickname: 'Ana' } });
+    expect(JSON.parse(JSON.parse(sent[0].payload!).chunk)).toEqual({ t: 'profile', h: profileHash(withBuild({ nickname: 'Ana' })), profile: withBuild({ nickname: 'Ana' }) });
   });
 
   it('a profile hook that throws synchronously skips neither the roster merge nor the module sweep', async () => {

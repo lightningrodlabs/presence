@@ -88,6 +88,7 @@ import { RoomStore } from './room/room-store';
 import { roomTranscriptKey } from './room/transcripts/store';
 import type { TranscriptReveal } from './room/transcripts/reveal';
 import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
+import { readDiagnosticSharing, writeDiagnosticSharing } from './diagnostic-sharing';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
 declare const __APP_VERSION__: string;
@@ -1442,6 +1443,33 @@ export class PresenceApp extends LitElement {
     `;
   }
 
+  /** The diagnostic sharing switch (`diagnostic-sharing.ts`): read on
+   *  each render, written here only. A change applies to the next pong,
+   *  profile answer and log request of an open room. */
+  private _renderDiagnosticSharingRow() {
+    const on = readDiagnosticSharing(window.localStorage, this.host.kind);
+    const set = (value: boolean) => {
+      writeDiagnosticSharing(window.localStorage, value);
+      this.requestUpdate();
+    };
+    return html`
+      <div class="row items-center diagnostic-sharing-row" style="margin-top: 8px;">
+        <toggle-switch
+          class="toggle-switch ${on ? 'active' : ''}"
+          .toggleState=${on}
+          @toggle-on=${() => set(true)}
+          @toggle-off=${() => set(false)}
+        ></toggle-switch>
+        <span
+          class="secondary-font"
+          style="color: #c3c9eb; margin-left: 10px; font-size: 18px;"
+          title="Lets people in your rooms see your Presence version and system, and download your logs when they ask"
+          >share my version and logs with people in my rooms</span
+        >
+      </div>
+    `;
+  }
+
   renderSettingsPanel() {
     return html`
       <div class="settings-panel">
@@ -1491,6 +1519,7 @@ export class PresenceApp extends LitElement {
             >auto-accept transcription requests</span
           >
         </div>
+        ${this._renderDiagnosticSharingRow()}
         <div style="margin-top: 16px; width: 100%;">
           <span
             class="secondary-font"

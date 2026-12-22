@@ -22,7 +22,17 @@
  * built from it, or a navigation).
  */
 
-export type PeerProfileV1 = { nickname: string; avatar?: string };
+import { buildIdentityKey, parseBuildIdentity, type BuildIdentity } from './build-identity';
+
+/**
+ * `build` is the sender's build (`build-identity.ts`), present only while
+ * the sender shares diagnostics (`diagnostic-sharing.ts`). It rides the
+ * profile so that it costs the pong nothing: the hash covers it, so a peer
+ * asks again after an upgrade or a change of the switch. A build of 0.17.6 or
+ * earlier sends no `build` and drops one it receives (`parsePeerProfile`
+ * there reads `nickname` and `avatar` only).
+ */
+export type PeerProfileV1 = { nickname: string; avatar?: string; build?: BuildIdentity };
 
 /** Longest nickname kept, in code points. Bounds a message and the cache;
  *  NOT liveness. */
@@ -43,7 +53,7 @@ function ownField(raw: object, key: string): unknown {
 
 /**
  * Validate a profile from the wire or from storage. Reads only the own
- * properties `nickname` and `avatar` and builds a fresh object, so any
+ * properties `nickname`, `avatar` and `build` (`parseBuildIdentity`; a bad build is dropped, the rest kept) and builds a fresh object, so any
  * other key (`__proto__`, `constructor`, …) is ignored. The nickname is
  * trimmed and cut to `PROFILE_NICKNAME_MAX_CHARS`; an empty one rejects the
  * profile. The avatar is kept only if it is a `data:image/` URL of at most
@@ -59,23 +69,30 @@ export function parsePeerProfile(raw: unknown): PeerProfileV1 | undefined {
     .slice(0, PROFILE_NICKNAME_MAX_CHARS)
     .join('');
   if (nickname.length === 0) return undefined;
+  const profile: PeerProfileV1 = { nickname };
   const avatarRaw = ownField(raw, 'avatar');
   if (
     typeof avatarRaw === 'string' &&
     avatarRaw.startsWith(AVATAR_PREFIX) &&
     avatarRaw.length <= PROFILE_AVATAR_MAX_CHARS
   ) {
-    return { nickname, avatar: avatarRaw };
+    profile.avatar = avatarRaw;
   }
-  return { nickname };
+  const build = parseBuildIdentity(ownField(raw, 'build'));
+  if (build) profile.build = build;
+  return profile;
 }
 
 const textEncoder = new TextEncoder();
 
-/** FNV-1a, 32 bit, over `nickname + '\0' + (avatar ?? '')`. Unsigned.
- *  Hashes the UTF-8 bytes of that string. */
+/** FNV-1a, 32 bit, over `nickname + '\0' + (avatar ?? '')`, followed by
+ *  `'\0' + buildIdentityKey(build)` when the profile has a build. Unsigned.
+ *  Hashes the UTF-8 bytes of that string. A profile with no build hashes as
+ *  it did before builds were added. */
 export function profileHash(p: PeerProfileV1): number {
-  const bytes = textEncoder.encode(p.nickname + '\0' + (p.avatar ?? ''));
+  const text =
+    p.nickname + '\0' + (p.avatar ?? '') + (p.build ? '\0' + buildIdentityKey(p.build) : '');
+  const bytes = textEncoder.encode(text);
   let h = 0x811c9dc5;
   for (let i = 0; i < bytes.length; i++) {
     h ^= bytes[i];

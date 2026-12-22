@@ -180,6 +180,7 @@ describe('connectStandaloneHost', () => {
     const exchange = new ProfileExchange({
       clock: new ManualClock(0),
       ownProfile: host.ownProfile!,
+      ownBuild: () => undefined,
       peerProfiles: new PeerProfiles(new FakeKeyValueStore(), encodeHashToBase64(myPubKey)),
       send: async () => {},
       peerRecord: () => undefined,

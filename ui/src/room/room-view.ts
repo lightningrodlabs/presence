@@ -378,6 +378,12 @@ export class RoomView extends LitElement {
     () => [this.streamsStore]
   );
 
+  _declinedDiagnosticRequests = new StoreSubscriber(
+    this,
+    () => this.streamsStore._declinedDiagnosticRequests,
+    () => [this.streamsStore]
+  );
+
   _screenShareConnectionsOutgoing = new StoreSubscriber(
     this,
     () => this.streamsStore._screenShareConnectionsOutgoing,
@@ -2750,15 +2756,21 @@ export class RoomView extends LitElement {
     const receivedCount = Object.keys(received).length;
     const pendingCount = Object.keys(pending).length;
     const failedKeys = Object.keys(failed);
+    const declinedCount = Object.keys(this._declinedDiagnosticRequests?.value ?? {}).length;
     const plural = (n: number) => `${n} peer${n === 1 ? '' : 's'}`;
+    // A peer that refused (it does not share diagnostics) is not a
+    // failure: retrying will not change its answer.
+    const notShared = declinedCount > 0 ? `, ${declinedCount} not shared` : '';
     const label =
       pendingCount > 0
         ? `Requesting logs from ${plural(pendingCount)}…`
         : receivedCount > 0
-          ? `Download logs (${plural(receivedCount)} + local)`
+          ? `Download logs (${plural(receivedCount)} + local${notShared})`
           : failedKeys.length > 0
             ? 'Request logs again'
-            : 'Request logs from everyone';
+            : declinedCount > 0
+              ? `Logs not shared (${plural(declinedCount)})`
+              : 'Request logs from everyone';
     const color =
       pendingCount > 0 ? '#e7a008' : receivedCount > 0 ? '#7adc7a' : failedKeys.length > 0 ? '#e07070' : '';
     return html`

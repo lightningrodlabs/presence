@@ -16,6 +16,12 @@ describe('parsePeerProfile', () => {
   const rows: Array<[string, unknown, ReturnType<typeof parsePeerProfile>]> = [
     ['a valid profile passes', { nickname: 'Ana', avatar: AVATAR }, { nickname: 'Ana', avatar: AVATAR }],
     ['a nickname alone passes', { nickname: 'Ana' }, { nickname: 'Ana' }],
+    [
+      'a build passes with the profile',
+      { nickname: 'Ana', build: { host: 'moss', platform: 'linux', version: '0.17.7', build: '120' } },
+      { nickname: 'Ana', build: { host: 'moss', platform: 'linux', version: '0.17.7', build: '120' } },
+    ],
+    ['a bad build is dropped and the profile kept', { nickname: 'Ana', build: { host: 'x', version: '1' } }, { nickname: 'Ana' }],
     ['a nickname of 51 characters is cut to 50', { nickname: 'x'.repeat(51) }, { nickname: 'x'.repeat(50) }],
     ['a nickname empty after trim gives undefined', { nickname: '   ' }, undefined],
     ['a nickname that is not a string gives undefined', { nickname: 5 }, undefined],
@@ -87,6 +93,25 @@ describe('profileHash', () => {
   });
   it('{nickname:"ab"} differs from {nickname:"a", avatar:"b"}', () => {
     expect(profileHash({ nickname: 'ab' })).not.toBe(profileHash({ nickname: 'a', avatar: 'b' }));
+  });
+  it('a profile with no build hashes as before builds were added, so a seat that does not share keeps its old hash', () => {
+    // The known vector below is the pre-build formula; this row pins that
+    // absent `build` adds no bytes.
+    let h = 0x811c9dc5;
+    for (const b of [0x61, 0x00]) {
+      h ^= b;
+      h = Math.imul(h, 0x01000193);
+    }
+    expect(profileHash({ nickname: 'a', build: undefined })).toBe(h >>> 0);
+  });
+  it('a build, or a change of any of its fields, gives another number', () => {
+    const build = { host: 'moss', platform: 'linux', version: '0.17.7', build: '120' } as const;
+    const plain = profileHash({ nickname: 'Ana' });
+    const withBuild = profileHash({ nickname: 'Ana', build });
+    expect(withBuild).not.toBe(plain);
+    expect(profileHash({ nickname: 'Ana', build: { ...build, version: '0.17.8' } })).not.toBe(withBuild);
+    expect(profileHash({ nickname: 'Ana', build: { ...build, build: '121' } })).not.toBe(withBuild);
+    expect(profileHash({ nickname: 'Ana', build: { ...build, platform: 'macos' } })).not.toBe(withBuild);
   });
   it('is FNV-1a 32 (known vector: the empty string is the offset basis)', () => {
     // nickname "a", no avatar → bytes 0x61 0x00.

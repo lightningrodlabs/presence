@@ -2,6 +2,7 @@ import type { LocalModelsApi } from '@theweave/api';
 import type { CaptureAudioSourcesFn } from './host/host';
 import type { TranscriptStore } from './room/transcripts/store';
 import type { PeerProfileV1 } from './peer-profile-policy';
+import type { BuildIdentity } from './build-identity';
 import type { PeerProfiles } from './host/peer-profiles';
 import type { ScreenAcquisition, ScreenCropDeps } from './screen-share-crop';
 /**
@@ -126,6 +127,10 @@ export type StreamsStoreDeps = {
   ownProfile?: () => PeerProfileV1 | undefined;
   /** The profiles peers told us (`PresenceHost.peerProfiles`). */
   peerProfiles?: PeerProfiles;
+  /** This device's build (`build-identity.ts`): written into our logs and,
+   *  while we share diagnostics (`diagnostic-sharing.ts`, whose default
+   *  reads `host` from it), sent to peers in the profile answer. */
+  buildIdentity: BuildIdentity;
   /** Where this room's transcripts are kept and the key they are filed
    *  under. Absent in tests that do not exercise transcripts. */
   transcripts?: { store: TranscriptStore; roomKey: string };

@@ -23,6 +23,7 @@ type Stats = {
 
 function fakeStore(statsByPeer: Record<string, Stats>) {
   return {
+    peerBuildFor: (_peer: string) => undefined as unknown,
     clock: { now: () => 1_000 },
     webrtcSendFor: () => undefined,
     signalsRttFor: () => ({ rttMs: null, atLeast: false }),

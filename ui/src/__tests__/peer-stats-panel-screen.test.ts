@@ -19,6 +19,7 @@ let screenRtc: any = undefined;
 
 function fakeStore() {
   return {
+    peerBuildFor: (_peer: string) => undefined as unknown,
     screenRecvStatsFor: () => screenRtc,
     webrtcSendFor: () => undefined,
     signalsRttFor: () => ({ rttMs: 9, atLeast: false }),
