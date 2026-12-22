@@ -438,15 +438,32 @@ pub async fn asr_status(app: AppHandle, state: State<'_, AsrState>) -> Result<As
     })
 }
 
-/// Whether whisper runs on the GPU (Metal). Never on iOS: TestFlight build 121
-/// aborted on an iPhone 12 (A14) in `whisper_init_state`, where ggml found
-/// model weights in Metal memory for an operation that the Metal backend
-/// refused (`ggml_backend_sched_backend_id_from_cur`), and ggml cannot move
-/// such weights to the CPU. On the CPU every tensor is in CPU memory. A phone
-/// offers only the quantized `tiny` and `base` models. Elsewhere the GPU is
-/// used when the build has it (the `metal` feature on Apple targets).
-fn whisper_uses_gpu(on_ios: bool, gpu_built: bool) -> bool {
-    gpu_built && !on_ios
+/// True where whisper must not use the GPU. ggml puts model weights in Metal
+/// memory whenever the build has Metal, and aborts the app
+/// (`ggml_backend_sched_backend_id_from_cur`, ggml-backend.cpp:807) if no
+/// running backend can use that memory for an operation. Two ways lead there:
+/// `ggml_metal_init` fails (whisper then only logs an error, but the weights
+/// are already in Metal memory), or the GPU has neither Apple7 nor Metal3
+/// support, so Metal refuses `MUL_MAT` (ggml-metal-device.m). TestFlight build
+/// 121 aborted there on an iPhone 12 (A14, an Apple7 GPU, so probably the
+/// first way; the abort text is not in the crash log). Intel Macs can have a
+/// GPU of the second kind. On the CPU every tensor is in CPU memory.
+fn gpu_unsafe_target() -> bool {
+    cfg!(any(
+        target_os = "ios",
+        all(target_os = "macos", target_arch = "x86_64")
+    ))
+}
+
+/// The parameters of every whisper context this app loads: `base` (the
+/// library default) with the GPU off where it is unsafe.
+fn context_params(
+    mut base: WhisperContextParameters<'static>,
+    gpu_unsafe: bool,
+) -> WhisperContextParameters<'static> {
+    let gpu = base.use_gpu && !gpu_unsafe;
+    base.use_gpu(gpu);
+    base
 }
 
 /// Make `slot` hold the active model. Runs on a blocking thread: reading a
@@ -465,10 +482,10 @@ fn ensure_loaded<'a>(
         // whisper.cpp prints a line per token to stderr in a debug build.
         // The hook takes those lines; with no log feature on it drops them.
         whisper_rs::install_logging_hooks();
-        let mut params = WhisperContextParameters::default();
-        let gpu = whisper_uses_gpu(cfg!(target_os = "ios"), params.use_gpu);
-        params.use_gpu(gpu);
-        let result = WhisperContext::new_with_params(&path, params);
+        let result = WhisperContext::new_with_params(
+            &path,
+            context_params(WhisperContextParameters::default(), gpu_unsafe_target()),
+        );
         loading.store(false, Ordering::SeqCst);
         let ctx = result.map_err(|e| format!("could not load {}: {e}", row.id))?;
         // The user can choose another model, or none, during the load.
@@ -620,11 +637,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn whisper_never_uses_the_gpu_on_ios() {
-        assert!(!whisper_uses_gpu(true, true));
-        assert!(!whisper_uses_gpu(true, false));
-        assert!(whisper_uses_gpu(false, true));
-        assert!(!whisper_uses_gpu(false, false));
+    fn whisper_never_uses_the_gpu_where_it_is_unsafe() {
+        let with_gpu = || {
+            let mut p = WhisperContextParameters::default();
+            p.use_gpu(true);
+            p
+        };
+        assert!(!context_params(with_gpu(), true).use_gpu);
+        assert!(context_params(with_gpu(), false).use_gpu);
+        // This crate's tests run on Linux or Apple silicon.
+        assert!(!gpu_unsafe_target());
     }
 
     #[test]
