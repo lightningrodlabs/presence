@@ -438,6 +438,17 @@ pub async fn asr_status(app: AppHandle, state: State<'_, AsrState>) -> Result<As
     })
 }
 
+/// Whether whisper runs on the GPU (Metal). Never on iOS: TestFlight build 121
+/// aborted on an iPhone 12 (A14) in `whisper_init_state`, where ggml found
+/// model weights in Metal memory for an operation that the Metal backend
+/// refused (`ggml_backend_sched_backend_id_from_cur`), and ggml cannot move
+/// such weights to the CPU. On the CPU every tensor is in CPU memory. A phone
+/// offers only the quantized `tiny` and `base` models. Elsewhere the GPU is
+/// used when the build has it (the `metal` feature on Apple targets).
+fn whisper_uses_gpu(on_ios: bool, gpu_built: bool) -> bool {
+    gpu_built && !on_ios
+}
+
 /// Make `slot` hold the active model. Runs on a blocking thread: reading a
 /// model file takes from a fraction of a second to several seconds.
 fn ensure_loaded<'a>(
@@ -454,7 +465,10 @@ fn ensure_loaded<'a>(
         // whisper.cpp prints a line per token to stderr in a debug build.
         // The hook takes those lines; with no log feature on it drops them.
         whisper_rs::install_logging_hooks();
-        let result = WhisperContext::new_with_params(&path, WhisperContextParameters::default());
+        let mut params = WhisperContextParameters::default();
+        let gpu = whisper_uses_gpu(cfg!(target_os = "ios"), params.use_gpu);
+        params.use_gpu(gpu);
+        let result = WhisperContext::new_with_params(&path, params);
         loading.store(false, Ordering::SeqCst);
         let ctx = result.map_err(|e| format!("could not load {}: {e}", row.id))?;
         // The user can choose another model, or none, during the load.
@@ -604,6 +618,14 @@ pub async fn asr_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_never_uses_the_gpu_on_ios() {
+        assert!(!whisper_uses_gpu(true, true));
+        assert!(!whisper_uses_gpu(true, false));
+        assert!(whisper_uses_gpu(false, true));
+        assert!(!whisper_uses_gpu(false, false));
+    }
 
     #[test]
     fn a_body_from_post_message_decodes_as_the_raw_one_does() {
