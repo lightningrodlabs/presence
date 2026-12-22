@@ -116,7 +116,7 @@ pub fn run() {
             logging::open_log_folder,
         ])
         .setup(|app| {
-            log::info!("{}", logging::build_line());
+            log::info!("{}", logging::build_line(&app.package_info().version.to_string()));
             app.listen(EVENT_SETUP_FAILED, |event| {
                 log::error!("holochain setup failed: {}", event.payload());
             });

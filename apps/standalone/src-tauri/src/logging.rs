@@ -88,15 +88,16 @@ pub fn open_log_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<()
     }
 }
 
-/// The build this binary is: its version, the build number the release
-/// workflows set (`PRESENCE_BUILD_NUMBER`, empty for a local build), and the
-/// operating system it was compiled for.
-pub fn build_line() -> String {
+/// The build this binary is: its version (`version`, the app's version
+/// from `tauri.conf.json`, which reads `ui/package.json`; the crate itself
+/// is versioned 0.0.0), the build number the release workflows set
+/// (`PRESENCE_BUILD_NUMBER`, empty for a local build), and the operating
+/// system it was compiled for.
+pub fn build_line(version: &str) -> String {
     let build = option_env!("PRESENCE_BUILD_NUMBER").unwrap_or("");
     let build = if build.is_empty() { "local" } else { build };
     format!(
-        "Presence stand-alone {} (build {build}) on {} {}",
-        env!("CARGO_PKG_VERSION"),
+        "Presence stand-alone {version} (build {build}) on {} {}",
         std::env::consts::OS,
         std::env::consts::ARCH,
     )
@@ -165,8 +166,8 @@ mod tests {
 
     #[test]
     fn the_build_line_names_version_and_os() {
-        let line = build_line();
-        assert!(line.contains(env!("CARGO_PKG_VERSION")));
+        let line = build_line("0.17.7");
+        assert!(line.starts_with("Presence stand-alone 0.17.7 (build "));
         assert!(line.contains(std::env::consts::OS));
     }
 }
