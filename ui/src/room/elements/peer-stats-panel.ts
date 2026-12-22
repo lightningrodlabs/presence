@@ -176,7 +176,7 @@ export class PeerStatsPanel extends LitElement {
   private _renderBuild() {
     const build = this.streamsStore?.peerBuildFor(this.agentPubKeyB64);
     return build
-      ? html`<div class="panel build" title="the Presence build they run: ${describeBuildIdentity(build)}">${describeBuildIdentityShort(build)}</div>`
+      ? html`<div class="panel build" title="the build they run: ${describeBuildIdentity(build)}">${describeBuildIdentityShort(build)}</div>`
       : html``;
   }
 

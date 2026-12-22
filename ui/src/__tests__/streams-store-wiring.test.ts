@@ -4980,7 +4980,7 @@ describe('diagnostic sharing (2026-12-22)', () => {
 
   it('the store logs its build first when it starts', () => {
     const { logger } = makeStarted();
-    expect(logger.customMessages[0]).toBe('Build: Presence 0.0.0-test (local build), stand-alone app on Linux');
+    expect(logger.customMessages[0]).toBe('Build: 0.0.0-test (local build), stand-alone app on Linux');
   });
 
   it('a refusal ends the request for that peer: not pending, not failed, not received, and logged apart', async () => {

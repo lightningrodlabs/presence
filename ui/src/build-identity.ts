@@ -117,20 +117,21 @@ const PLATFORM_NAMES: Record<BuildPlatform, string> = {
   unknown: 'an unknown system',
 };
 
-/** "Presence 0.17.7 (build 120), stand-alone app on macOS". The one copy of
- *  how a build is named, in the connection details and the logs. */
+/** "0.17.7 (build 120), stand-alone app on macOS". The one copy of how a
+ *  build is named, in the connection details' hover text and the logs. */
 export function describeBuildIdentity(id: BuildIdentity): string {
   const build = id.build === undefined ? 'local build' : `build ${id.build}`;
   const host = id.host === 'moss' ? 'in Moss' : 'stand-alone app';
-  return `Presence ${id.version} (${build}), ${host} on ${PLATFORM_NAMES[id.platform]}`;
+  return `${id.version} (${build}), ${host} on ${PLATFORM_NAMES[id.platform]}`;
 }
 
-/** "v0.17.7-120 linux", or "v0.17.7-local macos": the build and the
- *  operating system in two words, for the stats line on a tile, where the
- *  full sentence took a line of its own. The full sentence goes in its
- *  hover text. */
+/** "app: v0.17.7-120 linux", or "moss: v0.17.7-local macos": the host
+ *  ("app" for the stand-alone app), the build and the operating system, for
+ *  the stats line on a tile, where the full sentence took a line of its
+ *  own. The full sentence goes in its hover text. */
 export function describeBuildIdentityShort(id: BuildIdentity): string {
-  return `v${id.version}-${id.build ?? 'local'} ${id.platform}`;
+  const host = id.host === 'moss' ? 'moss' : 'app';
+  return `${host}: v${id.version}-${id.build ?? 'local'} ${id.platform}`;
 }
 
 /** The identity as one stable string, for the profile hash. */

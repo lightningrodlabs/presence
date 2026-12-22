@@ -81,11 +81,11 @@ describe('describeBuildIdentity', () => {
   it('names a released stand-alone build', () => {
     expect(
       describeBuildIdentity({ host: 'standalone', platform: 'macos', version: '0.17.7', build: '120' })
-    ).toBe('Presence 0.17.7 (build 120), stand-alone app on macOS');
+    ).toBe('0.17.7 (build 120), stand-alone app on macOS');
   });
   it('names a local Moss build', () => {
     expect(describeBuildIdentity({ host: 'moss', platform: 'windows', version: '0.17.7' })).toBe(
-      'Presence 0.17.7 (local build), in Moss on Windows'
+      '0.17.7 (local build), in Moss on Windows'
     );
   });
 });
@@ -94,9 +94,9 @@ describe('describeBuildIdentityShort', () => {
   it('is the version, the build number or local, and the operating system', () => {
     expect(
       describeBuildIdentityShort({ host: 'standalone', platform: 'macos', version: '0.17.7', build: '120' })
-    ).toBe('v0.17.7-120 macos');
+    ).toBe('app: v0.17.7-120 macos');
     expect(describeBuildIdentityShort({ host: 'moss', platform: 'windows', version: '0.17.7' })).toBe(
-      'v0.17.7-local windows'
+      'moss: v0.17.7-local windows'
     );
   });
 });

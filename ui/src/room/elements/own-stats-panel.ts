@@ -98,7 +98,7 @@ export class OwnStatsPanel extends LitElement {
 
   /** Our build in a few words; the full sentence is its hover text. */
   private _renderBuild(build: BuildIdentity) {
-    return html`<div class="panel build" title="the Presence build you run: ${describeBuildIdentity(build)}">${describeBuildIdentityShort(build)}</div>`;
+    return html`<div class="panel build" title="the build you run: ${describeBuildIdentity(build)}">${describeBuildIdentityShort(build)}</div>`;
   }
 
   render() {

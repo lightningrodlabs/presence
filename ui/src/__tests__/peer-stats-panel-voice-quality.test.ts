@@ -124,10 +124,11 @@ describe('peer-stats-panel: their build', () => {
   it('names the build their profile carries', async () => {
     peerBuild = { host: 'moss', platform: 'windows', version: '0.17.7' };
     const text = await mount('webrtc');
-    expect(text).toContain('v0.17.7-local windows');
+    expect(text).toContain('moss: v0.17.7-local windows');
     expect(text).not.toContain('Presence');
     const title = (mounted[mounted.length - 1] as any).shadowRoot.querySelector('.build').title;
-    expect(title).toContain('Presence 0.17.7 (local build), in Moss on Windows');
+    expect(title).toContain('0.17.7 (local build), in Moss on Windows');
+    expect(title).not.toContain('Presence');
   });
 
   it('shows no build line when they do not share it', async () => {
