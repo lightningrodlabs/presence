@@ -5,6 +5,7 @@
 
 mod asr;
 mod files;
+mod logging;
 mod network;
 mod spaces;
 
@@ -76,12 +77,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
 
     builder
-        .plugin(
-            tauri_plugin_log::Builder::default()
-                .level(log::LevelFilter::Warn)
-                .level_for("presence_standalone_lib", log::LevelFilter::Info)
-                .build(),
-        )
+        .plugin(logging::plugin())
         .plugin(tauri_plugin_dialog::init())
         // No injected click handler: it would send every target=_blank link
         // to `open_url`, where the scope refuses all but the issues URL, so a
@@ -118,6 +114,7 @@ pub fn run() {
             files::can_save_files,
         ])
         .setup(|app| {
+            log::info!("{}", logging::build_line());
             app.listen(EVENT_SETUP_FAILED, |event| {
                 log::error!("holochain setup failed: {}", event.payload());
             });

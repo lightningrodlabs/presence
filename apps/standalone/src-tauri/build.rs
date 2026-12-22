@@ -1,4 +1,6 @@
 fn main() {
+    // `logging::build_line` reads it with `option_env!`.
+    println!("cargo:rerun-if-env-changed=PRESENCE_BUILD_NUMBER");
     // Declaring the app's commands generates an `allow-<command>` permission
     // for each and makes every one of them need a capability grant
     // (capabilities/default.json).
