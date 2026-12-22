@@ -11,6 +11,7 @@ import {
   type BackgroundTestData,
 } from '../standalone/background-audio-test';
 import '../standalone/background-audio-test-panel';
+import { foldRtcAudioStats } from '../standalone/webrtc-loopback-probe';
 import {
   BACKGROUND_TEST_DONE_COPY,
   BACKGROUND_TEST_INSTRUCTION,
@@ -18,19 +19,36 @@ import {
 } from '../standalone/background-audio-test-panel';
 
 /** One sample per 250 ms. `rate` is blocks per second, `zero` the share of all-zero blocks. */
-function samplesOf(parts: Array<{ visibility: string; seconds: number; rate: number; zero: number; muted?: boolean }>) {
+/** `rtc` is WebRTC packets per second and received energy per second; absent means no loopback. */
+function samplesOf(
+  parts: Array<{ visibility: string; seconds: number; rate: number; zero: number; muted?: boolean; rtc?: [number, number] }>
+) {
   const out: BackgroundSample[] = [];
   let t = 0;
   let blocks = 0;
   let zeroBlocks = 0;
+  let rxPackets = 0;
+  let rxEnergy = 0;
+  const hasRtc = parts.some(p => p.rtc);
   const push = (visibility: string, muted: boolean) =>
-    out.push({ t, visibility, trackMuted: muted, trackState: 'live', ctxState: 'running', blocks, zeroBlocks });
+    out.push({
+      t,
+      visibility,
+      trackMuted: muted,
+      trackState: 'live',
+      ctxState: 'running',
+      blocks,
+      zeroBlocks,
+      rtc: hasRtc ? { rxPackets, rxEnergy, srcEnergy: rxEnergy, txPackets: rxPackets } : null,
+    });
   push(parts[0].visibility, false);
   for (const p of parts) {
     for (let i = 0; i < p.seconds * 4; i++) {
       t += 250;
       blocks += p.rate / 4;
       zeroBlocks += (p.rate / 4) * p.zero;
+      rxPackets += (p.rtc?.[0] ?? 0) / 4;
+      rxEnergy += (p.rtc?.[1] ?? 0) / 4;
       push(p.visibility, !!p.muted);
     }
   }
@@ -66,7 +84,7 @@ describe('describeBackgroundTest', () => {
         { visibility: 'visible', seconds: 10, rate: 50, zero: 0 },
       ]))
     );
-    expect(text).toContain('RESULT: audio kept flowing while hidden');
+    expect(text).toContain('RESULT signals voice (AudioContext capture): audio kept flowing while hidden');
     expect(text).toContain('Presence 0.17.6 (build 121)');
     expect(text).toContain('visibility hidden');
   });
@@ -79,7 +97,7 @@ describe('describeBackgroundTest', () => {
         { visibility: 'visible', seconds: 10, rate: 50, zero: 0 },
       ]))
     );
-    expect(text).toContain('RESULT: audio STOPPED while hidden');
+    expect(text).toContain('RESULT signals voice (AudioContext capture): audio STOPPED while hidden');
     expect(text).toMatch(/hidden\s+10\.0\s+50\s+100\s+100/);
   });
 
@@ -90,12 +108,62 @@ describe('describeBackgroundTest', () => {
         { visibility: 'hidden', seconds: 10, rate: 0, zero: 0 },
       ]))
     );
-    expect(text).toContain('RESULT: audio STOPPED while hidden');
+    expect(text).toContain('RESULT signals voice (AudioContext capture): audio STOPPED while hidden');
   });
 
   it('a run that was never hidden says so', () => {
     const text = describeBackgroundTest(data(samplesOf([{ visibility: 'visible', seconds: 10, rate: 50, zero: 0 }])));
     expect(text).toContain('never hidden');
+  });
+});
+
+describe('the WebRTC half', () => {
+  it('build 121 on an iPhone: capture stopped while hidden, WebRTC kept flowing', () => {
+    const text = describeBackgroundTest(
+      data(samplesOf([
+        { visibility: 'visible', seconds: 10, rate: 50, zero: 0, rtc: [50, 1e-3] },
+        { visibility: 'hidden', seconds: 9, rate: 0, zero: 0, rtc: [50, 1e-3] },
+        { visibility: 'visible', seconds: 10, rate: 50, zero: 0, rtc: [50, 1e-3] },
+      ]))
+    );
+    expect(text).toContain('RESULT signals voice (AudioContext capture): audio STOPPED while hidden');
+    expect(text).toContain('RESULT WebRTC (track sent over a loopback): audio kept flowing while hidden');
+    expect(text).toMatch(/hidden\s+9\.0\s+50\s+1\.0e-3\s+1\.0e-3\s+audio/);
+  });
+
+  it('packets that carry silence read as stopped, and no packets too', () => {
+    for (const rtc of [[50, 0], [0, 0]] as Array<[number, number]>) {
+      const text = describeBackgroundTest(
+        data(samplesOf([
+          { visibility: 'visible', seconds: 10, rate: 50, zero: 0, rtc: [50, 1e-3] },
+          { visibility: 'hidden', seconds: 9, rate: 50, zero: 0, rtc },
+        ]))
+      );
+      expect(text).toContain('RESULT WebRTC (track sent over a loopback): audio STOPPED while hidden');
+    }
+  });
+
+  it('says why WebRTC was not measured', () => {
+    const d = data(samplesOf([
+      { visibility: 'visible', seconds: 10, rate: 50, zero: 0 },
+      { visibility: 'hidden', seconds: 9, rate: 50, zero: 0 },
+    ]));
+    d.rtcUnavailable = 'this webview has no WebRTC';
+    expect(describeBackgroundTest(d)).toContain('RESULT WebRTC: not measured, this webview has no WebRTC');
+  });
+
+  it('foldRtcAudioStats reads the audio fields of both peers and nothing else', () => {
+    const sender = [
+      { type: 'outbound-rtp', kind: 'audio', packetsSent: 100 },
+      { type: 'media-source', kind: 'audio', totalAudioEnergy: 0.5 },
+      { type: 'outbound-rtp', kind: 'video', packetsSent: 999 },
+    ];
+    const receiver = [
+      { type: 'inbound-rtp', kind: 'audio', packetsReceived: 98, totalAudioEnergy: 0.4 },
+      { type: 'candidate-pair', packetsReceived: 999 },
+    ];
+    expect(foldRtcAudioStats(sender, receiver)).toEqual({ rxPackets: 98, rxEnergy: 0.4, srcEnergy: 0.5, txPackets: 100 });
+    expect(foldRtcAudioStats([], [])).toEqual({ rxPackets: null, rxEnergy: null, srcEnergy: null, txPackets: null });
   });
 });
 
