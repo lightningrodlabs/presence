@@ -97,6 +97,12 @@ export interface PresenceHost {
    *  Only `saved` lets the caller release the bytes. Absent: the Hearth does
    *  not offer to download. */
   saveFile?(filename: string, bytes: Uint8Array): Promise<SaveFileResult>;
+  /** Opens the folder that holds the app's own log files (the conductor's
+   *  log, which the in-app log export does not include) in the system's
+   *  file manager, so a user can attach a file to a report. Only the
+   *  stand-alone app on desktop has one (`open_log_folder`, `logging.rs`);
+   *  absent elsewhere. */
+  openLogFolder?(): Promise<void>;
   /** Open an http or https link outside the app (any other scheme is
    *  ignored). Absent: the host has no way to, and a Hearth link is plain
    *  text (the stand-alone app until it has an opener command). */

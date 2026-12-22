@@ -25,6 +25,8 @@ import {
 import { buildPeerLinkSnapshot, decideAudioLink } from './peer-link-policy';
 import { initialPeerRecord, nextConnectionEpoch, prunePendingInits, type PeerRecord } from './peer-record';
 import { PROFILE_MODULE_ID, ProfileExchange } from './profile-exchange';
+import { readDiagnosticSharing } from './diagnostic-sharing';
+import { buildIdentity, describeBuildIdentity, type BuildIdentity } from './build-identity';
 import { FsmTransport } from './transport';
 import type { PeerTransport } from './transport';
 import {
@@ -148,6 +150,7 @@ import type { IntentDiff } from './intent-diff-policy';
 import type { AudioSourceCapture } from '@theweave/api';
 
 declare const __APP_VERSION__: string;
+declare const __APP_BUILD__: string;
 
 export type SystemAudioState = { label: string; canExcludeSelf: boolean };
 
@@ -783,6 +786,7 @@ export class StreamsStore {
         ? new ProfileExchange({
             clock: this.clock,
             ownProfile: deps.ownProfile,
+            ownBuild: () => (this.diagnosticsShared() ? deps.buildIdentity : undefined),
             peerProfiles: deps.peerProfiles,
             send: (peer, chunk) => this.sendModuleData(PROFILE_MODULE_ID, chunk, [peer]),
             peerRecord: k => this._peerRecord(k),
@@ -912,6 +916,8 @@ export class StreamsStore {
       globalPresenceSet: () => this.globalPresenceSet(),
       isBlocked: k => get(this.blockedAgents).includes(k),
       peerRttEwma: k => this._peerRecord(k)?.signalsRttEwma,
+      diagnosticsShared: () => this.diagnosticsShared(),
+      buildIdentity: () => this.deps.buildIdentity,
     });
     this.carrierStatsLog = new CarrierStatsLog({
       now: () => this.clock.now(),
@@ -1014,6 +1020,9 @@ export class StreamsStore {
    * call exactly once, then disconnect() to tear down.
    */
   start(): void {
+    // The first line of each room visit's log names the build, so an
+    // export (ours, or a peer's answer to a log request) says what ran.
+    this.logger.logCustomMessage(`Build: ${describeBuildIdentity(this.deps.buildIdentity)}`);
     this._startSignalRouting();
     this._startPresenceTicking();
     this._startPersistedSettings();
@@ -1681,7 +1690,12 @@ export class StreamsStore {
     // enter the store only through the deps record built below.
     host: Pick<
       PresenceHost,
-      'acquireScreen' | 'captureAudioSources' | 'localModels' | 'ownProfile' | 'peerProfiles'
+      | 'kind'
+      | 'acquireScreen'
+      | 'captureAudioSources'
+      | 'localModels'
+      | 'ownProfile'
+      | 'peerProfiles'
     >,
     roomKey: string
   ): Promise<StreamsStore> {
@@ -1718,6 +1732,13 @@ export class StreamsStore {
       localModels: host.localModels,
       ownProfile: host.ownProfile ? () => host.ownProfile!() : undefined,
       peerProfiles: host.peerProfiles,
+      buildIdentity: buildIdentity({
+        host: host.kind,
+        userAgent: navigator.userAgent,
+        touchPoints: navigator.maxTouchPoints,
+        version: __APP_VERSION__,
+        build: __APP_BUILD__,
+      }),
       transcripts: { store: getTranscriptStore(), roomKey },
       screenCrop: browserScreenCropDeps(),
     };
@@ -3179,6 +3200,10 @@ export class StreamsStore {
     return this.diagnosticsHub._failedDiagnosticRequests;
   }
 
+  get _declinedDiagnosticRequests(): Writable<Record<AgentPubKeyB64, true>> {
+    return this.diagnosticsHub._declinedDiagnosticRequests;
+  }
+
   /** Delegates to `diagnosticsHub`. */
   clearReceivedDiagnostics(pubKeyB64?: AgentPubKeyB64): void {
     this.diagnosticsHub.clearReceivedDiagnostics(pubKeyB64);
@@ -4514,6 +4539,34 @@ export class StreamsStore {
   /** The pong's `profileHash` field, or no key at all without an own
    *  profile (`ProfileExchange.ownHash`). Spread into both pong-meta
    *  build sites. */
+  /** Whether this device shares diagnostics with its peers: the one read
+   *  of the switch (`readDiagnosticSharing`, `diagnostic-sharing.ts`),
+   *  live, so a change in the lobby settings applies to the next pong,
+   *  profile answer and log request. */
+  diagnosticsShared(): boolean {
+    return readDiagnosticSharing(this.deps.storage.local, this.deps.buildIdentity.host);
+  }
+
+  /** This device's build (`build-identity.ts`), shown in our own
+   *  connection details. */
+  get ownBuild(): BuildIdentity {
+    return this.deps.buildIdentity;
+  }
+
+  /** A peer's build, from the profile it last answered with
+   *  (`PeerProfileV1.build`); undefined when it does not share
+   *  diagnostics, runs 0.17.6 or earlier, or has not answered yet. */
+  peerBuildFor(peer: AgentPubKeyB64): BuildIdentity | undefined {
+    return this.deps.peerProfiles?.get(peer)?.profile.build;
+  }
+
+  /** The pong's `appVersion`, left out while diagnostics are not shared.
+   *  Kept in the pong for builds of 0.17.6 and earlier, which read the
+   *  version from there only; newer builds read the profile's `build`. */
+  private _pongAppVersion(): { appVersion?: string } {
+    return this.diagnosticsShared() ? { appVersion: __APP_VERSION__ } : {};
+  }
+
   private _pongProfileHash(): { profileHash?: number } {
     const h = this.profileExchange?.ownHash();
     return h === undefined ? {} : { profileHash: h };
@@ -4561,7 +4614,7 @@ export class StreamsStore {
           : undefined,
         knownAgents: get(this._knownAgents),
         peerLinks: this._buildPeerLinks(),
-        appVersion: __APP_VERSION__,
+        ...this._pongAppVersion(),
         streamInfo,
         audio: get(this._openConnections)[agentB64]?.audio,
         moduleStates: Object.keys(get(this._myModuleStates)).length > 0
@@ -5011,7 +5064,7 @@ export class StreamsStore {
             : undefined,
           knownAgents: get(this._knownAgents),
           peerLinks: this._buildPeerLinks(),
-          appVersion: __APP_VERSION__,
+          ...this._pongAppVersion(),
           streamInfo,
           audio: get(this._openConnections)[pubkeyB64]?.audio,
           pingT0,

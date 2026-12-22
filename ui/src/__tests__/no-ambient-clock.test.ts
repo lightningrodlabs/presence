@@ -111,6 +111,8 @@ const PINNED_FILES: Array<{
   { relPath: '../room/people-list-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../profile-exchange.ts', patterns: FULL_PATTERNS },
   { relPath: '../peer-profile-policy.ts', patterns: FULL_PATTERNS },
+  { relPath: '../build-identity.ts', patterns: FULL_PATTERNS },
+  { relPath: '../diagnostic-sharing.ts', patterns: FULL_PATTERNS },
   { relPath: '../screen-share-crop.ts', patterns: FULL_PATTERNS },
   { relPath: '../network-stats.ts', patterns: FULL_PATTERNS },
   { relPath: '../transport/signals-video-priority.ts', patterns: FULL_PATTERNS },

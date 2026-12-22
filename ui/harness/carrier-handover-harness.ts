@@ -175,6 +175,7 @@ const deps: StreamsStoreDeps = {
       }),
     }),
   mediaDevices: navigator.mediaDevices,
+  buildIdentity: { host: 'standalone', platform: 'linux', version: '0.0.0-harness' },
 };
 
 const timeline: TimelineEntry[] = [];

@@ -9,10 +9,12 @@ import '../room/elements/peer-stats-panel';
 import { voiceController } from '../room/modules/voice';
 
 let webrtcSend: unknown = undefined;
+let peerBuild: unknown = undefined;
 let signalsRtt: { rttMs: number | null; atLeast: boolean } = { rttMs: 194, atLeast: false };
 
 function fakeStore(carrier: 'webrtc' | 'signals') {
   return {
+    peerBuildFor: (_peer: string) => peerBuild,
     webrtcSendFor: () => webrtcSend,
     signalsRttFor: () => signalsRtt,
     clock: { now: () => 1_000 },
@@ -28,6 +30,7 @@ function fakeStore(carrier: 'webrtc' | 'signals') {
 const mounted: HTMLElement[] = [];
 afterEach(() => {
   webrtcSend = undefined;
+  peerBuild = undefined;
   signalsRtt = { rttMs: 194, atLeast: false };
   for (const el of mounted.splice(0)) el.remove();
   vi.restoreAllMocks();
@@ -114,5 +117,21 @@ describe('peer-stats-panel: one row per direction', () => {
     const text = await mount('signals');
     expect(text).not.toContain('SND');
     expect(text).not.toContain('gaps');
+  });
+});
+
+describe('peer-stats-panel: their build', () => {
+  it('names the build their profile carries', async () => {
+    peerBuild = { host: 'moss', platform: 'windows', version: '0.17.7' };
+    const text = await mount('webrtc');
+    expect(text).toContain('moss: v0.17.7-local windows');
+    expect(text).not.toContain('Presence');
+    const title = (mounted[mounted.length - 1] as any).shadowRoot.querySelector('.build').title;
+    expect(title).toContain('0.17.7 (local build), in Moss on Windows');
+    expect(title).not.toContain('Presence');
+  });
+
+  it('shows no build line when they do not share it', async () => {
+    expect(await mount('webrtc')).not.toContain('v0.17.7');
   });
 });

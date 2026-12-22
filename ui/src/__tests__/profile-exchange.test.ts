@@ -26,6 +26,7 @@ function setup(opts: { own?: PeerProfileV1 | undefined; sendRejects?: boolean } 
   const exchange = new ProfileExchange({
     clock,
     ownProfile: () => own,
+    ownBuild: () => undefined,
     peerProfiles: cache,
     send: async (peer, chunk) => {
       sent.push({ peer, chunk });

@@ -17,6 +17,7 @@ import type { DiagnosticSnapshot, RoomSignal } from './types';
 import type { SignalMsgType } from './transport/wire-contract';
 import {
   buildDiagnosticSnapshot,
+  declinedDiagnosticSnapshot,
   encodeDiagnosticRange,
   padDiagnosticRange,
   clampDiagnosticRange,
@@ -25,6 +26,7 @@ import {
   type DiagnosticRange,
 } from './diagnostic-snapshot-policy';
 import { parseSignalPayload } from './signal-payload';
+import { parseBuildIdentity, type BuildIdentity } from './build-identity';
 import type { CustomLog, PresenceLogger, SimpleEvent } from './logging';
 
 export type DiagnosticsHubBindings = {
@@ -49,6 +51,11 @@ export type DiagnosticsHubBindings = {
   isBlocked: (pubKeyB64: AgentPubKeyB64) => boolean;
   /** peer record's signalsRttEwma, read-only (RTT-scaled timeout). */
   peerRttEwma: (k: AgentPubKeyB64) => number | undefined;
+  /** `StreamsStore.diagnosticsShared`, live: with it false a log request
+   *  is answered with a refusal (`declinedDiagnosticSnapshot`). */
+  diagnosticsShared: () => boolean;
+  /** This device's build, sent in an answer and written into the export. */
+  buildIdentity: () => BuildIdentity;
 };
 
 export class DiagnosticsHub {
@@ -56,6 +63,13 @@ export class DiagnosticsHub {
    * Diagnostic logs received from remote peers via Holochain signals
    */
   _receivedDiagnosticLogs: Writable<Record<AgentPubKeyB64, DiagnosticSnapshot>> = writable({});
+
+  /**
+   * Peers that answered a log request with a refusal (`declined`): they
+   * do not share diagnostics. Kept apart from `_failedDiagnosticRequests`,
+   * which are peers that did not answer at all.
+   */
+  _declinedDiagnosticRequests: Writable<Record<AgentPubKeyB64, true>> = writable({});
 
   /**
    * Peers a diagnostic request is in-flight for. Value carries the
@@ -116,6 +130,12 @@ export class DiagnosticsHub {
       return next;
     });
     this._failedDiagnosticRequests.update(curr => {
+      if (!pubKeyB64) return {};
+      const next = { ...curr };
+      delete next[pubKeyB64];
+      return next;
+    });
+    this._declinedDiagnosticRequests.update(curr => {
       if (!pubKeyB64) return {};
       const next = { ...curr };
       delete next[pubKeyB64];
@@ -184,8 +204,14 @@ export class DiagnosticsHub {
         ].filter(a => a !== this.bindings.myPubKeyB64() && !this.bindings.isBlocked(a));
     if (targetKeys.length === 0) return;
 
-    // Clear any prior failed state for these peers — manual re-trigger.
+    // Clear any prior failed or declined state for these peers — manual
+    // re-trigger (a peer may have turned sharing on since).
     this._failedDiagnosticRequests.update(curr => {
+      const next = { ...curr };
+      targetKeys.forEach(k => delete next[k]);
+      return next;
+    });
+    this._declinedDiagnosticRequests.update(curr => {
       const next = { ...curr };
       targetKeys.forEach(k => delete next[k]);
       return next;
@@ -436,10 +462,20 @@ export class DiagnosticsHub {
 
     merged.sort((a, b) => a.timestamp - b.timestamp);
 
+    const peerBuilds: Record<AgentPubKeyB64, BuildIdentity> = {};
+    for (const [peerB64, snapshot] of Object.entries(allRemote)) {
+      const build = parseBuildIdentity(snapshot.build);
+      if (build) peerBuilds[peerB64] = build;
+    }
+    const declinedPeers = Object.keys(get(this._declinedDiagnosticRequests));
+
     return {
       generatedAt: this.bindings.now(),
       localAgent: this.bindings.myPubKeyB64(),
+      localBuild: this.bindings.buildIdentity(),
       respondingPeers,
+      peerBuilds,
+      ...(declinedPeers.length > 0 ? { declinedPeers } : {}),
       // Present iff the request named a time range. A responder older
       // than 2026-11-23 ignores it and answers with its default window.
       ...(this._requestRange ? { range: this._requestRange } : {}),
@@ -451,6 +487,15 @@ export class DiagnosticsHub {
    * Handle a DiagnosticRequest signal — gather recent logs and send back.
    */
   async handleDiagnosticRequest(signal: Extract<RoomSignal, { type: 'Message' }>) {
+    if (!this.bindings.diagnosticsShared()) {
+      const { payload } = declinedDiagnosticSnapshot({
+        fromAgent: this.bindings.myPubKeyB64(),
+        sessionId: this.bindings.logger.sessionId,
+        generatedAt: this.bindings.now(),
+      });
+      await this.bindings.sendMessage([signal.from_agent], 'DiagnosticResponse', payload);
+      return;
+    }
     // A request that names a time range is answered from every stored
     // session in that range (an earlier call); a plain one from the
     // current session's default window.
@@ -483,6 +528,7 @@ export class DiagnosticsHub {
       customLogs: recentCustomLogs,
       generatedAt: this.bindings.now(),
       ...(range ? { range } : {}),
+      build: this.bindings.buildIdentity(),
     });
     if (range) {
       this._rangeAnswer = { key: `${named!.fromMs}-${named!.untilMs}`, payload, atMs: this.bindings.now() };
@@ -509,7 +555,12 @@ export class DiagnosticsHub {
         return;
       }
       const snapshot = parsedSnapshot.value;
-      this._receivedDiagnosticLogs.update(current => ({ ...current, [pubkeyB64]: snapshot }));
+      const declined = snapshot.declined !== undefined;
+      if (declined) {
+        this._declinedDiagnosticRequests.update(current => ({ ...current, [pubkeyB64]: true }));
+      } else {
+        this._receivedDiagnosticLogs.update(current => ({ ...current, [pubkeyB64]: snapshot }));
+      }
       this._pendingDiagnosticRequests.update(curr => {
         const next = { ...curr };
         delete next[pubkeyB64];
@@ -521,6 +572,12 @@ export class DiagnosticsHub {
         delete next[pubkeyB64];
         return next;
       });
+      if (declined) {
+        this.bindings.logger.logCustomMessage(
+          `Diagnostic logs not shared by [${pubkeyB64.slice(0, 8)}]: ${snapshot.declined}`
+        );
+        return;
+      }
       const truncationNote = snapshot.truncated
         ? ` (TRUNCATED: ${snapshot.truncated.events} events, ${snapshot.truncated.customLogs} custom logs dropped at sender)`
         : '';

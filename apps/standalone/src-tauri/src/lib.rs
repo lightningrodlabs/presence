@@ -5,6 +5,7 @@
 
 mod asr;
 mod files;
+mod logging;
 mod network;
 mod spaces;
 
@@ -68,6 +69,7 @@ pub fn run() {
     UserNetworkConfig::apply_saved(&paths.user_network_config, &mut network);
     let network_in_use = network::NetworkInUse::of(&network);
     let webview_data_dir = tauri::is_dev().then(|| dev_webview_data_dir(&paths.holochain_dir));
+    let log_file_name = tauri::is_dev().then(|| logging::dev_log_file_name(&paths.holochain_dir));
 
     let builder = tauri::Builder::default();
     // The QR scanner behind the home screen's "Scan code" (mobile only; the
@@ -76,12 +78,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
 
     builder
-        .plugin(
-            tauri_plugin_log::Builder::default()
-                .level(log::LevelFilter::Warn)
-                .level_for("presence_standalone_lib", log::LevelFilter::Info)
-                .build(),
-        )
+        .plugin(logging::plugin(log_file_name))
         .plugin(tauri_plugin_dialog::init())
         // No injected click handler: it would send every target=_blank link
         // to `open_url`, where the scope refuses all but the issues URL, so a
@@ -116,8 +113,10 @@ pub fn run() {
             asr::asr_transcribe,
             files::save_file,
             files::can_save_files,
+            logging::open_log_folder,
         ])
         .setup(|app| {
+            log::info!("{}", logging::build_line(&app.package_info().version.to_string()));
             app.listen(EVENT_SETUP_FAILED, |event| {
                 log::error!("holochain setup failed: {}", event.payload());
             });

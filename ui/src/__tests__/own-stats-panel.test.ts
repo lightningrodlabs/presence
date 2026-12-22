@@ -19,6 +19,7 @@ function store(over: Partial<{ cadence: string; voiceRunning: boolean; rtc: unkn
     nowMs: 1_000,
     clock: { now: () => s.nowMs },
     signalsTraffic: { txBytesTotal: () => s.bytes },
+    ownBuild: { host: 'standalone', platform: 'macos', version: '0.17.7', build: '120' } as const,
   };
   return s;
 }
@@ -122,5 +123,16 @@ describe('own-stats-panel', () => {
   it('a counter that went back (a new store) gives no rate', async () => {
     vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
     expect(await mountSending(store(), -5)).not.toContain('sig');
+  });
+
+  it('names our build on its own line, also when nothing is being sent', async () => {
+    vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
+    const text = await mount(store());
+    expect(text).toContain('app: v0.17.7-120 macos');
+    expect(text).not.toContain('Presence');
+    expect(text).not.toContain('SND');
+    const title = (mounted[mounted.length - 1] as any).shadowRoot.querySelector('.build').title;
+    expect(title).toContain('0.17.7 (build 120), stand-alone app on macOS');
+    expect(title).not.toContain('Presence');
   });
 });

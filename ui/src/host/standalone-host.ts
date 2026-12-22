@@ -296,6 +296,10 @@ export async function connectStandaloneHost(args: {
       })) as string | null;
       return where ? { result: 'saved', where } : { result: 'cancelled' };
     },
+    // Desktop only, as saving is: a phone has no file manager to open.
+    openLogFolder: !canSaveFiles ? undefined : async () => {
+      await bridge.invoke('open_log_folder');
+    },
     // Stops the client's signal subscription (the plugin's
     // `holochain://signal` listener). The window's signals follow the
     // window's binding, so without this a dropped client keeps receiving

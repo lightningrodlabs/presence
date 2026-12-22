@@ -1,5 +1,6 @@
 import type { CustomLog, SimpleEvent } from './logging';
 import type { DiagnosticSnapshot } from './types';
+import type { BuildIdentity } from './build-identity';
 
 /**
  * Phase 5 item 2: the truncation decision for outgoing
@@ -72,6 +73,8 @@ export type DiagnosticSnapshotInput = {
   generatedAt: number;
   /** The range the request named, when it named one. */
   range?: DiagnosticRange;
+  /** The responder's build. */
+  build?: BuildIdentity;
 };
 
 /**
@@ -178,6 +181,7 @@ export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): {
     customLogs,
     generatedAt: input.generatedAt,
     ...(input.range ? { range: input.range } : {}),
+    ...(input.build ? { build: input.build } : {}),
   };
   const completePayload = JSON.stringify(complete);
   if (completePayload.length <= DIAGNOSTIC_PAYLOAD_BUDGET_CHARS) {
@@ -216,4 +220,26 @@ export function buildDiagnosticSnapshot(input: DiagnosticSnapshotInput): {
     keepEvents = Math.max(0, keepEvents);
     keepCustom = Math.max(0, keepCustom);
   }
+}
+
+/**
+ * The answer to a log request while we do not share diagnostics
+ * (`diagnostic-sharing.ts`): no entries, no build, and `declined`. Both
+ * lists are present and empty, because a requester of 0.17.6 or earlier
+ * reads their lengths.
+ */
+export function declinedDiagnosticSnapshot(s: {
+  fromAgent: string;
+  sessionId: string;
+  generatedAt: number;
+}): { snapshot: DiagnosticSnapshot; payload: string } {
+  const snapshot: DiagnosticSnapshot = {
+    fromAgent: s.fromAgent,
+    sessionId: s.sessionId,
+    agentEvents: [],
+    customLogs: [],
+    generatedAt: s.generatedAt,
+    declined: 'sharing-off',
+  };
+  return { snapshot, payload: JSON.stringify(snapshot) };
 }

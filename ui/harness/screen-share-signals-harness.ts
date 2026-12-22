@@ -174,6 +174,7 @@ const deps: StreamsStoreDeps = {
       }),
     }),
   mediaDevices: navigator.mediaDevices,
+  buildIdentity: { host: 'standalone', platform: 'linux', version: '0.0.0-harness' },
   acquireScreen: async () => ({ stream: makeShareStream(), area: null }),
 };
 if (SHARER_ROLE) deps.webrtcSupported = false;

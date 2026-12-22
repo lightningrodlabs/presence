@@ -43,6 +43,15 @@ import type {
   TransportPurpose,
 } from './store-deps';
 import type { PresenceLogger } from './logging';
+import type { BuildIdentity } from './build-identity';
+
+/** The fakes' build. Stand-alone, so diagnostics are shared by default
+ *  (`diagnostic-sharing.ts`) as before the switch existed. */
+export const FAKE_BUILD_IDENTITY: BuildIdentity = {
+  host: 'standalone',
+  platform: 'linux',
+  version: '0.0.0-test',
+};
 
 /** Map-backed KeyValueStore with the Web Storage API subset. */
 export class FakeKeyValueStore {
@@ -463,6 +472,7 @@ export function makeFakeDeps(
       enumerateDevices: async () => [],
       ondevicechange: null,
     },
+    buildIdentity: FAKE_BUILD_IDENTITY,
   };
   return { deps, clock, bus, local, session, transports };
 }

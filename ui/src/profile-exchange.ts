@@ -21,14 +21,16 @@
  * lost message is repaired by a later pong, because the hash still
  * differs.
  *
- * The own profile is passed through `parsePeerProfile` before it is hashed
- * or sent, so the pong's hash is the hash of exactly the profile an answer
- * sends.
+ * The own profile, with our build added while we share diagnostics
+ * (`ownBuild`), is passed through `parsePeerProfile` before it is hashed or
+ * sent, so the pong's hash is the hash of exactly the profile an answer
+ * sends, and a change of the switch changes the hash.
  */
 import type { AgentPubKeyB64 } from '@holochain/client';
 import type { Clock } from './clock';
 import type { PeerRecord } from './peer-record';
 import type { PeerProfiles } from './host/peer-profiles';
+import type { BuildIdentity } from './build-identity';
 import { PING_INTERVAL } from './presence-policy';
 import {
   decideProfileAnswer,
@@ -47,6 +49,10 @@ export const PROFILE_MODULE_ID = 'profile';
 export type ProfileExchangeBindings = {
   clock: Clock;
   ownProfile: () => PeerProfileV1 | undefined;
+  /** Our build, or undefined while we do not share diagnostics
+   *  (`StreamsStore.diagnosticsShared`). Added to the own profile before
+   *  it is hashed or sent. */
+  ownBuild: () => BuildIdentity | undefined;
   peerProfiles: PeerProfiles;
   /** `sendModuleData(PROFILE_MODULE_ID, chunk, [peer])`. */
   send: (peer: AgentPubKeyB64, chunk: string) => Promise<void>;
@@ -117,7 +123,10 @@ export class ProfileExchange {
   }
 
   private _own(): PeerProfileV1 | undefined {
-    return parsePeerProfile(this.bindings.ownProfile());
+    const own = this.bindings.ownProfile();
+    if (!own) return undefined;
+    const build = this.bindings.ownBuild();
+    return parsePeerProfile(build ? { ...own, build } : { nickname: own.nickname, avatar: own.avatar });
   }
 
   /** Fire and forget: a failed send is repaired by the next pong. */

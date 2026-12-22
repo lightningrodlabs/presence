@@ -553,4 +553,15 @@ export type DiagnosticSnapshot = {
    * a requested range and answers with that. Additive.
    */
   range?: { fromMs: number; untilMs: number };
+  /**
+   * Present iff the responder does not share diagnostics
+   * (`diagnostic-sharing.ts`): its answer to a log request, with both
+   * lists empty, so the requester can tell a refusal from a lost answer.
+   * A requester of 0.17.6 or earlier reads it as an answer with no
+   * entries. Additive.
+   */
+  declined?: 'sharing-off';
+  /** The responder's build (`build-identity.ts`), in an answer that is
+   *  not declined. Additive; absent from 0.17.6 and earlier. */
+  build?: import('./build-identity').BuildIdentity;
 };

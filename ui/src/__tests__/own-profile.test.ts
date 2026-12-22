@@ -111,6 +111,7 @@ describe('followOwnProfile', () => {
     const exchange = new ProfileExchange({
       clock: new ManualClock(1_000_000),
       ownProfile: own,
+      ownBuild: () => undefined,
       peerProfiles: new PeerProfiles(new FakeKeyValueStore(), 'self'),
       send: async (_p, chunk) => void sent.push(chunk),
       peerRecord: () => record,

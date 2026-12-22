@@ -4,6 +4,7 @@ import type { StreamsStore } from '../../streams-store';
 import { filmstripController } from '../modules/video-filmstrip';
 import { pushRateSample, windowRateKbps } from '../../transport/rate-window';
 import type { RateSample } from '../../transport/rate-window';
+import { describeBuildIdentity, describeBuildIdentityShort, type BuildIdentity } from '../../build-identity';
 
 /**
  * Our own tile's stats line (2026-11-20): what we send that is the same
@@ -95,13 +96,19 @@ export class OwnStatsPanel extends LitElement {
     this.requestUpdate();
   }
 
+  /** Our build in a few words; the full sentence is its hover text. */
+  private _renderBuild(build: BuildIdentity) {
+    return html`<div class="panel build" title="the build you run: ${describeBuildIdentity(build)}">${describeBuildIdentityShort(build)}</div>`;
+  }
+
   render() {
     if (!this.streamsStore) return html``;
     const cadence = this.streamsStore.signalsCadence().mode;
     const videoKbps = filmstripController.getSendKbps();
     const rtc = this.streamsStore.ownWebrtcSend();
     const sig = this._sigKbps !== null && this._sigKbps > 0 ? this._sigKbps : null;
-    if (videoKbps === null && cadence === 'full' && rtc === null && sig === null) return html``;
+    const build = this._renderBuild(this.streamsStore.ownBuild);
+    if (videoKbps === null && cadence === 'full' && rtc === null && sig === null) return build;
     const rate = filmstripController.getSendingRate();
     const item = (label: string, value: string) =>
       html`<span><span class="label">${label}</span> <span class="value">${value}</span></span>`;
@@ -122,6 +129,7 @@ export class OwnStatsPanel extends LitElement {
           : html``}
         ${cadence === 'full' ? html`` : item('cadence', cadence)}
       </div>
+      ${build}
     `;
   }
 }
