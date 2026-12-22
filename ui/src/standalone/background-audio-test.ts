@@ -17,6 +17,7 @@
  * is a measurement cadence. None is a liveness predicate.
  */
 import { VoiceCapture, voiceCaptureWorkletUrl, VOICE_SAMPLE_RATE } from '@lightningrodlabs/signals-media';
+import { startRtcLoopback, type RtcAudioTotals, type RtcLoopback } from './webrtc-loopback-probe';
 
 /** How long one run lasts. A measurement length, not liveness. */
 export const BACKGROUND_TEST_DURATION_MS = 40_000;
@@ -36,6 +37,8 @@ export interface BackgroundSample {
   blocks: number;
   /** Cumulative blocks whose samples were all exactly zero. */
   zeroBlocks: number;
+  /** The WebRTC loopback's latest totals (`webrtc-loopback-probe.ts`); null without one. */
+  rtc: RtcAudioTotals | null;
 }
 
 export interface BackgroundEvent {
@@ -50,6 +53,8 @@ export interface BackgroundTestData {
   version: string;
   build: string;
   mode: BackgroundTestMode;
+  /** Why the report has no WebRTC rows, when it has none. */
+  rtcUnavailable?: string;
 }
 
 /** What the window of this launch was built with (`throttling.rs`). */
@@ -110,7 +115,15 @@ interface Segment {
   samples: number;
   ctxStates: string[];
   maxGapMs: number;
+  /** WebRTC deltas over the segment; null where a total was never reported. */
+  rxPackets: number | null;
+  rxEnergy: number | null;
+  srcEnergy: number | null;
 }
+
+const delta = (a: number | null | undefined, b: number | null | undefined) =>
+  a === null || a === undefined || b === null || b === undefined ? null : b - a;
+const addNullable = (acc: number | null, d: number | null) => (d === null ? acc : (acc ?? 0) + d);
 
 function segmentsOf(samples: BackgroundSample[]): Segment[] {
   const out: Segment[] = [];
@@ -128,6 +141,9 @@ function segmentsOf(samples: BackgroundSample[]): Segment[] {
         samples: 0,
         ctxStates: [],
         maxGapMs: 0,
+        rxPackets: null,
+        rxEnergy: null,
+        srcEnergy: null,
       };
       out.push(seg);
     }
@@ -135,6 +151,9 @@ function segmentsOf(samples: BackgroundSample[]): Segment[] {
       seg.blocks += s.blocks - prev.blocks;
       seg.zeroBlocks += s.zeroBlocks - prev.zeroBlocks;
       seg.maxGapMs = Math.max(seg.maxGapMs, s.t - prev.t);
+      seg.rxPackets = addNullable(seg.rxPackets, delta(prev.rtc?.rxPackets, s.rtc?.rxPackets));
+      seg.rxEnergy = addNullable(seg.rxEnergy, delta(prev.rtc?.rxEnergy, s.rtc?.rxEnergy));
+      seg.srcEnergy = addNullable(seg.srcEnergy, delta(prev.rtc?.srcEnergy, s.rtc?.srcEnergy));
     }
     seg.toMs = s.t;
     seg.samples += 1;
@@ -162,6 +181,42 @@ export function segmentVerdict(seg: {
 }
 
 /**
+ * Below this much received audio energy per second the WebRTC audio is
+ * silence. Quiet speech measures far above it; a muted track sends exact zeros.
+ */
+export const RTC_SILENCE_ENERGY_PER_S = 1e-6;
+/** Audio RTP packets per second when audio flows (20 ms Opus frames). */
+const RTC_PACKETS_PER_S = 50;
+
+/** What one segment says about the WebRTC audio, in one word. */
+export function rtcSegmentVerdict(seg: {
+  fromMs: number;
+  toMs: number;
+  rxPackets: number | null;
+  rxEnergy: number | null;
+}): 'audio' | 'silence' | 'stopped' | 'partial' | 'too-short' | 'n/a' {
+  if (seg.rxPackets === null) return 'n/a';
+  const seconds = (seg.toMs - seg.fromMs) / 1000;
+  if (seconds < 0.5) return 'too-short';
+  const expected = seconds * RTC_PACKETS_PER_S;
+  if (seg.rxPackets < expected * 0.1) return 'stopped';
+  if (seg.rxEnergy !== null && seg.rxEnergy / seconds < RTC_SILENCE_ENERGY_PER_S) return 'silence';
+  if (seg.rxPackets < expected * 0.8) return 'partial';
+  return 'audio';
+}
+
+function overallResult(verdicts: string[]): string {
+  const known = verdicts.filter(v => v !== 'too-short' && v !== 'n/a');
+  if (known.length === 0) return 'hidden for too short a time to tell';
+  if (known.every(v => v === 'audio')) return 'audio kept flowing while hidden';
+  if (known.every(v => v === 'stopped' || v === 'silence')) return 'audio STOPPED while hidden';
+  return 'audio was partly lost while hidden';
+}
+
+const energy = (e: number | null, seconds: number) =>
+  e === null || seconds <= 0 ? '-' : (e / seconds).toExponential(1);
+
+/**
  * The report a tester copies into a message. Plain text. It holds no audio
  * and no device label.
  */
@@ -175,16 +230,12 @@ export function describeBackgroundTest(data: BackgroundTestData): string {
   if (hidden.length === 0) {
     lines.push('RESULT: the window was never hidden, so the test says nothing. Run it again and switch away.');
   } else {
-    const verdicts = hidden.map(segmentVerdict).filter(v => v !== 'too-short');
-    const result =
-      verdicts.length === 0
-        ? 'hidden for too short a time to tell'
-        : verdicts.every(v => v === 'audio')
-          ? 'audio kept flowing while hidden'
-          : verdicts.every(v => v === 'stopped' || v === 'silence')
-            ? 'audio STOPPED while hidden'
-            : 'audio was partly lost while hidden';
-    lines.push(`RESULT: ${result}`);
+    lines.push(`RESULT signals voice (AudioContext capture): ${overallResult(hidden.map(segmentVerdict))}`);
+    lines.push(
+      data.rtcUnavailable
+        ? `RESULT WebRTC: not measured, ${data.rtcUnavailable}`
+        : `RESULT WebRTC (track sent over a loopback): ${overallResult(hidden.map(rtcSegmentVerdict))}`
+    );
   }
   lines.push('');
   lines.push('segment        seconds  blocks/s  zero%  muted%  maxGapMs  context   verdict');
@@ -207,7 +258,23 @@ export function describeBackgroundTest(data: BackgroundTestData): string {
     );
   }
   lines.push('');
+  lines.push('segment        seconds  rtcPk/s  rxEnergy/s  micEnergy/s  webrtc');
+  for (const seg of segments) {
+    const seconds = (seg.toMs - seg.fromMs) / 1000;
+    lines.push(
+      [
+        seg.visibility.padEnd(14),
+        seconds.toFixed(1).padStart(7),
+        (seg.rxPackets === null || seconds <= 0 ? '-' : (seg.rxPackets / seconds).toFixed(0)).padStart(8),
+        energy(seg.rxEnergy, seconds).padStart(11),
+        energy(seg.srcEnergy, seconds).padStart(12),
+        ` ${rtcSegmentVerdict(seg)}`,
+      ].join(' ')
+    );
+  }
+  lines.push('');
   lines.push('A healthy segment has about 50 blocks/s and a low zero%.');
+  lines.push('WebRTC: about 50 packets/s; energy near 0 is silence.');
   lines.push('maxGapMs is the longest wait between two 250 ms timer ticks.');
   if (data.events.length > 0) {
     lines.push('');
@@ -284,6 +351,22 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
     throw e;
   }
 
+  // The WebRTC half. A failure leaves the capture half running.
+  const loop = await startRtcLoopback(track).catch(e => `the WebRTC loopback failed: ${String(e)}`);
+  const rtc: RtcLoopback | null = typeof loop === 'string' ? null : loop;
+  const rtcUnavailable = typeof loop === 'string' ? loop : undefined;
+  let rtcTotals: RtcAudioTotals | null = null;
+  let rtcReading = false;
+  const pollRtc = () => {
+    if (!rtc || rtcReading) return;
+    rtcReading = true;
+    void rtc.read().then(t => {
+      rtcReading = false;
+      if (t) rtcTotals = t;
+    });
+  };
+  if (rtc) rtcTotals = await rtc.read();
+
   const t0 = now();
   const samples: BackgroundSample[] = [];
   const events: BackgroundEvent[] = [];
@@ -296,6 +379,7 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
     ctxState: ctx.state,
     blocks,
     zeroBlocks,
+    rtc: rtcTotals,
   });
 
   const listeners: Array<() => void> = [];
@@ -332,11 +416,21 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
     clearInterval(timer);
     samples.push(read());
     listeners.forEach(off => off());
+    rtc?.close();
     release();
-    finish({ samples, events, userAgent: navigator.userAgent, version: opts.version, build: opts.build, mode: opts.mode });
+    finish({
+      samples,
+      events,
+      userAgent: navigator.userAgent,
+      version: opts.version,
+      build: opts.build,
+      mode: opts.mode,
+      rtcUnavailable,
+    });
   };
   samples.push(read());
   const timer = setInterval(() => {
+    pollRtc();
     const sample = read();
     samples.push(sample);
     const remaining = BACKGROUND_TEST_DURATION_MS - sample.t;
