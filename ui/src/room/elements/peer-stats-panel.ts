@@ -8,7 +8,7 @@ import { voiceController } from '../modules/voice';
 import type { WebrtcSendSample } from '../../transport/webrtc-send-stats';
 import type { FilmstripCarrier } from '@lightningrodlabs/signals-media';
 import type { RecvVideoStats } from '../../transport/webrtc-recv-video-stats';
-import { describeBuildIdentity } from '../../build-identity';
+import { describeBuildIdentity, describeBuildIdentityShort } from '../../build-identity';
 
 /** The WebRTC ↑ SND row's numbers (`StreamsStore.webrtcSendFor`). */
 type RtcSnd = Omit<WebrtcSendSample, 'bytesSent'> & { kbps: number | null };
@@ -176,7 +176,7 @@ export class PeerStatsPanel extends LitElement {
   private _renderBuild() {
     const build = this.streamsStore?.peerBuildFor(this.agentPubKeyB64);
     return build
-      ? html`<div class="panel build" title="the Presence build they run">${describeBuildIdentity(build)}</div>`
+      ? html`<div class="panel build" title="the Presence build they run: ${describeBuildIdentity(build)}">${describeBuildIdentityShort(build)}</div>`
       : html``;
   }
 

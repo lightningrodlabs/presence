@@ -128,7 +128,10 @@ describe('own-stats-panel', () => {
   it('names our build on its own line, also when nothing is being sent', async () => {
     vi.spyOn(filmstripController, 'getSendKbps').mockReturnValue(null);
     const text = await mount(store());
-    expect(text).toContain('Presence 0.17.7 (build 120), stand-alone app on macOS');
+    expect(text).toContain('v0.17.7-120 macos');
+    expect(text).not.toContain('Presence');
     expect(text).not.toContain('SND');
+    const title = (mounted[mounted.length - 1] as any).shadowRoot.querySelector('.build').title;
+    expect(title).toContain('Presence 0.17.7 (build 120), stand-alone app on macOS');
   });
 });

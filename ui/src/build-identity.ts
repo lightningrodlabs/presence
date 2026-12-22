@@ -125,6 +125,14 @@ export function describeBuildIdentity(id: BuildIdentity): string {
   return `Presence ${id.version} (${build}), ${host} on ${PLATFORM_NAMES[id.platform]}`;
 }
 
+/** "v0.17.7-120 linux", or "v0.17.7-local macos": the build and the
+ *  operating system in two words, for the stats line on a tile, where the
+ *  full sentence took a line of its own. The full sentence goes in its
+ *  hover text. */
+export function describeBuildIdentityShort(id: BuildIdentity): string {
+  return `v${id.version}-${id.build ?? 'local'} ${id.platform}`;
+}
+
 /** The identity as one stable string, for the profile hash. */
 export function buildIdentityKey(id: BuildIdentity): string {
   return [id.host, id.platform, id.version, id.build ?? ''].join('\u0001');
