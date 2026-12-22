@@ -30,7 +30,7 @@ tauri = { version = "2.11", features = ["devtools"] }
 # fork's moss-0.16 branch, which tracks upstream and differs only in pointing
 # Holochain, kitsune2 and lair at the fork. Move this rev and the holochain tag
 # below together, to the tag Moss ships (moss/holochain-checksums.json).
-tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev = "5ddbcdbb15817c1a82584791d2c9cb5678212660" }
+tauri-plugin-holochain = { git = "https://github.com/zippy/runtime-tauri", rev = "334de8941d1e7642ebc29cb07b36911cf19ffb53" }
 tauri-plugin-log = "2"
 # The save dialog of a received Hearth file (`files::save_file`), used from Rust only.
 tauri-plugin-dialog = "2"
@@ -39,7 +39,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 # default-features = false as in runtime-tauri: the wasm backend is chosen per
 # target by the runtime crate; `encryption` and `schema` are what it re-adds.
-holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holochain-0.7.2-mdns.17", default-features = false, features = ["encryption", "schema"] }
+holochain = { git = "https://github.com/lightningrodlabs/holochain", tag = "holochain-0.7.2-mdns.18", default-features = false, features = ["encryption", "schema"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "time"] }
