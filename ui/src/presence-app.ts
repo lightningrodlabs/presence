@@ -1520,6 +1520,16 @@ export class PresenceApp extends LitElement {
           >
         </div>
         ${this._renderDiagnosticSharingRow()}
+        ${this.host.openLogFolder
+          ? html`<div class="row items-center" style="margin-top: 8px;">
+              <button
+                class="open-log-folder"
+                @click=${() => {
+                  this.host.openLogFolder!().catch(e => console.warn('Could not open the log folder:', e));
+                }}
+              >Open the app's log folder</button>
+            </div>`
+          : ''}
         <div style="margin-top: 16px; width: 100%;">
           <span
             class="secondary-font"

@@ -22,6 +22,7 @@ fn main() {
             "asr_transcribe",
             "save_file",
             "can_save_files",
+            "open_log_folder",
         ]),
     ))
     .expect("failed to run tauri-build");

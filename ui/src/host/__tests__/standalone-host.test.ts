@@ -123,6 +123,16 @@ describe('connectStandaloneHost', () => {
     }
   });
 
+  it('openLogFolder calls open_log_folder on desktop, and is absent on a phone', async () => {
+    const desktop = fakeBridge({ can_save_files: () => true, open_log_folder: () => null });
+    const host = await connectStandaloneHost({ bridge: desktop.bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    await host.openLogFolder!();
+    expect(desktop.calls.some(c => c.cmd === 'open_log_folder')).toBe(true);
+    const phone = fakeBridge({ can_save_files: () => false });
+    const phoneHost = await connectStandaloneHost({ bridge: phone.bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(phoneHost.openLogFolder).toBeUndefined();
+  });
+
   it('has no openExternal: the app has no opener command yet (final review C2)', async () => {
     const { bridge } = fakeBridge();
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });

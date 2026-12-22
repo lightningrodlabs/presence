@@ -10,9 +10,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { PageView } from '../presence-app';
 import { DIAGNOSTIC_SHARING_KEY } from '../diagnostic-sharing';
 
-async function mountSettings(kind: 'moss' | 'standalone') {
+async function mountSettings(kind: 'moss' | 'standalone', extra: Record<string, unknown> = {}) {
   const el = document.createElement('presence-app') as any;
-  el.host = { kind, view: { type: 'main' }, appClient: {}, profiles: {} };
+  el.host = { kind, view: { type: 'main' }, appClient: {}, profiles: {}, ...extra };
   el.firstUpdated = () => {};
   el._pageView = PageView.Home;
   el._showSettings = true;
@@ -52,5 +52,16 @@ describe('the diagnostic sharing switch', () => {
     await el.updateComplete;
     expect(window.localStorage.getItem(DIAGNOSTIC_SHARING_KEY)).toBe('off');
     expect(row(el).toggleState).toBe(false);
+  });
+
+  it('the log folder button shows only on a host that can open it, and calls it', async () => {
+    const opened: string[] = [];
+    const el = await mountSettings('standalone', { openLogFolder: async () => void opened.push('x') });
+    const button = el.shadowRoot.querySelector('.open-log-folder') as HTMLButtonElement;
+    button.click();
+    expect(opened).toEqual(['x']);
+    el.remove();
+    const plain = await mountSettings('standalone');
+    expect(plain.shadowRoot.querySelector('.open-log-folder')).toBeNull();
   });
 });
