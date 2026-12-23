@@ -2401,7 +2401,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 [[package]]
 name = "fixt"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "holochain_serialized_bytes",
  "lazy_static",
@@ -3100,7 +3100,7 @@ dependencies = [
 [[package]]
 name = "hdi"
 version = "0.8.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "getrandom 0.3.4",
  "hdk_derive",
@@ -3119,7 +3119,7 @@ dependencies = [
 [[package]]
 name = "hdk"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "getrandom 0.3.4",
  "hdi",
@@ -3136,7 +3136,7 @@ dependencies = [
 [[package]]
 name = "hdk_derive"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "darling 0.21.3",
  "heck 0.5.0",
@@ -3217,7 +3217,7 @@ dependencies = [
 [[package]]
 name = "holo_hash"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "base64 0.22.1",
  "blake2b_simd",
@@ -3241,7 +3241,7 @@ dependencies = [
 [[package]]
 name = "holochain"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3319,7 +3319,7 @@ dependencies = [
 [[package]]
 name = "holochain-conductor-runtime"
 version = "0.2.0"
-source = "git+https://github.com/zippy/runtime-tauri?rev=5ddbcdbb15817c1a82584791d2c9cb5678212660#5ddbcdbb15817c1a82584791d2c9cb5678212660"
+source = "git+https://github.com/zippy/runtime-tauri?rev=334de8941d1e7642ebc29cb07b36911cf19ffb53#334de8941d1e7642ebc29cb07b36911cf19ffb53"
 dependencies = [
  "base64 0.23.1",
  "holochain",
@@ -3343,7 +3343,7 @@ dependencies = [
 [[package]]
 name = "holochain_cascade"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "async-trait",
  "fixt",
@@ -3367,7 +3367,7 @@ dependencies = [
 [[package]]
 name = "holochain_conductor_api"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "derive_more",
  "holo_hash",
@@ -3398,7 +3398,7 @@ dependencies = [
 [[package]]
 name = "holochain_conductor_config"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "ansi_term",
  "anyhow",
@@ -3416,7 +3416,7 @@ dependencies = [
 [[package]]
 name = "holochain_data"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3440,7 +3440,7 @@ dependencies = [
 [[package]]
 name = "holochain_integrity_types"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "derive_builder",
  "holo_hash",
@@ -3459,7 +3459,7 @@ dependencies = [
 [[package]]
 name = "holochain_keystore"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3490,7 +3490,7 @@ dependencies = [
 [[package]]
 name = "holochain_metrics"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "digest 0.10.7",
  "dirs 6.0.0",
@@ -3515,7 +3515,7 @@ dependencies = [
 [[package]]
 name = "holochain_nonce"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "getrandom 0.3.4",
  "holochain_secure_primitive",
@@ -3526,7 +3526,7 @@ dependencies = [
 [[package]]
 name = "holochain_p2p"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3570,7 +3570,7 @@ dependencies = [
 [[package]]
 name = "holochain_secure_primitive"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "paste",
  "serde",
@@ -3605,7 +3605,7 @@ dependencies = [
 [[package]]
 name = "holochain_state"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "async-recursion",
  "bytes",
@@ -3636,7 +3636,7 @@ dependencies = [
 [[package]]
 name = "holochain_state_types"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "holo_hash",
  "holochain_integrity_types",
@@ -3646,7 +3646,7 @@ dependencies = [
 [[package]]
 name = "holochain_timestamp"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "chrono",
  "serde",
@@ -3655,7 +3655,7 @@ dependencies = [
 [[package]]
 name = "holochain_trace"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "chrono",
  "derive_more",
@@ -3671,7 +3671,7 @@ dependencies = [
 [[package]]
 name = "holochain_types"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -3715,7 +3715,7 @@ dependencies = [
 [[package]]
 name = "holochain_util"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "backtrace",
  "cfg-if",
@@ -3776,7 +3776,7 @@ dependencies = [
 [[package]]
 name = "holochain_websocket"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3794,7 +3794,7 @@ dependencies = [
 [[package]]
 name = "holochain_zome_types"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "derive_builder",
  "derive_more",
@@ -4801,7 +4801,7 @@ dependencies = [
 [[package]]
 name = "kitsune2"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "bytes",
  "kitsune2_api",
@@ -4814,7 +4814,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_api"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4830,7 +4830,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_bootstrap_client"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "base64 0.23.1",
  "kitsune2_api",
@@ -4844,7 +4844,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_bootstrap_mdns"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4860,7 +4860,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_bootstrap_srv"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "async-channel",
  "axum",
@@ -4896,7 +4896,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_core"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4920,7 +4920,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_dht"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "bytes",
  "kitsune2_api",
@@ -4930,7 +4930,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_gossip"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "bytes",
  "futures",
@@ -4950,7 +4950,7 @@ dependencies = [
 [[package]]
 name = "kitsune2_transport_iroh"
 version = "0.6.0-dev.2"
-source = "git+https://github.com/lightningrodlabs/kitsune2?rev=32ae2c33842d9f8903986a35e37e87f35fdf28b0#32ae2c33842d9f8903986a35e37e87f35fdf28b0"
+source = "git+https://github.com/lightningrodlabs/kitsune2?rev=fb14ee605036997191327c0fa22c0890700cedf1#fb14ee605036997191327c0fa22c0890700cedf1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -5513,7 +5513,7 @@ checksum = "1fafa6961cabd9c63bcd77a45d7e3b7f3b552b70417831fb0f56db717e72407e"
 [[package]]
 name = "mr_bundle"
 version = "0.7.2"
-source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.17#a76bba5573577faf327495b0e3b6af1896ff6994"
+source = "git+https://github.com/lightningrodlabs/holochain?tag=holochain-0.7.2-mdns.18#dfe48fa89475bbda1c4269dc7372f8ed4f0c985d"
 dependencies = [
  "bytes",
  "dunce",
@@ -9380,7 +9380,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-holochain"
 version = "0.2.0"
-source = "git+https://github.com/zippy/runtime-tauri?rev=5ddbcdbb15817c1a82584791d2c9cb5678212660#5ddbcdbb15817c1a82584791d2c9cb5678212660"
+source = "git+https://github.com/zippy/runtime-tauri?rev=334de8941d1e7642ebc29cb07b36911cf19ffb53#334de8941d1e7642ebc29cb07b36911cf19ffb53"
 dependencies = [
  "app_dirs2",
  "base64 0.23.1",

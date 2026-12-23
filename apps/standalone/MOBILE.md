@@ -21,12 +21,13 @@ The workflow `.github/workflows/standalone-build-android.yaml` runs the same bui
 
 ### The runtime revision
 
-`src-tauri/Cargo.toml` pins `tauri-plugin-holochain` at `5ddbcdb` on branch `fix/ios-lair-store-path` of `zippy/runtime-tauri`. That branch has four commits on top of `moss-0.16`:
+`src-tauri/Cargo.toml` pins `tauri-plugin-holochain` at `334de89` on branch `build/holochain-mdns.18` of `zippy/runtime-tauri`. That branch has five commits on top of `moss-0.16`:
 
 - `dcc0eea` removes the plugin's `JNI_OnLoad`. The plugin and tao 0.37 both initialized `ndk_context`, and tao asserts that it was empty, so every APK aborted at launch.
 - `e238fc0` moves to the Moss Holochain fork tag `holochain-0.7.2-mdns.17`, with lair 0.9.0.
 - `bf4d7bb` removes the check that the data root's `socket` path fits the Unix socket limit. The fork's keystore binds no socket, and on an iPhone that path is about 130 bytes against a limit of 103, so `app_paths` failed and every iOS launch aborted (TestFlight build 12, 2026-12-15).
 - `5ddbcdb` repoints the lair config's `storeFile` into the data root before lair starts. iOS moves an app's data container (the simulator on every install, a device on some updates), the saved config named the old path, and lair failed with `NotFound`, so the conductor never started and the window stayed black.
+- `334de89` moves to the fork tag `holochain-0.7.2-mdns.18`, the tag Moss 0.16.0-rc.17 pins, which adds the kitsune2 hello per-space challenge fix (kitsune2 rev `fb14ee60`).
 
 ### Install
 
@@ -184,4 +185,4 @@ For one phone on a cable, no upload is needed. Run `npm run tauri -w apps/standa
 
 After the upload, open the app in App Store Connect, then TestFlight. Apple processes a build for some minutes. The build number is the release workflow's run number plus 100, and the release notes name it. Answer the export compliance question for the build. Add yourself to an internal testing group, and install the TestFlight app on the phone.
 
-Already in place: the fork tag `holochain-0.7.2-mdns.17` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text (iOS asks for local network access before the conductor connects to peers on the same network), and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.
+Already in place: the fork tag `holochain-0.7.2-mdns.18` runs lair in process and binds no unix socket, which the iOS container path needs. `Info.plist` has the camera and microphone texts, `Info.ios.plist` has the local network text (iOS asks for local network access before the conductor connects to peers on the same network), and `tauri.conf.json` links `SystemConfiguration` and sets iOS 15.0 as the minimum.
