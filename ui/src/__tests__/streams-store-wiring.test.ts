@@ -39,6 +39,7 @@ import {
   CAP_SDP_FSM,
   CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
+  WIRE_CAPS,
 } from '../transport/wire-contract';
 import { encodeRtcAction } from '../rtc-message-policy';
 import { DEAD_TRACK_REFRESH_BUDGET, deadTrackRefreshBudget } from '../transport/track-health-policy';
@@ -944,6 +945,88 @@ describe('caps-unknown vs lacks-cap — the D2 join-race fix (Task 4)', () => {
     expect(
       logger.customMessages.some(m => m.includes('lacks sdp-fsm capability'))
     ).toBe(false);
+  });
+
+  // 2026-12-20 five-seat call: the drop above cost each affected join the
+  // init retry interval. The request now carries the initiator's caps.
+  describe('caps carried in the InitRequest', () => {
+    const deliverInit = async (
+      bus: ReturnType<typeof makeStarted>['bus'],
+      payload: object,
+    ) =>
+      bus.deliver(
+        message(
+          peerAKey,
+          'InitRequest',
+          JSON.stringify({ connection_id: 'ir-caps', connection_type: 'video', ...payload }),
+        ),
+      );
+
+    it('acceptor: no conversation payload, request caps hold sdp-fsm → accepted at once', async () => {
+      const { store, clock, bus, logger } = makeStarted();
+      store._myModuleStates.set({ conversation: conversationEnvelope(clock, {}) });
+      expect(get(store._peerModuleStates)[peerA]).toBeUndefined();
+
+      await deliverInit(bus, { caps: ['sdp-fsm'] });
+
+      const accepts = bus.sentOfType('InitAccept');
+      expect(accepts).toHaveLength(1);
+      expect(accepts[0].to).toEqual([peerA]);
+      expect(logger.customMessages.some(m => m.includes('caps not yet received'))).toBe(false);
+    });
+
+    it('acceptor: no conversation payload, request caps lack sdp-fsm → dropped as lacking', async () => {
+      const { store, clock, bus, logger } = makeStarted();
+      store._myModuleStates.set({ conversation: conversationEnvelope(clock, {}) });
+
+      await deliverInit(bus, { caps: [] });
+
+      expect(bus.sentOfType('InitAccept')).toHaveLength(0);
+      expect(logger.customMessages.some(m => m.includes('lacks sdp-fsm capability'))).toBe(true);
+    });
+
+    it('acceptor: malformed request caps read as no declaration → still "caps not yet received"', async () => {
+      const { store, clock, bus, logger } = makeStarted();
+      store._myModuleStates.set({ conversation: conversationEnvelope(clock, {}) });
+
+      await deliverInit(bus, { caps: 'sdp-fsm' });
+
+      expect(bus.sentOfType('InitAccept')).toHaveLength(0);
+      expect(logger.customMessages.some(m => m.includes('caps not yet received'))).toBe(true);
+    });
+
+    it('acceptor: a received payload without sdp-fsm outranks the request', async () => {
+      const { store, clock, bus } = makeStarted();
+      store._myModuleStates.set({ conversation: conversationEnvelope(clock, {}) });
+      await bus.deliver(
+        message(
+          peerAKey,
+          'ModuleState',
+          JSON.stringify(conversationEnvelope(clock, { caps: [] })),
+        ),
+      );
+
+      await deliverInit(bus, { caps: ['sdp-fsm'] });
+
+      expect(bus.sentOfType('InitAccept')).toHaveLength(0);
+    });
+
+    it('initiator: the InitRequest declares this build\'s caps', async () => {
+      const { store, clock, bus } = makeStarted();
+      store._myModuleStates.set({ conversation: conversationEnvelope(clock, {}) });
+      await bus.deliver(
+        message(
+          peerLowerKey,
+          'ModuleState',
+          JSON.stringify(conversationEnvelope(clock, { caps: ['sdp-fsm'] })),
+        ),
+      );
+      await bus.deliver(message(peerLowerKey, 'PongUi', bareSignalsPong(clock)));
+
+      const inits = bus.sentOfType('InitRequest');
+      expect(inits).toHaveLength(1);
+      expect(JSON.parse(inits[0].payload!).caps).toEqual([...WIRE_CAPS]);
+    });
   });
 
   it('initiator: the join-race end to end — no InitRequest while the peer\'s payload is unknown, and the very next pong after it lands drives the init with no parking machinery needed', async () => {

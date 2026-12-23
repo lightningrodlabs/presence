@@ -75,6 +75,11 @@ import { decideWebrtcEligibility } from './transport/carrier-coverage';
 import { decideStaleConnectionCleanup } from './transport/stale-connection-policy';
 import { selectedCandidatePair } from './transport/track-health-policy';
 import { decideInitRetry } from './transport/init-retry-policy';
+import {
+  CAP_SDP_FSM,
+  WIRE_CAPS,
+  initRequestCaps,
+} from './transport/wire-contract';
 import type { SignalMsgType } from './transport/wire-contract';
 import { resetPeerRecord } from './peer-record';
 import type { PeerRecord } from './peer-record';
@@ -1827,7 +1832,13 @@ export class MediaLinks {
           await this.bindings.sendMessage(
             [fromAgent],
             'InitRequest',
-            JSON.stringify({ connection_id: newConnectionId, connection_type: 'video' }),
+            // `caps`: the acceptor may not hold our conversation payload
+            // yet, so the request declares our capabilities itself.
+            JSON.stringify({
+              connection_id: newConnectionId,
+              connection_type: 'video',
+              caps: [...WIRE_CAPS],
+            } satisfies InitPayload),
           );
           this.updateConnectionStatus(pubkeyB64, { type: 'InitSent' });
           break;
@@ -1917,6 +1928,7 @@ export class MediaLinks {
         webrtcGloballyDisabled: this.bindings.webrtcGloballyDisabled(),
         peerCapsKnown: get(this.bindings.peerModuleStates())[pubKey64]?.['conversation'] !== undefined,
         peerHasSdpFsmCap: this.bindings.webrtcAvailableFor(pubKey64),
+        initRequestSdpFsmCap: initRequestCaps(parsedInit.value)?.has(CAP_SDP_FSM),
       });
       if (!eligibility.eligible) {
         const reason = eligibility.reason;
@@ -1930,13 +1942,12 @@ export class MediaLinks {
           case 'peer-webrtc-disabled':
             break;
           case 'peer-caps-unknown':
-            // The peer's conversation payload (and therefore their
-            // declared caps) has not arrived yet — distinct from actually
-            // lacking the capability (field incident D2). Never answer:
-            // the lure-warning below applies just as much to a peer we
-            // cannot yet confirm holds sdp-fsm. No parking is needed —
-            // this join's next pong re-evaluates eligibility once the
-            // payload lands (`decideInitRetry` is level-triggered).
+            // Neither the peer's conversation payload nor the request
+            // itself declares caps: a sender from before the request
+            // carried them, whose payload has not arrived yet. Never
+            // answer: the lure-warning below applies just as much to a
+            // peer we cannot yet confirm holds sdp-fsm. Its retry, one
+            // `INIT_RETRY_THRESHOLD_MS` later, re-evaluates.
             this.bindings.logger.logCustomMessage(
               `Dropped video InitRequest from ${pubKey64.slice(0, 8)}: peer caps not yet received`
             );

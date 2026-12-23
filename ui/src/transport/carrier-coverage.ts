@@ -127,6 +127,15 @@ export type WebrtcEligibilityInputs = {
   peerCapsKnown: boolean;
   /** Does the peer hold the `sdp-fsm` capability (`webrtcAvailableFor(peer)`)? */
   peerHasSdpFsmCap: boolean;
+  /**
+   * Acceptor only: does the InitRequest being answered declare `sdp-fsm`
+   * (`initRequestCaps`, wire-contract.ts)? `undefined` means the request
+   * declares no caps. Read only while `peerCapsKnown` is false, where it
+   * stands in for the payload that has not arrived. In the 2026-12-20
+   * five-seat call the acceptor dropped about a quarter of first requests
+   * as caps-unknown, and each drop cost the init retry interval.
+   */
+  initRequestSdpFsmCap?: boolean;
 };
 
 export type WebrtcEligibility =
@@ -169,6 +178,10 @@ export type WebrtcEligibility =
  * incapable, even when it also happens to fail the (not-yet-meaningful)
  * capability read.
  *
+ * While the payload is unknown, the acceptor's `initRequestSdpFsmCap`
+ * (the caps the request itself declares) answers the capability
+ * question. A known payload always outranks it.
+ *
  * Constrains `media-links.ts:MediaLinks.drivePong` (initiator arm,
  * called from `streams-store.ts:handlePongUi`; store-decomposition round
  * three, Task 4) and `media-links.ts:MediaLinks.handleInitRequest`
@@ -187,10 +200,16 @@ export function decideWebrtcEligibility(
   if (input.peerWebrtcDisabled) {
     return { eligible: false, reason: 'peer-webrtc-disabled' };
   }
-  if (!input.peerCapsKnown) {
+  // Only an acceptor has a request to read.
+  const requestCap =
+    input.role === 'acceptor' ? input.initRequestSdpFsmCap : undefined;
+  if (!input.peerCapsKnown && requestCap === undefined) {
     return { eligible: false, reason: 'peer-caps-unknown' };
   }
-  if (!input.peerHasSdpFsmCap) {
+  const hasSdpFsmCap = input.peerCapsKnown
+    ? input.peerHasSdpFsmCap
+    : requestCap === true;
+  if (!hasSdpFsmCap) {
     return { eligible: false, reason: 'peer-lacks-sdp-fsm-cap' };
   }
   return { eligible: true, reason: 'all-conjuncts-hold' };

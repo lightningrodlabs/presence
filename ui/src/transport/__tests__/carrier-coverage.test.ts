@@ -300,4 +300,78 @@ describe('decideWebrtcEligibility — one predicate for both handshake ends (Rou
       }).reason,
     ).toBe('peer-caps-unknown');
   });
+
+  // The join race (2026-12-20 five-seat call): the acceptor often has no
+  // conversation payload for the initiator when its first InitRequest
+  // arrives. The request carries the initiator's caps, and they stand in
+  // for the payload only while the payload is unknown.
+  describe('caps carried in the InitRequest (payload not yet received)', () => {
+    const unknownPayload: WebrtcEligibilityInputs = {
+      role: 'acceptor',
+      conversationActive: true,
+      peerWebrtcDisabled: false,
+      webrtcGloballyDisabled: false,
+      peerCapsKnown: false,
+      peerHasSdpFsmCap: false,
+    };
+
+    it('request declares sdp-fsm → eligible', () => {
+      expect(
+        decideWebrtcEligibility({ ...unknownPayload, initRequestSdpFsmCap: true }),
+      ).toEqual({ eligible: true, reason: 'all-conjuncts-hold' });
+    });
+
+    it('request declares caps without sdp-fsm → lacks the capability, not unknown', () => {
+      expect(
+        decideWebrtcEligibility({ ...unknownPayload, initRequestSdpFsmCap: false }),
+      ).toEqual({ eligible: false, reason: 'peer-lacks-sdp-fsm-cap' });
+    });
+
+    it('control: request declares nothing → still caps-unknown', () => {
+      expect(
+        decideWebrtcEligibility({ ...unknownPayload, initRequestSdpFsmCap: undefined }),
+      ).toEqual({ eligible: false, reason: 'peer-caps-unknown' });
+    });
+
+    it('a known payload outranks the request in both directions', () => {
+      expect(
+        decideWebrtcEligibility({
+          ...unknownPayload,
+          peerCapsKnown: true,
+          peerHasSdpFsmCap: false,
+          initRequestSdpFsmCap: true,
+        }),
+      ).toEqual({ eligible: false, reason: 'peer-lacks-sdp-fsm-cap' });
+      expect(
+        decideWebrtcEligibility({
+          ...unknownPayload,
+          peerCapsKnown: true,
+          peerHasSdpFsmCap: true,
+          initRequestSdpFsmCap: false,
+        }),
+      ).toEqual({ eligible: true, reason: 'all-conjuncts-hold' });
+    });
+
+    it('an initiator has no request: the field is ignored there', () => {
+      expect(
+        decideWebrtcEligibility({
+          ...unknownPayload,
+          role: 'initiator',
+          initRequestSdpFsmCap: true,
+        }),
+      ).toEqual({ eligible: false, reason: 'peer-caps-unknown' });
+    });
+
+    it('the earlier conjuncts still win over the request', () => {
+      for (const [flip, reason] of conjunctRows.slice(0, 3)) {
+        expect(
+          decideWebrtcEligibility({
+            ...unknownPayload,
+            initRequestSdpFsmCap: true,
+            ...flip,
+          }),
+        ).toEqual({ eligible: false, reason });
+      }
+    });
+  });
 });

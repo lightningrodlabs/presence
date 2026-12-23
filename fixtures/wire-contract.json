@@ -105,5 +105,10 @@
     "moduleStates",
     "moduleStatesAt",
     "profileHash"
+  ],
+  "initPayload": [
+    "connection_id",
+    "connection_type",
+    "caps"
   ]
 }

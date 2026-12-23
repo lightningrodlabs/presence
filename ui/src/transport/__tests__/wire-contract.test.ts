@@ -11,6 +11,7 @@ import {
   isSignalMsgType,
   emittableSignalTypes,
   wireContractSnapshot,
+  initRequestCaps,
 } from '../wire-contract';
 
 /**
@@ -121,5 +122,25 @@ describe('emittableSignalTypes — the emission rule', () => {
     const own = new Set<string>(WIRE_CAPS);
     const emitted = SIGNAL_MSG_TYPES.filter(t => WIRE_CONTRACT[t].emits);
     expect(emittableSignalTypes(own)).toEqual(emitted);
+  });
+});
+
+describe('initRequestCaps — the caps an InitRequest declares', () => {
+  const rows: Array<[string, unknown, string[] | undefined]> = [
+    ['absent (a build before the field)', { connection_id: 'x', connection_type: 'video' }, undefined],
+    ['empty array (declares baseline only)', { connection_id: 'x', caps: [] }, []],
+    ['with sdp-fsm', { connection_id: 'x', caps: ['sdp-fsm', 'other'] }, ['sdp-fsm', 'other']],
+    ['without sdp-fsm', { connection_id: 'x', caps: ['other'] }, ['other']],
+    ['non-string members are dropped', { connection_id: 'x', caps: ['sdp-fsm', 1, null, {}] }, ['sdp-fsm']],
+    ['malformed: a string', { connection_id: 'x', caps: 'sdp-fsm' }, undefined],
+    ['malformed: an object', { connection_id: 'x', caps: { 'sdp-fsm': true } }, undefined],
+    ['malformed: null', { connection_id: 'x', caps: null }, undefined],
+    ['payload is not an object', 'video', undefined],
+    ['payload is null', null, undefined],
+  ];
+
+  it.each(rows)('%s', (_label, payload, expected) => {
+    const caps = initRequestCaps(payload);
+    expect(caps === undefined ? undefined : [...caps]).toEqual(expected);
   });
 });
