@@ -21,6 +21,7 @@ import {
   ClonedCell,
   RoleName,
   encodeHashToBase64,
+  decodeHashFromBase64,
   AgentPubKey,
   ProvisionedCell,
   ActionHash,
@@ -89,6 +90,13 @@ import { roomTranscriptKey } from './room/transcripts/store';
 import type { TranscriptReveal } from './room/transcripts/reveal';
 import { AUTO_ACCEPT_KEY } from './room/modules/transcription';
 import { readDiagnosticSharing, writeDiagnosticSharing } from './diagnostic-sharing';
+import type { Skin } from './resonance/skin';
+import { startSpaceChannels } from './resonance/space-channels';
+import { channelStorage, type ChannelStorage } from './resonance/channel-storage';
+import { loadSpaceRooms, resolveRzRoom, type RzRoom } from './resonance/space-rooms';
+import './resonance/rz-shell';
+import { cachedSpaces } from './resonance/spaces-cache';
+import type { RoomHearth } from './hearth/room-hearth';
 import { CellTypes, getCellTypes, groupRoomNetworkSeed } from './utils';
 
 declare const __APP_VERSION__: string;
@@ -235,6 +243,36 @@ export class PresenceApp extends LitElement {
   @state()
   _provisionedCell: ProvisionedCell | undefined;
 
+  /** The space's channels (Resonance skin, stand-alone app only). */
+  _spaceChannels: RoomHearth | undefined;
+
+  /** The space channels' Hearth was tried and did not start. */
+  @state()
+  _channelsFailed = false;
+  private _stopSpaceChannels: (() => void) | undefined;
+
+  /** The skin, read once per page load by `<presence-root>` and passed
+   *  down; this element is rebuilt on every space switch, so it must not
+   *  read the store itself. */
+  @property({ attribute: false })
+  skin: Skin = 'classic';
+
+  /** Resonance shell state: this device's channel storage for the space,
+   *  the space's rooms and its member count (main cell agents plus us). */
+  @state()
+  _channelStore: ChannelStorage | undefined;
+
+  @state()
+  _rzRooms: RzRoom[] = [];
+
+  @state()
+  _rzMemberCount = 1;
+
+  /** The skin renders only in the stand-alone app (the host has spaces). */
+  private _resonanceShell(): boolean {
+    return this.skin === 'resonance' && !!this.host.spaces;
+  }
+
   @state()
   _activeMainRoomParticipants: PassiveParticipant[] = [];
 
@@ -324,10 +362,94 @@ export class PresenceApp extends LitElement {
   @state()
   _unsubscribe: (() => void) | undefined;
 
+  /** Resonance skin, stand-alone app only: one Hearth on the main cell for
+   *  the space's channels. Start failures leave the app without channels. */
+  private _startSpaceChannels(cell: ProvisionedCell): void {
+    if (this._stopSpaceChannels) return;
+    if (!this._resonanceShell()) return;
+    if (!this._mainRoomStore) return;
+    const spaceKey = roomTranscriptKey(encodeHashToBase64(cell.cell_id[0]), 'presence');
+    this._channelStore = channelStorage(window.localStorage, spaceKey);
+    const unsubscribeMembers = this._mainRoomStore.allAgents.subscribe(status => {
+      if (status.status === 'complete') this._rzMemberCount = status.value.length + 1;
+    });
+    this._stopSpaceChannels = unsubscribeMembers;
+    void this._loadRzRooms();
+    try {
+      const started = startSpaceChannels({
+        roomClient: this._mainRoomStore.client,
+        spaceKey,
+        profiles: this.host.profiles,
+        allAgents: this._mainRoomStore.allAgents,
+        local: window.localStorage,
+        session: window.sessionStorage,
+        idb: window.indexedDB,
+        clock: systemClock,
+        log: line => console.debug(line),
+      });
+      this._spaceChannels = started.hearth;
+      this._stopSpaceChannels = () => {
+        started.stop();
+        unsubscribeMembers();
+      };
+    } catch (e) {
+      this._channelsFailed = true;
+      console.warn('Space channels start failed', e instanceof Error ? e.name : '');
+    }
+  }
+
+  private async _loadRzRooms(): Promise<void> {
+    try {
+      const rooms = await loadSpaceRooms({
+        client: this.client,
+        spaceName: await this.host.spaceName(),
+        groupRooms: this._groupRooms,
+      });
+      if (this.isConnected) this._rzRooms = rooms;
+    } catch (e) {
+      console.warn('Space rooms load failed', e instanceof Error ? e.name : '');
+    }
+  }
+
+  /** The shell's New room: the classic lobby's creation, then the
+   *  shell's list reloads so the room shows. A failure is reported the way
+   *  the classic form reports it (notifyError) and logged. */
+  private async _createRzRoom(room: { name: string; private: boolean }): Promise<void> {
+    try {
+      const made = room.private
+        ? await this._createPrivateRoomNamed(room.name)
+        : await this._createGroupRoomNamed(room.name);
+      if (made) await this._loadRzRooms();
+    } catch (e) {
+      if (!(e instanceof Error && /Stewards/.test(e.message))) this.notifyError('Could not create the room.');
+      console.warn('Create room failed', e instanceof Error ? e.name : '');
+    }
+  }
+
+  /** A room picked in the shell: the same open-or-enter path as the
+   *  lobby's room cards, after resolving (or joining) its cell. */
+  private async _enterRzRoom(room: Pick<RzRoom, 'roleName' | 'networkSeed'>): Promise<void> {
+    if (this._pageView !== PageView.Home) return;
+    const { roleName, dnaHashB64 } = await resolveRzRoom(this.client, this.host, room);
+    // A first join made a cell: reload so the row carries its role name
+    // and a second click does not clone again.
+    void this._loadRzRooms();
+    try {
+      await this._openRoomWindow({ hrl: [decodeHashFromBase64(dnaHashB64), NULL_HASH] });
+    } catch (err) {
+      console.warn('Failed to open room in external window: ', err);
+      this._selectedRoleName = roleName;
+      await this._enterRoom(dnaHashB64);
+    }
+  }
+
   disconnectedCallback(): void {
     this._leaveConfirm?.answer(false);
     this._leaveConfirm = undefined;
     this._releaseMinimizedCallDrag();
+    this._stopSpaceChannels?.();
+    this._stopSpaceChannels = undefined;
+    this._spaceChannels = undefined;
     this._mainRoomPresence.stop();
     if (this._unsubscribe) this._unsubscribe();
     if (this._cfTurnRefreshTimer) window.clearTimeout(this._cfTurnRefreshTimer);
@@ -497,7 +619,42 @@ export class PresenceApp extends LitElement {
     }
   }
 
+  /** The space's app id (set by `<presence-root>`), for the switch frame. */
+  @property() spaceKey = '';
+
+  private _readyFired = false;
+
+  updated() {
+    // Under the skin the root keeps its "Opening ..." overlay until the
+    // first page past Loading has rendered.
+    if (
+      !this._readyFired &&
+      this._resonanceShell() &&
+      (this._pageView !== PageView.Loading || this._loadFailed)
+    ) {
+      this._readyFired = true;
+      this.dispatchEvent(new CustomEvent('presence-ready', { bubbles: true, composed: true }));
+    }
+  }
+
+  /** Set by `<presence-root>` when its opening overlay ran out of time. */
+  @property({ type: Boolean }) stalled = false;
+
+  /** The load threw. Under the skin the root's overlay then ends (the frame
+   *  stays, with its sidebar clickable) instead of covering a page that never
+   *  leaves Loading. */
+  @state() _loadFailed = false;
+
   async firstUpdated() {
+    try {
+      await this._load();
+    } catch (e) {
+      console.error('Presence failed to load', e);
+      this._loadFailed = true;
+    }
+  }
+
+  private async _load() {
     const start = systemClock.now();
     // Provision/refresh Cloudflare TURN credentials on load if configured.
     this._ensureCloudflareTurn();
@@ -553,6 +710,7 @@ export class PresenceApp extends LitElement {
     if (!this.isConnected) return;
 
     this._provisionedCell = cellTypes.provisioned;
+    this._startSpaceChannels(cellTypes.provisioned);
 
     const loadFinished = systemClock.now();
     const timeElapsed = loadFinished - start;
@@ -767,6 +925,7 @@ export class PresenceApp extends LitElement {
           class="room-container"
           .roleName=${this._callRoleName}
           .wal=${this._callWal}
+          skin=${this._resonanceShell() ? 'resonance' : 'classic'}
           .compact=${minimized}
           .canMinimize=${this._canMinimize}
           @minimize-call=${(e: CustomEvent<{ shape?: MinimizedFrameShape }>) =>
@@ -932,17 +1091,25 @@ export class PresenceApp extends LitElement {
 
   async createPrivateRoom() {
     if (this._pageView !== PageView.Home) return;
+    const roomNameInput = this.shadowRoot?.getElementById(
+      'private-room-name-input'
+    ) as HTMLInputElement | null | undefined;
+    if (!roomNameInput)
+      throw new Error('Room name input field not found in DOM.');
+    if (roomNameInput.value === '' || !roomNameInput.value) {
+      this.notifyError('Room name must not be empty.');
+      return;
+    }
+    if (await this._createPrivateRoomNamed(roomNameInput.value))
+      roomNameInput.value = '';
+  }
+
+  /** The one private-room creation: the classic form and the Resonance
+   *  shell's New room both call it. True when the room was made. */
+  private async _createPrivateRoomNamed(name: string): Promise<boolean> {
+    if (this._pageView !== PageView.Home) return false;
     this._creatingRoom = true;
     try {
-      const roomNameInput = this.shadowRoot?.getElementById(
-        'private-room-name-input'
-      ) as HTMLInputElement | null | undefined;
-      if (!roomNameInput)
-        throw new Error('Room name input field not found in DOM.');
-      if (roomNameInput.value === '' || !roomNameInput.value) {
-        this.notifyError('Room name must not be empty.');
-        return;
-      }
       const randomWords = generateSillyPassword({ wordCount: 5 });
       const clonedCell = await this.host.createCloneCell(
         {
@@ -954,19 +1121,19 @@ export class PresenceApp extends LitElement {
         false // This is a private clone
       );
       // Removed while the clone was made: do nothing further here.
-      if (!this.isConnected) return;
+      if (!this.isConnected) return false;
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
       await this.client.appInfo();
       const roomClient = new RoomClient(this.client, clonedCell.clone_id);
       await roomClient.setRoomInfo({
-        name: roomNameInput.value,
+        name,
         icon_src: undefined,
         meta_data: undefined,
       });
       await this.updateRoomLists();
-      roomNameInput.value = '';
       this._creatingRoom = false;
+      return true;
     } catch (e) {
       this._creatingRoom = false;
       throw e;
@@ -974,19 +1141,28 @@ export class PresenceApp extends LitElement {
   }
 
   async createGroupRoom() {
+    const roomNameInput = this.shadowRoot?.getElementById(
+      'group-room-name-input'
+    ) as HTMLInputElement | null | undefined;
+    if (!roomNameInput)
+      throw new Error('Group room name input field not found in DOM.');
+    if (roomNameInput.value === '') {
+      this.notifyError('Error: Room name input field must not be empty.');
+      throw new Error('Room name must not be empty.');
+    }
+    if (await this._createGroupRoomNamed(roomNameInput.value))
+      roomNameInput.value = '';
+  }
+
+  /** The one shared-room creation: the classic form and the Resonance
+   *  shell's New room both call it. True when the room was made. */
+  private async _createGroupRoomNamed(name: string): Promise<boolean> {
     this._creatingRoom = true;
     try {
       await this.checkPermission();
-      if (this._pageView !== PageView.Home) return;
-      const roomNameInput = this.shadowRoot?.getElementById(
-        'group-room-name-input'
-      ) as HTMLInputElement | null | undefined;
-      if (!roomNameInput)
-        if (!roomNameInput)
-          throw new Error('Group room name input field not found in DOM.');
-      if (roomNameInput.value === '') {
-        this.notifyError('Error: Room name input field must not be empty.');
-        throw new Error('Room name must not be empty.');
+      if (this._pageView !== PageView.Home) {
+        this._creatingRoom = false;
+        return false;
       }
 
       if (!this._provisionedCell)
@@ -1004,12 +1180,12 @@ export class PresenceApp extends LitElement {
           modifiers: {
             network_seed: networkSeed,
           },
-          name: roomNameInput.value,
+          name,
         },
         true // This is a public clone
       );
       // Removed while the clone was made: do nothing further here.
-      if (!this.isConnected) return;
+      if (!this.isConnected) return false;
 
       // Get AppInfo to update cachedAppInfo in AppClient (this should be fixed either with
       // a workaround in Moss or in the js-client)
@@ -1019,7 +1195,7 @@ export class PresenceApp extends LitElement {
       const descendentRoom = {
         network_seed_appendix: uuid,
         dna_hash: clonedCell.cell_id[0],
-        name: roomNameInput.value,
+        name,
         icon_src: undefined,
         meta_data: undefined,
       };
@@ -1028,12 +1204,10 @@ export class PresenceApp extends LitElement {
 
       const roomClient = new RoomClient(this.client, clonedCell.clone_id);
       await roomClient.setRoomInfo({
-        name: roomNameInput.value,
+        name,
         icon_src: undefined,
         meta_data: undefined,
       });
-
-      roomNameInput.value = '';
 
       const groupRoomInfo: GroupRoomInfo = {
         room: descendentRoom,
@@ -1042,6 +1216,7 @@ export class PresenceApp extends LitElement {
       };
       this._groupRooms = [...this._groupRooms, groupRoomInfo];
       this._creatingRoom = false;
+      return true;
     } catch (e) {
       this._creatingRoom = false;
       throw e;
@@ -1660,6 +1835,12 @@ export class PresenceApp extends LitElement {
   private _renderPage() {
     switch (this._pageView) {
       case PageView.Loading:
+        if (this._resonanceShell())
+          return html`<rz-switch-frame
+            .spaces=${cachedSpaces(window.localStorage)}
+            .current=${this.spaceKey}
+            ?interactive=${this._loadFailed || this.stalled}
+          ></rz-switch-frame>`;
         return html`<div
           class="column center-content"
           style="color: #c8ddf9; height: 100vh;"
@@ -1670,6 +1851,20 @@ export class PresenceApp extends LitElement {
           <div style="position: absolute; bottom: 20px;">loading...</div>
         </div>`;
       case PageView.Home:
+        if (this._resonanceShell())
+          return html`<rz-shell
+            .host=${this.host}
+            .channels=${this._spaceChannels}
+            .channelsFailed=${this._channelsFailed}
+            .channelStore=${this._channelStore}
+            .rooms=${this._rzRooms}
+            .memberCount=${this._rzMemberCount}
+            .callRoleName=${this._callOpen ? this._callRoleName : undefined}
+            @rz-enter-room=${(e: CustomEvent<Pick<RzRoom, 'roleName' | 'networkSeed'>>) =>
+              this._enterRzRoom(e.detail).catch(err => console.warn('Enter room failed', err))}
+            @rz-new-room=${(e: CustomEvent<{ name: string; private: boolean }>) =>
+              this._createRzRoom(e.detail)}
+          ></rz-shell>`;
         return html`
           <div
             class="error-message secondary-font"

@@ -39,6 +39,12 @@ import {
 } from '../share-code';
 import { PROFILE_NICKNAME_MAX_CHARS, type PeerProfileV1 } from '../peer-profile-policy';
 import './standalone-about';
+import '../resonance/rz-space-list';
+import { setCachedSpaces } from '../resonance/spaces-cache';
+import { rzIcon } from '../resonance/icon';
+import { RzLayoutController } from '../resonance/rz-layout';
+import { resonanceScopedTokens } from '../resonance/tokens';
+import { decideTheme, readAppearance } from '../resonance/skin';
 import {
   codeScanner,
   ISSUES_URL,
@@ -74,14 +80,25 @@ export class StandaloneHome extends LitElement {
   /** The page's one path to `open_space` (`PresenceRoot.switchSpace`). */
   @property({ attribute: false }) switchSpace!: (appId: string | null) => Promise<void>;
 
+  /** `'resonance'` renders the Resonance home over the same state and
+   *  methods (`_renderResonance`); anything else the classic screen. */
+  @property({ reflect: true }) skin: 'classic' | 'resonance' = 'classic';
+
+  /** Only read by the Resonance home; nothing renders from it with the skin off. */
+  private readonly _rzLayout = new RzLayoutController(this);
+
   @state() _loaded = false;
+  /** The Resonance home's + dialog (new space, join by code). */
+  @state() _addOpen = false;
   @state() _spaces: Space[] = [];
   @state() _network: { bootstrapUrl: string; relayUrl: string } | undefined;
   @state() _profile: PeerProfileV1 | undefined;
   @state() _editingName = false;
   @state() _nameDraft = '';
   @state() _code = '';
-  @state() _newName = DEFAULT_SPACE_NAME;
+  /** Empty until typed: DEFAULT_SPACE_NAME is the field's hint and the
+   *  name an empty field creates (`_create`). */
+  @state() _newName = '';
   @state() _message: string | undefined;
   @state() _busy = false;
   @state() _confirmRemove: string | undefined;
@@ -98,16 +115,26 @@ export class StandaloneHome extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? true;
+    this.setAttribute('data-theme', decideTheme(readAppearance(this.storage), prefersDark));
     const own = standaloneOwnProfile(this.storage);
     this._profile = own.get();
     this._nameDraft = this._profile?.nickname ?? '';
     this._unsubProfile = own.subscribe(() => {
       this._profile = own.get();
     });
+    window.addEventListener('keydown', this._onModalKey);
     void this._load();
   }
 
+  /** Escape closes the add-space modal (the About box has its own handler;
+   *  the name form is required and has none). */
+  private _onModalKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this._addOpen && !this._aboutOpen) this._addOpen = false;
+  };
+
   disconnectedCallback(): void {
+    window.removeEventListener('keydown', this._onModalKey);
     if (this._scanning) {
       this._setSeeThrough(false);
       void codeScanner(this.bridge).cancel().catch(() => {});
@@ -126,11 +153,13 @@ export class StandaloneHome extends LitElement {
     try {
       const [spaces, network] = await Promise.all([this._api.listSpaces(), this._api.networkUrls()]);
       this._spaces = spaces;
+      setCachedSpaces(this.storage, spaces.map(x => ({ appId: x.app_id, name: x.name })));
       this._network = network;
     } catch (e) {
       this._message = `Could not read this app's spaces: ${errorText(e)}`;
     }
     this._loaded = true;
+    this.dispatchEvent(new CustomEvent('presence-ready', { bubbles: true, composed: true }));
   }
 
   /** Runs one user action; a second one waits until it is done. */
@@ -394,6 +423,54 @@ export class StandaloneHome extends LitElement {
     `;
   }
 
+  private _renderJoinSection() {
+    return html`
+      <section class="card">
+        <label class="label" for="code-input">Join a space</label>
+        <textarea
+          id="code-input"
+          rows="3"
+          placeholder="Paste a share code (presence:…)"
+          .value=${this._code}
+          @input=${(e: InputEvent) => {
+            this._code = (e.target as HTMLTextAreaElement).value;
+          }}
+        ></textarea>
+        <div class="actions">
+          <button id="join-btn" ?disabled=${this._busy} @click=${() => this._join()}>Join</button>
+          ${this._canScan
+            ? html`<button id="scan-btn" ?disabled=${this._busy} @click=${() => this._scan()}>
+                Scan code
+              </button>`
+            : ''}
+        </div>
+      </section>
+    `;
+  }
+
+  private _renderNewSection() {
+    return html`
+      <section class="card">
+        <label class="label" for="new-name-input">New space</label>
+        <input
+          id="new-name-input"
+          type="text"
+          maxlength=${SHARE_CODE_NAME_MAX_CHARS}
+          placeholder=${DEFAULT_SPACE_NAME}
+          .value=${this._newName}
+          @input=${(e: InputEvent) => {
+            this._newName = (e.target as HTMLInputElement).value;
+          }}
+        />
+        <div class="actions">
+          <button id="create-btn" ?disabled=${this._busy} @click=${() => this._create()}>
+            Create
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
   private _renderSpaces() {
     return html`
       <section class="card">
@@ -415,44 +492,82 @@ export class StandaloneHome extends LitElement {
           ? html`<div class="hint">No spaces yet. Join one with a share code, or create one.</div>`
           : html`<ul class="spaces">${this._spaces.map(s => this._renderSpaceRow(s))}</ul>`}
       </section>
-      <section class="card">
-        <label class="label" for="code-input">Join a space</label>
-        <textarea
-          id="code-input"
-          rows="3"
-          placeholder="Paste a share code (presence:…)"
-          .value=${this._code}
-          @input=${(e: InputEvent) => {
-            this._code = (e.target as HTMLTextAreaElement).value;
-          }}
-        ></textarea>
-        <div class="actions">
-          <button id="join-btn" ?disabled=${this._busy} @click=${() => this._join()}>Join</button>
-          ${this._canScan
-            ? html`<button id="scan-btn" ?disabled=${this._busy} @click=${() => this._scan()}>
-                Scan code
-              </button>`
-            : ''}
-        </div>
-      </section>
-      <section class="card">
-        <label class="label" for="new-name-input">New space</label>
-        <input
-          id="new-name-input"
-          type="text"
-          maxlength=${SHARE_CODE_NAME_MAX_CHARS}
-          .value=${this._newName}
-          @input=${(e: InputEvent) => {
-            this._newName = (e.target as HTMLInputElement).value;
-          }}
-        />
-        <div class="actions">
-          <button id="create-btn" ?disabled=${this._busy} @click=${() => this._create()}>
-            Create
-          </button>
-        </div>
-      </section>
+      ${this._renderJoinSection()}
+      ${this._renderNewSection()}
     `;
+  }
+
+  /** The Resonance home (Home-desktop): the shared sidebar list, the
+   *  placeholder pane, and a dialog for the same new / join / scan forms
+   *  the classic screen has. The actions are the classic ones. */
+  private _renderResonance() {
+    const needsName = !this._profile || this._editingName;
+    const list = this._spaces.map(s => ({ appId: s.app_id, name: s.name }));
+    return html`
+      <div class="rz-home" ?inert=${this._aboutOpen || this._addOpen || needsName}>
+        <rz-space-list
+          .spaces=${list}
+          .current=${''}
+          .myName=${this._profile?.nickname}
+          nameEditable
+          @rz-open-space=${(e: CustomEvent<{ appId: string | null }>) => {
+            e.stopPropagation();
+            if (e.detail.appId === null) this._addOpen = true;
+            else void this._open(e.detail.appId);
+          }}
+          @rz-edit-name=${(e: Event) => {
+            e.stopPropagation();
+            this._editingName = true;
+          }}
+          @rz-open-about=${(e: Event) => {
+            e.stopPropagation();
+            this._aboutOpen = true;
+          }}
+        ></rz-space-list>
+        ${this._message && this._rzLayout.phone
+          ? html`<div class="message rz-phone-message" role="alert">${this._message}</div>`
+          : ''}
+        <main class="rz-main" ?hidden=${this._rzLayout.phone}>
+          ${this._message && !this._rzLayout.phone ? html`<div class="message" role="alert">${this._message}</div>` : ''}
+          <div class="rz-placeholder">
+            ${rzIcon('chat', 40)}<span>Pick a space, or start one with the + button.</span>
+          </div>
+        </main>
+      </div>
+      ${needsName && this._loaded
+        ? html`<div class="rz-modal">${this._renderNameForm()}</div>`
+        : this._addOpen
+          ? html`<div class="rz-modal" @click=${(e: Event) => e.target === e.currentTarget && (this._addOpen = false)}>
+              ${this._renderAddForms()}
+            </div>`
+          : ''}
+      ${this._renderAbout()}
+    `;
+  }
+
+  /** The + dialog: the classic screen's new-space and join sections. */
+  private _renderAddForms() {
+    return html`
+      <div class="rz-add">
+        ${this._renderJoinSection()} ${this._renderNewSection()}
+        <div class="actions">
+          <button id="add-close" class="secondary" @click=${() => (this._addOpen = false)}>Close</button>
+        </div>
+      </div>
+    `;
+  }
+
+  private _renderAbout() {
+    return this._aboutOpen
+      ? html`<standalone-about
+          .skin=${this.skin}
+          .version=${__APP_VERSION__}
+          .build=${__APP_BUILD__}
+          .issuesUrl=${ISSUES_URL}
+          .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
+          @close=${() => this._closeAbout()}
+        ></standalone-about>`
+      : '';
   }
 
   render() {
@@ -464,6 +579,7 @@ export class StandaloneHome extends LitElement {
         </div>
       `;
     }
+    if (this.skin === 'resonance') return this._renderResonance();
     const needsName = !this._profile || this._editingName;
     return html`
       <div class="home secondary-font" ?inert=${this._aboutOpen}>
@@ -486,15 +602,7 @@ export class StandaloneHome extends LitElement {
             ? this._renderNameForm()
             : this._renderSpaces()}
       </div>
-      ${this._aboutOpen
-        ? html`<standalone-about
-            .version=${__APP_VERSION__}
-            .build=${__APP_BUILD__}
-            .issuesUrl=${ISSUES_URL}
-            .openIssues=${() => openUrl(this.bridge, ISSUES_URL)}
-            @close=${() => this._closeAbout()}
-          ></standalone-about>`
-        : ''}
+      ${this._renderAbout()}
     `;
   }
 
@@ -508,6 +616,7 @@ export class StandaloneHome extends LitElement {
 
   static styles = [
     sharedStyles,
+    resonanceScopedTokens,
     css`
       :host {
         display: flex;
@@ -662,6 +771,107 @@ export class StandaloneHome extends LitElement {
         gap: 8px;
         width: 100%;
         font-size: 14px;
+      }
+      /* The Resonance home (Home-desktop). Tokens come from resonanceScopedTokens. */
+      :host([skin='resonance']) {
+        display: block;
+        background: var(--bg);
+        color: var(--ink);
+        font: 400 14px/1.2 var(--font);
+      }
+      .rz-home {
+        position: fixed;
+        inset: 0;
+        /* viewport-fit=cover: a fixed box ignores <presence-root>'s
+           safe-area padding, so it pads the insets itself. The bottom
+           inset is left to the content that reaches it. */
+        box-sizing: border-box;
+        padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
+          env(safe-area-inset-left, 0px);
+        display: flex;
+      }
+      .rz-phone-message {
+        position: fixed;
+        top: calc(8px + env(safe-area-inset-top, 0px));
+        left: 8px;
+        right: 8px;
+        z-index: 4;
+      }
+      .rz-main[hidden] {
+        display: none;
+      }
+      .rz-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .rz-placeholder {
+        margin: auto;
+        max-width: 280px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        text-align: center;
+        color: var(--mute);
+        font: 400 14px/1.45 var(--font);
+      }
+      .rz-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: var(--scrim);
+      }
+      .rz-modal .card,
+      .rz-add {
+        width: 100%;
+        max-width: 420px;
+        box-sizing: border-box;
+        background: var(--surface);
+        color: var(--ink);
+        border-radius: var(--r-modal);
+        box-shadow: var(--shadow-modal);
+      }
+      .rz-modal .card {
+        padding: 16px;
+      }
+      .rz-add {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px;
+      }
+      .rz-add .card {
+        background: var(--raised);
+      }
+      :host([skin='resonance']) input,
+      :host([skin='resonance']) textarea {
+        background: var(--bg);
+        color: var(--ink);
+        border-color: var(--line-strong);
+        font-family: var(--font);
+        font-size: 14px;
+      }
+      :host([skin='resonance']) button {
+        background: var(--accent);
+        color: var(--on-accent);
+        font-family: var(--font);
+        font-size: 14px;
+        font-weight: 700;
+      }
+      :host([skin='resonance']) button.secondary {
+        background: var(--raised);
+        color: var(--ink);
+      }
+      :host([skin='resonance']) .message {
+        margin: 12px;
+        background: var(--danger-bg);
+        color: var(--danger-bg-ink);
       }
     `,
   ];

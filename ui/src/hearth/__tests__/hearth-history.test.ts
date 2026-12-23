@@ -18,7 +18,7 @@ import {
 } from '../hearth-history.js';
 import type { Attachment, ImageAttachment } from '../hearth-attachment.js';
 import { HEARTH_PING_INTERVAL_MS, HEARTH_REACHABLE_MS } from '../hearth-reach-policy.js';
-import { HearthStream, type HearthMessage } from '../hearth-stream.js';
+import { channelOf, HearthStream, type HearthMessage } from '../hearth-stream.js';
 import { webp } from './webp-helper.js';
 
 const GOOD_URL = webp('VP8X', 4, 3);
@@ -556,3 +556,42 @@ describe('HearthHistory past MAX_STORED_IMAGES (final review A3)', () => {
     expect(counts).toEqual({ put: 0, keepOnly: 0 });
   });
 });
+
+describe('HearthHistory channel', () => {
+  it('keeps a channel through save and restore', () => {
+    const storage = memoryStorage();
+    const first = launch(storage, T0);
+    first.receive({ ...message(T0 + 1, 'one'), channel: 'events' });
+    const second = launch(storage, T0 + 5_000);
+    expect(get(second.stream.messages)[0].channel).toBe('events');
+  });
+
+  it('restores a message stored before channels with no channel, in general', () => {
+    const storage = memoryStorage();
+    storage.stored = {
+      messages: [{ created: T0 + 1, text: 'old', from: ANA, received: T0 + 1 }],
+      acks: [],
+      cuts: [],
+    };
+    const second = launch(storage, T0 + 5_000);
+    const m = get(second.stream.messages)[0];
+    expect(m.text).toBe('old');
+    expect(m.channel).toBeUndefined();
+    expect(channelOf(m)).toBe('general');
+  });
+
+  it('drops a stored entry with an invalid channel', () => {
+    const storage = memoryStorage();
+    storage.stored = {
+      messages: [
+        { created: T0 + 1, text: 'bad', from: ANA, received: T0 + 1, channel: 'Bad Id' },
+        { created: T0 + 2, text: 'good', from: ANA, received: T0 + 2, channel: 'ok' },
+      ],
+      acks: [],
+      cuts: [],
+    };
+    const second = launch(storage, T0 + 5_000);
+    expect(texts(second.stream)).toEqual(['good']);
+  });
+});
+

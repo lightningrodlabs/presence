@@ -81,7 +81,7 @@ export type PeerStatsRecord = {
    *  since the previous poll. */
   lossPercent: number | null;
   audioRx:
-    | (VoiceRxCounters & { ep: number | null; lateMaxMs: number; bufMaxMs: number; holdMaxMs: number; late: { p50: number; p90: number; p99: number } | null; gaps: number })
+    | (VoiceRxCounters & { ep: number | null; lateMaxMs: number; bufMaxMs: number; holdMaxMs: number; late: { p50: number; p90: number; p99: number } | null; gaps: number; pktMs?: string | null; decoded?: string | null })
     | null;
   audioTx: { ep: number; framesSent: number; framesHeld: number; queueMaxMs: number } | null;
   videoRx: {
@@ -159,7 +159,7 @@ export type SeatStatsRecord = {
   loopLag: LoopLag | null;
   /** The spread of the gaps between our voice sends and of the local
    *  conductor's time to accept each (`VoiceController.takeSendSpread`). */
-  voiceSend: { gap: Spread | null; await: Spread | null } | null;
+  voiceSend: { gap: Spread | null; await: Spread | null; pktMs?: string | null } | null;
   rtc: OwnWebrtcSend | null;
   /** Our conductor's connections and our own relay host (`network-stats.ts`).
    *  Null before its first answer, or on a host without the call. */
@@ -279,11 +279,26 @@ export type CarrierStatsLogBindings = {
    *  once per record and only by this log. */
   peerRecord: (peer: string) => PeerStatsRecord;
   seatRecord: () => SeatStatsRecord;
-  logger: Pick<PresenceLogger, 'logAgentEvent'>;
+  logger: Pick<PresenceLogger, 'logAgentEvent' | 'logCustomMessage'>;
 };
+
+/**
+ * The voice shape line (2026-12-19): the Opus packet lengths and decoded
+ * blocks a record's window saw, as `pkt=` and `dec=`, or null when the
+ * window saw none. Kept out of the records themselves, which fill the
+ * export budget at four peers (pinned below in carrier-stats-log.test.ts),
+ * and logged only when it changes: normally once per capture session.
+ */
+export function voiceShapeOf(r: Pick<PeerStatsRecord, 'audioRx'>): string | null {
+  const a = r.audioRx;
+  if (!a || (!a.pktMs && !a.decoded)) return null;
+  return `pkt=${a.pktMs ?? '-'} dec=${a.decoded ?? '-'}`;
+}
 
 export class CarrierStatsLog {
   private _windowStartedAt: number | null = null;
+  /** The last voice shape logged, per peer and for our encoder (`''`). */
+  private _lastShape = new Map<string, string>();
 
   constructor(private readonly bindings: CarrierStatsLogBindings) {}
 
@@ -299,18 +314,30 @@ export class CarrierStatsLog {
     if (now - this._windowStartedAt < carrierStatsLogIntervalMs(peers.length, this.bindings.screenOverSignals())) return;
     this._windowStartedAt = now;
     for (const peer of peers) {
+      const record = this.bindings.peerRecord(peer);
       this.bindings.logger.logAgentEvent({
         agent: peer,
         timestamp: now,
         event: 'CarrierStats',
-        detail: formatPeerStats(this.bindings.peerRecord(peer)),
+        detail: formatPeerStats(record),
       });
+      const shape = voiceShapeOf(record);
+      if (shape) this._logShapeChange(peer, `[${peer.slice(0, 8)}] ${shape}`, now);
     }
+    const seat = this.bindings.seatRecord();
     this.bindings.logger.logAgentEvent({
       agent: this.bindings.myPubKeyB64(),
       timestamp: now,
       event: 'SignalsTraffic',
-      detail: formatSeatStats(this.bindings.seatRecord()),
+      detail: formatSeatStats(seat),
     });
+    const encoded = seat.voiceSend?.pktMs;
+    if (encoded) this._logShapeChange('', `encoded pkt=${encoded}`, now);
+  }
+
+  private _logShapeChange(key: string, shape: string, now: number): void {
+    if (this._lastShape.get(key) === shape) return;
+    this._lastShape.set(key, shape);
+    this.bindings.logger.logCustomMessage(`VoiceShape ${shape}`, now);
   }
 }

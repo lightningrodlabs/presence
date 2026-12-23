@@ -180,6 +180,23 @@ describe('presence-root', () => {
     expect(q(root, 'standalone-home').storage).toBe(window.localStorage);
   });
 
+  it('the home screen gets skin="resonance" only when presence:skin says so', async () => {
+    bind('');
+    window.localStorage.setItem('presence:skin', 'resonance');
+    try {
+      const on = await mount();
+      await vi.waitFor(() => expect(q(on, 'standalone-home')).not.toBeNull());
+      expect(q(on, 'standalone-home').getAttribute('skin')).toBe('resonance');
+      document.body.innerHTML = '';
+      window.localStorage.removeItem('presence:skin');
+      const off = await mount();
+      await vi.waitFor(() => expect(q(off, 'standalone-home')).not.toBeNull());
+      expect(q(off, 'standalone-home').getAttribute('skin')).toBe('classic');
+    } finally {
+      window.localStorage.removeItem('presence:skin');
+    }
+  });
+
   it('an unbound window starts on the home screen', async () => {
     bind('');
     const root = await mount();

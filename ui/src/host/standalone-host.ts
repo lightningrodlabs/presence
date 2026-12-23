@@ -283,6 +283,15 @@ export async function connectStandaloneHost(args: {
       return (await api.networkUrls()).relayUrl || undefined;
     },
     leaveSpace: switchSpace ? () => switchSpace(null) : undefined,
+    // The Resonance skin's spaces list. Opening goes through the page's
+    // `switchSpace`, which leaves the call first; `null` is the home screen.
+    spaces: switchSpace
+      ? {
+          list: async () => (await api.listSpaces()).map(s => ({ appId: s.app_id, name: s.name })),
+          current: appClient.installedAppId,
+          open: appId => switchSpace(appId),
+        }
+      : undefined,
     localModels: asr.localModels,
     speechModels: asr.speechModels,
     saveTextFile: async (filename, text) =>

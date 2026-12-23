@@ -1,5 +1,9 @@
 /* eslint-disable no-console */
-import { LitElement, css, html, nothing } from 'lit';
+import { LitElement, css, html, nothing, render as litRender } from 'lit';
+import { resonanceSkinTokens } from '../resonance/tokens';
+import type { Skin } from '../resonance/skin';
+import { rzIcon, type RzIconName } from '../resonance/icon';
+import { currentDevice } from '../resonance/call-phone-policy';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import {
   encodeHashToBase64,
@@ -120,6 +124,7 @@ import {
   selfTilePlacement,
   decideSelfViewMode,
   decideLayoutMaximized,
+  ownTileInStrip,
   partitionVideoOff,
   VIDEO_OFF_STRIP_HEIGHT,
   type LayoutMaximized,
@@ -190,6 +195,8 @@ export const QUIT_FINALIZE_MAX_MS = 5000;
 
 
 const SIDE_PANEL_WIDTH_KEY = 'sidePanelWidth';
+/** Docked side panel width in the Resonance skin (design: thread and Hearth panels); layout size, NOT liveness. */
+const RESONANCE_SIDE_PANEL_WIDTH = 360;
 
 /** The side panel width this device last dragged to, else the default. */
 function readSidePanelWidth(): number {
@@ -625,6 +632,27 @@ export class RoomView extends LitElement {
     });
   }
 
+  /** Our own tile is in the video-off strip (ownTileInStrip, layout.ts):
+   *  the strip is on, our camera is off and a grid peer has video. */
+  _ownInStrip(): boolean {
+    if (!this._videoOffStripOn || this.compact) return false;
+    const grid = this._videoOffPartition().grid;
+    const cameraMayBeOn: Record<AgentPubKeyB64, boolean> = {};
+    for (const k of grid) cameraMayBeOn[k] = this.streamsStore.peerCameraMayBeOn(k);
+    return ownTileInStrip({
+      stripOn: true,
+      ownCameraOn: this.streamsStore.ownCameraOn(),
+      selfView: this._selfView,
+      grid,
+      cameraMayBeOn,
+    });
+  }
+
+  /** The strip shows: a peer or our own tile is in it. */
+  _stripShown(strip: AgentPubKeyB64[] = this._videoOffPartition().strip): boolean {
+    return strip.length > 0 || this._ownInStrip();
+  }
+
   /** The present peers that are grid tiles (the rest are in the strip). */
   _gridPeers(): AgentPubKeyB64[] {
     return this._videoOffPartition().grid;
@@ -644,7 +672,13 @@ export class RoomView extends LitElement {
     });
   }
 
+  /** The last visible choice, for turning the own video back on from
+   *  "Show my own video" (null until the user hid it from a visible one). */
+  _selfViewBeforeHidden: SelfViewMode | null = null;
+
   set _selfView(mode: SelfViewMode) {
+    const current = this._selfView;
+    if (mode === 'hidden' && current !== 'hidden') this._selfViewBeforeHidden = current;
     this._selfViewChoice = mode;
     writeLocalStorage('presence:selfView', mode);
   }
@@ -747,8 +781,22 @@ export class RoomView extends LitElement {
   @state()
   _showViewSettings = false;
 
+  /** The stored shape choice; `_circleView` is what renders. */
   @state()
-  _circleView = readLocalStorage<boolean>('presence:circleView', true);
+  _circleViewStored = readLocalStorage<boolean>('presence:circleView', true);
+
+  /** The Resonance call skin (`skin="resonance"`, stand-alone app only). */
+  @property({ reflect: true })
+  skin: Skin = 'classic';
+
+  /** The shape that renders: the skin's tiles are always square and the
+   *  stored choice is left alone (the setters write the stored value). */
+  get _circleView(): boolean {
+    return this.skin === 'resonance' ? false : this._circleViewStored;
+  }
+  set _circleView(v: boolean) {
+    this._circleViewStored = v;
+  }
 
   @state()
   _autoJoinAudio = readLocalStorage<boolean>('presence:autoJoinAudio', false);
@@ -1275,7 +1323,7 @@ export class RoomView extends LitElement {
     const noSeam = !this.streamsStore.localModels;
     // Hide until the capability probe completes; avoids flicker where
     // the button first renders disabled and then enables.
-    if (this._asrAvailable === undefined) return html``;
+    if (this._asrAvailable === undefined) return nothing;
     const mine = parseTranscriptionPayload(
       (this._myModuleStates.value || {})['transcription'] ?? null,
     );
@@ -1957,7 +2005,51 @@ export class RoomView extends LitElement {
   /** The maximized id at the last updated(), to see a speaker change. */
   private _lastLayoutMaximized: string | undefined;
 
+  /** Resonance skin: each toolbar button carries its short name as
+   *  `data-label` (drawn under it) and its full tooltip text as
+   *  `aria-label` (taken from its tooltip when it has none of its own),
+   *  a Lucide icon in place of the classic one, and `data-skin-on` when
+   *  it is a toggle that is on. The slot's `data-skin-key` says which
+   *  button it is; a button with no slot keeps its full text as label. */
+  _applySkinLabels(root: ParentNode | null | undefined = this.shadowRoot) {
+    if (this.skin !== 'resonance' || !root) return;
+    for (const b of Array.from(root.querySelectorAll<HTMLElement>('.toggles-panel .toggle-btn, .toggles-panel .btn-stop, .skin-sheet .sheet-grid .toggle-btn'))) {
+      // An aria-label the template wrote is the source; one this pass
+      // wrote is not, so the tooltip (which toggles) is read again.
+      const own = b.hasAttribute('data-skin-aria') ? null : b.getAttribute('aria-label');
+      const full =
+        own ||
+        (b.closest('sl-tooltip') as HTMLElement | null)?.getAttribute('content') ||
+        b.getAttribute('title') ||
+        '';
+      if (!full) continue;
+      if (!own) {
+        b.setAttribute('data-skin-aria', '');
+        if (b.getAttribute('aria-label') !== full) b.setAttribute('aria-label', full);
+      }
+      const key = (b.closest('[data-skin-key]') as HTMLElement | null)?.dataset.skinKey;
+      const off = b.classList.contains('btn-off');
+      const spec = key ? skinButton(key, off) : undefined;
+      const label = spec?.label ?? full;
+      if (b.dataset.label !== label) b.dataset.label = label;
+      if (!spec) continue;
+      if (spec.toggle && !off) b.setAttribute('data-skin-on', '');
+      else b.removeAttribute('data-skin-on');
+      let holder = b.querySelector(':scope > .skin-icon') as HTMLElement | null;
+      if (!holder) {
+        holder = document.createElement('span');
+        holder.className = 'skin-icon';
+        b.insertBefore(holder, b.firstChild);
+      }
+      if (holder.dataset.icon !== spec.icon) {
+        holder.dataset.icon = spec.icon;
+        litRender(rzIcon(spec.icon, 22), holder);
+      }
+    }
+  }
+
   updated(changedProperties: Map<string, unknown>) {
+    this._applySkinLabels();
     // Re-apply video srcObjects after maximize/minimize, which destroys video
     // rendering context via the display:contents transition.
     // The speaker view changes the maximized tile with no property of its
@@ -2096,7 +2188,8 @@ export class RoomView extends LitElement {
     const shares = this._getVisibleShares().length;
     const layout = this._layoutMaximizedDecision();
     return selfTilePlacement({
-      selfView: this._selfView,
+      // Our tile in the video-off strip is not a tile here.
+      selfView: this._ownInStrip() ? 'hidden' : this._selfView,
       otherTileCount: peers + phantoms + shares,
       // The speaker (or the compact frame's tile) fills the room; the own
       // tile then floats as a thumbnail, unless it is that tile.
@@ -2130,7 +2223,7 @@ export class RoomView extends LitElement {
     );
     const reserve =
       (measuredReserve ?? GRID_TOOLBAR_RESERVE) +
-      (this._videoOffPartition().strip.length > 0 ? VIDEO_OFF_STRIP_HEIGHT : 0);
+      (this._stripShown() ? VIDEO_OFF_STRIP_HEIGHT : 0);
     const H = Math.max(0, doc.clientHeight - headerHeight - reserve);
 
     // Count tiles actually laid out — the one rule is gridTileCount
@@ -2447,7 +2540,7 @@ export class RoomView extends LitElement {
    */
   _renderHearthToolbarButton() {
     const hearth = this.hearth;
-    if (!hearth) return html``;
+    if (!hearth) return nothing;
     const { count, mentioned } = this._hearthUnread;
     const open = this._showAttachmentsPanel && this._effectivePanelMode() === 'hearth';
     const toggle = (e: Event) => {
@@ -2487,7 +2580,9 @@ export class RoomView extends LitElement {
 
   /** Where the panel goes in this window (`placeSidePanel`, the authority). */
   _sidePanelPlacement() {
-    return placeSidePanel(this._sidePanelWidth, document.documentElement.clientWidth);
+    // The Resonance skin's panel is the design's 360px.
+    const wanted = this.skin === 'resonance' ? RESONANCE_SIDE_PANEL_WIDTH : this._sidePanelWidth;
+    return placeSidePanel(wanted, document.documentElement.clientWidth);
   }
 
   /** The width the room gives the panel now: 0 while it is closed and while
@@ -2539,6 +2634,9 @@ export class RoomView extends LitElement {
         .saveFile=${this.saveFile}
         .openExternal=${this.openExternal}
         .settingsOpen=${this._hearthSettingsOpen}
+        .skin=${this.skin === 'resonance' ? 'resonance' : undefined}
+        .sendIcon=${this.skin === 'resonance' ? rzIcon('send', 20) : undefined}
+        .attachIcon=${this.skin === 'resonance' ? rzIcon('plus', 20) : undefined}
         @hearth-show-image=${(e: CustomEvent<{ dataUrl: string }>) => {
           this._hearthImage = e.detail.dataUrl;
         }}
@@ -2973,6 +3071,14 @@ export class RoomView extends LitElement {
     `;
   }
 
+  /** The people/attachments button's click. Under the skin it is the
+   *  toolbar's People button, so it opens the People tab, as the Thread
+   *  button opens Thread. Classic keeps its mode (the tab strip changes it). */
+  _openAttachmentsButtonPanel() {
+    if (this.skin === 'resonance') this._panelMode = 'people';
+    this._showAttachmentsPanel = true;
+  }
+
   renderAttachmentButton(where: 'room' | 'room-split' | 'panel' = 'room') {
     const numAttachments =
       this.assetStoreContent && this.assetStoreContent.status === 'complete'
@@ -2984,12 +3090,12 @@ export class RoomView extends LitElement {
         tabindex="0"
         class="attachments-btn ${where} row center-content"
         @click=${(e: MouseEvent) => {
-          this._showAttachmentsPanel = true;
+          this._openAttachmentsButtonPanel();
           e.stopPropagation();
         }}
         @keypress=${(e: KeyboardEvent) => {
           if (e.key === 'Enter' || e.key === ' ') {
-            this._showAttachmentsPanel = true;
+            this._openAttachmentsButtonPanel();
           }
         }}
       >
@@ -3101,7 +3207,7 @@ export class RoomView extends LitElement {
     return html`
       <div
         class="column people-tab"
-        style="padding: 0 10px; box-sizing: border-box; width: 100%; align-items: stretch; margin-top: 10px; height: 100%;"
+        style="padding: 0 10px; box-sizing: border-box; width: 100%; align-items: stretch; margin-top: 10px; flex: 1 1 auto; min-height: 0; overflow-y: auto;"
       >
         ${group('present', msg('In the room'), groups.present, pubkey =>
           row(
@@ -3155,6 +3261,9 @@ export class RoomView extends LitElement {
           @pointercancel=${this._onSidePanelDragEnd}
           @lostpointercapture=${this._onSidePanelDragEnd}
         ></div>
+        ${this.skin === 'resonance'
+          ? this._renderSkinPanelHeader()
+          : html`
         <div class="row close-panel">
           <div
             tabindex="0"
@@ -3267,7 +3376,80 @@ export class RoomView extends LitElement {
               </div>`
             : ''}
         </div>
+`}
         ${this.renderAttachmentPanelContent()}
+      </div>
+    `;
+  }
+
+  /** The side panel's header under the skin, in every tab: the design's
+   *  segmented control (Call-people-desktop: People and Thread, plus Assets
+   *  where the host has assets), the Hearth settings gear while Thread is
+   *  selected, and a close X. It replaces the classic close row and tab
+   *  strip, whose colours and sizes suit only classic's light-blue panel. */
+  _renderSkinPanelHeader() {
+    const mode = this._effectivePanelMode();
+    const tab = (
+      key: 'people' | 'assets' | 'hearth',
+      label: string,
+      icon: RzIconName,
+      extra: unknown = nothing
+    ) => html`
+      <button
+        class="skin-tab ${key}-tab"
+        role="tab"
+        aria-selected=${mode === key ? 'true' : 'false'}
+        @click=${() => {
+          this._panelMode = key;
+        }}
+      >
+        ${rzIcon(icon, 15)}<span>${label}</span>${extra}
+      </button>
+    `;
+    return html`
+      <div class="skin-panel-head">
+        <div class="skin-panel-row">
+          <div class="skin-tabs" role="tablist">
+            ${tab('people', msg('People'), 'users')}
+            ${this._host.assets ? tab('assets', msg('Assets'), 'clip') : nothing}
+            ${this.hearth
+              ? tab(
+                  'hearth',
+                  msg('Thread'),
+                  'chat',
+                  this._hearthUnread.count > 0
+                    ? html`<span class="skin-tab-count">${this._hearthUnread.count}</span>`
+                    : nothing
+                )
+              : nothing}
+          </div>
+          ${mode === 'hearth'
+            ? html`<button
+                class="thread-btn thread-gear ${this._hearthSettingsOpen ? 'open' : ''}"
+                aria-label=${msg('Hearth settings')}
+                title=${msg('Hearth settings')}
+                aria-expanded=${this._hearthSettingsOpen ? 'true' : 'false'}
+                @click=${() => {
+                  this._hearthSettingsOpen = !this._hearthSettingsOpen;
+                }}
+              >
+                ${rzIcon('settings', 20)}
+              </button>`
+            : nothing}
+          <button
+            class="thread-btn thread-close"
+            aria-label=${msg('Close')}
+            title=${msg('Close')}
+            @click=${() => {
+              this._showAttachmentsPanel = false;
+            }}
+          >
+            ${rzIcon('x', 20)}
+          </button>
+        </div>
+        ${mode === 'hearth'
+          ? html`<span class="thread-subtitle">${msg('Only people here now get these messages')}</span>`
+          : nothing}
       </div>
     `;
   }
@@ -3470,6 +3652,9 @@ export class RoomView extends LitElement {
                     <div class="input-source-title">
                       ${msg('Layout')}
                     </div>
+                    ${this.skin === 'resonance'
+                      ? ''
+                      : html`
                     <div
                       class="audio-source column view-shape-option"
                       data-shape="circle"
@@ -3522,6 +3707,7 @@ export class RoomView extends LitElement {
                         <div>${msg('Rectangle')}</div>
                       </div>
                     </div>
+                    `}
                     <div
                       class="audio-source column speaker-view-option"
                       role="menuitemcheckbox"
@@ -3724,18 +3910,37 @@ export class RoomView extends LitElement {
 
   /** The minimize button, beside Leave, when the host lets the call
    *  minimize (`canMinimize`). Fires `minimize-call`. */
+  /** Fires `minimize-call`. The frame takes the tile's shape: room-view's
+   *  view-shape choice is the ONE read of it, sent with the event (review M4). */
+  private _minimizeCall() {
+    this.dispatchEvent(
+      new CustomEvent<{ shape: MinimizedFrameShape }>('minimize-call', {
+        detail: { shape: this._circleView ? 'circle' : 'rectangle' },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  /** Resonance skin: the design's back arrow beside the room name ("back to
+   *  the space, the call keeps going"), which minimizes the call. Only where
+   *  the host lets the call minimize. */
+  _renderSkinBack() {
+    if (this.skin !== 'resonance' || !this.canMinimize) return nothing;
+    return html`<button
+      class="skin-back"
+      aria-label=${msg('Back to the space, the call keeps going')}
+      title=${msg('Back to the space, the call keeps going')}
+      @click=${(e: Event) => {
+        e.stopPropagation();
+        this._minimizeCall();
+      }}
+    >${rzIcon('back', 20)}</button>`;
+  }
+
   private _renderMinimizeButton() {
     if (!this.canMinimize) return html``;
-    // The frame takes the tile's shape: room-view's view-shape choice is
-    // the ONE read of it, sent with the event (review M4).
-    const minimize = () =>
-      this.dispatchEvent(
-        new CustomEvent<{ shape: MinimizedFrameShape }>('minimize-call', {
-          detail: { shape: this._circleView ? 'circle' : 'rectangle' },
-          bubbles: true,
-          composed: true,
-        }),
-      );
+    const minimize = () => this._minimizeCall();
     return html`
       <sl-tooltip content="${msg('Minimize call')}" hoist>
         <div
@@ -3939,11 +4144,11 @@ export class RoomView extends LitElement {
     };
     return html`
       <div class="toggles-panel phone">
-        ${this._renderMicButton()}
-        ${this._renderCameraButton()}
-        ${this._renderHearthToolbarButton()}
-        ${this._renderModuleToolbarButton('raise-hand')}
-        <div
+        ${this._skinSlot('mic', this._renderMicButton())}
+        ${this._skinSlot('camera', this._renderCameraButton())}
+        ${this._skinSlot('hearth', this._renderHearthToolbarButton())}
+        ${this._skinSlot('hand', this._renderModuleToolbarButton('raise-hand'))}
+        ${this._skinSlot('more', html`<div
           class="toggle-btn more-btn ${this._showMoreSheet ? '' : 'btn-off'}"
           tabindex="0"
           role="button"
@@ -3959,9 +4164,9 @@ export class RoomView extends LitElement {
             class="toggle-btn-icon ${this._showMoreSheet ? '' : 'btn-icon-off'}"
             .src=${wrapPathInSvg(mdiDotsHorizontal)}
           ></sl-icon>
-        </div>
-        ${this._renderMinimizeButton()}
-        ${this._renderLeaveButton()}
+        </div>`)}
+        ${this.skin === 'resonance' ? nothing : this._renderMinimizeButton()}
+        ${this._skinSlot('leave', this._renderLeaveButton())}
       </div>
       ${this._showMoreSheet ? this._renderMoreSheet() : html``}
     `;
@@ -3973,15 +4178,138 @@ export class RoomView extends LitElement {
    * in the sheet by CSS (.more-sheet .audio-input-sources). One section
    * is open at a time (_sheetSection).
    */
+  async _toggleSheetSection(which: SheetSection) {
+    const open = this._sheetSection === which;
+    this._sheetSection = open ? null : which;
+    if (!open && (which === 'audio' || which === 'video')) {
+      await this.streamsStore.updateMediaDevices();
+    }
+  }
+
+  /**
+   * The phone's sheet under the Resonance skin (Call-more-phone): a grabber
+   * and the title, a grid of the toolbar's other buttons (each with its
+   * short label under its icon), then Devices and This call rows. A row
+   * opens the desktop menu's own body below it, as the classic sheet does.
+   * Only what Presence has: a button that renders nothing has no tile.
+   */
+  _renderSkinMoreSheet() {
+    const tile = (key: string, content: unknown) =>
+      content === '' || content === undefined || content === null || content === nothing
+        ? nothing
+        : html`<div class="sheet-tile" data-skin-key=${key}>${content}</div>`;
+    const row = (which: SheetSection, icon: RzIconName, title: string, sub: string) => {
+      const open = this._sheetSection === which;
+      return html`
+        <div
+          class="skin-row"
+          data-section=${which}
+          tabindex="0"
+          role="button"
+          aria-expanded=${open ? 'true' : 'false'}
+          @click=${() => void this._toggleSheetSection(which)}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') void this._toggleSheetSection(which);
+          }}
+        >
+          <span class="row-tile">${rzIcon(icon, 20)}</span>
+          <span class="row-text"
+            ><span class="row-title">${title}</span><span class="row-sub">${sub}</span></span
+          >
+        </div>
+        ${open ? html`<div class="sheet-section">${this._sheetSectionBody(which)}</div>` : nothing}
+      `;
+    };
+    const mic = currentDevice(this._audioInputDevices.value ?? [], this._audioInputId.value, 'audio');
+    const cam = currentDevice(this._videoInputDevices.value ?? [], this._videoInputId.value, 'video');
+    const ownVideo = this._selfView !== 'hidden';
+    const toggleStats = () => {
+      this._showConnectionDetails = !this._showConnectionDetails;
+    };
+    const pending = Object.keys(this._pendingDiagnosticRequests?.value ?? {}).length;
+    const received = Object.keys(this._receivedDiagnosticLogs?.value ?? {}).length;
+    const logsDot = pending > 0 ? 'pending' : received > 0 ? 'ready' : null;
+    const toggleOwnVideo = () => {
+      this._selfView = ownVideo ? 'hidden' : (this._selfViewBeforeHidden ?? 'thumbnail');
+    };
+    return html`
+      <div class="sheet-scrim" @click=${() => this._closeMoreSheet()}></div>
+      <div class="more-sheet skin-sheet secondary-font" @click=${(e: Event) => e.stopPropagation()}>
+        <div class="sheet-grabber"></div>
+        <div class="sheet-title">${msg('More')}</div>
+        <div class="sheet-grid">
+          ${tile('share', this._renderScreenShareToolbarButton())}
+          ${tile('timer', this._renderModuleToolbarButton('timer'))}
+          ${tile('transcribe', this._renderTranscriptionToolbarButton())}
+          ${tile('wal', this._renderWalButton())}
+        </div>
+        <div class="sheet-heading">${msg('Devices')}</div>
+        ${row('audio', 'mic', msg('Microphone'), mic ? deviceLabel(mic.label, msg('Default')) : msg('Default'))}
+        ${row('video', 'video', msg('Camera'), cam ? deviceLabel(cam.label, msg('Default camera')) : msg('Default camera'))}
+        <div class="sheet-heading">${msg('This call')}</div>
+        <div
+          class="skin-row own-video"
+          tabindex="0"
+          role="switch"
+          aria-checked=${ownVideo ? 'true' : 'false'}
+          @click=${toggleOwnVideo}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleOwnVideo();
+          }}
+        >
+          <span class="row-tile">${rzIcon('eye', 20)}</span>
+          <span class="row-text"><span class="row-title">${msg('Show my own video')}</span></span>
+          <span class="switch ${ownVideo ? 'on' : ''}"><span class="knob"></span></span>
+        </div>
+        <div
+          class="skin-row show-stats"
+          tabindex="0"
+          role="switch"
+          aria-checked=${this._showConnectionDetails ? 'true' : 'false'}
+          @click=${toggleStats}
+          @keypress=${(e: KeyboardEvent) => {
+            if (e.key === 'Enter') toggleStats();
+          }}
+        >
+          <span class="row-tile">${rzIcon('activity', 20)}</span>
+          <span class="row-text"
+            ><span class="row-title">${msg('Show stats per person')}</span
+            >${logsDot
+              ? html`<span class="row-sub logs-status ${logsDot}"
+                  >${logsDot === 'pending' ? msg('Requesting logs') : msg('Logs ready to download')}</span
+                >`
+              : nothing}</span
+          >
+          <span class="switch ${this._showConnectionDetails ? 'on' : ''}"><span class="knob"></span></span>
+        </div>
+        ${row('transcription', 'file', msg('Transcript'), msg('Live and past transcripts'))}
+        ${row('connection', 'activity', msg('Connection'), msg('Details and logs, for troubleshooting'))}
+        ${row('settings', 'settings', msg('Call settings'), msg('Self view and more'))}
+      </div>
+    `;
+  }
+
+  /** A sheet section's body: the desktop menu's own template. */
+  _sheetSectionBody(which: SheetSection) {
+    switch (which) {
+      case 'audio':
+        return this._renderAudioSourcesMenu();
+      case 'video':
+        return this._renderVideoSourcesMenu();
+      case 'transcription':
+        return this._renderTranscriptionMenu();
+      case 'connection':
+        return this._renderConnectionMenu();
+      case 'settings':
+        return this._renderViewSettingsMenu();
+    }
+  }
+
   _renderMoreSheet() {
+    if (this.skin === 'resonance') return this._renderSkinMoreSheet();
     const section = (which: SheetSection, label: string, icon: string, body: () => unknown) => {
       const open = this._sheetSection === which;
-      const toggle = async () => {
-        this._sheetSection = open ? null : which;
-        if (!open && (which === 'audio' || which === 'video')) {
-          await this.streamsStore.updateMediaDevices();
-        }
-      };
+      const toggle = () => this._toggleSheetSection(which);
       return html`
         <div
           class="sheet-row ${open ? 'open' : ''}"
@@ -4034,6 +4362,7 @@ export class RoomView extends LitElement {
     // wal / screen / timer / hide-self / leave for muscle memory. Adding a
     // new module's toolbar button means adding one line below, not nothing.
     if (this._phone) return this._renderPhoneToolbar();
+    if (this.skin === 'resonance') return this._renderSkinToggles();
     return html`
       <div class="toggles-panel">
         ${this._renderMicButton()}
@@ -4064,6 +4393,57 @@ export class RoomView extends LitElement {
         ${this._renderMinimizeButton()}
 
         ${this._renderLeaveButton()}
+      </div>
+    `;
+  }
+
+  /** A toolbar button's column under the skin (`data-skin-key` names it for
+   *  `_applySkinLabels`); the content itself with the skin off. A button that
+   *  renders nothing (e.g. assets on a host without them) gets no column, or
+   *  its empty column is a gap in the bar. */
+  _skinSlot(key: string, content: unknown) {
+    return this.skin !== 'resonance'
+      ? content
+      : content === '' || content === undefined || content === null || content === nothing
+        ? nothing
+        : html`<div class="skin-slot" data-skin-key=${key}>${content}</div>`;
+  }
+
+  /** The desktop toolbar under the Resonance skin: the same buttons in the
+   *  same order, each in a column slot that names it (`data-skin-key`), so
+   *  `_applySkinLabels` can give it its short label, icon and state. */
+  _renderSkinToggles() {
+    const slot = (key: string, content: unknown) => this._skinSlot(key, content);
+    return html`
+      <div class="toggles-panel">
+        ${slot('mic', this._renderMicButton())}
+
+        ${slot('camera', this._renderCameraButton())}
+
+        <!-- raise-hand toolbar button (between video and wal) -->
+        ${slot('hand', this._renderModuleToolbarButton('raise-hand'))}
+
+        <!-- WAL bypasses _renderModuleToolbarButton because activation
+             routes through the host's asset picker (host.assets), which
+             lives on room-view (not the module). Absent on a host with no
+             asset system. -->
+        ${slot('wal', this._renderWalButton())}
+
+        <!-- screen-share, timer -->
+        ${slot('share', this._renderScreenShareToolbarButton())}
+        ${slot('timer', this._renderModuleToolbarButton('timer'))}
+
+        ${slot('hearth', this._renderHearthToolbarButton())}
+
+        ${slot('transcribe', this._renderTranscriptionToolbarButton())}
+
+        ${slot('stats', this._renderConnectionButton())}
+
+        ${slot('settings', this._renderSettingsButton())}
+
+        ${slot('minimize', this._renderMinimizeButton())}
+
+        ${slot('leave', this._renderLeaveButton())}
       </div>
     `;
   }
@@ -4227,13 +4607,13 @@ export class RoomView extends LitElement {
   /** The screen-share toolbar button, only on a host that can acquire a
    *  screen (`StreamsStore.canShareScreen`). Moss always can. */
   _renderScreenShareToolbarButton() {
-    if (!this.streamsStore.canShareScreen) return html``;
+    if (!this.streamsStore.canShareScreen) return nothing;
     return this._renderModuleToolbarButton('screen-share');
   }
 
   _renderModuleToolbarButton(moduleId: string) {
     const mod = getModule(moduleId);
-    if (!mod?.renderToolbarButton) return html``;
+    if (!mod?.renderToolbarButton) return nothing;
     const myState = this._myModuleStates.value?.[moduleId] || null;
     const toggle = async () => {
       if (myState) {
@@ -4595,11 +4975,19 @@ export class RoomView extends LitElement {
    * its height free (--video-off-strip-reserve). Nothing when empty.
    */
   _renderVideoOffStrip(strip: AgentPubKeyB64[] = this._videoOffPartition().strip) {
-    if (strip.length === 0) return html``;
+    const own = this._ownInStrip();
+    if (strip.length === 0 && !own) return html``;
     const myPubKeyB64 = encodeHashToBase64(this.roomStore.client.client.myPubKey);
+    // Our own tile, first, when our camera is off (ownTileInStrip).
+    const ownItem = own
+      ? html`<div class="video-off-strip-item" role="listitem" data-agent=${myPubKeyB64}>
+          <agent-avatar .agentPubKey=${decodeHashFromBase64(myPubKeyB64)} .size=${44} .nameTooltip=${true}></agent-avatar>
+        </div>`
+      : nothing;
     return html`
       <div class="video-off-strip" role="list" aria-label=${msg('Camera off')}
         style="height: ${VIDEO_OFF_STRIP_HEIGHT}px;">
+        ${ownItem}
         ${repeat(
           strip,
           k => k,
@@ -5625,6 +6013,7 @@ export class RoomView extends LitElement {
       ${compact ? html`` : html`
       ${this._renderTranscriptionPane()}
       <div class="row center-content room-name">
+        ${this._renderSkinBack()}
         ${this.private
           ? html`<sl-icon
               .src=${wrapPathInSvg(mdiLock)}
@@ -5632,6 +6021,9 @@ export class RoomView extends LitElement {
             ></sl-icon>`
           : html``}
         ${this.roomName()}
+        ${this.skin === 'resonance'
+          ? html`<div class="room-people">${this._presentPeers.value.length + 1} ${this._presentPeers.value.length + 1 === 1 ? msg('person') : msg('people')}</div>`
+          : nothing}
       </div>
       ${this._renderTranscriptionRequestPrompt()}
       ${(() => {
@@ -5659,10 +6051,10 @@ export class RoomView extends LitElement {
       <div
         class="videos-container${splitMode ? ' split-mode' : ''}${autoGrid
           ? ' auto-grid'
-          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}${videoOff.strip.length > 0
+          : ''}${autoGrid && this._fillTiles ? ' fill-tiles' : ''}${this._stripShown(videoOff.strip)
           ? ' with-video-off-strip'
           : ''}"
-        style="${videoOff.strip.length > 0
+        style="${this._stripShown(videoOff.strip)
           ? `--video-off-strip-reserve: ${VIDEO_OFF_STRIP_HEIGHT}px; `
           : ''}${autoGrid && this._gridCols > 0
           ? (() => {
@@ -5743,6 +6135,7 @@ export class RoomView extends LitElement {
   }
 
   static styles = [
+    resonanceSkinTokens,
     sharedStyles,
     css`
       /* Fill .room-container (a flex row) and lay our own children out in a
@@ -5927,6 +6320,125 @@ export class RoomView extends LitElement {
         background: #c6d2ff;
       }
 
+      /* The Hearth as the design's "Call thread" panel (Call-desktop): the
+         docked panel's ground is --bg-chrome with a --line left border, and
+         its header replaces the tab strip. The width is the design's 360px
+         (RESONANCE_SIDE_PANEL_WIDTH), so the resize bar is not shown. */
+      :host([skin='resonance']) .side-panel-slide {
+        background: var(--bg-chrome);
+        border-left: 1px solid var(--line);
+      }
+      :host([skin='resonance']) .side-panel-resize {
+        display: none;
+      }
+      :host([skin='resonance']) .attachment-panel {
+        padding-left: 0;
+      }
+      /* The people list's headings and dividers on --bg-chrome. Classic
+         colours them #0d1543 for its light-blue panel, unreadable on the
+         skin's dark one. (The skin draws its own header,
+         _renderSkinPanelHeader, in place of the close row and tab strip.) */
+      :host([skin='resonance']) .connectivity-title {
+        color: var(--mute);
+      }
+      :host([skin='resonance']) .divider {
+        background: var(--line);
+      }
+      /* The skin's side panel header (Call-people-desktop): the segmented
+         control on --surface with the selected segment --accent, as the
+         space panel's Channels and Rooms. */
+      .skin-panel-head {
+        align-self: stretch;
+        box-sizing: border-box;
+        padding: 12px 8px 8px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-family: var(--font);
+      }
+      .skin-panel-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .skin-tabs {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 14px;
+        background: var(--surface);
+      }
+      .skin-tab {
+        all: unset;
+        box-sizing: border-box;
+        flex: 1 1 0;
+        min-width: 0;
+        height: 34px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        font: 700 13.5px/1 var(--font);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .skin-tab > span:first-of-type {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .skin-tab[aria-selected='true'] {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .skin-tab:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .skin-tab-count {
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        box-sizing: border-box;
+        border-radius: 9px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font: 700 11px/18px var(--font);
+        text-align: center;
+      }
+      .skin-tab[aria-selected='true'] .skin-tab-count {
+        background: var(--on-accent);
+        color: var(--accent);
+      }
+      .thread-subtitle {
+        padding-left: 4px;
+        font: 400 12px/1.3 var(--font);
+        color: var(--mute);
+      }
+      .thread-btn {
+        all: unset;
+        box-sizing: border-box;
+        flex: none;
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        border-radius: var(--r-md);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+      .thread-btn:hover,
+      .thread-btn.open {
+        background: var(--raised);
+        color: var(--ink);
+      }
+      .thread-btn:focus-visible {
+        outline: 2px solid var(--accent);
+      }
+
       .hearth-tab-gear {
         margin-left: 8px;
         font-size: 20px;
@@ -5962,7 +6474,11 @@ export class RoomView extends LitElement {
         bottom: 0;
         left: 0;
         z-index: 20;
-        padding: 20px;
+        /* Fixed, so it pads the safe area itself (viewport-fit=cover). */
+        padding: calc(20px + env(safe-area-inset-top, 0px))
+          calc(20px + env(safe-area-inset-right, 0px))
+          calc(20px + env(safe-area-inset-bottom, 0px))
+          calc(20px + env(safe-area-inset-left, 0px));
         box-sizing: border-box;
         background: #050b21e0;
         cursor: zoom-out;
@@ -7976,8 +8492,356 @@ export class RoomView extends LitElement {
         background: white;
         min-width: 600px;
       }
+
+      /* The Resonance call skin (stand-alone app). resonanceSkinTokens sets the
+         dark token values on this host, under the skin only, and the page's appearance never
+         reaches the call: it stays dark in both. */
+      /* The design's bar: full width along the bottom of the call area (left
+         of the docked side panel), flush to the edge. toolbarReserve reads
+         its measured top, so the layout follows its height. */
+      :host([skin='resonance']) .toggles-panel {
+        left: 0;
+        right: var(--side-panel-width, 0px);
+        bottom: 0;
+        max-width: none;
+        justify-content: center;
+        background: var(--bg-chrome);
+        border-top: 1px solid var(--line);
+        border-radius: 0;
+        box-shadow: none;
+        padding: 8px 10px calc(24px + env(safe-area-inset-bottom, 0px));
+        font-family: var(--font);
+      }
+      :host([skin='resonance']) {
+        font-family: var(--font);
+        background: var(--bg);
+      }
+      :host([skin='resonance']) main,
+      :host([skin='resonance']) .videos-container {
+        background: var(--bg);
+      }
+      :host([skin='resonance']) .primary-font,
+      :host([skin='resonance']) .secondary-font,
+      :host([skin='resonance']) .tertiary-font,
+      :host([skin='resonance']) avatar-with-nickname {
+        font-family: var(--font);
+      }
+      :host([skin='resonance']) .room-name {
+        font-family: var(--font);
+        /* Absolute against the viewport (no positioned ancestor), so
+           <presence-root>'s safe-area padding does not move it: start
+           below the status bar and a landscape cut-out (viewport-fit=cover). */
+        top: calc(14px + env(safe-area-inset-top, 0px));
+        bottom: auto;
+        left: calc(16px + env(safe-area-inset-left, 0px));
+        flex-direction: column;
+        align-items: flex-start;
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
+        color: var(--ink);
+        z-index: 2;
+      }
+      /* The design's back arrow, on the room name's left (_renderSkinBack). */
+      :host([skin='resonance']) .room-name:has(.skin-back) {
+        padding-left: 32px;
+      }
+      :host([skin='resonance']) .skin-back {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--ink);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      :host([skin='resonance']) .skin-back:hover {
+        background: var(--line, rgba(127, 127, 127, 0.15));
+      }
+      :host([skin='resonance']) .room-people {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--mute);
+      }
+      /* A button's column: wide enough for its label, which sits under it. */
+      :host([skin='resonance']) .skin-slot {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        flex: 0 1 74px;
+        width: 74px;
+        min-width: 40px;
+      }
+      /* A button that rendered nothing (an html\`\` stub, a seam that is absent)
+         leaves its column or tile empty: it takes no room. */
+      :host([skin='resonance']) .skin-slot:empty,
+      .skin-sheet .sheet-tile:empty {
+        display: none !important;
+      }
+      :host([skin='resonance']) .toggle-btn {
+        width: 48px;
+        margin: 0;
+        border-radius: 16px;
+        background: var(--raised);
+        color: var(--ink);
+      }
+      :host([skin='resonance']) .toggles-panel sl-dropdown {
+        width: 48px;
+        margin: 0;
+      }
+      :host([skin='resonance']) .toggles-panel sl-dropdown > .toggle-btn {
+        width: 48px;
+      }
+      :host([skin='resonance']) .toggle-btn:hover {
+        background: var(--line-strong);
+      }
+      /* A toggle that is on (panel open, hand raised) takes the accent. */
+      :host([skin='resonance']) .toggle-btn[data-skin-on] {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      :host([skin='resonance']) .toggle-btn[data-skin-on]:hover {
+        background: var(--accent-hover);
+      }
+      /* Lucide icons replace the classic ones. */
+      :host([skin='resonance']) .toggle-btn-icon,
+      :host([skin='resonance']) .hangup-icon {
+        display: none;
+      }
+      :host([skin='resonance']) .skin-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 0;
+      }
+      :host([skin='resonance']) .toggle-sub-btn {
+        background: var(--line-strong);
+        color: var(--ink-2);
+        border-color: var(--surface);
+        bottom: -3px;
+        right: -3px;
+      }
+      :host([skin='resonance']) .toggle-btn::before,
+      :host([skin='resonance']) .btn-stop::before {
+        content: attr(data-label);
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 50%;
+        transform: translateX(-50%);
+        width: 74px;
+        text-align: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-2);
+        pointer-events: none;
+      }
+      :host([skin='resonance']) .btn-stop {
+        width: 48px;
+        margin: 0;
+        border-radius: 16px;
+        background: var(--danger);
+        color: #fff;
+        position: relative;
+      }
+      :host([skin='resonance']) .video-container {
+        border-radius: 16px;
+        border: none;
+        background: var(--tile-gradient);
+      }
+      :host([skin='resonance']) .tile-meta.square avatar-with-nickname {
+        background: #000000b3;
+        border-radius: 8px;
+      }
+
+      /* The phone under the skin (_phone): the design's row of six, labels
+         under the buttons, and the More sheet as a bottom sheet on --surface
+         (Call-phone, Call-more-phone). The call keeps room-view's own phone
+         decision (PHONE_QUERY), not the skin's width rule. */
+      :host([skin='resonance']) .toggles-panel.phone {
+        justify-content: space-around;
+        padding: 8px 4px calc(24px + env(safe-area-inset-bottom, 0px));
+      }
+      :host([skin='resonance']) .toggles-panel.phone .skin-slot {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+      }
+      :host([skin='resonance']) .toggles-panel.phone .toggle-btn,
+      :host([skin='resonance']) .toggles-panel.phone .btn-stop {
+        width: 48px;
+        min-width: 44px;
+        margin: 0;
+      }
+      :host([skin='resonance']) .sheet-scrim {
+        position: fixed;
+        inset: 0;
+        z-index: 19;
+        background: var(--scrim);
+      }
+      :host([skin='resonance']) .more-sheet.skin-sheet {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: none;
+        font: 400 14px/1.2 var(--font);
+        padding: 8px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+      }
+      .skin-sheet .sheet-grabber {
+        width: 36px;
+        height: 4px;
+        margin: 0 auto 12px;
+        border-radius: 2px;
+        background: var(--line-strong);
+      }
+      .skin-sheet .sheet-title {
+        font: 800 18px/1.2 var(--font);
+        margin-bottom: 12px;
+      }
+      .skin-sheet .sheet-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+      .skin-sheet .sheet-tile {
+        min-width: 0;
+      }
+      .skin-sheet .sheet-tile sl-tooltip,
+      .skin-sheet .sheet-tile sl-dropdown {
+        display: block;
+        width: 100%;
+      }
+      :host([skin='resonance']) .skin-sheet .sheet-tile .toggle-btn {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        height: 66px;
+        border-radius: var(--r-md);
+        background: var(--raised);
+      }
+      :host([skin='resonance']) .skin-sheet .sheet-tile .toggle-btn[data-skin-on] {
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      :host([skin='resonance']) .skin-sheet .sheet-tile .toggle-btn::before {
+        position: static;
+        transform: none;
+        order: 2;
+        width: auto;
+        max-width: 100%;
+        font-size: 13px;
+        font-weight: 700;
+        color: inherit;
+      }
+      .skin-sheet .sheet-heading {
+        margin: 20px 0 6px;
+        font: 700 12px/1 var(--font);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--mute);
+      }
+      .skin-sheet .skin-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 52px;
+        padding: 4px 4px;
+        cursor: pointer;
+      }
+      .skin-sheet .row-tile {
+        flex: none;
+        width: 36px;
+        height: 36px;
+        border-radius: var(--r-md);
+        background: var(--raised);
+        color: var(--ink-2);
+        display: grid;
+        place-items: center;
+      }
+      .skin-sheet .row-text {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .skin-sheet .row-title {
+        font: 700 15px/1.2 var(--font);
+      }
+      .skin-sheet .row-sub {
+        font: 400 13px/1.2 var(--font);
+        color: var(--mute);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .skin-sheet .sheet-section {
+        padding: 0 4px 10px 52px;
+      }
+      .skin-sheet .switch {
+        flex: none;
+        width: 40px;
+        height: 24px;
+        border-radius: 12px;
+        background: var(--line-strong);
+        position: relative;
+      }
+      .skin-sheet .switch.on {
+        background: var(--accent);
+      }
+      .skin-sheet .switch .knob {
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: var(--ink);
+      }
+      .skin-sheet .switch.on .knob {
+        left: 19px;
+        background: var(--on-accent);
+      }
     `,
   ];
+}
+
+/** The Resonance toolbar's short labels and icons (design: Style-sheet-2
+ *  call controls), by slot key. `toggle` buttons show the accent when on;
+ *  mic, camera, More and Leave never do. */
+function skinButton(
+  key: string,
+  off: boolean,
+): { label: string; icon: RzIconName; toggle: boolean } | undefined {
+  switch (key) {
+    case 'mic': return { label: off ? msg('Unmute') : msg('Mute'), icon: off ? 'micoff' : 'mic', toggle: false };
+    case 'camera': return { label: msg('Camera'), icon: off ? 'videooff' : 'video', toggle: false };
+    case 'hand': return { label: msg('Hand'), icon: 'hand', toggle: true };
+    case 'wal': return { label: msg('Asset'), icon: 'clip', toggle: true };
+    case 'share': return { label: msg('Share screen'), icon: 'share', toggle: true };
+    case 'timer': return { label: msg('Timer'), icon: 'timer', toggle: true };
+    case 'hearth': return { label: msg('Thread'), icon: 'chat', toggle: true };
+    case 'transcribe': return { label: msg('Transcribe'), icon: 'file', toggle: true };
+    case 'stats': return { label: msg('Stats'), icon: 'activity', toggle: true };
+    case 'settings': return { label: msg('More'), icon: 'more', toggle: false };
+    case 'more': return { label: msg('More'), icon: 'more', toggle: false };
+    case 'minimize': return { label: msg('Minimize'), icon: 'minimize', toggle: false };
+    case 'leave': return { label: msg('Leave'), icon: 'leave', toggle: false };
+    default: return undefined;
+  }
 }
 
 function streamInfoToTrackStatus(

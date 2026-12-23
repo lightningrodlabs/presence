@@ -198,6 +198,39 @@ describe('a person row', () => {
     expect(src).toMatch(/:host \{\s*display: block;\s*width: 100%;/);
     expect(src).toMatch(/\.person-row \{\s*width: 100%;/);
   });
+
+  it('the status line sits under the name in any font (no negative margin; source pin)', async () => {
+    // The name had margin-bottom: -12px, tuned to Baloo 2's tall line box
+    // (classic .secondary-font). Under the Resonance skin the panel's font
+    // is Plus Jakarta Sans, whose lines are shorter, and the status line
+    // overlapped the name (owner report 2026-12-19; measured in Chromium,
+    // which showed the overlap in sans-serif too). Explicit line heights
+    // space the two lines the same in any font.
+    const src = (await import('node:fs')).readFileSync(
+      'src/room/elements/agent-connection-status.ts',
+      'utf8'
+    );
+    expect(src).not.toMatch(/margin-bottom:\s*-\d+px/);
+    expect(src).toMatch(/class="person-name"[^>]*line-height: 1\.15/);
+    expect(src).toMatch(/class="person-status"[^>]*line-height: 1\.25/);
+  });
+});
+
+describe('the people tab scrolls (owner report 2026-12-19, both looks)', () => {
+  it('fills the panel below its header and scrolls its own overflow (source pin; jsdom has no layout)', async () => {
+    // It was height: 100% with no overflow under the panel's header, so a
+    // long list ran past the panel's bottom and the dock's overflow: hidden
+    // clipped it with no scrollbar. The Hearth panel beside it already
+    // takes the rest of the column this way (.hearth-panel).
+    const src = (await import('node:fs')).readFileSync('src/room/room-view.ts', 'utf8');
+    const at = src.indexOf('class="column people-tab"');
+    expect(at).toBeGreaterThan(-1);
+    const style = src.slice(at, src.indexOf('>', at)).match(/style="([^"]*)"/)![1];
+    expect(style).toMatch(/flex: 1 1 auto;/);
+    expect(style).toMatch(/min-height: 0;/);
+    expect(style).toMatch(/overflow-y: auto;/);
+    expect(style).not.toMatch(/height: 100%/);
+  });
 });
 
 describe('the side panel opens on the people tab', () => {

@@ -20,6 +20,13 @@ writing.
   maxSide: number }` and `{ mode: 'fixed'; fps: number; side: number }`, so a
   profile's own ladders fit (the screen's 0.5 fps, its 1280 px side). The
   camera's `FilmstripFps`/`FilmstripCaptureSize` literals are still assignable.
+- `VoiceHost.codec` can return null, which means that the backend is not ready
+  yet. The carrier already treated a null answer that way. It falls back to
+  WebCodecs, does not cache the answer, and asks again at the next received
+  frame and capture start. The type now says so, so a host can load
+  `wasmOpus()` lazily with no cast.
+- `typesVersions` maps the `opus-wasm` subpath to its types, so a TypeScript
+  consumer on `moduleResolution: node` can import it.
 
 ### Fixed
 
@@ -49,6 +56,18 @@ writing.
   in `__tests__/filmstrip-chunk-carrier.test.ts`.
 
 ### Added
+
+- Voice shape logging. `opusPacketDurationMs` reads a packet's audio length
+  from its TOC byte. `takeReceivePeaks` returns `pktMs` (the lengths of the
+  packets that arrived) and `decoded` (the decoded blocks as
+  `frames@rate x channels`), and `takeSendSpread` returns `pktMs` (the lengths
+  our encoder made). The decoder's `onPcm` gains an optional third argument,
+  `DecodedShape`, which the WebCodecs backend fills from the `AudioData`. The
+  carrier logs `VoiceCaptureStart codec= ctxRate= trackRate=` at each capture
+  start and `VoicePlayoutOpen [peer] codec= ctxRate=` when a sender's voice
+  first arrives. Log only: no wire change and no playout change. Added to find
+  why a receiver's playout buffer stayed full while packets arrived on time
+  (2026-12-19 call).
 
 - `voiceCaptureWorkletUrl()`: the URL of the worklet module `VoiceCapture`
   needs, for a host that runs a `VoiceCapture` of its own. Presence uses it to

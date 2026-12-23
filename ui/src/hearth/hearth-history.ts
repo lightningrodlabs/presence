@@ -8,6 +8,7 @@
 import type { AgentPubKeyB64 } from '@holochain/client';
 import { get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import { parseAttachment, type FileOffer, type ImageAttachment } from './hearth-attachment.js';
+import { isChannelId } from './hearth-payload.js';
 import { HEARTH_PING_INTERVAL_MS, HEARTH_REACHABLE_MS } from './hearth-reach-policy.js';
 import type { HearthMessage, HearthStream } from './hearth-stream.js';
 
@@ -40,6 +41,7 @@ export type StoredHearth = {
     /** The image itself is in `HearthHistoryStorage.images`. */
     hasImage?: true;
     file?: FileOffer;
+    channel?: string;
   }[];
   acks: [created: number, agents: AgentPubKeyB64[]][];
   cuts: HearthCut[];
@@ -200,9 +202,10 @@ function parseStoredMessage(
   entry: unknown,
 ): { message: HearthMessage; hasImage: boolean } | undefined {
   if (typeof entry !== 'object' || entry === null) return undefined;
-  const { created, text, from, received, hasImage, file } = entry as Record<string, unknown>;
+  const { created, text, from, received, hasImage, file, channel } = entry as Record<string, unknown>;
   if (!Number.isSafeInteger(created) || !Number.isSafeInteger(received)) return undefined;
   if (typeof text !== 'string' || typeof from !== 'string') return undefined;
+  if (channel !== undefined && !isChannelId(channel)) return undefined;
   const offer = file === undefined ? undefined : parseAttachment(file);
   return {
     message: {
@@ -211,6 +214,7 @@ function parseStoredMessage(
       from,
       received: received as number,
       ...(offer?.kind === 'file' ? { attachment: offer } : {}),
+      ...(channel !== undefined ? { channel } : {}),
     },
     hasImage: hasImage === true,
   };
@@ -244,6 +248,7 @@ function toStored(
       received,
       ...(withImage.has(created) ? { hasImage: true as const } : {}),
       ...(m.attachment?.kind === 'file' ? { file: m.attachment } : {}),
+      ...(m.channel !== undefined ? { channel: m.channel } : {}),
     });
     const ack = allAcks[created];
     if (ack) acks.unshift([created, [...ack]]);

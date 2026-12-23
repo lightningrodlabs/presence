@@ -33,6 +33,7 @@ const signalsFull: PeerStatsRecord = {
     ep: 5, framesPrimary: 4980, framesRecovered: 12, framesMissing: 8, framesReordered: 30, framesStale: 3,
     lostMissingMs: 160, lostLateMs: 0, lostBurstMs: 60, silenceMs: 340,
     lateMaxMs: 420, bufMaxMs: 140, holdMaxMs: 90, late: { p50: 30, p90: 110, p99: 380 }, gaps: 2,
+    pktMs: '20,40', decoded: '960@48000x1,1920@48000x1',
   },
   audioTx: { ep: 77, framesSent: 5000, framesHeld: 36, queueMaxMs: 1700 },
   videoRx: { fps: 5.8, kbps: 210, transitMs: 230, lateClips: 14, bufferDepth: 2 },
@@ -255,7 +256,7 @@ describe('formatSeatStats', () => {
       formatSeatStats({
         ...seat,
         loopLag: { p50: 1, p90: 12, p99: 140, max: 310 },
-        voiceSend: { gap: { p50: 60, p90: 62, p99: 180 }, await: { p50: 2, p90: 3, p99: 40 } },
+        voiceSend: { gap: { p50: 60, p90: 62, p99: 180 }, await: { p50: 2, p90: 3, p99: 40 }, pktMs: '20' },
       }),
     ).toBe(
       'tx voice=1/200 pong=1/4000 | rx video=1/70000 | cadence=full paused=0' +
@@ -275,21 +276,54 @@ describe('formatSeatStats', () => {
 });
 
 describe('CarrierStatsLog', () => {
-  function make(peers: string[], screen = false) {
+  function make(
+    peers: string[],
+    screen = false,
+    records: { peer?: (peer: string) => PeerStatsRecord; voiceSend?: SeatStatsRecord['voiceSend'] } = {},
+  ) {
     let now = 1_000_000;
     const events: Array<{ agent: string; event: string; detail?: string; timestamp: number }> = [];
-    const peerRecord = vi.fn((_peer: string) => base);
+    const custom: string[] = [];
+    const peerRecord = vi.fn(records.peer ?? ((_peer: string) => base));
     const log = new CarrierStatsLog({
       now: () => now,
       myPubKeyB64: () => 'me',
       peers: () => peers,
       screenOverSignals: () => screen,
       peerRecord,
-      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: null, rtc: null, net: null }),
-      logger: { logAgentEvent: e => { events.push(e); } },
+      seatRecord: () => ({ traffic: new SignalsTraffic().totals(), cadence: 'full', framesPaused: 0, video: null, loopLag: null, voiceSend: records.voiceSend ?? null, rtc: null, net: null }),
+      logger: {
+        logAgentEvent: e => { events.push(e); },
+        logCustomMessage: m => { custom.push(m); },
+      },
     });
-    return { log, events, peerRecord, advance: (ms: number) => { now += ms; } };
+    return { log, events, custom, peerRecord, advance: (ms: number) => { now += ms; } };
   }
+
+  it('logs the voice shape (packet lengths, decoded blocks) when it changes, not in each record', () => {
+    const shapes = [
+      { pktMs: '20', decoded: '960@48000x1' },
+      { pktMs: '20', decoded: '960@48000x1' },
+      { pktMs: '20,40', decoded: '960@48000x1,1920@48000x1' },
+      { pktMs: null, decoded: null },
+    ];
+    let i = 0;
+    const { log, events, custom, advance } = make(['uhCAkPeerA_long'], false, {
+      peer: () => ({ ...signalsFull, audioRx: { ...signalsFull.audioRx!, ...shapes[i] } }),
+      voiceSend: { gap: null, await: null, pktMs: '20' },
+    });
+    log.tick();
+    for (i = 0; i < shapes.length; i++) {
+      advance(CARRIER_STATS_LOG_INTERVAL_MS);
+      log.tick();
+    }
+    expect(custom).toEqual([
+      'VoiceShape [uhCAkPee] pkt=20 dec=960@48000x1',
+      'VoiceShape encoded pkt=20',
+      'VoiceShape [uhCAkPee] pkt=20,40 dec=960@48000x1,1920@48000x1',
+    ]);
+    expect(events.every(e => !e.detail?.includes('pkt='))).toBe(true);
+  });
 
   it('logs one CarrierStats event per peer and one SignalsTraffic event for the seat, each interval', () => {
     const { log, events, advance } = make(['a', 'b']);
