@@ -352,6 +352,16 @@ describe('decideWebrtcEligibility — one predicate for both handshake ends (Rou
       ).toEqual({ eligible: true, reason: 'all-conjuncts-hold' });
     });
 
+    it('an initiator has no request: the field is ignored there', () => {
+      expect(
+        decideWebrtcEligibility({
+          ...unknownPayload,
+          role: 'initiator',
+          initRequestSdpFsmCap: true,
+        }),
+      ).toEqual({ eligible: false, reason: 'peer-caps-unknown' });
+    });
+
     it('the earlier conjuncts still win over the request', () => {
       for (const [flip, reason] of conjunctRows.slice(0, 3)) {
         expect(

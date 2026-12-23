@@ -200,12 +200,15 @@ export function decideWebrtcEligibility(
   if (input.peerWebrtcDisabled) {
     return { eligible: false, reason: 'peer-webrtc-disabled' };
   }
-  if (!input.peerCapsKnown && input.initRequestSdpFsmCap === undefined) {
+  // Only an acceptor has a request to read.
+  const requestCap =
+    input.role === 'acceptor' ? input.initRequestSdpFsmCap : undefined;
+  if (!input.peerCapsKnown && requestCap === undefined) {
     return { eligible: false, reason: 'peer-caps-unknown' };
   }
   const hasSdpFsmCap = input.peerCapsKnown
     ? input.peerHasSdpFsmCap
-    : input.initRequestSdpFsmCap === true;
+    : requestCap === true;
   if (!hasSdpFsmCap) {
     return { eligible: false, reason: 'peer-lacks-sdp-fsm-cap' };
   }
