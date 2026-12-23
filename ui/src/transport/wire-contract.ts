@@ -41,7 +41,7 @@
  */
 
 import type { ConversationPayload } from '../room/modules/conversation';
-import type { PongMetaDataV1 } from '../types';
+import type { InitPayload, PongMetaDataV1 } from '../types';
 
 // ---------------------------------------------------------------------------
 // Signal types
@@ -285,6 +285,51 @@ void _allPongFieldsDeclared;
 void _allDeclaredPongFieldsExist;
 
 // ---------------------------------------------------------------------------
+// Init payload fields
+// ---------------------------------------------------------------------------
+
+/** The fields of `InitPayload`, the payload of `InitRequest` and
+ *  `InitAccept`. `caps` rides a video `InitRequest` only. */
+export const INIT_PAYLOAD_FIELDS = [
+  'connection_id',
+  'connection_type',
+  'caps',
+] as const;
+
+// Completeness, both directions, as for the conversation payload above.
+type UndeclaredInitField = Exclude<
+  keyof InitPayload,
+  (typeof INIT_PAYLOAD_FIELDS)[number]
+>;
+const _allInitFieldsDeclared: [UndeclaredInitField] extends [never]
+  ? true
+  : never = true;
+const _allDeclaredInitFieldsExist: (typeof INIT_PAYLOAD_FIELDS)[number] extends keyof InitPayload
+  ? true
+  : never = true;
+void _allInitFieldsDeclared;
+void _allDeclaredInitFieldsExist;
+
+/**
+ * The capabilities a parsed `InitRequest` payload declares for its sender,
+ * or `undefined` when it declares none (a build before the field, or a
+ * malformed value). An array is a declaration and is taken as it is, an
+ * empty one included, as in `conversationPayloadCaps`.
+ *
+ * The acceptor uses it only while it holds no conversation payload for the
+ * sender (`decideWebrtcEligibility`'s `initRequestSdpFsmCap`). The
+ * conversation payload stays the authority once it arrived.
+ */
+export function initRequestCaps(
+  payload: unknown,
+): ReadonlySet<string> | undefined {
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const caps = (payload as { caps?: unknown }).caps;
+  if (!Array.isArray(caps)) return undefined;
+  return new Set(caps.filter((c): c is string => typeof c === 'string'));
+}
+
+// ---------------------------------------------------------------------------
 // Snapshot
 // ---------------------------------------------------------------------------
 
@@ -301,5 +346,6 @@ export function wireContractSnapshot() {
       reads: [...CONVERSATION_PAYLOAD_READS] as string[],
     },
     pongMeta: [...PONG_META_FIELDS] as string[],
+    initPayload: [...INIT_PAYLOAD_FIELDS] as string[],
   };
 }

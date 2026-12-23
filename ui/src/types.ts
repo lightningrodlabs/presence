@@ -474,6 +474,12 @@ export type DescendentRoom = {
 export type InitPayload = {
   connection_id: string;
   connection_type?: string;
+  /**
+   * The sender's wire capabilities (`WIRE_CAPS`), on a video InitRequest
+   * only. Read through `initRequestCaps` (`transport/wire-contract.ts`),
+   * never directly: the value is remote input.
+   */
+  caps?: string[];
 };
 
 export type RoomSignal =
