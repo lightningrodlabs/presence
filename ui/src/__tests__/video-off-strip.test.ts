@@ -121,6 +121,7 @@ function makeRoomView(cameraOn: Record<string, boolean>): any {
     phantomAgents: () => [],
     disconnect: vi.fn(),
     setSpeakerTracking: vi.fn(),
+    setPlaybackProbe: vi.fn(),
     peerCameraMayBeOn: (k: string) => cameraOn[k] !== false,
     ownCameraOn: () => false,
     isSoftMuted: () => false,

@@ -49,6 +49,7 @@ import { NetworkStatsMonitor } from './network-stats';
 import {
   CarrierStatsLog,
   type PeerStatsRecord,
+  type PeerPlaybackState,
   type SeatStatsRecord,
 } from './carrier-stats-log';
 import {
@@ -1188,6 +1189,11 @@ export class StreamsStore {
         if (capture) this._systemAudioLost(capture, reason, 'mixin-dropped');
       },
       now: () => this.clock.now(),
+      // The shared context's every state, for the macOS audio-drop
+      // investigation (handoff 2026-12-23): WebKit can suspend or
+      // interrupt it, and before this nothing in an export said so.
+      onAudioContextState: (state, sampleRate) =>
+        this.logger.logCustomMessage(`AudioContextState state=${state} rate=${sampleRate}`),
     });
 
     this.cameraSource = new CameraSource({
@@ -4209,8 +4215,28 @@ export class StreamsStore {
           }
         : null,
       rtcAudio,
+      playback: this._readPlayback(peer),
       bytes: this.signalsTraffic.peerTotals(peer),
     };
+  }
+
+  /** room-view's read of a peer's tile <video> (`setPlaybackProbe`). */
+  private _playbackProbe: ((peer: AgentPubKeyB64) => PeerPlaybackState | null) | null = null;
+
+  /**
+   * The view registers how to read a peer's tile <video> for the stats
+   * record, and clears it with null when it goes. Logging only.
+   */
+  setPlaybackProbe(probe: ((peer: AgentPubKeyB64) => PeerPlaybackState | null) | null): void {
+    this._playbackProbe = probe;
+  }
+
+  private _readPlayback(peer: AgentPubKeyB64): PeerPlaybackState | null {
+    try {
+      return this._playbackProbe?.(peer) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /** This seat's record for the stats log. */

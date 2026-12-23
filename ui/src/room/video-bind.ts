@@ -39,10 +39,17 @@ export type VideoBindResult =
       reason: 'no-element' | 'no-stream' | 'already-bound';
     };
 
+/**
+ * `onPlayRefused` receives the rejection of the `play()` this bind
+ * started. Peer call sites log it (`VideoPlayRefused`, room-view), because
+ * a refused play on a peer's <video> is silent WebRTC audio with no other
+ * trace in an export (macOS audio-drop handoff, 2026-12-23).
+ */
 export function bindVideoStream(
   el: VideoSurface | null | undefined,
   stream: MediaProvider | null | undefined,
-  mode: VideoBindMode
+  mode: VideoBindMode,
+  onPlayRefused?: (error: unknown) => void
 ): VideoBindResult {
   if (!el) return { action: 'skipped', reason: 'no-element' };
   if (!stream) return { action: 'skipped', reason: 'no-stream' };
@@ -58,7 +65,11 @@ export function bindVideoStream(
   el.autoplay = true;
   // Autoplay policies can reject; the bind itself already succeeded and
   // the element will start on the next user gesture.
-  el.play().catch(() => {});
+  el.play().catch(e => {
+    try {
+      onPlayRefused?.(e);
+    } catch {}
+  });
   return { action: 'bound', mode };
 }
 

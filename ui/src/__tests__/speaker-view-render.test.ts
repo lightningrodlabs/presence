@@ -28,6 +28,7 @@ function makeRoomView(): any {
     phantomAgents: () => [],
     disconnect: vi.fn(),
     setSpeakerTracking: vi.fn(),
+    setPlaybackProbe: vi.fn(),
   };
   el.roomStore = { client: { client: { myPubKey } } };
   el._host = { kind: 'standalone' };
@@ -235,6 +236,7 @@ describe('the speaker subscription', () => {
     el.streamsStore = {
       disconnect: vi.fn(),
       setSpeakerTracking: vi.fn(),
+    setPlaybackProbe: vi.fn(),
       speaker: {
         subscribe(cb: (v: any) => void) {
           active += 1;
