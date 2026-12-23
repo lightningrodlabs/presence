@@ -136,24 +136,25 @@ pub fn plugin<R: tauri::Runtime>(file_name: Option<String>) -> tauri::plugin::Ta
 mod tests {
     use super::*;
 
+    // Each test reads the constants this build uses, so changing them
+    // fails the test of that platform. Only the desktop one runs in CI.
+    #[cfg(desktop)]
     #[test]
-    fn desktop_files_hold_a_day_at_the_observed_rate_and_stay_under_10_mb() {
-        assert!(retained_minutes_for(4_000_000 * 2, OBSERVED_BYTES_PER_MINUTE) >= 24 * 60);
-        assert!(4_000_000 * 2 <= 10_000_000);
+    fn desktop_logs_hold_a_day_at_the_observed_rate_and_stay_under_10_mb() {
+        assert!(retained_minutes_for(MAX_LOG_BYTES, OBSERVED_BYTES_PER_MINUTE) >= 24 * 60);
+        assert!(MAX_LOG_BYTES <= 10_000_000);
+    }
+
+    #[cfg(mobile)]
+    #[test]
+    fn phone_logs_hold_six_hours_at_the_observed_rate_and_stay_under_3_mb() {
+        assert!(retained_minutes_for(MAX_LOG_BYTES, OBSERVED_BYTES_PER_MINUTE) >= 6 * 60);
+        assert!(MAX_LOG_BYTES <= 3_000_000);
     }
 
     #[test]
-    fn phone_files_hold_six_hours_at_the_observed_rate_and_stay_under_3_mb() {
-        assert!(retained_minutes_for(1_000_000 * 2, OBSERVED_BYTES_PER_MINUTE) >= 6 * 60);
-        assert!(1_000_000 * 2 <= 3_000_000);
-    }
-
-    #[test]
-    fn this_build_uses_its_platform_bound() {
-        #[cfg(desktop)]
-        assert_eq!(MAX_LOG_BYTES, 8_000_000);
-        #[cfg(mobile)]
-        assert_eq!(MAX_LOG_BYTES, 2_000_000);
+    fn the_bound_is_the_active_file_plus_the_kept_ones() {
+        assert_eq!(MAX_LOG_BYTES, MAX_FILE_BYTES * (KEPT_FILES as u128 + 1));
     }
 
     #[test]
