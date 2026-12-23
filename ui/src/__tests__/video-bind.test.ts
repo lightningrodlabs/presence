@@ -126,6 +126,33 @@ describe('bindVideoStream decisions', () => {
     // the assertion.
     await new Promise(r => setTimeout(r, 0));
   });
+
+  it('a rejecting play() reaches onPlayRefused with its error (macOS audio drop, 2026-12-23)', async () => {
+    const s = makeSurface();
+    const refusal = new Error('refused');
+    s.el.play = () => Promise.reject(refusal);
+    const seen: unknown[] = [];
+    bindVideoStream(s.el, stream(), 'restore', e => seen.push(e));
+    await new Promise(r => setTimeout(r, 0));
+    expect(seen).toEqual([refusal]);
+  });
+
+  it('a play() that resolves calls no onPlayRefused (control)', async () => {
+    const s = makeSurface();
+    const seen: unknown[] = [];
+    bindVideoStream(s.el, stream(), 'ensure', e => seen.push(e));
+    await new Promise(r => setTimeout(r, 0));
+    expect(seen).toEqual([]);
+  });
+
+  it('an onPlayRefused that throws leaves no unhandled rejection', async () => {
+    const s = makeSurface();
+    s.el.play = () => Promise.reject(new Error('refused'));
+    bindVideoStream(s.el, stream(), 'ensure', () => {
+      throw new Error('logger broke');
+    });
+    await new Promise(r => setTimeout(r, 0));
+  });
 });
 
 describe('room-view binds video only through the authority', () => {

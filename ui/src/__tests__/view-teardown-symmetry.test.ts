@@ -40,7 +40,7 @@ import { makeFakeHearthHost } from '../hearth/hearth-host.testing';
 function makeRoomView(): any {
   const el = document.createElement('room-view') as any;
   // The only store members disconnectedCallback touches.
-  el.streamsStore = { disconnect: vi.fn(), setSpeakerTracking: vi.fn() };
+  el.streamsStore = { disconnect: vi.fn(), setSpeakerTracking: vi.fn(), setPlaybackProbe: vi.fn() };
   return el;
 }
 
@@ -90,6 +90,12 @@ describe('RoomView.disconnectedCallback (leaks 1–3)', () => {
     el.disconnectedCallback();
     expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('speaker-view', false);
     expect(el.streamsStore.setSpeakerTracking).toHaveBeenCalledWith('minimized', false);
+  });
+
+  it('clears the playback probe it registered with the store (macOS audio drop, 2026-12-23)', () => {
+    const el = makeRoomView();
+    el.disconnectedCallback();
+    expect(el.streamsStore.setPlaybackProbe).toHaveBeenCalledWith(null);
   });
 });
 
