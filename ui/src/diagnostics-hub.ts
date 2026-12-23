@@ -18,6 +18,7 @@ import type { SignalMsgType } from './transport/wire-contract';
 import {
   buildDiagnosticSnapshot,
   declinedDiagnosticSnapshot,
+  readDiagnosticSnapshot,
   encodeDiagnosticRange,
   padDiagnosticRange,
   clampDiagnosticRange,
@@ -547,37 +548,58 @@ export class DiagnosticsHub {
     const pubkeyB64 = encodeHashToBase64(signal.from_agent);
 
     try {
-      const parsedSnapshot = parseSignalPayload<DiagnosticSnapshot>(signal.payload);
-      if (!parsedSnapshot.ok) {
-        console.warn(
-          `Dropped DiagnosticResponse from ${pubkeyB64.slice(0, 8)}: ${parsedSnapshot.error}`
-        );
+      const parsed = parseSignalPayload<unknown>(signal.payload);
+      if (!parsed.ok) {
+        console.warn(`Dropped DiagnosticResponse from ${pubkeyB64.slice(0, 8)}: ${parsed.error}`);
         return;
       }
-      const snapshot = parsedSnapshot.value;
-      const declined = snapshot.declined !== undefined;
-      if (declined) {
+      // Only an answer we asked for: one still pending, or one that came
+      // after the request gave up. An unasked answer would let any peer
+      // grow our stored log and our lists as often as it likes. The first
+      // answer to a request ends it, so a second answer is dropped too.
+      if (
+        !(pubkeyB64 in get(this._pendingDiagnosticRequests)) &&
+        !(pubkeyB64 in get(this._failedDiagnosticRequests))
+      ) {
+        console.warn(`Dropped DiagnosticResponse from ${pubkeyB64.slice(0, 8)}: not requested`);
+        return;
+      }
+      // Every field is the peer's: `readDiagnosticSnapshot` checks them all
+      // before anything is stored or logged. A malformed answer changes
+      // nothing, so the request stays open and its retry asks again.
+      const answer = readDiagnosticSnapshot(parsed.value);
+      if (answer.kind === 'malformed') {
+        console.warn(`Dropped DiagnosticResponse from ${pubkeyB64.slice(0, 8)}: ${answer.reason}`);
+        return;
+      }
+      // The answer to the latest request decides, so a peer is never both
+      // received and declined.
+      const without = <T>(curr: Record<string, T>): Record<string, T> => {
+        if (!(pubkeyB64 in curr)) return curr;
+        const next = { ...curr };
+        delete next[pubkeyB64];
+        return next;
+      };
+      if (answer.kind === 'declined') {
         this._declinedDiagnosticRequests.update(current => ({ ...current, [pubkeyB64]: true }));
+        this._receivedDiagnosticLogs.update(without);
       } else {
-        this._receivedDiagnosticLogs.update(current => ({ ...current, [pubkeyB64]: snapshot }));
+        this._receivedDiagnosticLogs.update(current => ({ ...current, [pubkeyB64]: answer.snapshot }));
+        this._declinedDiagnosticRequests.update(without);
       }
-      this._pendingDiagnosticRequests.update(curr => {
-        const next = { ...curr };
-        delete next[pubkeyB64];
-        return next;
-      });
-      this._failedDiagnosticRequests.update(curr => {
-        if (!curr[pubkeyB64]) return curr;
-        const next = { ...curr };
-        delete next[pubkeyB64];
-        return next;
-      });
-      if (declined) {
+      this._pendingDiagnosticRequests.update(without);
+      this._failedDiagnosticRequests.update(without);
+      if (answer.kind === 'declined') {
+        // A fixed text: the peer's value never reaches our stored log,
+        // which we send to other peers.
         this.bindings.logger.logCustomMessage(
-          `Diagnostic logs not shared by [${pubkeyB64.slice(0, 8)}]: ${snapshot.declined}`
+          `Diagnostic logs not shared by [${pubkeyB64.slice(0, 8)}]: ${
+            answer.reason === 'sharing-off' ? 'sharing-off' : 'unknown reason'
+          }`
         );
         return;
       }
+      const { snapshot } = answer;
       const truncationNote = snapshot.truncated
         ? ` (TRUNCATED: ${snapshot.truncated.events} events, ${snapshot.truncated.customLogs} custom logs dropped at sender)`
         : '';

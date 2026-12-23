@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  readDiagnosticSnapshot,
   DIAGNOSTIC_PAYLOAD_MAX_CHARS,
   clampDiagnosticRange,
   DIAGNOSTIC_RANGE_MAX_MS,
@@ -289,5 +290,85 @@ describe('clampDiagnosticRange (review C1/I1: a peer names the range)', () => {
   });
   it('a range wholly in the future is no range', () => {
     expect(clampDiagnosticRange({ fromMs: now + 10 * 3_600_000, untilMs: 1e15 }, now)).toBeNull();
+  });
+});
+
+describe('readDiagnosticSnapshot (third review of PR #72)', () => {
+  const base = { fromAgent: 'uhCAk', sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 5 };
+  const ev = { agent: 'uhCAkB', timestamp: 3, event: 'Connected', detail: 'd', connectionId: 'c' };
+
+  it.each([
+    ['not an object', 'x'],
+    ['null', null],
+    ['an array', []],
+    ['agentEvents not an array', { ...base, agentEvents: { length: 'Y'.repeat(50) } }],
+    ['agentEvents null', { ...base, agentEvents: null }],
+    ['customLogs not an array', { ...base, customLogs: 'abc' }],
+  ])('%s is malformed', (_name, raw) => {
+    expect(readDiagnosticSnapshot(raw).kind).toBe('malformed');
+  });
+
+  it('a refusal names sharing-off, or unknown for any other value, whatever the lists hold', () => {
+    expect(readDiagnosticSnapshot({ declined: 'sharing-off' })).toEqual({ kind: 'declined', reason: 'sharing-off' });
+    expect(readDiagnosticSnapshot({ ...base, declined: 'x'.repeat(1000) })).toEqual({ kind: 'declined', reason: 'unknown' });
+    expect(readDiagnosticSnapshot({ declined: { a: 1 } })).toEqual({ kind: 'declined', reason: 'unknown' });
+  });
+
+  it('keeps the well-formed entries, rebuilt, and drops the rest', () => {
+    const out = readDiagnosticSnapshot({
+      ...base,
+      agentEvents: [
+        ev, null, { ...ev, agent: 7 }, { ...ev, timestamp: 'late' }, { ...ev, detail: 9 }, { ...ev, extra: 'x' },
+        // An event that is not a string made the export's template throw.
+        { ...ev, event: { toString: 1 } },
+        { ...ev, connectionId: 5 },
+      ],
+      customLogs: [{ timestamp: 1, log: 'a' }, { timestamp: 1 }, 'b', { timestamp: 2, log: 'c', more: 1 }, { timestamp: 'x', log: 'd' }],
+    });
+    expect(out.kind).toBe('logs');
+    if (out.kind !== 'logs') return;
+    expect(out.snapshot.agentEvents).toEqual([
+      ev,
+      { agent: 'uhCAkB', timestamp: 3, event: 'Connected', connectionId: 'c' },
+      ev,
+      { agent: 'uhCAkB', timestamp: 3, event: 'Connected', detail: 'd' },
+    ]);
+    expect(out.snapshot.customLogs).toEqual([{ timestamp: 1, log: 'a' }, { timestamp: 2, log: 'c' }]);
+  });
+
+  it('drops truncation counts that are negative', () => {
+    const out = readDiagnosticSnapshot({ ...base, truncated: { events: -5, customLogs: 0 } });
+    expect(out).toEqual({ kind: 'logs', snapshot: base });
+  });
+
+  it('keeps truncated, range and build only when well formed', () => {
+    const ok = readDiagnosticSnapshot({
+      ...base,
+      truncated: { events: 4, customLogs: 0 },
+      range: { fromMs: 1, untilMs: 2 },
+      build: { host: 'moss', platform: 'linux', version: '0.17.7' },
+    });
+    expect(ok).toEqual({
+      kind: 'logs',
+      snapshot: {
+        ...base,
+        truncated: { events: 4, customLogs: 0 },
+        range: { fromMs: 1, untilMs: 2 },
+        build: { host: 'moss', platform: 'linux', version: '0.17.7' },
+      },
+    });
+    const bad = readDiagnosticSnapshot({
+      ...base,
+      truncated: { events: 'x', customLogs: 1 },
+      range: { fromMs: 'a', untilMs: 2 },
+      build: { host: 'other' },
+      fromAgent: 3,
+      sessionId: {},
+      generatedAt: 'now',
+    });
+    expect(bad).toEqual({
+      kind: 'logs',
+      snapshot: { fromAgent: '', sessionId: '', agentEvents: [], customLogs: [], generatedAt: 0 },
+    });
   });
 });
