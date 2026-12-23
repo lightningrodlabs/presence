@@ -13,6 +13,7 @@
  */
 import type { PendingInit } from './types';
 import type { ConnectionPhase } from './transport/types';
+import type { WebrtcAudioState } from './transport/webrtc-audio-stats';
 
 export type PeerRecord = {
   // — media-session bookkeeping: reset on media close
@@ -45,6 +46,15 @@ export type PeerRecord = {
    * a new connection's counters start again.
    */
   lastLossCounters?: { received: number; lost: number };
+  /**
+   * The WebRTC audio counters of the last poll and of the last stats
+   * record, and the worst poll since that record
+   * (`foldWebrtcAudioPoll`/`takeWebrtcAudioRecord`,
+   * transport/webrtc-audio-stats.ts). Written by the track-health poll,
+   * taken by the `CarrierStats` record. Reporting only; wiped on media
+   * close, since a new connection's counters start again.
+   */
+  webrtcAudio?: WebrtcAudioState;
   /**
    * Last-emitted quality bucket, e.g. `"webrtc:ok:clean"`. Dedupes so
    * QualityBucketChange events only fire when the bucket actually
@@ -252,6 +262,7 @@ export function resetPeerRecord(r: PeerRecord, arm: PeerRecordResetArm): PeerRec
         iceDisconnectedAt: undefined, lastBytesReceived: undefined,
         staleCycles: undefined, reconcileAttemptCount: undefined,
         refreshRequestsSent: undefined, lastLossCounters: undefined,
+        webrtcAudio: undefined,
         qualityBucket: undefined, webrtcExitReason: undefined,
         videoStream: undefined, pendingInits: undefined, analyser: undefined,
       };

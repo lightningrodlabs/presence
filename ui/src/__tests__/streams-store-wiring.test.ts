@@ -4844,6 +4844,46 @@ describe('the periodic stats record (2026-11-23)', () => {
     expect(peer[0].detail).not.toContain('arx');
   });
 
+  it('a WebRTC peer\'s record says whether its audio was audible: concealment, buffer delay, both levels (2026-12-20 call)', async () => {
+    const { store, clock, logger, transports } = makeStarted();
+    const media = transports.media!;
+    // 2 s polls at 48 kHz. One poll in the window conceals half its
+    // samples; we send a steady -20 dBFS, the peer arrives at -40 dBFS.
+    let n = 1;
+    let concealed = 0;
+    media.getStats = async () => ({
+      raw: new Map<string, object>([
+        ['in', {
+          type: 'inbound-rtp', kind: 'audio', bytesReceived: n,
+          totalSamplesReceived: n * 96_000, concealedSamples: concealed, silentConcealedSamples: 0,
+          jitterBufferDelay: n * 96_000 * 0.05, jitterBufferEmittedCount: n * 96_000,
+          totalAudioEnergy: n * 2e-4, totalSamplesDuration: n * 2,
+        }],
+        ['src', { type: 'media-source', kind: 'audio', totalAudioEnergy: n * 2e-2, totalSamplesDuration: n * 2 }],
+      ]) as unknown as RTCStatsReport,
+    });
+    store._knownAgents.set(knownFresh(clock, peerA));
+    media.emitPhase(peerA, 'conn-1', 'signaling');
+    media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+    await store.trackHealth.checkTrackHealth();
+    for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+      n += 1;
+      if (n === 3) concealed = 48_000;
+      await store.trackHealth.checkTrackHealth();
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer.length).toBeGreaterThanOrEqual(1);
+    expect(peer[0].detail).toMatch(
+      / \| rtca conc=\d+(\.\d)?\/50 sil=0 jb=50 rlvl=-40 tlvl=-20\/-20 smp=\d+\/48000 \| bytes /,
+    );
+
+    // A media close wipes the counters: the next record has no audio part.
+    media.emitPhase(peerA, 'conn-1', 'closed', 'connected');
+    expect(store._peerRecord(peerA)?.webrtcAudio).toBeUndefined();
+  });
+
   it('the screen send record follows the screen carrier, not the media carrier', () => {
     const { store, clock, transports } = makeStarted();
     const media = transports.media!;

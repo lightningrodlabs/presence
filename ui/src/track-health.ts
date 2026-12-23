@@ -34,6 +34,7 @@ import {
   STALE_CYCLES_REFRESH_THRESHOLD,
 } from './transport/track-health-policy';
 import type { RtcStatsReportLike } from './transport/track-health-policy';
+import { foldWebrtcAudioPoll, summarizeWebrtcAudio } from './transport/webrtc-audio-stats';
 
 export type TrackHealthBindings = {
   /** deps.transportFactory('media', …), late-bound (constructed in
@@ -157,6 +158,14 @@ export class TrackHealthMonitor {
           : null;
         if (summary.lossCounters) {
           this.bindings.ensurePeerRecord(pubKeyB64).lastLossCounters = summary.lossCounters;
+        }
+        // Whether the audio was audible, for the stats record
+        // (webrtc-audio-stats.ts): this poll's counters and the worst poll
+        // since the last record. Reporting only.
+        const audio = summarizeWebrtcAudio(reports);
+        if (audio) {
+          const rec = this.bindings.ensurePeerRecord(pubKeyB64);
+          rec.webrtcAudio = foldWebrtcAudioPoll(rec.webrtcAudio, audio);
         }
         this.bindings.webrtcStats.set(pubKeyB64, {
           rttMs: summary.rttMs,

@@ -17,6 +17,10 @@ function fullRecord(): PeerRecord {
     staleCycles: { audio: 4, video: 5 }, reconcileAttemptCount: 6,
     refreshRequestsSent: 15,
     lastLossCounters: { received: 21, lost: 22 },
+    webrtcAudio: {
+      last: { rx: null, tx: { energy: 1, durationS: 2 } },
+      atRecord: null, concealMaxPct: 3, txLevelMinDb: -40,
+    },
     qualityBucket: 'poor', webrtcExitReason: 'ice-failed',
     videoStream: { id: 'video' } as unknown as MediaStream, pendingInits: [{ connectionId: 'c', t0: 7 }],
     sdpTimeoutTimer: 8,
@@ -48,6 +52,7 @@ describe('resetPeerRecord', () => {
       iceDisconnectedAt: undefined, lastBytesReceived: undefined,
       staleCycles: undefined, reconcileAttemptCount: undefined,
       refreshRequestsSent: undefined, lastLossCounters: undefined,
+      webrtcAudio: undefined,
       qualityBucket: undefined, webrtcExitReason: undefined,
       videoStream: undefined, pendingInits: undefined, analyser: undefined,
       // sdpTimeoutTimer, outageState, screen state, close survivors, and

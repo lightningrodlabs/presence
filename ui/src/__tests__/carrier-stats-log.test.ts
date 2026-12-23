@@ -23,6 +23,7 @@ const base: PeerStatsRecord = {
   videoRx: null,
   videoTx: null,
   rtc: null,
+  rtcAudio: null,
   bytes: { txBytes: 1000, rxBytes: 2000 },
 };
 
@@ -44,6 +45,30 @@ const signalsWithScreen: PeerStatsRecord = {
   ...signalsFull,
   screenRx: { fps: 4.5, kbps: 1234.5, transitMs: 12345, lateClips: 1234, bufferDepth: 12 },
   screenTx: { unackedBytes: 1_234_567, windowBytes: 1_234_567, acking: false, allowedBps: 12_345_678, ceilingBps: 12_345_678, phase: 'search' },
+};
+
+/** A WebRTC record as long as it gets: what we send, the audio part with
+ *  every field at its widest, and the longest byte counts. */
+const webrtcFull: PeerStatsRecord = {
+  ...base,
+  carrier: 'webrtc',
+  rttMs: 1234,
+  jitterMs: 123.4,
+  lossPercent: 12.3,
+  rtc: {
+    kbps: 12345,
+    video: { width: 1920, height: 1080, fps: 30 },
+    limitation: 'bandwidth',
+    remoteLossPercent: 12.3,
+    remoteJitterMs: 123.4,
+    received: { received: 12_345_678, lost: 123_456 },
+  },
+  rtcAudio: {
+    concealPct: 100, concealMaxPct: 100, silentPct: 100, jbMs: 12345,
+    rxLevelDb: -127, txLevelDb: -127, txLevelMinDb: -127,
+    samples: 1_234_567_890, concealed: 1_234_567_890,
+  },
+  bytes: { txBytes: 123_456_789, rxBytes: 123_456_789 },
 };
 
 describe('formatPeerStats', () => {
@@ -131,6 +156,43 @@ describe('formatPeerStats', () => {
         rtc: { kbps: null, video: null, limitation: null, remoteLossPercent: null, remoteJitterMs: null, received: null },
       }),
     ).toContain('| rtc kbps=- rloss=- rjit=- |');
+  });
+});
+
+describe('the WebRTC audio part (webrtc-audio-stats.ts)', () => {
+  it('rtca follows rtc: concealment window/max, silent concealment, buffer delay, both levels, cumulative samples', () => {
+    expect(
+      formatPeerStats({
+        ...base,
+        carrier: 'webrtc',
+        rtc: { kbps: 900, video: null, limitation: null, remoteLossPercent: 0, remoteJitterMs: 2, received: { received: 9_000, lost: 3 } },
+        rtcAudio: {
+          concealPct: 1.2, concealMaxPct: 8.5, silentPct: 0.3, jbMs: 62,
+          rxLevelDb: -38, txLevelDb: -31, txLevelMinDb: -Infinity,
+          samples: 4_800_000, concealed: 57_600,
+        },
+      }),
+    ).toBe(
+      'carrier=webrtc rtt=194 jit=31 loss=0.5 | rtc kbps=900 rloss=0 rjit=2 rxpk=9000/3' +
+      ' | rtca conc=1.2/8.5 sil=0.3 jb=62 rlvl=-38 tlvl=-31/-inf smp=4800000/57600 | bytes tx=1000 rx=2000',
+    );
+  });
+
+  it('fields a browser does not report read -, never 0', () => {
+    expect(
+      formatPeerStats({
+        ...base,
+        carrier: 'webrtc',
+        rtcAudio: {
+          concealPct: null, concealMaxPct: null, silentPct: null, jbMs: null,
+          rxLevelDb: null, txLevelDb: null, txLevelMinDb: null, samples: null, concealed: null,
+        },
+      }),
+    ).toContain('| rtca conc=-/- sil=- jb=- rlvl=- tlvl=-/- smp=-/- |');
+  });
+
+  it('no audio stats: no rtca part', () => {
+    expect(formatPeerStats({ ...base, carrier: 'webrtc' })).not.toContain('rtca');
   });
 });
 
@@ -281,6 +343,13 @@ describe('CarrierStatsLog', () => {
       const intervals = DIAGNOSTIC_WINDOW_MS / carrierStatsLogIntervalMs(peers);
       expect(perInterval * intervals, `${peers} peers`).toBeLessThan(DIAGNOSTIC_PAYLOAD_BUDGET_CHARS * 0.75);
     }
+  });
+
+  it('a WebRTC record with the audio part is no longer than the signals record the budget counts', () => {
+    expect(formatPeerStats(webrtcFull).length).toBeLessThan(formatPeerStats(signalsFull).length);
+    expect(
+      formatPeerStats({ ...webrtcFull, screenRx: signalsWithScreen.screenRx, screenTx: signalsWithScreen.screenTx }).length,
+    ).toBeLessThan(formatPeerStats(signalsWithScreen).length);
   });
 
   it('while a screen goes over signals each peer counts as two, so the budget holds with both screen parts', () => {

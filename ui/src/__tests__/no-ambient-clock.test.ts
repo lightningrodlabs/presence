@@ -181,6 +181,7 @@ const PINNED_FILES: Array<{
   { relPath: '../room/annotation-geometry.ts', patterns: FULL_PATTERNS },
   { relPath: '../room/annotation-policy.ts', patterns: FULL_PATTERNS },
   { relPath: '../transport/webrtc-send-stats.ts', patterns: FULL_PATTERNS },
+  { relPath: '../transport/webrtc-audio-stats.ts', patterns: FULL_PATTERNS },
   // The signals-media host record (adoption round, 2026-12-02): every time
   // read the package's carriers make goes through the store's injected
   // clock. The policies this list used to pin under `room/modules/`
