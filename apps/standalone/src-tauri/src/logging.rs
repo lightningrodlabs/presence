@@ -153,8 +153,11 @@ mod tests {
     }
 
     #[test]
-    fn the_bound_is_the_active_file_plus_the_kept_ones() {
-        assert_eq!(MAX_LOG_BYTES, MAX_FILE_BYTES * (KEPT_FILES as u128 + 1));
+    fn this_build_uses_its_platform_bound() {
+        #[cfg(desktop)]
+        assert_eq!(MAX_LOG_BYTES, 8_000_000);
+        #[cfg(mobile)]
+        assert_eq!(MAX_LOG_BYTES, 2_000_000);
     }
 
     #[test]
