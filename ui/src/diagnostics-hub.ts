@@ -555,6 +555,16 @@ export class DiagnosticsHub {
         return;
       }
       const snapshot = parsedSnapshot.value;
+      // Only an answer we asked for: one still pending, or one that came
+      // after the request gave up. An unasked answer would let any peer
+      // grow our stored log and our lists as often as it likes.
+      if (
+        !(pubkeyB64 in get(this._pendingDiagnosticRequests)) &&
+        !(pubkeyB64 in get(this._failedDiagnosticRequests))
+      ) {
+        console.warn(`Dropped DiagnosticResponse from ${pubkeyB64.slice(0, 8)}: not requested`);
+        return;
+      }
       // Any `declined` value is a refusal. The peer's last answer decides,
       // so a peer is never both received and declined.
       const declined = snapshot.declined !== undefined;
@@ -592,8 +602,10 @@ export class DiagnosticsHub {
         );
         return;
       }
-      const truncationNote = snapshot.truncated
-        ? ` (TRUNCATED: ${snapshot.truncated.events} events, ${snapshot.truncated.customLogs} custom logs dropped at sender)`
+      // The counts are the peer's values: log them only as whole numbers.
+      const t = snapshot.truncated;
+      const truncationNote = t && Number.isSafeInteger(t.events) && Number.isSafeInteger(t.customLogs)
+        ? ` (TRUNCATED: ${t.events} events, ${t.customLogs} custom logs dropped at sender)`
         : '';
       this.bindings.logger.logCustomMessage(
         `Received diagnostic logs from [${pubkeyB64.slice(0, 8)}]: ${snapshot.agentEvents.length} events, ${snapshot.customLogs.length} custom logs${truncationNote}`
