@@ -317,13 +317,28 @@ describe('readDiagnosticSnapshot (third review of PR #72)', () => {
   it('keeps the well-formed entries, rebuilt, and drops the rest', () => {
     const out = readDiagnosticSnapshot({
       ...base,
-      agentEvents: [ev, null, { ...ev, agent: 7 }, { ...ev, timestamp: 'late' }, { ...ev, detail: 9 }, { ...ev, extra: 'x' }],
-      customLogs: [{ timestamp: 1, log: 'a' }, { timestamp: 1 }, 'b', { timestamp: 2, log: 'c', more: 1 }],
+      agentEvents: [
+        ev, null, { ...ev, agent: 7 }, { ...ev, timestamp: 'late' }, { ...ev, detail: 9 }, { ...ev, extra: 'x' },
+        // An event that is not a string made the export's template throw.
+        { ...ev, event: { toString: 1 } },
+        { ...ev, connectionId: 5 },
+      ],
+      customLogs: [{ timestamp: 1, log: 'a' }, { timestamp: 1 }, 'b', { timestamp: 2, log: 'c', more: 1 }, { timestamp: 'x', log: 'd' }],
     });
     expect(out.kind).toBe('logs');
     if (out.kind !== 'logs') return;
-    expect(out.snapshot.agentEvents).toEqual([ev, { agent: 'uhCAkB', timestamp: 3, event: 'Connected', connectionId: 'c' }, ev]);
+    expect(out.snapshot.agentEvents).toEqual([
+      ev,
+      { agent: 'uhCAkB', timestamp: 3, event: 'Connected', connectionId: 'c' },
+      ev,
+      { agent: 'uhCAkB', timestamp: 3, event: 'Connected', detail: 'd' },
+    ]);
     expect(out.snapshot.customLogs).toEqual([{ timestamp: 1, log: 'a' }, { timestamp: 2, log: 'c' }]);
+  });
+
+  it('drops truncation counts that are negative', () => {
+    const out = readDiagnosticSnapshot({ ...base, truncated: { events: -5, customLogs: 0 } });
+    expect(out).toEqual({ kind: 'logs', snapshot: base });
   });
 
   it('keeps truncated, range and build only when well formed', () => {

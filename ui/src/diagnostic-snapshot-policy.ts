@@ -315,7 +315,7 @@ export function readDiagnosticSnapshot(raw: unknown): ReadDiagnosticSnapshot {
   if (isRecord(truncated)) {
     const events = own(truncated, 'events');
     const logs = own(truncated, 'customLogs');
-    if (Number.isSafeInteger(events) && Number.isSafeInteger(logs)) {
+    if (Number.isSafeInteger(events) && Number.isSafeInteger(logs) && (events as number) >= 0 && (logs as number) >= 0) {
       snapshot.truncated = { events: events as number, customLogs: logs as number };
     }
   }
