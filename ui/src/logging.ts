@@ -273,6 +273,16 @@ export type SimpleEventType =
   // does a value whose counter reset inside the window. The part
   // appears only while WebRTC carries the link, and only once a poll of
   // the slot's current connection read an audio report.
+  // `el paused=<0|1> ready=<readyState> src=<0|1>` (2026-12-23, macOS
+  // audio-drop handoff) is the peer's tile <video>, which plays their
+  // WebRTC audio, as room-view read it at the record
+  // (`StreamsStore.setPlaybackProbe`): `paused=1`, or `ready` under 2,
+  // while `rtca` shows audio arriving means the fault is in playback.
+  // Absent when no element is mounted. Two custom lines go with it:
+  // `VideoPlayRefused peer= site=<peer-stream|ensure|restore> name=
+  // message=`, a refused `play()` on a peer <video> (`bindVideoStream`),
+  // and `AudioContextState state= rate=`, the shared AudioContext at its
+  // creation and at each `statechange` (`MicSource`).
   // `late=p50/p90/p99` is the spread of packet lateness in the window
   // (`lateMax` is its worst), for sizing the playout buffer.
   // `vtx unacked=<bytes>/<window> allow= ceil= ph=` is our filmstrip

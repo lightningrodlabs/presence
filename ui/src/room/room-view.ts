@@ -94,6 +94,7 @@ import {
   writeLocalStorage,
 } from '../utils';
 import { StreamsStore } from '../streams-store';
+import type { PeerPlaybackState } from '../carrier-stats-log';
 import { OBSERVER_FRESHNESS_MS } from '../presence-policy';
 import { AgentInfo, ConnectionStatuses, ModuleStateEnvelope, OpenConnectionInfo } from '../types';
 import {
@@ -1724,12 +1725,13 @@ export class RoomView extends LitElement {
           break;
         }
         case 'peer-stream': {
+          const onRefused = this._peerPlayRefused(event.pubKeyB64, 'peer-stream');
           // Wait for the tile's first render before binding.
           setTimeout(() => {
             const videoEl = this.shadowRoot?.getElementById(
               `video-${event.pubKeyB64}`
             ) as HTMLVideoElement | undefined;
-            const bound = bindVideoStream(videoEl, event.stream, 'ensure');
+            const bound = bindVideoStream(videoEl, event.stream, 'ensure', onRefused);
             if (bound.action === 'bound') {
               console.log('@peer-stream: Tracks: ', event.stream.getTracks());
             }
@@ -1768,6 +1770,7 @@ export class RoomView extends LitElement {
     window.addEventListener('resize', this._onWindowResize);
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
+    this.streamsStore.setPlaybackProbe(this._peerPlaybackState);
     this._syncSpeakerTracking();
     this._probeAsrAvailability();
     // Relay controller-level transcription errors to the error overlay.
@@ -2013,7 +2016,8 @@ export class RoomView extends LitElement {
           `video-${pubkeyB64}`
         ) as HTMLVideoElement | null,
         this.streamsStore._peerRecord(pubkeyB64)?.videoStream,
-        'ensure'
+        'ensure',
+        this._peerPlayRefused(pubkeyB64, 'ensure')
       );
     }
     // Auto-scroll the live transcription pane to bottom on every
@@ -2214,8 +2218,9 @@ export class RoomView extends LitElement {
     // transition — the 'restore' mode of the one bind implementation.
     const restoreVideo = (
       el: HTMLVideoElement | null,
-      stream: MediaStream | undefined | null
-    ) => bindVideoStream(el, stream, 'restore');
+      stream: MediaStream | undefined | null,
+      onPlayRefused?: (error: unknown) => void
+    ) => bindVideoStream(el, stream, 'restore', onPlayRefused);
 
     // Own screen share
     restoreVideo(
@@ -2242,9 +2247,42 @@ export class RoomView extends LitElement {
       restoreVideo(
         this.shadowRoot?.getElementById(`video-${pubkeyB64}`) as HTMLVideoElement | null,
         this.streamsStore._peerRecord(pubkeyB64)?.videoStream,
+        this._peerPlayRefused(pubkeyB64, 'restore'),
       );
     }
   }
+
+  /**
+   * The log line for a refused `play()` on a peer's <video>, which plays
+   * that peer's WebRTC audio: without it a refusal is silence with no
+   * trace in an export (macOS audio-drop handoff, 2026-12-23). The error
+   * name and message are the browser's; no person is named.
+   */
+  _peerPlayRefused(peer: string, site: 'peer-stream' | 'ensure' | 'restore') {
+    return (error: unknown) => {
+      const name = (error as { name?: unknown })?.name;
+      const message = String((error as { message?: unknown })?.message ?? error).slice(0, 160);
+      this.streamsStore.logger.logCustomMessage(
+        `VideoPlayRefused peer=${peer} site=${site} name=${typeof name === 'string' ? name : '-'} message=${message}`
+      );
+    };
+  }
+
+  /**
+   * The state of a peer's tile <video> for the stats record
+   * (`PeerStatsRecord.playback`), or null when no element is mounted.
+   * Registered with the store in firstUpdated, cleared in
+   * disconnectedCallback.
+   */
+  _peerPlaybackState = (peer: string): PeerPlaybackState | null => {
+    const el = this.shadowRoot?.getElementById(`video-${peer}`) as HTMLVideoElement | null;
+    if (!el) return null;
+    return {
+      paused: el.paused,
+      readyState: el.readyState,
+      hasSource: !!el.srcObject,
+    };
+  };
 
   _onResizeStart = (e: MouseEvent | TouchEvent) => {
     e.preventDefault();
@@ -2334,6 +2372,7 @@ export class RoomView extends LitElement {
     // Before the disconnect: setSpeakerTracking is a no-op after it.
     this.streamsStore.setSpeakerTracking('speaker-view', false);
     this.streamsStore.setSpeakerTracking('minimized', false);
+    this.streamsStore.setPlaybackProbe(null);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
     // controllers — without it every StoreSubscriber on this element

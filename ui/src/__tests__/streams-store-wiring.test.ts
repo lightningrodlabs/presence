@@ -4904,6 +4904,69 @@ describe('the periodic stats record (2026-11-23)', () => {
     expect(seat[0].detail).toMatch(/ \| lag=\d+\/\d+\/\d+\/\d+/);
   });
 
+  it('a peer\'s record carries its tile <video> state from the view\'s probe, and none once cleared (macOS audio drop, 2026-12-23)', async () => {
+    const { store, clock, logger } = makeStarted();
+    const runInterval = () => {
+      for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+        store._knownAgents.set(knownFresh(clock, peerA));
+        clock.advance(PING_INTERVAL);
+      }
+    };
+    store.setPlaybackProbe(peer =>
+      peer === peerA ? { paused: true, readyState: 2, hasSource: true } : null,
+    );
+    runInterval();
+    const first = statsEvents(logger, 'CarrierStats');
+    expect(first.length).toBeGreaterThanOrEqual(1);
+    expect(first[first.length - 1].detail).toContain(' | el paused=1 ready=2 src=1 | bytes ');
+
+    // Control: the view cleared its probe, so the next record has no el part.
+    store.setPlaybackProbe(null);
+    const before = first.length;
+    runInterval();
+    const after = statsEvents(logger, 'CarrierStats');
+    expect(after.length).toBeGreaterThan(before);
+    expect(after[after.length - 1].detail).not.toContain(' el ');
+  });
+
+  it('a probe that throws leaves the record without an el part', async () => {
+    const { store, clock, logger } = makeStarted();
+    store.setPlaybackProbe(() => {
+      throw new Error('view gone');
+    });
+    for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+      store._knownAgents.set(knownFresh(clock, peerA));
+      clock.advance(PING_INTERVAL);
+    }
+    const peer = statsEvents(logger, 'CarrierStats');
+    expect(peer.length).toBeGreaterThanOrEqual(1);
+    expect(peer[peer.length - 1].detail).not.toContain(' el ');
+  });
+
+  it('the shared AudioContext\'s states reach the log as AudioContextState lines', () => {
+    const { store, logger } = makeStarted();
+    class Ctx extends EventTarget {
+      state = 'suspended';
+      sampleRate = 48000;
+      resume = async () => {};
+      close = async () => {};
+    }
+    const prev = (globalThis as any).AudioContext;
+    (globalThis as any).AudioContext = Ctx;
+    try {
+      const ctx = store.micSource.ensureAudioContext() as unknown as Ctx;
+      ctx.state = 'interrupted';
+      ctx.dispatchEvent(new Event('statechange'));
+      expect(logger.customMessages.filter(m => m.startsWith('AudioContextState'))).toEqual([
+        'AudioContextState state=suspended rate=48000',
+        'AudioContextState state=interrupted rate=48000',
+      ]);
+    } finally {
+      store.micSource.dispose();
+      (globalThis as any).AudioContext = prev;
+    }
+  });
+
   it('a WebRTC peer\'s record carries what we send them', async () => {
     const { store, clock, logger, transports } = makeStarted();
     const media = transports.media!;

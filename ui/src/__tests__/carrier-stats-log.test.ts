@@ -101,6 +101,20 @@ describe('formatPeerStats', () => {
     expect(text).not.toContain('stx');
   });
 
+  it('a peer whose tile <video> the view read carries an el part before the bytes (macOS audio drop, 2026-12-23)', () => {
+    expect(
+      formatPeerStats({ ...base, playback: { paused: true, readyState: 1, hasSource: true } }),
+    ).toBe('carrier=signals rtt=194 jit=31 miss=0.5 | el paused=1 ready=1 src=1 | bytes tx=1000 rx=2000');
+    expect(
+      formatPeerStats({ ...base, playback: { paused: false, readyState: 4, hasSource: false } }),
+    ).toContain(' | el paused=0 ready=4 src=0 | bytes');
+  });
+
+  it('no el part without a mounted element (control)', () => {
+    expect(formatPeerStats({ ...base, playback: null })).not.toContain(' el ');
+    expect(formatPeerStats(base)).not.toContain(' el ');
+  });
+
   it('a round trip that is an unanswered ping\'s age is marked +', () => {
     expect(formatPeerStats({ ...base, rttMs: 4200, rttAtLeast: true })).toContain('rtt=4200+ ');
   });
