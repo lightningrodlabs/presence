@@ -1,6 +1,6 @@
 import type { CustomLog, SimpleEvent } from './logging';
 import type { DiagnosticSnapshot } from './types';
-import type { BuildIdentity } from './build-identity';
+import { parseBuildIdentity, type BuildIdentity } from './build-identity';
 
 /**
  * Phase 5 item 2: the truncation decision for outgoing
@@ -242,4 +242,92 @@ export function declinedDiagnosticSnapshot(s: {
     declined: 'sharing-off',
   };
   return { snapshot, payload: JSON.stringify(snapshot) };
+}
+
+/** What a received `DiagnosticResponse` payload is, once checked. */
+export type ReadDiagnosticSnapshot =
+  | { kind: 'logs'; snapshot: DiagnosticSnapshot }
+  | { kind: 'declined'; reason: 'sharing-off' | 'unknown' }
+  | { kind: 'malformed'; reason: string };
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function own(v: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(v, key) ? v[key] : undefined;
+}
+
+/**
+ * The one read of a peer's `DiagnosticResponse` payload. Everything in it
+ * is the peer's: a requester logs from it and builds the merged export
+ * from it, so this checks every field and rebuilds the snapshot from
+ * fresh objects. Any `declined` value is a refusal, and only
+ * `sharing-off` is named. Lists that are not arrays make the answer
+ * malformed; entries of the wrong shape are dropped one by one; optional
+ * fields of the wrong shape are dropped.
+ */
+export function readDiagnosticSnapshot(raw: unknown): ReadDiagnosticSnapshot {
+  if (!isRecord(raw)) return { kind: 'malformed', reason: 'not an object' };
+  const declined = own(raw, 'declined');
+  if (declined !== undefined) {
+    return { kind: 'declined', reason: declined === 'sharing-off' ? 'sharing-off' : 'unknown' };
+  }
+  const rawEvents = own(raw, 'agentEvents');
+  const rawLogs = own(raw, 'customLogs');
+  if (!Array.isArray(rawEvents)) return { kind: 'malformed', reason: 'agentEvents is not a list' };
+  if (!Array.isArray(rawLogs)) return { kind: 'malformed', reason: 'customLogs is not a list' };
+
+  const agentEvents: SimpleEvent[] = [];
+  for (const e of rawEvents) {
+    if (!isRecord(e)) continue;
+    const agent = own(e, 'agent');
+    const timestamp = own(e, 'timestamp');
+    const event = own(e, 'event');
+    if (typeof agent !== 'string' || !Number.isFinite(timestamp) || typeof event !== 'string') continue;
+    const out: SimpleEvent = { agent, timestamp: timestamp as number, event: event as SimpleEvent['event'] };
+    const connectionId = own(e, 'connectionId');
+    if (typeof connectionId === 'string') out.connectionId = connectionId;
+    const detail = own(e, 'detail');
+    if (typeof detail === 'string') out.detail = detail;
+    agentEvents.push(out);
+  }
+  const customLogs: CustomLog[] = [];
+  for (const l of rawLogs) {
+    if (!isRecord(l)) continue;
+    const timestamp = own(l, 'timestamp');
+    const log = own(l, 'log');
+    if (!Number.isFinite(timestamp) || typeof log !== 'string') continue;
+    customLogs.push({ timestamp: timestamp as number, log });
+  }
+
+  const fromAgent = own(raw, 'fromAgent');
+  const sessionId = own(raw, 'sessionId');
+  const generatedAt = own(raw, 'generatedAt');
+  const snapshot: DiagnosticSnapshot = {
+    fromAgent: typeof fromAgent === 'string' ? fromAgent : '',
+    sessionId: typeof sessionId === 'string' ? sessionId : '',
+    agentEvents,
+    customLogs,
+    generatedAt: Number.isFinite(generatedAt) ? (generatedAt as number) : 0,
+  };
+  const truncated = own(raw, 'truncated');
+  if (isRecord(truncated)) {
+    const events = own(truncated, 'events');
+    const logs = own(truncated, 'customLogs');
+    if (Number.isSafeInteger(events) && Number.isSafeInteger(logs)) {
+      snapshot.truncated = { events: events as number, customLogs: logs as number };
+    }
+  }
+  const range = own(raw, 'range');
+  if (isRecord(range)) {
+    const fromMs = own(range, 'fromMs');
+    const untilMs = own(range, 'untilMs');
+    if (Number.isFinite(fromMs) && Number.isFinite(untilMs)) {
+      snapshot.range = { fromMs: fromMs as number, untilMs: untilMs as number };
+    }
+  }
+  const build = parseBuildIdentity(own(raw, 'build'));
+  if (build) snapshot.build = build;
+  return { kind: 'logs', snapshot };
 }

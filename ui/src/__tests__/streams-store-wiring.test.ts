@@ -5030,7 +5030,7 @@ describe('diagnostic sharing (2026-12-22)', () => {
     expect(logger.customMessages).toContain(`Diagnostic logs not shared by [${peerA.slice(0, 8)}]: sharing-off`);
   });
 
-  it('a peer\'s last answer decides: never both received and declined (review of PR #72)', async () => {
+  it('the answer to the latest request decides: never both received and declined (review of PR #72)', async () => {
     const { store, bus } = makeStarted();
     await store.requestDiagnosticLogs(peerA);
     const logs = JSON.stringify({ fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1 });
@@ -5099,6 +5099,48 @@ describe('diagnostic sharing (2026-12-22)', () => {
       })),
     );
     expect(Object.keys(get(store._receivedDiagnosticLogs))).toEqual([peerA]);
+  });
+
+  it('a malformed answer changes nothing, logs nothing, and the download still works (third review of PR #72)', async () => {
+    const { store, bus, logger } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    const before = logger.customMessages.length;
+    for (const agentEvents of [{ length: 'Y'.repeat(50_000) }, null]) {
+      await bus.deliver(
+        message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+          fromAgent: peerA, sessionId: 's', agentEvents, customLogs: [], generatedAt: 1,
+        })),
+      );
+    }
+    expect(logger.customMessages.length).toBe(before);
+    expect(get(store._receivedDiagnosticLogs)).toEqual({});
+    // Still waiting: the retry asks again.
+    expect(Object.keys(get(store._pendingDiagnosticRequests))).toEqual([peerA]);
+    // A good answer after that is taken, and the download does not throw.
+    await bus.deliver(
+      message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerA, sessionId: 's', agentEvents: [null, { agent: 7 }], customLogs: [{ timestamp: 1, log: 'ok' }], generatedAt: 1,
+      })),
+    );
+    expect(logger.customMessages[logger.customMessages.length - 1]).toBe(`Received diagnostic logs from [${peerA.slice(0, 8)}]: 0 events, 1 custom logs`);
+    expect(() => store.exportMergedLogsAll()).not.toThrow();
+  });
+
+  it('a second answer to the same request is dropped: the first answer stands', async () => {
+    const { store, bus } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    await bus.deliver(
+      message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1, declined: 'sharing-off',
+      })),
+    );
+    await bus.deliver(
+      message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 2,
+      })),
+    );
+    expect(Object.keys(get(store._declinedDiagnosticRequests))).toEqual([peerA]);
+    expect(get(store._receivedDiagnosticLogs)).toEqual({});
   });
 
   it('the merged export names our build, each answering peer\'s build, and who declined', async () => {
