@@ -123,16 +123,16 @@ describe('windowWebrtcAudio', () => {
       { concealPct: null, silentPct: null, jbMs: null, rxLevelDb: null, txLevelDb: null },
     ],
     [
-      // A replaced track can reset the energy while the duration is
-      // already past the previous value (review, 2026-12-22): any counter
-      // that went back starts the window from zero, or the clamp reads a
-      // live microphone as -inf.
-      'a counter that went back while its base went forward counts from zero',
+      // A counter that reset while its base went forward (re-review,
+      // 2026-12-22): the window is unknown, so the group reads absent. A
+      // clamp would read -inf, and counting from zero would under-read
+      // the level by the connection's age.
+      'a counter that went back while its base went forward: that group is absent',
       sample(
         { samples: 200_000, concealed: 6_000, silentConcealed: 1_500, jbDelayS: 7_000, jbEmitted: 200_000, energy: 0.5 + 10 * 1e-4, durationS: 60 },
         { energy: 60 * 1e-2, durationS: 60 },
       ),
-      { concealPct: 5, silentPct: 1, jbMs: 60, rxLevelDb: -40, txLevelDb: -20 },
+      { concealPct: 5, silentPct: 1, jbMs: 60, rxLevelDb: -40, txLevelDb: null },
     ],
   ])('%s', (_what, cur, expected) => {
     expect(windowWebrtcAudio(prev, cur)).toEqual(expected);

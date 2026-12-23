@@ -261,13 +261,16 @@ export type SimpleEventType =
   // audio as received, `tlvl` the mean level of the audio track we send
   // them (the microphone, or the system-audio mix during a share), then
   // its lowest 2 s poll (whole dBFS, `-inf` = digital silence); `smp` the
-  // received and concealed sample counts, cumulative for the connection.
-  // High `conc` with a full `rxpk` rate is playout. `-inf` or a low `tlvl`
+  // received and concealed sample counts, cumulative for the current
+  // RTCPeerConnection (they restart when the transport rebuilds it).
+  // A muted peer still sends near-silent packets, which read about
+  // `rlvl=-90`, not `-inf` (observed in Chromium 2026-12-22). High `conc` with a full `rxpk` rate is playout. `-inf` or a low `tlvl`
   // while packets flow is our sent track, but a muted microphone may read
   // the same and the record does not carry our mute state: read it
   // against the `MyAudioOff`/`MyAudioOn` events. Levels come from
   // `totalAudioEnergy`/`totalSamplesDuration`, not the instantaneous
-  // `audioLevel`. A field the browser does not report reads `-`. The part
+  // `audioLevel`. A field the browser does not report reads `-`, and so
+  // does a value whose counter reset inside the window. The part
   // appears only while WebRTC carries the link, and only once a poll of
   // the slot's current connection read an audio report.
   // `late=p50/p90/p99` is the spread of packet lateness in the window

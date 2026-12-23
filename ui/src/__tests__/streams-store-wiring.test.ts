@@ -4944,6 +4944,51 @@ describe('the periodic stats record (2026-11-23)', () => {
       }
       for (const e of statsEvents(logger, 'CarrierStats')) expect(e.detail).not.toContain('rtca');
     });
+
+    // The two id conjuncts on their own (re-review, 2026-12-22). The
+    // `connected` and carrier conjuncts cannot be reached alone: a slot
+    // keeps `connected` under its id (`slotActionFor` returns `keep`), so
+    // they guard nothing the id check does not.
+    it('a poll of the old connection that resolves after the new one connected keeps the new state', async () => {
+      const { store, clock, transports } = makeStarted();
+      const media = transports.media!;
+      media.getStats = async () => audioStats(1);
+      store._knownAgents.set(knownFresh(clock, peerA));
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      let release!: () => void;
+      media.getStats = () => new Promise(resolve => { release = () => resolve(audioStats(9)); });
+      const late = store.trackHealth.checkTrackHealth();
+      media.emitPhase(peerA, 'conn-2', 'signaling');
+      media.emitPhase(peerA, 'conn-2', 'connected', 'connecting');
+      release();
+      await late;
+      expect(store._peerRecord(peerA)?.webrtcAudio?.connectionId).not.toBe('conn-1');
+    });
+
+    it('a record while the slot is connected under another id carries no audio part', async () => {
+      const { store, clock, logger, transports } = makeStarted();
+      const media = transports.media!;
+      media.getStats = async () => audioStats(1);
+      store._knownAgents.set(knownFresh(clock, peerA));
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      await store.trackHealth.checkTrackHealth();
+      expect(store._peerRecord(peerA)?.webrtcAudio?.connectionId).toBe('conn-1');
+      // conn-2 connects, and no poll of it reads an audio report.
+      media.getStats = async () => ({ raw: new Map() as unknown as RTCStatsReport });
+      media.emitPhase(peerA, 'conn-2', 'signaling');
+      media.emitPhase(peerA, 'conn-2', 'connected', 'connecting');
+      const before = statsEvents(logger, 'CarrierStats').length;
+      for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+        store._knownAgents.set(knownFresh(clock, peerA));
+        clock.advance(PING_INTERVAL);
+      }
+      const after = statsEvents(logger, 'CarrierStats').slice(before);
+      expect(after.length).toBeGreaterThanOrEqual(1);
+      expect(after[after.length - 1].detail).toContain('carrier=webrtc');
+      for (const e of after) expect(e.detail).not.toContain('rtca');
+    });
   });
 
   it('the screen send record follows the screen carrier, not the media carrier', () => {

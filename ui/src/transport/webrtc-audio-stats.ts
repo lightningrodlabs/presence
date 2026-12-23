@@ -74,7 +74,9 @@ export type WebrtcAudioRecord = WebrtcAudioWindow & {
    *  concealment, the lowest sent level. */
   concealMaxPct: number | null;
   txLevelMinDb: number | null;
-  /** Cumulative for the connection. */
+  /** Cumulative for the current RTCPeerConnection: they restart when the
+   *  transport rebuilds its peer connection, which an FSM can do under the
+   *  same connectionId. */
   samples: number | null;
   concealed: number | null;
 };
@@ -82,8 +84,11 @@ export type WebrtcAudioRecord = WebrtcAudioWindow & {
 /** Per peer, in `PeerRecord.webrtcAudio`: the last poll, the poll the
  *  last record was taken at, and the window's peaks. */
 export type WebrtcAudioState = {
-  /** The connection the counters came from: a poll of another one starts
-   *  a new state, so no window or peak spans two connections. */
+  /** The FSM connection the counters came from: a poll of another one
+   *  starts a new state. An FSM can rebuild its RTCPeerConnection under the
+   *  same id; the new counters then start below the old ones, and
+   *  `deltas` treats that as a new window. A rebuild whose counters pass
+   *  the old values within one poll is not detected. */
   connectionId: string;
   last: WebrtcAudioSample;
   atRecord: WebrtcAudioSample | null;
@@ -117,11 +122,13 @@ export function summarizeWebrtcAudio(reports: WebrtcAudioStatsReportLike[]): Web
 }
 
 /**
- * Deltas of a group of counters over a window. Freshness is decided once
- * for the group: with no previous base, or any counter of the group below
- * its previous value (a new peer connection, or a replaced track that
- * reset some counters while the base moved on), the window is the current
- * totals. Returns null when the base is absent.
+ * Deltas of a group of counters over a window. With no previous base, or
+ * a base below its previous value (a new peer connection, or a replaced
+ * track that reset its counters), the window is the current totals. When
+ * the base went forward but a counter of the group went back, the window
+ * cannot be known (the counter reset at some point inside it), so every
+ * value of the group is null rather than a guess. Returns null when the
+ * base is absent.
  */
 function deltas(
   prevBase: number | null | undefined,
@@ -129,18 +136,16 @@ function deltas(
   pairs: Array<[number | null | undefined, number | null]>,
 ): { base: number; values: Array<number | null> } | null {
   if (curBase === null) return null;
-  const fresh =
-    prevBase === null ||
-    prevBase === undefined ||
-    curBase < prevBase ||
-    pairs.some(([p, c]) => p !== null && p !== undefined && c !== null && c < p);
+  const fresh = prevBase === null || prevBase === undefined || curBase < prevBase;
+  const unknown =
+    !fresh && pairs.some(([p, c]) => p !== null && p !== undefined && c !== null && c < p);
   return {
     base: fresh ? curBase : curBase - prevBase,
     values: pairs.map(([p, c]) => {
-      if (c === null) return null;
+      if (c === null || unknown) return null;
       if (fresh) return c;
       if (p === null || p === undefined) return null;
-      return Math.max(0, c - p);
+      return c - p;
     }),
   };
 }
