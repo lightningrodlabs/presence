@@ -159,14 +159,6 @@ export class TrackHealthMonitor {
         if (summary.lossCounters) {
           this.bindings.ensurePeerRecord(pubKeyB64).lastLossCounters = summary.lossCounters;
         }
-        // Whether the audio was audible, for the stats record
-        // (webrtc-audio-stats.ts): this poll's counters and the worst poll
-        // since the last record. Reporting only.
-        const audio = summarizeWebrtcAudio(reports);
-        if (audio) {
-          const rec = this.bindings.ensurePeerRecord(pubKeyB64);
-          rec.webrtcAudio = foldWebrtcAudioPoll(rec.webrtcAudio, audio);
-        }
         this.bindings.webrtcStats.set(pubKeyB64, {
           rttMs: summary.rttMs,
           jitterMs: summary.jitterMs,
@@ -275,6 +267,19 @@ export class TrackHealthMonitor {
             const exhaustive: never = decision;
             void exhaustive;
           }
+        }
+
+        // Whether the audio was audible, for the stats record
+        // (webrtc-audio-stats.ts): this poll's counters and the worst poll
+        // since the last record. Reporting only, so it runs after every
+        // decision above. Written only while the slot is still the connected
+        // connectionId the stats came from: the slot may have been replaced
+        // or closed during the getStats await (as `setRelayed` checks).
+        const audio = summarizeWebrtcAudio(reports);
+        const slotNow = this.bindings.openConnections()[pubKeyB64];
+        if (audio && slotNow?.connected && slotNow.connectionId === connInfo.connectionId) {
+          const rec = this.bindings.ensurePeerRecord(pubKeyB64);
+          rec.webrtcAudio = foldWebrtcAudioPoll(rec.webrtcAudio, audio, connInfo.connectionId);
         }
       } catch (e) {
         // getStats may fail if connection was already closed

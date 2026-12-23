@@ -258,15 +258,18 @@ export type SimpleEventType =
   // then the worst 2 s poll in it; `sil` the percent concealed as
   // silence (part of `conc`); `jb` the average jitter-buffer delay (ms)
   // of the samples played in the window; `rlvl` the mean level of their
-  // audio as received, `tlvl` the mean level of the microphone we send
-  // them, then its lowest 2 s poll (whole dBFS, `-inf` = digital
-  // silence); `smp` the received and concealed sample counts, cumulative
-  // for the connection. High `conc` with a full `rxpk` rate is playout;
-  // `-inf` or a low `tlvl` while packets flow is our microphone. Levels
-  // come from `totalAudioEnergy`/`totalSamplesDuration`, not the
-  // instantaneous `audioLevel`. A field the browser does not report reads
-  // `-`, and the part is absent until a poll on the current connection
-  // read an audio report.
+  // audio as received, `tlvl` the mean level of the audio track we send
+  // them (the microphone, or the system-audio mix during a share), then
+  // its lowest 2 s poll (whole dBFS, `-inf` = digital silence); `smp` the
+  // received and concealed sample counts, cumulative for the connection.
+  // High `conc` with a full `rxpk` rate is playout. `-inf` or a low `tlvl`
+  // while packets flow is our sent track, but a muted microphone may read
+  // the same and the record does not carry our mute state: read it
+  // against the `MyAudioOff`/`MyAudioOn` events. Levels come from
+  // `totalAudioEnergy`/`totalSamplesDuration`, not the instantaneous
+  // `audioLevel`. A field the browser does not report reads `-`. The part
+  // appears only while WebRTC carries the link, and only once a poll of
+  // the slot's current connection read an audio report.
   // `late=p50/p90/p99` is the spread of packet lateness in the window
   // (`lateMax` is its worst), for sizing the playout buffer.
   // `vtx unacked=<bytes>/<window> allow= ceil= ph=` is our filmstrip

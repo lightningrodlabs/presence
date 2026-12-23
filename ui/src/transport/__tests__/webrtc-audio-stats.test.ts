@@ -122,6 +122,18 @@ describe('windowWebrtcAudio', () => {
       sample({ samples: 200_000 }, null),
       { concealPct: null, silentPct: null, jbMs: null, rxLevelDb: null, txLevelDb: null },
     ],
+    [
+      // A replaced track can reset the energy while the duration is
+      // already past the previous value (review, 2026-12-22): any counter
+      // that went back starts the window from zero, or the clamp reads a
+      // live microphone as -inf.
+      'a counter that went back while its base went forward counts from zero',
+      sample(
+        { samples: 200_000, concealed: 6_000, silentConcealed: 1_500, jbDelayS: 7_000, jbEmitted: 200_000, energy: 0.5 + 10 * 1e-4, durationS: 60 },
+        { energy: 60 * 1e-2, durationS: 60 },
+      ),
+      { concealPct: 5, silentPct: 1, jbMs: 60, rxLevelDb: -40, txLevelDb: -20 },
+    ],
   ])('%s', (_what, cur, expected) => {
     expect(windowWebrtcAudio(prev, cur)).toEqual(expected);
   });
@@ -144,9 +156,9 @@ describe('the record window and its peaks (foldWebrtcAudioPoll, takeWebrtcAudioR
     );
 
   it('the window figure dilutes a burst; the max per poll keeps it', () => {
-    let state = foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2));
-    state = foldWebrtcAudioPoll(state, poll(2, 48_000, 4e-2));
-    state = foldWebrtcAudioPoll(state, poll(3, 48_000, 4e-2));
+    let state = foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2), 'c1');
+    state = foldWebrtcAudioPoll(state, poll(2, 48_000, 4e-2), 'c1');
+    state = foldWebrtcAudioPoll(state, poll(3, 48_000, 4e-2), 'c1');
     const { record } = takeWebrtcAudioRecord(state);
     expect(record).toEqual({
       concealPct: 16.7, // 48000 / 288000
@@ -162,10 +174,10 @@ describe('the record window and its peaks (foldWebrtcAudioPoll, takeWebrtcAudioR
   });
 
   it('a record starts the next window and clears the peaks', () => {
-    let state = foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2));
-    state = foldWebrtcAudioPoll(state, poll(2, 48_000, 4e-2));
+    let state = foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2), 'c1');
+    state = foldWebrtcAudioPoll(state, poll(2, 48_000, 4e-2), 'c1');
     state = takeWebrtcAudioRecord(state).next;
-    state = foldWebrtcAudioPoll(state, poll(3, 48_000, 6e-2));
+    state = foldWebrtcAudioPoll(state, poll(3, 48_000, 6e-2), 'c1');
     expect(takeWebrtcAudioRecord(state).record).toEqual({
       concealPct: 0,
       concealMaxPct: 0,
@@ -179,8 +191,29 @@ describe('the record window and its peaks (foldWebrtcAudioPoll, takeWebrtcAudioR
     });
   });
 
+  it('a poll of another connection starts over: no window or peak spans two connections', () => {
+    let state = foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2), 'c1');
+    state = foldWebrtcAudioPoll(state, poll(2, 48_000, 0), 'c1');
+    state = takeWebrtcAudioRecord(state).next;
+    state = foldWebrtcAudioPoll(state, poll(3, 48_000, 6e-2), 'c1');
+    // The new connection's counters are already past the old ones.
+    state = foldWebrtcAudioPoll(state, poll(4, 0, 8e-2), 'c2');
+    expect(state.connectionId).toBe('c2');
+    expect(takeWebrtcAudioRecord(state).record).toEqual({
+      concealPct: 0,
+      concealMaxPct: 0,
+      silentPct: 0,
+      jbMs: 50,
+      rxLevelDb: -40,
+      txLevelDb: -20,
+      txLevelMinDb: -20,
+      samples: 384_000,
+      concealed: 0,
+    });
+  });
+
   it('no poll since the last record: the window figures are absent, not 0', () => {
-    const state = takeWebrtcAudioRecord(foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2))).next;
+    const state = takeWebrtcAudioRecord(foldWebrtcAudioPoll(undefined, poll(1, 0, 2e-2), 'c1')).next;
     const { record } = takeWebrtcAudioRecord(state);
     expect(record.concealPct).toBeNull();
     expect(record.concealMaxPct).toBeNull();

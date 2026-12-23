@@ -4146,10 +4146,17 @@ export class StreamsStore {
     const srx = screenFilmstripController.signalsVideoStats.get(peer);
     const rtc = this.webrtcSendFor(peer);
     // Takes the window: the next record starts from this poll
-    // (`takeWebrtcAudioRecord`, transport/webrtc-audio-stats.ts).
+    // (`takeWebrtcAudioRecord`, transport/webrtc-audio-stats.ts). Only
+    // while WebRTC carries the link, like `rtc` (webrtcSendFor), and only
+    // for the connection the slot holds now: counters of a replaced
+    // connection are not this link's.
     const audioState = this._peerRecords.get(peer)?.webrtcAudio;
     let rtcAudio: WebrtcAudioRecord | null = null;
-    if (audioState) {
+    if (
+      audioState &&
+      stats.carrier === 'webrtc' &&
+      audioState.connectionId === get(this._openConnections)[peer]?.connectionId
+    ) {
       const taken = takeWebrtcAudioRecord(audioState);
       rtcAudio = taken.record;
       this._ensurePeerRecord(peer).webrtcAudio = taken.next;

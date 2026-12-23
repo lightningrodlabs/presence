@@ -4884,6 +4884,68 @@ describe('the periodic stats record (2026-11-23)', () => {
     expect(store._peerRecord(peerA)?.webrtcAudio).toBeUndefined();
   });
 
+  describe('the audio part belongs to the current WebRTC connection only (review, 2026-12-22)', () => {
+    const audioStats = (n: number) => ({
+      raw: new Map<string, object>([
+        ['in', {
+          type: 'inbound-rtp', kind: 'audio', bytesReceived: n,
+          totalSamplesReceived: n * 96_000, concealedSamples: 10,
+          totalAudioEnergy: n * 2e-4, totalSamplesDuration: n * 2,
+        }],
+      ]) as unknown as RTCStatsReport,
+    });
+
+    it('a connection replaced with no event leaves no audio part on later records', async () => {
+      const { store, clock, logger, transports } = makeStarted();
+      const media = transports.media!;
+      let n = 1;
+      media.getStats = async () => audioStats(n);
+      store._knownAgents.set(knownFresh(clock, peerA));
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      await store.trackHealth.checkTrackHealth();
+      // Control: while conn-1 is connected the record has the part.
+      for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+        store._knownAgents.set(knownFresh(clock, peerA));
+        clock.advance(PING_INTERVAL);
+        n += 1;
+        await store.trackHealth.checkTrackHealth();
+      }
+      { const all = statsEvents(logger, 'CarrierStats'); expect(all[all.length - 1].detail).toContain('| rtca '); }
+      // The transport replaces the FSM underneath us.
+      media.emitPhase(peerA, 'conn-2', 'signaling');
+      const before = statsEvents(logger, 'CarrierStats').length;
+      for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+        store._knownAgents.set(knownFresh(clock, peerA));
+        clock.advance(PING_INTERVAL);
+        await store.trackHealth.checkTrackHealth();
+      }
+      const after = statsEvents(logger, 'CarrierStats').slice(before);
+      expect(after.length).toBeGreaterThanOrEqual(1);
+      for (const e of after) expect(e.detail).not.toContain('rtca');
+    });
+
+    it('a poll whose stats arrive after the close writes nothing', async () => {
+      const { store, clock, logger, transports } = makeStarted();
+      const media = transports.media!;
+      let release!: () => void;
+      media.getStats = () => new Promise(resolve => { release = () => resolve(audioStats(5)); });
+      store._knownAgents.set(knownFresh(clock, peerA));
+      media.emitPhase(peerA, 'conn-1', 'signaling');
+      media.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      const poll = store.trackHealth.checkTrackHealth();
+      media.emitPhase(peerA, 'conn-1', 'closed', 'connected');
+      release();
+      await poll;
+      expect(store._peerRecord(peerA)?.webrtcAudio).toBeUndefined();
+      for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+        store._knownAgents.set(knownFresh(clock, peerA));
+        clock.advance(PING_INTERVAL);
+      }
+      for (const e of statsEvents(logger, 'CarrierStats')) expect(e.detail).not.toContain('rtca');
+    });
+  });
+
   it('the screen send record follows the screen carrier, not the media carrier', () => {
     const { store, clock, transports } = makeStarted();
     const media = transports.media!;

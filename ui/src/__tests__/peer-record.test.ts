@@ -18,6 +18,7 @@ function fullRecord(): PeerRecord {
     refreshRequestsSent: 15,
     lastLossCounters: { received: 21, lost: 22 },
     webrtcAudio: {
+      connectionId: 'conn-x',
       last: { rx: null, tx: { energy: 1, durationS: 2 } },
       atRecord: null, concealMaxPct: 3, txLevelMinDb: -40,
     },

@@ -82,6 +82,9 @@ export type WebrtcAudioRecord = WebrtcAudioWindow & {
 /** Per peer, in `PeerRecord.webrtcAudio`: the last poll, the poll the
  *  last record was taken at, and the window's peaks. */
 export type WebrtcAudioState = {
+  /** The connection the counters came from: a poll of another one starts
+   *  a new state, so no window or peak spans two connections. */
+  connectionId: string;
   last: WebrtcAudioSample;
   atRecord: WebrtcAudioSample | null;
   concealMaxPct: number | null;
@@ -114,9 +117,10 @@ export function summarizeWebrtcAudio(reports: WebrtcAudioStatsReportLike[]): Web
 }
 
 /**
- * Deltas of a group of counters over a window. The group's base counter
- * decides freshness once for the group: with no previous value, or one
- * above the current (a new peer connection), the window is the current
+ * Deltas of a group of counters over a window. Freshness is decided once
+ * for the group: with no previous base, or any counter of the group below
+ * its previous value (a new peer connection, or a replaced track that
+ * reset some counters while the base moved on), the window is the current
  * totals. Returns null when the base is absent.
  */
 function deltas(
@@ -125,7 +129,11 @@ function deltas(
   pairs: Array<[number | null | undefined, number | null]>,
 ): { base: number; values: Array<number | null> } | null {
   if (curBase === null) return null;
-  const fresh = prevBase === null || prevBase === undefined || curBase < prevBase;
+  const fresh =
+    prevBase === null ||
+    prevBase === undefined ||
+    curBase < prevBase ||
+    pairs.some(([p, c]) => p !== null && p !== undefined && c !== null && c < p);
   return {
     base: fresh ? curBase : curBase - prevBase,
     values: pairs.map(([p, c]) => {
@@ -181,9 +189,15 @@ const maxOf = (a: number | null, b: number | null) => (a === null ? b : b === nu
 const minOf = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
 
 /** One poll: keeps the sample and folds the poll's window into the peaks. */
-export function foldWebrtcAudioPoll(state: WebrtcAudioState | undefined, sample: WebrtcAudioSample): WebrtcAudioState {
+export function foldWebrtcAudioPoll(
+  prior: WebrtcAudioState | undefined,
+  sample: WebrtcAudioSample,
+  connectionId: string,
+): WebrtcAudioState {
+  const state = prior?.connectionId === connectionId ? prior : undefined;
   const w = windowWebrtcAudio(state?.last ?? null, sample);
   return {
+    connectionId,
     last: sample,
     atRecord: state?.atRecord ?? null,
     concealMaxPct: maxOf(state?.concealMaxPct ?? null, w.concealPct),
@@ -202,7 +216,7 @@ export function takeWebrtcAudioRecord(state: WebrtcAudioState): { record: Webrtc
       samples: state.last.rx?.samples ?? null,
       concealed: state.last.rx?.concealed ?? null,
     },
-    next: { last: state.last, atRecord: state.last, concealMaxPct: null, txLevelMinDb: null },
+    next: { connectionId: state.connectionId, last: state.last, atRecord: state.last, concealMaxPct: null, txLevelMinDb: null },
   };
 }
 
