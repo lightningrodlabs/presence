@@ -56,6 +56,7 @@ import {
   type OwnWebrtcSend,
   type WebrtcSendStats,
 } from './transport/webrtc-send-stats';
+import { takeWebrtcAudioRecord, type WebrtcAudioRecord } from './transport/webrtc-audio-stats';
 import { decideSignalsMediaCadence } from '@lightningrodlabs/signals-media';
 import type { SignalsMediaCadence } from '@lightningrodlabs/signals-media';
 import type { PeerStats } from './transport/carrier-stats-policy';
@@ -4144,6 +4145,22 @@ export class StreamsStore {
     // signals (no connected incoming screen slot).
     const srx = screenFilmstripController.signalsVideoStats.get(peer);
     const rtc = this.webrtcSendFor(peer);
+    // Takes the window: the next record starts from this poll
+    // (`takeWebrtcAudioRecord`, transport/webrtc-audio-stats.ts). Only
+    // while WebRTC carries the link, like `rtc` (webrtcSendFor), and only
+    // for the connection the slot holds now: counters of a replaced
+    // connection are not this link's.
+    const audioState = this._peerRecords.get(peer)?.webrtcAudio;
+    let rtcAudio: WebrtcAudioRecord | null = null;
+    if (
+      audioState &&
+      stats.carrier === 'webrtc' &&
+      audioState.connectionId === get(this._openConnections)[peer]?.connectionId
+    ) {
+      const taken = takeWebrtcAudioRecord(audioState);
+      rtcAudio = taken.record;
+      this._ensurePeerRecord(peer).webrtcAudio = taken.next;
+    }
     return {
       carrier: stats.carrier,
       rttMs: sigRtt && sigRtt.rttMs !== null ? sigRtt.rttMs : stats.rttMs,
@@ -4191,6 +4208,7 @@ export class StreamsStore {
             received: this._peerRecords.get(peer)?.lastLossCounters ?? null,
           }
         : null,
+      rtcAudio,
       bytes: this.signalsTraffic.peerTotals(peer),
     };
   }

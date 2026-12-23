@@ -34,6 +34,7 @@ import {
   STALE_CYCLES_REFRESH_THRESHOLD,
 } from './transport/track-health-policy';
 import type { RtcStatsReportLike } from './transport/track-health-policy';
+import { foldWebrtcAudioPoll, summarizeWebrtcAudio } from './transport/webrtc-audio-stats';
 
 export type TrackHealthBindings = {
   /** deps.transportFactory('media', …), late-bound (constructed in
@@ -266,6 +267,19 @@ export class TrackHealthMonitor {
             const exhaustive: never = decision;
             void exhaustive;
           }
+        }
+
+        // Whether the audio was audible, for the stats record
+        // (webrtc-audio-stats.ts): this poll's counters and the worst poll
+        // since the last record. Reporting only, so it runs after every
+        // decision above. Written only while the slot is still the connected
+        // connectionId the stats came from: the slot may have been replaced
+        // or closed during the getStats await (as `setRelayed` checks).
+        const audio = summarizeWebrtcAudio(reports);
+        const slotNow = this.bindings.openConnections()[pubKeyB64];
+        if (audio && slotNow?.connected && slotNow.connectionId === connInfo.connectionId) {
+          const rec = this.bindings.ensurePeerRecord(pubKeyB64);
+          rec.webrtcAudio = foldWebrtcAudioPoll(rec.webrtcAudio, audio, connInfo.connectionId);
         }
       } catch (e) {
         // getStats may fail if connection was already closed

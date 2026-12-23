@@ -239,7 +239,8 @@ export type SimpleEventType =
   // present peer every `carrierStatsLogIntervalMs`. `detail` is
   // `formatPeerStats`: the link (`carrier rtt jit miss|loss`), then for a
   // signals peer `arx` (their voice reaching us), `atx` (ours reaching
-  // them), `vrx`/`vtx` (filmstrip), for a WebRTC peer `rtc`, then `bytes`.
+  // them), `vrx`/`vtx` (filmstrip), for a WebRTC peer `rtc` and `rtca`,
+  // then `bytes`.
   // Counters are cumulative (voice: per capture session `ep`); `…Max`
   // fields are the worst in the window. A receiver's `arx prim` against
   // the sender's `atx sent` for the same `ep` is what was lost in transit.
@@ -249,6 +250,29 @@ export type SimpleEventType =
   // `rxpk=received/lost` (WebRTC) is cumulative for the connection: the
   // link's `loss=` is the last 2 s poll, so take a window's loss from two
   // records of `rxpk`.
+  // `rtca conc=<window>/<max> sil= jb= rlvl= tlvl=<window>/<min>
+  // smp=<samples>/<concealed>` (WebRTC, 2026-12-22,
+  // `transport/webrtc-audio-stats.ts`) says whether their audio was
+  // audible to us and whether ours had sound: `conc` is the percent of
+  // received samples the receiver concealed over the record's window,
+  // then the worst 2 s poll in it; `sil` the percent concealed as
+  // silence (part of `conc`); `jb` the average jitter-buffer delay (ms)
+  // of the samples played in the window; `rlvl` the mean level of their
+  // audio as received, `tlvl` the mean level of the audio track we send
+  // them (the microphone, or the system-audio mix during a share), then
+  // its lowest 2 s poll (whole dBFS, `-inf` = digital silence); `smp` the
+  // received and concealed sample counts, cumulative for the current
+  // RTCPeerConnection (they restart when the transport rebuilds it).
+  // A muted peer still sends near-silent packets, which read about
+  // `rlvl=-90`, not `-inf` (observed in Chromium 2026-12-22). High `conc` with a full `rxpk` rate is playout. `-inf` or a low `tlvl`
+  // while packets flow is our sent track, but a muted microphone may read
+  // the same and the record does not carry our mute state: read it
+  // against the `MyAudioOff`/`MyAudioOn` events. Levels come from
+  // `totalAudioEnergy`/`totalSamplesDuration`, not the instantaneous
+  // `audioLevel`. A field the browser does not report reads `-`, and so
+  // does a value whose counter reset inside the window. The part
+  // appears only while WebRTC carries the link, and only once a poll of
+  // the slot's current connection read an audio report.
   // `late=p50/p90/p99` is the spread of packet lateness in the window
   // (`lateMax` is its worst), for sizing the playout buffer.
   // `vtx unacked=<bytes>/<window> allow= ceil= ph=` is our filmstrip

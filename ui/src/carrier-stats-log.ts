@@ -24,6 +24,7 @@ import type { LoopLag } from './loop-lag';
 import { formatTrafficTotals, type TrafficTotals } from './signals-traffic';
 import type { TargetLinkPhase, VoiceRxCounters } from '@lightningrodlabs/signals-media';
 import type { OwnWebrtcSend, SendLimitation } from './transport/webrtc-send-stats';
+import { formatLevelDb, type WebrtcAudioRecord } from './transport/webrtc-audio-stats';
 import type { SeatNetwork } from './network-stats';
 
 /**
@@ -63,7 +64,10 @@ export function carrierStatsLogIntervalMs(peers: number, screenOverSignals = fal
  *     queued to them against their ack window.
  *   - `screenRx` / `screenTx` (`srx` / `stx`): the same two, for the
  *     screen filmstrip; present only while a screen goes over signals.
- * WebRTC section (carrier `webrtc` only): `rtc`, what we send them.
+ * WebRTC section (carrier `webrtc` only): `rtc`, what we send them, and
+ * `rtcAudio` (`rtca`), whether the audio was audible: the receiver's
+ * concealment, jitter-buffer delay and received level, and the level of
+ * the microphone we send them (`webrtc-audio-stats.ts`).
  * `bytes`: signals characters to and from them, cumulative; pings and
  * module state ride signals on either carrier.
  */
@@ -115,6 +119,10 @@ export type PeerStatsRecord = {
      *  wave 2026-11-26). Null before the first poll. */
     received: { received: number; lost: number } | null;
   } | null;
+  /** Window figures and peaks since the previous record, from the 2 s
+   *  WebRTC stats poll. Null when no poll has read an audio report on
+   *  the current connection. */
+  rtcAudio: WebrtcAudioRecord | null;
   bytes: { txBytes: number; rxBytes: number };
 };
 
@@ -214,6 +222,14 @@ export function formatPeerStats(r: PeerStatsRecord): string {
       ` rloss=${v(x.remoteLossPercent)} rjit=${v(x.remoteJitterMs)}` +
       (x.limitation ? ` lim=${x.limitation}` : '') +
       (x.received ? ` rxpk=${x.received.received}/${x.received.lost}` : ''),
+    );
+  }
+  if (r.rtcAudio) {
+    const a = r.rtcAudio;
+    parts.push(
+      `rtca conc=${v(a.concealPct)}/${v(a.concealMaxPct)} sil=${v(a.silentPct)} jb=${v(a.jbMs)}` +
+      ` rlvl=${formatLevelDb(a.rxLevelDb)} tlvl=${formatLevelDb(a.txLevelDb)}/${formatLevelDb(a.txLevelMinDb)}` +
+      ` smp=${v(a.samples)}/${v(a.concealed)}`,
     );
   }
   parts.push(`bytes tx=${r.bytes.txBytes} rx=${r.bytes.rxBytes}`);
