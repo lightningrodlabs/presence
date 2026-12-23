@@ -5001,6 +5001,51 @@ describe('diagnostic sharing (2026-12-22)', () => {
     expect(logger.customMessages.some(l => l.includes('not shared by'))).toBe(true);
   });
 
+  it('a refusal with an unknown reason is logged with a fixed text, never the peer\'s value (review of PR #72)', async () => {
+    // A peer sets `declined`; before, its raw value, of any length, went
+    // into our stored log, which reaches other peers in our answers.
+    const { store, bus, logger } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    const hostile = 'x'.repeat(100_000);
+    for (const declined of [hostile, { nested: hostile }, 42]) {
+      await bus.deliver(
+        message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+          fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1, declined,
+        })),
+      );
+    }
+    const lines = logger.customMessages.filter(l => l.includes('not shared by'));
+    expect(lines).toEqual(Array(3).fill(`Diagnostic logs not shared by [${peerA.slice(0, 8)}]: unknown reason`));
+    expect(Object.keys(get(store._declinedDiagnosticRequests))).toEqual([peerA]);
+  });
+
+  it('the known reason is named in the log line (control for the fixed text)', async () => {
+    const { store, bus, logger } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    await bus.deliver(
+      message(peerAKey, 'DiagnosticResponse', JSON.stringify({
+        fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1, declined: 'sharing-off',
+      })),
+    );
+    expect(logger.customMessages).toContain(`Diagnostic logs not shared by [${peerA.slice(0, 8)}]: sharing-off`);
+  });
+
+  it('a peer\'s last answer decides: never both received and declined (review of PR #72)', async () => {
+    const { store, bus } = makeStarted();
+    await store.requestDiagnosticLogs(peerA);
+    const logs = JSON.stringify({ fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 1 });
+    const refusal = JSON.stringify({
+      fromAgent: peerA, sessionId: 's', agentEvents: [], customLogs: [], generatedAt: 2, declined: 'sharing-off',
+    });
+    await bus.deliver(message(peerAKey, 'DiagnosticResponse', logs));
+    await bus.deliver(message(peerAKey, 'DiagnosticResponse', refusal));
+    expect(Object.keys(get(store._receivedDiagnosticLogs))).toEqual([]);
+    expect(Object.keys(get(store._declinedDiagnosticRequests))).toEqual([peerA]);
+    await bus.deliver(message(peerAKey, 'DiagnosticResponse', logs));
+    expect(Object.keys(get(store._receivedDiagnosticLogs))).toEqual([peerA]);
+    expect(Object.keys(get(store._declinedDiagnosticRequests))).toEqual([]);
+  });
+
   it('the merged export names our build, each answering peer\'s build, and who declined', async () => {
     const { store, bus } = makeStarted();
     await store.requestDiagnosticLogs();

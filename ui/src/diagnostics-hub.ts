@@ -555,11 +555,21 @@ export class DiagnosticsHub {
         return;
       }
       const snapshot = parsedSnapshot.value;
+      // Any `declined` value is a refusal. The peer's last answer decides,
+      // so a peer is never both received and declined.
       const declined = snapshot.declined !== undefined;
+      const without = <T>(curr: Record<string, T>): Record<string, T> => {
+        if (!(pubkeyB64 in curr)) return curr;
+        const next = { ...curr };
+        delete next[pubkeyB64];
+        return next;
+      };
       if (declined) {
         this._declinedDiagnosticRequests.update(current => ({ ...current, [pubkeyB64]: true }));
+        this._receivedDiagnosticLogs.update(without);
       } else {
         this._receivedDiagnosticLogs.update(current => ({ ...current, [pubkeyB64]: snapshot }));
+        this._declinedDiagnosticRequests.update(without);
       }
       this._pendingDiagnosticRequests.update(curr => {
         const next = { ...curr };
@@ -574,7 +584,11 @@ export class DiagnosticsHub {
       });
       if (declined) {
         this.bindings.logger.logCustomMessage(
-          `Diagnostic logs not shared by [${pubkeyB64.slice(0, 8)}]: ${snapshot.declined}`
+          // A fixed text: the peer's value never reaches our stored log,
+          // which we send to other peers.
+          `Diagnostic logs not shared by [${pubkeyB64.slice(0, 8)}]: ${
+            snapshot.declined === 'sharing-off' ? 'sharing-off' : 'unknown reason'
+          }`
         );
         return;
       }
