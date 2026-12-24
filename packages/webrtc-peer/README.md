@@ -151,9 +151,18 @@ Minimal. The wire format is a small `SignalMessage` JSON envelope (`offer` |
   polite/impolite roles. Identity is your transport's job.
 - **Agent-to-agent delivery.** No broadcast required. The library only ever
   sends to one peer at a time.
-- **Best-effort, not exactly-once.** The library tolerates loss, reordering and
-  duplicates. A connection-scoped `peerSessionId` filters stale signals from
-  previous peer sessions.
+- **Best-effort, not exactly-once.** The library is built for a channel that
+  loses, reorders and duplicates signals. A connection-scoped `peerSessionId`
+  filters stale signals from previous peer sessions, a candidate that
+  overtakes its offer is kept for it, an offer that gets no answer is sent
+  again, an offer already answered gets the same answer again, and an old
+  offer or an answer to another offer is dropped. Descriptions are told
+  apart by the session id and version of their SDP origin line; the library
+  adds one member, `re`, to an answer. It carries no per-signal sequence
+  number, so candidates within one peer session are not ordered.
+  If your remotes can run 0.5.1 or earlier, pass `offerResend` and answer
+  from what each remote declares: those versions can mishandle a second
+  copy of an offer.
 
 You do **not** need:
 - A reliable ordered channel.

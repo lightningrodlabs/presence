@@ -116,11 +116,23 @@ export const CAP_VOICE_BATCH = 'voice-batch-v1';
  *  D5. */
 export const CAP_SCREEN_FILMSTRIP = 'screen-filmstrip-v1';
 
+/** The peer's build answers an SDP offer it has already answered with the
+ *  same answer again, and changes nothing else (the repeat rule,
+ *  `_answered` in `packages/webrtc-peer/src/rtc-peer.ts`). NOT a
+ *  signal-type gate. It selects the remotes an unanswered offer is sent
+ *  to again (`offerResend`, wired in `StreamsStore._startTransports` for
+ *  the media and both screen-share transports): a build without the rule
+ *  can take the second copy of an offer for a collision and roll back an
+ *  offer of its own that we already applied. Unknown caps mean no
+ *  resend. */
+export const CAP_OFFER_REPEAT = 'offer-repeat-v1';
+
 export type WireCap =
   | typeof CAP_SDP_FSM
   | typeof CAP_SDP_FSM_SCREEN
   | typeof CAP_VOICE_BATCH
-  | typeof CAP_SCREEN_FILMSTRIP;
+  | typeof CAP_SCREEN_FILMSTRIP
+  | typeof CAP_OFFER_REPEAT;
 
 /** The capabilities this build declares in its conversation payload
  *  (`ConversationPayload.caps`). A future wire feature adds a string here —
@@ -130,6 +142,7 @@ export const WIRE_CAPS = [
   CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
   CAP_SCREEN_FILMSTRIP,
+  CAP_OFFER_REPEAT,
 ] as const satisfies readonly WireCap[];
 
 // ---------------------------------------------------------------------------

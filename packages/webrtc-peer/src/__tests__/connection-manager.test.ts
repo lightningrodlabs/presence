@@ -15,6 +15,7 @@ function createManager(options: {
   agentId?: string;
   signalingChannel?: FakeSignalingChannel;
   reconnectPolicy?: ConnectionManagerOptions['reconnectPolicy'];
+  offerResend?: ConnectionManagerOptions['offerResend'];
 } = {}) {
   const channel = options.signalingChannel ?? new FakeSignalingChannel();
   const agentId = options.agentId ?? 'agent-aaa';
@@ -25,6 +26,7 @@ function createManager(options: {
     signaling: channel.createAdapter(agentId),
     onTransition: (entry) => transitionLog.push(entry),
     ...(options.reconnectPolicy ? { reconnectPolicy: options.reconnectPolicy } : {}),
+    ...(options.offerResend ? { offerResend: options.offerResend } : {}),
     createPeerConnection: (config) => {
       return new MockRTCPeerConnection(config) as unknown as RTCPeerConnection;
     },
@@ -103,6 +105,42 @@ describe('ConnectionManager', () => {
       manager.ensureConnection('agent-bbb');
       // No new transitions
       expect(transitionLog.length).toBe(countBefore);
+    });
+  });
+
+  describe('offerResend (the host decides per remote)', () => {
+    const offersTo = (channel: FakeSignalingChannel, to: string) =>
+      channel.messageLog.filter(e => e.to === to && (e.message as any).data?.type === 'offer');
+
+    it('asks about the remote of each connection, at each resend', async () => {
+      const allowed = new Set<string>(['agent-ccc']);
+      const asked: string[] = [];
+      const { manager, channel } = createManager({
+        agentId: 'agent-zzz', // impolite toward both
+        offerResend: remote => { asked.push(remote); return allowed.has(remote); },
+      });
+      manager.ensureConnection('agent-bbb');
+      manager.ensureConnection('agent-ccc');
+      await vi.advanceTimersByTimeAsync(5);
+      expect(offersTo(channel, 'agent-bbb')).toHaveLength(1);
+      expect(offersTo(channel, 'agent-ccc')).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(offersTo(channel, 'agent-bbb')).toHaveLength(1);
+      expect(offersTo(channel, 'agent-ccc')).toHaveLength(2);
+      expect(new Set(asked)).toEqual(new Set(['agent-bbb', 'agent-ccc']));
+
+      allowed.add('agent-bbb'); // its capability arrived
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(offersTo(channel, 'agent-bbb')).toHaveLength(2);
+    });
+
+    it('without the option every unanswered offer is resent', async () => {
+      const { manager, channel } = createManager({ agentId: 'agent-zzz' });
+      manager.ensureConnection('agent-bbb');
+      await vi.advanceTimersByTimeAsync(5);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(offersTo(channel, 'agent-bbb')).toHaveLength(2);
     });
   });
 

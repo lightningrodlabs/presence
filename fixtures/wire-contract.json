@@ -65,7 +65,8 @@
     "sdp-fsm",
     "sdp-fsm-screen",
     "voice-batch-v1",
-    "screen-filmstrip-v1"
+    "screen-filmstrip-v1",
+    "offer-repeat-v1"
   ],
   "conversationPayload": {
     "writes": [

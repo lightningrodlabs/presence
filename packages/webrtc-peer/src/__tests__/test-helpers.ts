@@ -17,6 +17,8 @@ import type {
 
 type MockEventHandler = (...args: any[]) => void;
 
+let mockSessionCounter = 0;
+
 /**
  * Minimal mock of RTCPeerConnection for unit testing.
  * Allows tests to trigger state changes and verify behavior.
@@ -56,12 +58,25 @@ export class MockRTCPeerConnection {
   private _pendingCandidates: RTCIceCandidateInit[] = [];
 
   // Spies for verification
+  /**
+   * Like a browser, every description this pc makes carries an `o=` line
+   * with one session id for the pc's life and a version that rises with
+   * each offer or answer. The library orders remote descriptions by it
+   * (`sdpOrigin`, rtc-peer.ts); a mock without it leaves those rules
+   * unexercised.
+   */
+  readonly sessionId = String(++mockSessionCounter * 1000003);
+  private _sessionVersion = 1;
+  private _origin(): string {
+    return `v=0\r\no=- ${this.sessionId} ${++this._sessionVersion} IN IP4 127.0.0.1\r\ns=-\r\n`;
+  }
+
   createOffer = vi.fn(async (_options?: RTCOfferOptions): Promise<RTCSessionDescriptionInit> => {
-    return { type: 'offer', sdp: `mock-offer-sdp-${Date.now()}` };
+    return { type: 'offer', sdp: `${this._origin()}mock-offer-sdp-${Date.now()}` };
   });
 
   createAnswer = vi.fn(async (): Promise<RTCSessionDescriptionInit> => {
-    return { type: 'answer', sdp: `mock-answer-sdp-${Date.now()}` };
+    return { type: 'answer', sdp: `${this._origin()}mock-answer-sdp-${Date.now()}` };
   });
 
   setLocalDescription = vi.fn(async (desc?: RTCSessionDescriptionInit) => {
@@ -243,8 +258,20 @@ export class MockRTCPeerConnection {
     this._fireEvent('icegatheringstatechange');
   }
 
-  /** Simulate receiving an ICE candidate */
+  /**
+   * Simulate receiving an ICE candidate. Like a browser, the candidate is
+   * also written into `localDescription`: its text is not stable while
+   * gathering runs. A mock whose description never changed let a resend
+   * rule that compared description text pass every unit test and never
+   * fire in Chromium (2026-12-23).
+   */
   simulateIceCandidate(candidate: RTCIceCandidateInit | null) {
+    if (candidate?.candidate && this.localDescription) {
+      this.localDescription = {
+        type: this.localDescription.type,
+        sdp: `${this.localDescription.sdp}\r\na=${candidate.candidate}`,
+      } as RTCSessionDescription;
+    }
     this._fireEvent('icecandidate', { candidate });
   }
 

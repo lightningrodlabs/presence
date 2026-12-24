@@ -35,6 +35,7 @@ import { SIGNALS_SILENCE_VIDEO_MS,
   SIGNALS_RTT_DEGRADED_MS,
 } from '@lightningrodlabs/signals-media';
 import {
+  CAP_OFFER_REPEAT,
   CAP_SCREEN_FILMSTRIP,
   CAP_SDP_FSM,
   CAP_SDP_FSM_SCREEN,
@@ -945,6 +946,28 @@ describe('caps-unknown vs lacks-cap — the D2 join-race fix (Task 4)', () => {
     expect(
       logger.customMessages.some(m => m.includes('lacks sdp-fsm capability'))
     ).toBe(false);
+  });
+
+  // 2026-12-23: an unanswered SDP offer is sent again only to a peer whose
+  // build answers a repeated offer without touching its own negotiation.
+  it('offerResend: all three transports ask the peer\'s declared offer-repeat capability', () => {
+    const { store, clock, transports } = makeStarted();
+    const ask = () =>
+      (['media', 'screen-share-out', 'screen-share-in'] as const).map(purpose =>
+        transports[purpose]!.options.offerResend!(peerA),
+      );
+    expect(ask()).toEqual([false, false, false]); // no payload yet
+    store._peerModuleStates.set({
+      [peerA]: { conversation: conversationEnvelope(clock, { caps: ['sdp-fsm', 'sdp-fsm-screen'] }) },
+    });
+    expect(ask()).toEqual([false, false, false]); // a build before the rule
+    store._peerModuleStates.set({
+      [peerA]: {
+        conversation: conversationEnvelope(clock, { caps: ['sdp-fsm', CAP_OFFER_REPEAT] }),
+      },
+    });
+    expect(ask()).toEqual([true, true, true]);
+    expect(WIRE_CAPS).toContain(CAP_OFFER_REPEAT); // and this build declares it
   });
 
   // 2026-12-20 five-seat call: the drop above cost each affected join the
