@@ -23,7 +23,10 @@ class FakeTrack {
 
 const DEVICES = ['default-cam', 'second-cam'];
 
+let calls: MediaTrackConstraints[];
+
 const getUserMedia = async ({ video }: { video: MediaTrackConstraints }) => {
+  calls.push(video);
   const asked = video.deviceId as { exact?: string } | string | undefined;
   const exact = typeof asked === 'object' ? asked?.exact : undefined;
   if (exact !== undefined && !DEVICES.includes(exact)) throw new Error('OverconstrainedError');
@@ -45,6 +48,7 @@ function makeSource() {
 
 beforeEach(() => {
   deviceId = undefined;
+  calls = [];
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
 });
 afterEach(() => {
@@ -72,5 +76,41 @@ describe('CameraSource device request', () => {
     const cam = makeSource();
     await cam.acquire({ id: 'webrtc' });
     expect(cam.track?.getSettings().deviceId).toBe('default-cam');
+    expect('deviceId' in calls[0]).toBe(false);
+  });
+});
+
+// With an exact id, a chosen camera that is gone (unplugged) rejects the
+// open, where a bare id let the engine open another camera.
+describe('CameraSource: the chosen camera is gone', () => {
+  it('a first open falls back to the default camera, which becomes the selection', async () => {
+    const cam = makeSource();
+    await cam.changeDevice('unplugged-cam');
+    const h = await cam.acquire({ id: 'webrtc' });
+    expect(h).not.toBeNull();
+    expect(cam.track?.getSettings().deviceId).toBe('default-cam');
+    expect(deviceId).toBe('default-cam');
+    expect(cam.lifecycle.state).toBe('live');
+  });
+
+  it('a reopen falls back to the default camera, which becomes the selection', async () => {
+    const cam = makeSource();
+    await cam.acquire({ id: 'webrtc' });
+    await cam.changeDevice('second-cam');
+    deviceId = 'unplugged-cam'; // the chosen camera went away
+    expect(await cam.reopen()).toBe(true);
+    expect(cam.track?.getSettings().deviceId).toBe('default-cam');
+    expect(deviceId).toBe('default-cam');
+  });
+
+  it('a menu switch that fails keeps the open camera and the previous selection', async () => {
+    const cam = makeSource();
+    await cam.acquire({ id: 'webrtc' });
+    await cam.changeDevice('second-cam');
+    const before = cam.track;
+    await cam.changeDevice('unplugged-cam');
+    expect(cam.track).toBe(before);
+    expect(deviceId).toBe('second-cam');
+    expect(cam.lifecycle.state).toBe('live');
   });
 });

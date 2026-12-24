@@ -343,13 +343,16 @@ export class MicSource {
    * device is not opened — the next `acquire()` will use it.
    */
   async changeDevice(deviceId: string | undefined): Promise<void> {
+    const previous = this.bindings.getDeviceId();
     this.bindings.setDeviceId(deviceId);
 
     if (!this._deviceTrack) return;
 
     // A device switch keeps the old track live if the new one fails to
-    // open — `markFailed: false` leaves the lifecycle untouched on error.
-    await this._openAndSwap(deviceId, { markFailed: false });
+    // open — `markFailed: false` leaves the lifecycle untouched on error —
+    // and the selection goes back to the microphone that is still open.
+    const ok = await this._openAndSwap(deviceId, { markFailed: false });
+    if (!ok) this.bindings.setDeviceId(previous);
   }
 
   /**
@@ -363,7 +366,10 @@ export class MicSource {
    * whether a live track is now installed.
    */
   async reopen(): Promise<boolean> {
-    return this._openAndSwap(this.bindings.getDeviceId(), { markFailed: true });
+    return this._openAndSwap(this.bindings.getDeviceId(), {
+      markFailed: true,
+      fallBackToDefault: true,
+    });
   }
 
   /**
@@ -374,16 +380,21 @@ export class MicSource {
    */
   private async _openAndSwap(
     deviceId: string | undefined,
-    opts: { markFailed: boolean },
+    opts: { markFailed: boolean; fallBackToDefault?: boolean },
   ): Promise<boolean> {
     const old = this._deviceTrack;
     const oldStream = this._rawStream;
 
     let newStream: MediaStream;
+    let fellBack = false;
     try {
-      newStream = await navigator.mediaDevices.getUserMedia({
-        audio: this._audioConstraints(deviceId),
-      });
+      if (opts.fallBackToDefault) {
+        ({ stream: newStream, fellBack } = await this._openOrDefault(deviceId));
+      } else {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          audio: this._audioConstraints(deviceId),
+        });
+      }
     } catch (e) {
       console.error('MicSource: _openAndSwap getUserMedia failed', e);
       if (opts.markFailed) {
@@ -406,6 +417,7 @@ export class MicSource {
 
     this._deviceTrack = newTrack;
     this._rawStream = newStream;
+    if (fellBack) this._selectOpened(newTrack);
     this._setLifecycle({ state: 'live', track: newTrack });
 
     // While mixed, a device swap only replaces the device source node in
@@ -566,10 +578,9 @@ export class MicSource {
 
         const deviceId = this.bindings.getDeviceId();
         let stream: MediaStream;
+        let fellBack = false;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: this._audioConstraints(deviceId),
-          });
+          ({ stream, fellBack } = await this._openOrDefault(deviceId));
         } catch (e) {
           console.error('MicSource: getUserMedia failed', e);
           this._setLifecycle({ state: 'failed', error: String(e), failedAt: this.bindings.now() });
@@ -586,6 +597,7 @@ export class MicSource {
         track.onended = () => this._onTrackEnded(track);
         this._rawStream = stream;
         this._deviceTrack = track;
+        if (fellBack) this._selectOpened(track);
         this._setLifecycle({ state: 'live', track });
         // Installs the device output via `use-device`, or builds the mix
         // if a mixin was set before the device opened — fanout
@@ -894,6 +906,36 @@ export class MicSource {
   resumeAudioContext(): void {
     const ctx = this.ensureAudioContext();
     if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+  }
+
+  /**
+   * Open the chosen microphone; if it does not open (it is gone: an exact
+   * id it no longer matches rejects), open the default one instead, so an
+   * unplugged headset does not leave us silent. Used by the opens the
+   * user did not just ask for by device (first open, reopen), never by a
+   * menu switch.
+   */
+  private async _openOrDefault(
+    deviceId: string | undefined,
+  ): Promise<{ stream: MediaStream; fellBack: boolean }> {
+    try {
+      return {
+        stream: await navigator.mediaDevices.getUserMedia({ audio: this._audioConstraints(deviceId) }),
+        fellBack: false,
+      };
+    } catch (e) {
+      if (!deviceId) throw e;
+      console.warn('MicSource: the chosen microphone did not open, opening the default', e);
+      return {
+        stream: await navigator.mediaDevices.getUserMedia({ audio: this._audioConstraints(undefined) }),
+        fellBack: true,
+      };
+    }
+  }
+
+  /** After a fallback: the microphone that opened becomes the selection. */
+  private _selectOpened(track: MediaStreamTrack): void {
+    this.bindings.setDeviceId(track.getSettings?.().deviceId || undefined);
   }
 
   private _audioConstraints(deviceId: string | undefined): MediaTrackConstraints {

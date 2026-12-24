@@ -672,4 +672,58 @@ describe('MicSource device request (WebKitGTK device choice)', () => {
     await r.mic.reopen();
     expect((calls[2] as { audio: MediaTrackConstraints }).audio.deviceId).toEqual({ exact: 'other-mic' });
   });
+
+  // An engine that, like Chromium, rejects an exact id it does not know.
+  const strict = (known: string[]) => {
+    const calls: MediaTrackConstraints[] = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { mediaDevices: { getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        calls.push(audio);
+        const exact = (audio.deviceId as { exact?: string } | undefined)?.exact;
+        if (exact !== undefined && !known.includes(exact)) throw new Error('OverconstrainedError');
+        const t = new FakeTrack('audio', 'device');
+        (t as any).getSettings = () => ({ deviceId: exact ?? known[0] });
+        return new FakeStream([t]);
+      } } },
+      configurable: true,
+      writable: true,
+    });
+    (globalThis as any).MediaStream = FakeMediaStream;
+    (globalThis as any).AudioContext = FakeAudioContext;
+    return { calls };
+  };
+  const chosen = (r: ReturnType<typeof rig>) =>
+    (r.mic as unknown as { bindings: MicSourceBindings }).bindings.getDeviceId();
+
+  it('a chosen microphone that is gone: the first open falls back to the default, which becomes the selection', async () => {
+    strict(['default-mic']);
+    const r = rig();
+    await r.mic.changeDevice('unplugged-mic');
+    const h = await r.mic.acquire({ id: 'c' });
+    expect(h).not.toBeNull();
+    expect(r.mic.lifecycle.state).toBe('live');
+    expect(chosen(r)).toBe('default-mic');
+  });
+
+  it('a chosen microphone that is gone: a reopen falls back to the default (an unplugged headset does not leave us silent)', async () => {
+    const known = ['default-mic', 'headset'];
+    strict(known);
+    const r = rig();
+    await r.mic.acquire({ id: 'c' });
+    await r.mic.changeDevice('headset');
+    known.pop(); // unplugged
+    expect(await r.mic.reopen()).toBe(true);
+    expect(chosen(r)).toBe('default-mic');
+  });
+
+  it('a menu switch that fails keeps the open microphone and the previous selection', async () => {
+    strict(['default-mic', 'headset']);
+    const r = rig();
+    await r.mic.acquire({ id: 'c' });
+    await r.mic.changeDevice('headset');
+    const before = r.mic.deviceTrack;
+    await r.mic.changeDevice('unplugged-mic');
+    expect(r.mic.deviceTrack).toBe(before);
+    expect(chosen(r)).toBe('headset');
+  });
 });

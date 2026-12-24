@@ -182,14 +182,21 @@ export class CameraSource {
    * the device is not opened — the next `acquire()` will use it.
    */
   async changeDevice(deviceId: string | undefined): Promise<void> {
+    const previous = this.bindings.getDeviceId();
     this.bindings.setDeviceId(deviceId);
 
     if (!this._track) return;
 
     // A device switch keeps the old track live if the new one fails to
-    // open — `markFailed: false` leaves the lifecycle untouched on error.
+    // open — `markFailed: false` leaves the lifecycle untouched on error —
+    // and the selection goes back to the camera that is still open.
+    const facing = this._facing;
     this._facing = undefined;
-    await this._openAndSwap(this._videoConstraints(deviceId), { markFailed: false });
+    const ok = await this._openAndSwap(this._videoConstraints(deviceId), { markFailed: false });
+    if (!ok) {
+      this._facing = facing;
+      this.bindings.setDeviceId(previous);
+    }
   }
 
   /** The facing the last flip asked for, for a track whose settings do
@@ -230,7 +237,10 @@ export class CameraSource {
       if (id) this.bindings.setDeviceId(id);
       return true;
     }
-    await this._openAndSwap(this._videoConstraints(previousDeviceId), { markFailed: true });
+    await this._openAndSwap(this._videoConstraints(previousDeviceId), {
+      markFailed: true,
+      fallBackToDefault: true,
+    });
     return false;
   }
 
@@ -246,6 +256,7 @@ export class CameraSource {
   async reopen(): Promise<boolean> {
     return this._openAndSwap(this._videoConstraints(this.bindings.getDeviceId()), {
       markFailed: true,
+      fallBackToDefault: true,
     });
   }
 
@@ -259,7 +270,7 @@ export class CameraSource {
    */
   private async _openAndSwap(
     constraints: MediaTrackConstraints,
-    opts: { markFailed: boolean; stopOldFirst?: boolean },
+    opts: { markFailed: boolean; stopOldFirst?: boolean; fallBackToDefault?: boolean },
   ): Promise<boolean> {
     const old = this._track;
     const oldStream = this._rawStream;
@@ -268,8 +279,13 @@ export class CameraSource {
     }
 
     let newStream: MediaStream;
+    let fellBack = false;
     try {
-      newStream = await navigator.mediaDevices.getUserMedia({ video: constraints });
+      if (opts.fallBackToDefault) {
+        ({ stream: newStream, fellBack } = await this._openOrDefault(constraints));
+      } else {
+        newStream = await navigator.mediaDevices.getUserMedia({ video: constraints });
+      }
     } catch (e) {
       console.error('CameraSource: _openAndSwap getUserMedia failed', e);
       if (opts.markFailed) {
@@ -301,6 +317,7 @@ export class CameraSource {
 
     this._track = newTrack;
     this._rawStream = newStream;
+    if (fellBack) this._selectOpened(newTrack);
     this._setLifecycle({ state: 'live', track: newTrack });
 
     // Store-level fanout first (mainStream + peer replaceTrack).
@@ -362,10 +379,9 @@ export class CameraSource {
 
         const deviceId = this.bindings.getDeviceId();
         let stream: MediaStream;
+        let fellBack = false;
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: this._videoConstraints(deviceId),
-          });
+          ({ stream, fellBack } = await this._openOrDefault(this._videoConstraints(deviceId)));
         } catch (e) {
           console.error('CameraSource: getUserMedia failed', e);
           this._setLifecycle({ state: 'failed', error: String(e), failedAt: this.bindings.now() });
@@ -387,6 +403,7 @@ export class CameraSource {
         track.onended = () => this._onTrackEnded(track);
         this._rawStream = stream;
         this._track = track;
+        if (fellBack) this._selectOpened(track);
         this._setLifecycle({ state: 'live', track });
         try {
           this.bindings.onTrackChange(track, null);
@@ -440,6 +457,36 @@ export class CameraSource {
         console.warn('CameraSource: onTrackChange threw on close', e);
       }
     }
+  }
+
+  /**
+   * Open `constraints`; if they name a device and the open fails (the
+   * chosen camera is gone: an exact id it no longer matches rejects),
+   * open the default camera instead. Used by the opens the user did not
+   * just ask for by device (first open, reopen), never by a menu switch.
+   */
+  private async _openOrDefault(
+    constraints: MediaTrackConstraints,
+  ): Promise<{ stream: MediaStream; fellBack: boolean }> {
+    try {
+      return {
+        stream: await navigator.mediaDevices.getUserMedia({ video: constraints }),
+        fellBack: false,
+      };
+    } catch (e) {
+      if (!constraints.deviceId) throw e;
+      console.warn('CameraSource: the chosen camera did not open, opening the default', e);
+      const { deviceId: _gone, ...rest } = constraints;
+      return {
+        stream: await navigator.mediaDevices.getUserMedia({ video: rest }),
+        fellBack: true,
+      };
+    }
+  }
+
+  /** After a fallback: the camera that opened becomes the selection. */
+  private _selectOpened(track: MediaStreamTrack): void {
+    this.bindings.setDeviceId(track.getSettings?.().deviceId || undefined);
   }
 
   private _videoConstraints(deviceId: string | undefined): MediaTrackConstraints {
