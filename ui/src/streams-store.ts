@@ -4215,7 +4215,7 @@ export class StreamsStore {
           }
         : null,
       rtcAudio,
-      playback: this._readPlayback(peer),
+      playback: stats.carrier === 'webrtc' ? this._readPlayback(peer) : null,
       bytes: this.signalsTraffic.peerTotals(peer),
     };
   }
@@ -4231,9 +4231,13 @@ export class StreamsStore {
     this._playbackProbe = probe;
   }
 
-  private _readPlayback(peer: AgentPubKeyB64): PeerPlaybackState | null {
+  /** `'none'` when a view is mounted and has no element for the peer;
+   *  null with no view, or when the probe threw. */
+  private _readPlayback(peer: AgentPubKeyB64): PeerPlaybackState | 'none' | null {
+    const probe = this._playbackProbe;
+    if (!probe) return null;
     try {
-      return this._playbackProbe?.(peer) ?? null;
+      return probe(peer) ?? 'none';
     } catch {
       return null;
     }

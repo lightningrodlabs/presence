@@ -202,6 +202,12 @@ function readSidePanelWidth(): number {
   }
 }
 
+/** Of one peer's rejected `play()` calls at one bind site with one error
+ *  name, the first this many are logged, then one in
+ *  `PLAY_REFUSED_LOG_EVERY`. Log volume only, NOT liveness. */
+export const PLAY_REFUSED_LOG_FIRST = 3;
+export const PLAY_REFUSED_LOG_EVERY = 16;
+
 @localized()
 @customElement('room-view')
 export class RoomView extends LitElement {
@@ -2252,18 +2258,30 @@ export class RoomView extends LitElement {
     }
   }
 
+  /** How many rejected `play()` calls each (peer, site, error name) has
+   *  had in this room visit. See `_peerPlayRefused`. */
+  private _playRefusedCounts = new Map<string, number>();
+
   /**
-   * The log line for a refused `play()` on a peer's <video>, which plays
+   * The log line for a rejected `play()` on a peer's <video>, which plays
    * that peer's WebRTC audio: without it a refusal is silence with no
    * trace in an export (macOS audio-drop handoff, 2026-12-23). The error
-   * name and message are the browser's; no person is named.
+   * name and message are the browser's; no person is named. A browser
+   * that refuses every `play()` is asked again at each layout change, so
+   * of each peer, site and name the first `PLAY_REFUSED_LOG_FIRST` are
+   * logged and then one in `PLAY_REFUSED_LOG_EVERY`.
    */
   _peerPlayRefused(peer: string, site: 'peer-stream' | 'ensure' | 'restore') {
     return (error: unknown) => {
-      const name = (error as { name?: unknown })?.name;
+      const rawName = (error as { name?: unknown })?.name;
+      const name = typeof rawName === 'string' ? rawName : '-';
+      const key = `${peer} ${site} ${name}`;
+      const n = (this._playRefusedCounts.get(key) ?? 0) + 1;
+      this._playRefusedCounts.set(key, n);
+      if (n > PLAY_REFUSED_LOG_FIRST && n % PLAY_REFUSED_LOG_EVERY !== 0) return;
       const message = String((error as { message?: unknown })?.message ?? error).slice(0, 160);
       this.streamsStore.logger.logCustomMessage(
-        `VideoPlayRefused peer=${peer} site=${site} name=${typeof name === 'string' ? name : '-'} message=${message}`
+        `VideoPlayRefused peer=${peer.slice(0, 8)} site=${site} name=${name} n=${n} message=${message}`
       );
     };
   }

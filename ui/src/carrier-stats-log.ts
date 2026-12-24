@@ -137,9 +137,12 @@ export type PeerStatsRecord = {
    *  WebRTC stats poll. Null when no poll has read an audio report on
    *  the current connection. */
   rtcAudio: WebrtcAudioRecord | null;
-  /** The peer's tile <video>, `el`. Absent when no view registered a
-   *  probe or no element is mounted. */
-  playback?: PeerPlaybackState | null;
+  /** The peer's tile <video>, `el`, while WebRTC carries the link (that
+   *  element is what plays WebRTC audio; signals audio plays through the
+   *  AudioContext). `'none'`: a view is mounted and has no element for
+   *  this peer, so nothing plays their WebRTC audio. Null or absent: not
+   *  on WebRTC, no view registered a probe, or the probe failed. */
+  playback?: PeerPlaybackState | 'none' | null;
   bytes: { txBytes: number; rxBytes: number };
 };
 
@@ -249,7 +252,9 @@ export function formatPeerStats(r: PeerStatsRecord): string {
       ` smp=${v(a.samples)}/${v(a.concealed)}`,
     );
   }
-  if (r.playback) {
+  if (r.playback === 'none') {
+    parts.push('el none');
+  } else if (r.playback) {
     const p = r.playback;
     parts.push(`el paused=${p.paused ? 1 : 0} ready=${p.readyState} src=${p.hasSource ? 1 : 0}`);
   }

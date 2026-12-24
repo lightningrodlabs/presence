@@ -236,7 +236,7 @@ describe('the speaker subscription', () => {
     el.streamsStore = {
       disconnect: vi.fn(),
       setSpeakerTracking: vi.fn(),
-    setPlaybackProbe: vi.fn(),
+      setPlaybackProbe: vi.fn(),
       speaker: {
         subscribe(cb: (v: any) => void) {
           active += 1;
