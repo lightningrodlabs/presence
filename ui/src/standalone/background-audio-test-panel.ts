@@ -18,6 +18,11 @@ import {
   readBackgroundTestStored,
   startBackgroundAudioTest,
   writeBackgroundTestStored,
+  AUDIO_SESSION_CHOICES,
+  AUDIO_SESSION_KEY,
+  audioSessionSupported,
+  readAudioSessionChoice,
+  type AudioSessionChoice,
   type BackgroundTestMode,
   type BackgroundTestOptions,
   type BackgroundTestRun,
@@ -50,6 +55,10 @@ export class BackgroundAudioTestPanel extends LitElement {
   @property({ attribute: false }) copy: (text: string) => Promise<void> = text =>
     navigator.clipboard.writeText(text);
 
+  /** True where the webview has `navigator.audioSession` (WebKit). A property, so a test can set it. */
+  @property({ attribute: false }) audioSessionSupported = audioSessionSupported();
+
+  @state() private _session: AudioSessionChoice = 'auto';
   @state() private _mode: BackgroundTestMode = 'normal';
   @state() private _supported = false;
   @state() private _ready = false;
@@ -67,6 +76,7 @@ export class BackgroundAudioTestPanel extends LitElement {
     super.connectedCallback();
     const stored = readBackgroundTestStored(this.storage);
     this._part1 = stored?.part1 ?? '';
+    this._session = readAudioSessionChoice(this.storage);
     // The restart happened (or was given up): the dialog is open, so the
     // opener need not open it again.
     if (stored?.armed) writeBackgroundTestStored(this.storage, { part1: stored.part1, armed: false });
@@ -114,6 +124,7 @@ export class BackgroundAudioTestPanel extends LitElement {
         version: this.version,
         build: this.build,
         mode: this._mode,
+        audioSession: this.audioSessionSupported ? this._session : 'auto',
         onProgress: remainingMs => (this._remainingS = Math.ceil(remainingMs / 1000)),
       });
       if (!this.isConnected) {
@@ -174,6 +185,21 @@ export class BackgroundAudioTestPanel extends LitElement {
     return html`<button id="bg-start" @click=${() => this._start()}>${this._latest ? 'Run again' : 'Run'}</button>`;
   }
 
+  private _onSession(e: Event) {
+    this._session = (e.target as HTMLSelectElement).value as AudioSessionChoice;
+    this.storage.setItem(AUDIO_SESSION_KEY, this._session);
+  }
+
+  private _renderSession() {
+    if (!this.audioSessionSupported) return '';
+    return html`<label class="row note"
+      >Audio session
+      <select id="bg-session" .value=${this._session} ?disabled=${this._running} @change=${(e: Event) => this._onSession(e)}>
+        ${AUDIO_SESSION_CHOICES.map(c => html`<option value=${c} ?selected=${c === this._session}>${c}</option>`)}
+      </select></label
+    >`;
+  }
+
   private _renderNote(step: BackgroundTestStep) {
     if (this._running) return BACKGROUND_TEST_INSTRUCTION;
     if (this._reopen) return BACKGROUND_TEST_REOPEN_COPY;
@@ -192,6 +218,7 @@ export class BackgroundAudioTestPanel extends LitElement {
         <span id="bg-title">${STEP_TITLE[step]}</span>
         ${this._renderAction(step)}
       </div>
+      ${this._renderSession()}
       ${note ? html`<div id="bg-note" class="note">${note}</div>` : ''}
       ${this._error ? html`<div id="bg-error" class="note">${this._error}</div>` : ''}
       ${report && !this._running
@@ -233,6 +260,19 @@ export class BackgroundAudioTestPanel extends LitElement {
       background: rgba(0, 0, 0, 0.3);
       user-select: text;
       -webkit-user-select: text;
+    }
+    select {
+      /* WebKitGTK draws a native select with the light GTK theme unless
+         appearance is none (native-select-appearance.test.ts). */
+      -webkit-appearance: none;
+      appearance: none;
+      color-scheme: dark;
+      font: inherit;
+      padding: 4px 12px;
+      border-radius: 8px;
+      border: 1px solid currentColor;
+      background: transparent;
+      color: inherit;
     }
     button {
       font: inherit;

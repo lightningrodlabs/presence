@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AUDIO_SESSION_KEY,
   BACKGROUND_TEST_KEY,
+  applyAudioSession,
   backgroundTestResumes,
   decideBackgroundTestStep,
   describeBackgroundTest,
@@ -167,6 +169,47 @@ describe('the WebRTC half', () => {
   });
 });
 
+describe('the audio session choice', () => {
+  it('the report names the session asked for and what the webview answered', () => {
+    const hidden = samplesOf([
+      { visibility: 'visible', seconds: 10, rate: 50, zero: 0 },
+      { visibility: 'hidden', seconds: 10, rate: 50, zero: 0 },
+    ]);
+    expect(describeBackgroundTest({ ...data(hidden), audioSession: { asked: 'play-and-record', got: 'play-and-record' } })).toContain(
+      'audio session: asked play-and-record, got play-and-record'
+    );
+    expect(describeBackgroundTest({ ...data(hidden), audioSession: { asked: 'play-and-record', got: null } })).toContain(
+      'audio session: asked play-and-record, not supported by this webview'
+    );
+    // Control: a run that asked for nothing says so, and an older stored report has no line.
+    expect(describeBackgroundTest({ ...data(hidden), audioSession: { asked: 'auto', got: 'auto' } })).toContain(
+      'audio session: asked auto, got auto'
+    );
+    expect(describeBackgroundTest(data(hidden))).not.toContain('audio session');
+  });
+
+  it('applyAudioSession sets the type, reports what the webview holds, and restores the old type', () => {
+    const session = { type: 'auto' };
+    const applied = applyAudioSession({ audioSession: session }, 'play-and-record');
+    expect(session.type).toBe('play-and-record');
+    expect(applied.got).toBe('play-and-record');
+    applied.restore();
+    expect(session.type).toBe('auto');
+  });
+
+  it('applyAudioSession on a webview without the API changes nothing and says so', () => {
+    const applied = applyAudioSession({}, 'play-and-record');
+    expect(applied.got).toBeNull();
+    applied.restore();
+  });
+
+  it('applyAudioSession reports a type the webview refused', () => {
+    // A webview that ignores an unknown type keeps its old one.
+    const session = Object.defineProperty({} as { type: string }, 'type', { get: () => 'auto', set: () => undefined });
+    expect(applyAudioSession({ audioSession: session }, 'play-and-record').got).toBe('auto');
+  });
+});
+
 describe('decideBackgroundTestStep', () => {
   it.each([
     [{ supported: false, mode: 'normal', hasPart1: false }, 'single'],
@@ -223,6 +266,32 @@ describe('<background-audio-test>', () => {
     expect($(el, '#bg-restart')).toBeNull();
     $(el, '#bg-copy')!.click();
     await vi.waitFor(() => expect(copy).toHaveBeenCalledWith($(el, '#bg-report')!.textContent));
+    el.remove();
+  });
+
+  it('where the webview has an audio session, the choice is passed to the run and kept across a restart', async () => {
+    const storage = memory();
+    const start = instant();
+    const el = await mount({ start, storage, audioSessionSupported: true });
+    const select = $(el, '#bg-session') as HTMLSelectElement;
+    expect(select.value).toBe('auto');
+    select.value = 'play-and-record';
+    select.dispatchEvent(new Event('change'));
+    expect(storage.getItem(AUDIO_SESSION_KEY)).toBe('play-and-record');
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ audioSession: 'play-and-record' })));
+    el.remove();
+    const again = await mount({ start: instant(), storage, audioSessionSupported: true });
+    expect(($(again, '#bg-session') as HTMLSelectElement).value).toBe('play-and-record');
+    again.remove();
+  });
+
+  it('where the webview has no audio session, there is no choice and the run asks for auto', async () => {
+    const start = instant();
+    const el = await mount({ start, audioSessionSupported: false });
+    expect($(el, '#bg-session')).toBeNull();
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ audioSession: 'auto' })));
     el.remove();
   });
 

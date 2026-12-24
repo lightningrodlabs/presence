@@ -9,6 +9,7 @@ import { resolve } from 'node:path';
 const FILES = [
   'hearth/elements/hearth-panel.ts',
   'standalone/standalone-about.ts',
+  'standalone/background-audio-test-panel.ts',
   'room/room-view.ts',
 ];
 

@@ -55,6 +55,55 @@ export interface BackgroundTestData {
   mode: BackgroundTestMode;
   /** Why the report has no WebRTC rows, when it has none. */
   rtcUnavailable?: string;
+  /** The audio session the run asked for; `got` is null where the webview has none. */
+  audioSession?: { asked: AudioSessionChoice; got: string | null };
+}
+
+/**
+ * The WebKit audio session types the test offers (`navigator.audioSession`,
+ * Safari 16.4 and later). `auto` is the webview's default.
+ */
+export const AUDIO_SESSION_CHOICES = ['auto', 'play-and-record', 'playback'] as const;
+export type AudioSessionChoice = (typeof AUDIO_SESSION_CHOICES)[number];
+/** The tester's choice, kept in `localStorage` so it survives the restart for part 2. */
+export const AUDIO_SESSION_KEY = 'presence:backgroundAudioTestSession';
+
+export function readAudioSessionChoice(storage: Storage): AudioSessionChoice {
+  const v = storage.getItem(AUDIO_SESSION_KEY);
+  return (AUDIO_SESSION_CHOICES as readonly string[]).includes(v ?? '') ? (v as AudioSessionChoice) : 'auto';
+}
+
+export function audioSessionSupported(nav: object = navigator): boolean {
+  return 'audioSession' in nav && !!(nav as { audioSession?: unknown }).audioSession;
+}
+
+/**
+ * Sets the page's audio session type for one run. `got` is the type the
+ * webview holds afterwards (it can refuse one), null where it has no audio
+ * session. `restore` puts the earlier type back.
+ */
+export function applyAudioSession(
+  nav: { audioSession?: { type: string } },
+  asked: AudioSessionChoice
+): { got: string | null; restore: () => void } {
+  const session = nav.audioSession;
+  if (!session) return { got: null, restore: () => undefined };
+  const before = session.type;
+  try {
+    session.type = asked;
+  } catch {
+    // A webview that throws on a type it does not know keeps its old one.
+  }
+  return {
+    got: session.type,
+    restore: () => {
+      try {
+        session.type = before;
+      } catch {
+        // Nothing to restore to.
+      }
+    },
+  };
 }
 
 /** What the window of this launch was built with (`throttling.rs`). */
@@ -224,6 +273,10 @@ export function describeBackgroundTest(data: BackgroundTestData): string {
   const lines: string[] = [];
   lines.push(`Background audio test, Presence ${data.version} (${data.build ? `build ${data.build}` : 'local build'})`);
   lines.push(`mode: ${data.mode === 'throttling-off' ? 'background throttling OFF' : 'normal'}`);
+  if (data.audioSession) {
+    const { asked, got } = data.audioSession;
+    lines.push(`audio session: asked ${asked}, ${got === null ? 'not supported by this webview' : `got ${got}`}`);
+  }
   lines.push(data.userAgent);
   const segments = segmentsOf(data.samples);
   const hidden = segments.filter(s => s.visibility !== 'visible');
@@ -294,6 +347,8 @@ export interface BackgroundTestOptions {
   version: string;
   build: string;
   mode: BackgroundTestMode;
+  /** The audio session type to run under. Absent is `auto`. */
+  audioSession?: AudioSessionChoice;
   /** Called on every sample with the milliseconds left. */
   onProgress?: (remainingMs: number, sample: BackgroundSample) => void;
 }
@@ -305,6 +360,10 @@ export interface BackgroundTestOptions {
  */
 export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Promise<BackgroundTestRun> {
   const now = () => performance.now();
+  // The session type is set before the context exists, so the context and
+  // the capture start under it.
+  const asked = opts.audioSession ?? 'auto';
+  const session = applyAudioSession(navigator as { audioSession?: { type: string } }, asked);
   // The context is built and resumed before the permission prompt: on iOS a
   // resume after the prompt is no longer inside the click.
   const ctx = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
@@ -314,6 +373,7 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
     ctx.close().catch(() => undefined);
+    session.restore();
     throw e;
   }
   const track = stream.getAudioTracks()[0];
@@ -322,6 +382,7 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
     capture.stop();
     stream.getTracks().forEach(t => t.stop());
     ctx.close().catch(() => undefined);
+    session.restore();
   };
 
   let blocks = 0;
@@ -406,6 +467,8 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
   listen(window, 'focus', () => 'window focus');
   listen(document, 'freeze', () => 'freeze');
   listen(document, 'resume', () => 'resume');
+  const pageSession = (navigator as { audioSession?: EventTarget & { state?: string } }).audioSession;
+  if (pageSession) listen(pageSession, 'statechange', () => `audio session ${pageSession.state}`);
 
   let finish!: (data: BackgroundTestData) => void;
   const done = new Promise<BackgroundTestData>(resolve => (finish = resolve));
@@ -426,6 +489,7 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
       build: opts.build,
       mode: opts.mode,
       rtcUnavailable,
+      audioSession: { asked, got: session.got },
     });
   };
   samples.push(read());
