@@ -31,6 +31,8 @@ function menuText(userAgent: string) {
   const el = document.createElement('room-view') as any;
   el.streamsStore = { canCaptureAudioSources: false, changeAudioInput: vi.fn() };
   el._audioMenuLayout = decideAudioMenuLayout(userAgent);
+  // Read once from the engine at construction; jsdom has no setSinkId.
+  el._audioSinkSupported = true;
   el._audioInputDevices = {
     value: [
       { kind: 'audioinput', deviceId: 'default', label: '' },

@@ -60,3 +60,22 @@ export function applyAudioSink(
   }
   return 'applied';
 }
+
+/**
+ * Whether this engine can move playback to a chosen output: both playback
+ * targets (media elements and the AudioContext) must have `setSinkId`.
+ * WebKit has neither; where it still lists `audiooutput` devices, output
+ * rows would move the checkmark and nothing else, so the mic menu shows
+ * the output section only when this is true (`room-view.ts`,
+ * `_renderAudioOutputRows`). The prototypes are parameters for the tests.
+ */
+export function audioSinkSupported(
+  engine: { mediaElement: object | undefined; audioContext: object | undefined } = {
+    mediaElement: typeof HTMLMediaElement === 'undefined' ? undefined : HTMLMediaElement.prototype,
+    audioContext: typeof AudioContext === 'undefined' ? undefined : AudioContext.prototype,
+  }
+): boolean {
+  const can = (proto: object | undefined) =>
+    typeof (proto as AudioSinkTarget | undefined)?.setSinkId === 'function';
+  return can(engine.mediaElement) && can(engine.audioContext);
+}

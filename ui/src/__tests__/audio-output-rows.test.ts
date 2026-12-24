@@ -16,13 +16,15 @@ const DEVICES = [
   { kind: 'audiooutput', deviceId: 'spk-2', label: 'Headset' },
 ];
 
-function makeRoomView(overrides?: { devices?: unknown[]; outputId?: string }): any {
+function makeRoomView(overrides?: { devices?: unknown[]; outputId?: string; sinkSupported?: boolean }): any {
   const el = document.createElement('room-view') as any;
   el.streamsStore = { changeAudioOutput: vi.fn() };
   // The StoreSubscriber fields read only `.value`; overwrite them with
   // plain value holders (never mounted, so they never subscribed).
   el._audioOutputDevices = { value: overrides?.devices ?? DEVICES };
   el._audioOutputId = { value: overrides?.outputId };
+  // Read once from the engine at construction; jsdom has no setSinkId.
+  el._audioSinkSupported = overrides?.sinkSupported ?? true;
   return el;
 }
 
@@ -58,6 +60,18 @@ describe('the mic menu offers the audio output devices', () => {
     const { el, rows } = renderRows();
     rows[1].click();
     expect(el.streamsStore.changeAudioOutput).toHaveBeenCalledWith('spk-2');
+  });
+
+  // WebKit has no setSinkId. Where such an engine still lists outputs,
+  // the rows would move the checkmark and nothing else.
+  it('an engine that cannot set the sink → no section, even when outputs are listed', () => {
+    const { host, rows } = renderRows({ sinkSupported: false });
+    expect(rows).toHaveLength(0);
+    expect(host.textContent?.trim()).toBe('');
+  });
+
+  it('the element reads the engine once: jsdom, which has no setSinkId, is unsupported', () => {
+    expect((document.createElement('room-view') as any)._audioSinkSupported).toBe(false);
   });
 
   it('no enumerated outputs (WebKitGTK, Firefox) → no section at all', () => {
