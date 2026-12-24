@@ -41,7 +41,7 @@ class FakePhone {
     const fm = video.facingMode as { exact: Facing } | undefined;
     const facing: Facing = fm
       ? fm.exact
-      : video.deviceId === 'back-id' ? 'environment' : 'user';
+      : (video.deviceId as { exact?: string } | undefined)?.exact === 'back-id' ? 'environment' : 'user';
     if (this.broken.has(facing)) throw new Error('OverconstrainedError');
     const track = new FakeTrack(
       this.reportsFacing ? facing : undefined,
@@ -116,7 +116,7 @@ describe('CameraSource.flipFacing', () => {
     expect(await cam.flipFacing()).toBe(false);
     expect(cam.facing).toBe('user');
     expect(cam.track?.readyState).toBe('live');
-    expect(last(phone.calls)?.deviceId).toBe('front-id');
+    expect(last(phone.calls)?.deviceId).toEqual({ exact: 'front-id' });
     expect(lifecycles).not.toContain('failed');
   });
 

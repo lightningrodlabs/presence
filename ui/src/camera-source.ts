@@ -452,9 +452,14 @@ export class CameraSource {
     // settle at 5 fps when no consumer is asking for more). 30 fps is
     // both sufficient for the filmstrip's max 8 fps sample rate and
     // standard for video calls.
+    //
+    // The device id is `exact`: Chromium takes a bare id as a preference
+    // and returned the default camera for every other id asked (Moss,
+    // 2026-12-24, a C920 and two v4l2loopback cameras), so the camera menu
+    // changed nothing. Pinned in camera-source-device.test.ts.
     return {
       frameRate: { ideal: 30, min: 15 },
-      ...(deviceId ? { deviceId } : {}),
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     };
   }
 }
