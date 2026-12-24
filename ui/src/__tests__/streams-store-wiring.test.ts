@@ -4904,6 +4904,92 @@ describe('the periodic stats record (2026-11-23)', () => {
     expect(seat[0].detail).toMatch(/ \| lag=\d+\/\d+\/\d+\/\d+/);
   });
 
+  describe('the tile <video> state in a WebRTC peer\'s record (macOS audio drop, 2026-12-23)', () => {
+    const setup = (webrtc: boolean) => {
+      const ctx = makeStarted();
+      if (webrtc) {
+        ctx.store._knownAgents.set(knownFresh(ctx.clock, peerA));
+        ctx.transports.media!.emitPhase(peerA, 'conn-1', 'signaling');
+        ctx.transports.media!.emitPhase(peerA, 'conn-1', 'connected', 'connecting');
+      }
+      const last = () => {
+        for (let t = 0; t <= CARRIER_STATS_LOG_INTERVAL_MS; t += PING_INTERVAL) {
+          ctx.store._knownAgents.set(knownFresh(ctx.clock, peerA));
+          ctx.clock.advance(PING_INTERVAL);
+        }
+        const all = statsEvents(ctx.logger, 'CarrierStats');
+        expect(all.length).toBeGreaterThanOrEqual(1);
+        return all[all.length - 1].detail!;
+      };
+      return { ...ctx, last };
+    };
+
+    it('carries what the view\'s probe read for that peer, and nothing once the probe is cleared', () => {
+      const { store, last } = setup(true);
+      const asked: string[] = [];
+      store.setPlaybackProbe(peer => {
+        asked.push(peer);
+        return peer === peerA ? { paused: true, readyState: 2, hasSource: true } : null;
+      });
+      const text = last();
+      expect(text).toMatch(/^carrier=webrtc /);
+      expect(text).toContain(' | el paused=1 ready=2 src=1 | bytes ');
+      expect(new Set(asked)).toEqual(new Set([peerA]));
+      store.setPlaybackProbe(null);
+      expect(last()).not.toContain(' el ');
+    });
+
+    it('a mounted view with no element for the peer reads `el none`: nothing plays their WebRTC audio', () => {
+      const { store, last } = setup(true);
+      store.setPlaybackProbe(() => null);
+      expect(last()).toContain(' | el none | bytes ');
+    });
+
+    it('a peer on signals has no el part, and the probe is not asked (its audio does not play through the element)', () => {
+      const { store, last } = setup(false);
+      const probe = vi.fn(() => ({ paused: false, readyState: 4, hasSource: true }));
+      store.setPlaybackProbe(probe);
+      const text = last();
+      expect(text).toMatch(/^carrier=(signals|none) /);
+      expect(text).not.toContain(' el ');
+      expect(probe).not.toHaveBeenCalled();
+    });
+
+    it('a probe that throws leaves the record without an el part', () => {
+      const { store, last } = setup(true);
+      store.setPlaybackProbe(() => {
+        throw new Error('view gone');
+      });
+      const text = last();
+      expect(text).toMatch(/^carrier=webrtc /);
+      expect(text).not.toContain(' el ');
+    });
+  });
+
+  it('the shared AudioContext\'s states reach the log as AudioContextState lines', () => {
+    const { store, logger } = makeStarted();
+    class Ctx extends EventTarget {
+      state = 'suspended';
+      sampleRate = 48000;
+      resume = async () => {};
+      close = async () => {};
+    }
+    const prev = (globalThis as any).AudioContext;
+    (globalThis as any).AudioContext = Ctx;
+    try {
+      const ctx = store.micSource.ensureAudioContext() as unknown as Ctx;
+      ctx.state = 'interrupted';
+      ctx.dispatchEvent(new Event('statechange'));
+      expect(logger.customMessages.filter(m => m.startsWith('AudioContextState'))).toEqual([
+        'AudioContextState state=suspended rate=48000',
+        'AudioContextState state=interrupted rate=48000',
+      ]);
+    } finally {
+      store.micSource.dispose();
+      (globalThis as any).AudioContext = prev;
+    }
+  });
+
   it('a WebRTC peer\'s record carries what we send them', async () => {
     const { store, clock, logger, transports } = makeStarted();
     const media = transports.media!;

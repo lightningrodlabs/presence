@@ -71,6 +71,20 @@ export function carrierStatsLogIntervalMs(peers: number, screenOverSignals = fal
  * `bytes`: signals characters to and from them, cumulative; pings and
  * module state ride signals on either carrier.
  */
+/**
+ * A peer's tile <video> as the view sees it at the record: the element
+ * plays that peer's WebRTC audio, so `paused` or a low `readyState` while
+ * `rtca` shows audio arriving says the fault is in playback (macOS
+ * audio-drop handoff, 2026-12-23). Read by room-view's probe
+ * (`StreamsStore.setPlaybackProbe`).
+ */
+export type PeerPlaybackState = {
+  paused: boolean;
+  readyState: number;
+  /** Whether the element holds a srcObject. */
+  hasSource: boolean;
+};
+
 export type PeerStatsRecord = {
   carrier: 'webrtc' | 'signals' | 'none';
   rttMs: number | null;
@@ -123,6 +137,12 @@ export type PeerStatsRecord = {
    *  WebRTC stats poll. Null when no poll has read an audio report on
    *  the current connection. */
   rtcAudio: WebrtcAudioRecord | null;
+  /** The peer's tile <video>, `el`, while WebRTC carries the link (that
+   *  element is what plays WebRTC audio; signals audio plays through the
+   *  AudioContext). `'none'`: a view is mounted and has no element for
+   *  this peer, so nothing plays their WebRTC audio. Null or absent: not
+   *  on WebRTC, no view registered a probe, or the probe failed. */
+  playback?: PeerPlaybackState | 'none' | null;
   bytes: { txBytes: number; rxBytes: number };
 };
 
@@ -231,6 +251,12 @@ export function formatPeerStats(r: PeerStatsRecord): string {
       ` rlvl=${formatLevelDb(a.rxLevelDb)} tlvl=${formatLevelDb(a.txLevelDb)}/${formatLevelDb(a.txLevelMinDb)}` +
       ` smp=${v(a.samples)}/${v(a.concealed)}`,
     );
+  }
+  if (r.playback === 'none') {
+    parts.push('el none');
+  } else if (r.playback) {
+    const p = r.playback;
+    parts.push(`el paused=${p.paused ? 1 : 0} ready=${p.readyState} src=${p.hasSource ? 1 : 0}`);
   }
   parts.push(`bytes tx=${r.bytes.txBytes} rx=${r.bytes.rxBytes}`);
   return parts.join(' | ');

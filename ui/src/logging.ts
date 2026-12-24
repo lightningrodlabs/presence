@@ -273,6 +273,25 @@ export type SimpleEventType =
   // does a value whose counter reset inside the window. The part
   // appears only while WebRTC carries the link, and only once a poll of
   // the slot's current connection read an audio report.
+  // `el paused=<0|1> ready=<readyState> src=<0|1>` (2026-12-23, macOS
+  // audio-drop handoff) is the peer's tile <video>, which plays their
+  // WebRTC audio, as room-view read it at the record
+  // (`StreamsStore.setPlaybackProbe`): `paused=1`, or `ready` under 2,
+  // while `rtca` shows audio arriving means the fault is in playback.
+  // `el none`: the view is mounted and has no element for this peer, so
+  // nothing plays their WebRTC audio. The part appears only while WebRTC
+  // carries the link and a view registered its probe. It cannot show a
+  // peer this user muted for themselves (that would tell the peer), and
+  // `src=1` says the element holds a stream, not which one. Two custom
+  // lines go with it. `VideoPlayRefused peer=<8 chars> site=<peer-stream|
+  // ensure|restore> name= n= message=` is a rejected `play()` on a peer
+  // <video> (`bindVideoStream`): `name=NotAllowedError` is a refusal,
+  // `AbortError` a play interrupted by a later stream write; of each
+  // peer, site and name the first `PLAY_REFUSED_LOG_FIRST` are logged,
+  // then one in `PLAY_REFUSED_LOG_EVERY`, `n=` being the count so far
+  // (room-view.ts). `AudioContextState state= rate=` is the shared
+  // AudioContext at its creation and at each `statechange` (`MicSource`);
+  // its `closed` state at dispose is not logged.
   // `late=p50/p90/p99` is the spread of packet lateness in the window
   // (`lateMax` is its worst), for sizing the playout buffer.
   // `vtx unacked=<bytes>/<window> allow= ceil= ph=` is our filmstrip
