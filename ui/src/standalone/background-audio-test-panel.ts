@@ -8,6 +8,15 @@
  * Where the platform has no throttling policy the run has one part. The
  * step is `decideBackgroundTestStep`. Part 1's report waits in
  * `localStorage` across the restart.
+ *
+ * On iOS the flow is different, because the throttling policy changes
+ * nothing there (builds 121 to 128) and the audio session does: two runs,
+ * one per entry of `IOS_SESSION_STEPS`, then both reports under one Copy
+ * button. No session choice, no restart.
+ *
+ * A run has no Stop button and no countdown. It ends by itself once the
+ * tester was away long enough (`stepBackgroundRun`), and the panel says
+ * what to do in each phase (`BACKGROUND_TEST_PHASE_COPY`).
  */
 import { LitElement, css, html } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -20,17 +29,31 @@ import {
   writeBackgroundTestStored,
   AUDIO_SESSION_CHOICES,
   AUDIO_SESSION_KEY,
+  IOS_SESSION_STEPS,
   audioSessionSupported,
+  isIosWebview,
   readAudioSessionChoice,
   type AudioSessionChoice,
+  type BackgroundRunPhase,
   type BackgroundTestMode,
   type BackgroundTestOptions,
   type BackgroundTestRun,
   type BackgroundTestStep,
 } from './background-audio-test';
 
-export const BACKGROUND_TEST_INSTRUCTION =
-  'Make some sound. Now switch to another app or window for about 10 seconds, then come back.';
+/** What the tester reads while a run is open, by phase. */
+export const BACKGROUND_TEST_PHASE_COPY: Record<BackgroundRunPhase, string> = {
+  'switch-away':
+    'The test is running. Leave the app now (home screen or another app), stay away for 15 seconds, then come back. Make some sound while you are away.',
+  away: 'Stay away for 15 seconds, then come back.',
+  'too-short': 'That was too short. Leave the app again and stay away for 15 seconds.',
+  'wrap-up': 'Stay here. The test ends in a few seconds.',
+  done: '',
+  'gave-up': '',
+};
+export const BACKGROUND_TEST_NEVER_HIDDEN_COPY =
+  'The app never went to the background, so there is no result. Press Run and leave the app when it says so.';
+export const BACKGROUND_TEST_IOS_DONE_COPY = 'Both steps are done. Copy the report and send it.';
 export const BACKGROUND_TEST_REOPEN_COPY =
   'Now close the app completely and open it again. This test opens by itself for part 2.';
 export const BACKGROUND_TEST_DONE_COPY = 'Both parts are done. Copy the report and send it. The app is back to normal the next time it starts.';
@@ -58,12 +81,17 @@ export class BackgroundAudioTestPanel extends LitElement {
   /** True where the webview has `navigator.audioSession` (WebKit). A property, so a test can set it. */
   @property({ attribute: false }) audioSessionSupported = audioSessionSupported();
 
+  /** True on iOS: the two-session flow. A property, so a test can set it. */
+  @property({ attribute: false }) ios = isIosWebview();
+
+  /** The iOS flow's finished reports, one per session step. Memory only. */
+  @state() private _iosReports: string[] = [];
+  @state() private _phase: BackgroundRunPhase = 'switch-away';
   @state() private _session: AudioSessionChoice = 'auto';
   @state() private _mode: BackgroundTestMode = 'normal';
   @state() private _supported = false;
   @state() private _ready = false;
   @state() private _running = false;
-  @state() private _remainingS = 0;
   /** Part 1's report (stored), and the report of the run just made. */
   @state() private _part1 = '';
   @state() private _latest = '';
@@ -104,7 +132,16 @@ export class BackgroundAudioTestPanel extends LitElement {
     return decideBackgroundTestStep({ supported: this._supported, mode: this._mode, hasPart1: this._part1 !== '' });
   }
 
+  /** The two-session flow needs the audio session API as well. */
+  private get _iosFlow(): boolean {
+    return this.ios && this.audioSessionSupported;
+  }
+
   private get _report(): string {
+    if (this._iosFlow) {
+      if (this._iosReports.length < IOS_SESSION_STEPS.length) return '';
+      return this._iosReports.map((r, i) => `=== ${IOS_SESSION_STEPS[i].toUpperCase()} ===\n${r}`).join('\n\n');
+    }
     if (this._mode === 'throttling-off') {
       return [this._part1 && `=== PART 1 ===\n${this._part1}`, this._latest && `=== PART 2 ===\n${this._latest}`]
         .filter(Boolean)
@@ -115,6 +152,8 @@ export class BackgroundAudioTestPanel extends LitElement {
 
   private async _start() {
     const step = this._step;
+    const iosStep = this._iosFlow ? IOS_SESSION_STEPS[this._iosReports.length] : undefined;
+    this._phase = 'switch-away';
     this._running = true;
     this._copied = false;
     this._error = '';
@@ -124,16 +163,28 @@ export class BackgroundAudioTestPanel extends LitElement {
         version: this.version,
         build: this.build,
         mode: this._mode,
-        audioSession: this.audioSessionSupported ? this._session : 'auto',
-        onProgress: remainingMs => (this._remainingS = Math.ceil(remainingMs / 1000)),
+        audioSession: iosStep ?? (this.audioSessionSupported ? this._session : 'auto'),
+        onProgress: phase => (this._phase = phase),
       });
       if (!this.isConnected) {
         run.stop();
         return;
       }
       this._run = run;
-      const report = describeBackgroundTest(await run.done);
+      const data = await run.done;
       this._run = undefined;
+      if (data.complete === false) {
+        // Nothing was measured. The step is not counted and not stored.
+        if (this.isConnected) this._error = BACKGROUND_TEST_NEVER_HIDDEN_COPY;
+        this._running = false;
+        return;
+      }
+      const report = describeBackgroundTest(data);
+      if (iosStep) {
+        this._iosReports = [...this._iosReports, report];
+        this._running = false;
+        return;
+      }
       this._latest = report;
       if (step === 'part1') {
         this._part1 = report;
@@ -162,6 +213,7 @@ export class BackgroundAudioTestPanel extends LitElement {
   }
 
   private _again() {
+    this._iosReports = [];
     writeBackgroundTestStored(this.storage, null);
     this._part1 = '';
     this._latest = '';
@@ -177,12 +229,23 @@ export class BackgroundAudioTestPanel extends LitElement {
   }
 
   private _renderAction(step: BackgroundTestStep) {
-    if (this._running) return html`<button id="bg-stop" @click=${() => this._run?.stop()}>Stop (${this._remainingS}s)</button>`;
+    if (this._running) return '';
+    if (this._iosFlow) {
+      const n = this._iosReports.length;
+      if (n >= IOS_SESSION_STEPS.length) return html`<button id="bg-again" @click=${() => this._again()}>Start over</button>`;
+      return html`<button id="bg-start" @click=${() => this._start()}>${n === 0 ? 'Run' : `Run step ${n + 1}`}</button>`;
+    }
     if (step === 'restart') {
       return this._reopen ? '' : html`<button id="bg-restart" @click=${() => this._restart()}>Restart for part 2</button>`;
     }
     if (step === 'part2' && this._latest) return '';
     return html`<button id="bg-start" @click=${() => this._start()}>${this._latest ? 'Run again' : 'Run'}</button>`;
+  }
+
+  private _title(step: BackgroundTestStep): string {
+    if (!this._iosFlow) return STEP_TITLE[step];
+    const n = Math.min(this._iosReports.length + 1, IOS_SESSION_STEPS.length);
+    return `Background audio test, step ${n} of ${IOS_SESSION_STEPS.length}`;
   }
 
   private _onSession(e: Event) {
@@ -191,7 +254,7 @@ export class BackgroundAudioTestPanel extends LitElement {
   }
 
   private _renderSession() {
-    if (!this.audioSessionSupported) return '';
+    if (!this.audioSessionSupported || this._iosFlow) return '';
     return html`<label class="row note"
       >Audio session
       <select id="bg-session" .value=${this._session} ?disabled=${this._running} @change=${(e: Event) => this._onSession(e)}>
@@ -201,7 +264,12 @@ export class BackgroundAudioTestPanel extends LitElement {
   }
 
   private _renderNote(step: BackgroundTestStep) {
-    if (this._running) return BACKGROUND_TEST_INSTRUCTION;
+    if (this._running) return '';
+    if (this._iosFlow) {
+      const n = this._iosReports.length;
+      if (n >= IOS_SESSION_STEPS.length) return BACKGROUND_TEST_IOS_DONE_COPY;
+      return n === 0 ? '' : `Step ${n} is done. Press Run step ${n + 1} and do the same once more.`;
+    }
     if (this._reopen) return BACKGROUND_TEST_REOPEN_COPY;
     if (step === 'restart') return 'Part 2 repeats the test with background throttling off. The app restarts for it.';
     if (step === 'part2') return this._latest ? BACKGROUND_TEST_DONE_COPY : 'Background throttling is off for this launch. Press Run and do the same as in part 1.';
@@ -215,16 +283,17 @@ export class BackgroundAudioTestPanel extends LitElement {
     const report = this._report;
     return html`
       <div class="row">
-        <span id="bg-title">${STEP_TITLE[step]}</span>
+        <span id="bg-title">${this._title(step)}</span>
         ${this._renderAction(step)}
       </div>
       ${this._renderSession()}
+      ${this._running ? html`<div id="bg-status" role="status">${BACKGROUND_TEST_PHASE_COPY[this._phase]}</div>` : ''}
       ${note ? html`<div id="bg-note" class="note">${note}</div>` : ''}
       ${this._error ? html`<div id="bg-error" class="note">${this._error}</div>` : ''}
       ${report && !this._running
         ? html`<pre id="bg-report">${report}</pre>
             <div class="row">
-              ${step === 'restart' && !this._reopen
+              ${!this._iosFlow && step === 'restart' && !this._reopen
                 ? html`<button id="bg-again" @click=${() => this._again()}>Redo part 1</button>`
                 : html`<span class="note">${this._copied ? 'Copied.' : ''}</span>`}
               <button id="bg-copy" @click=${() => this._copy()}>Copy</button>
@@ -248,6 +317,14 @@ export class BackgroundAudioTestPanel extends LitElement {
     }
     .note {
       opacity: 0.8;
+    }
+    #bg-status {
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.35;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid currentColor;
     }
     pre {
       margin: 0;

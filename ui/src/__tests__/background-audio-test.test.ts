@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_SESSION_KEY,
   BACKGROUND_TEST_KEY,
+  BACKGROUND_TEST_GIVE_UP_MS,
   applyAudioSession,
+  initialBackgroundRun,
+  isIosWebview,
+  stepBackgroundRun,
+  type BackgroundRunPhase,
   backgroundTestResumes,
   decideBackgroundTestStep,
   describeBackgroundTest,
@@ -16,7 +21,9 @@ import '../standalone/background-audio-test-panel';
 import { foldRtcAudioStats } from '../standalone/webrtc-loopback-probe';
 import {
   BACKGROUND_TEST_DONE_COPY,
-  BACKGROUND_TEST_INSTRUCTION,
+  BACKGROUND_TEST_IOS_DONE_COPY,
+  BACKGROUND_TEST_NEVER_HIDDEN_COPY,
+  BACKGROUND_TEST_PHASE_COPY,
   BACKGROUND_TEST_REOPEN_COPY,
 } from '../standalone/background-audio-test-panel';
 
@@ -210,6 +217,76 @@ describe('the audio session choice', () => {
   });
 });
 
+describe('stepBackgroundRun', () => {
+  /** Feeds readings `[t, visible]` and returns the phase after each. */
+  const phases = (readings: Array<[number, boolean]>): BackgroundRunPhase[] => {
+    let state = initialBackgroundRun();
+    return readings.map(([t, visible]) => {
+      const step = stepBackgroundRun(state, t, visible);
+      state = step.state;
+      return step.phase;
+    });
+  };
+
+  it('waits for the tester, measures the time away, then ends 5 s after the return', () => {
+    expect(
+      phases([
+        [0, true],
+        [3000, true],
+        [3100, false],
+        [14000, false],
+        [14100, true],
+        [19000, true],
+        [19100, true],
+      ])
+    ).toEqual(['switch-away', 'switch-away', 'away', 'away', 'wrap-up', 'wrap-up', 'done']);
+  });
+
+  it('a return before 10 s away does not end the run: it asks again', () => {
+    expect(
+      phases([
+        [0, true],
+        [1000, false],
+        [10900, true],
+        [16000, true],
+        [17000, false],
+        [27000, true],
+        [32000, true],
+      ])
+    ).toEqual(['switch-away', 'away', 'too-short', 'too-short', 'away', 'wrap-up', 'done']);
+  });
+
+  it('never ends while hidden, however long', () => {
+    expect(phases([[0, true], [1000, false], [10 * BACKGROUND_TEST_GIVE_UP_MS, false]]).pop()).toBe('away');
+  });
+
+  it('gives up when nobody switches away, counted from the last short return', () => {
+    expect(phases([[0, true], [BACKGROUND_TEST_GIVE_UP_MS - 1, true], [BACKGROUND_TEST_GIVE_UP_MS, true]])).toEqual([
+      'switch-away',
+      'switch-away',
+      'gave-up',
+    ]);
+    expect(
+      phases([
+        [0, true],
+        [100_000, false],
+        [101_000, true],
+        [BACKGROUND_TEST_GIVE_UP_MS + 1000, true],
+        [101_000 + BACKGROUND_TEST_GIVE_UP_MS, true],
+      ])
+    ).toEqual(['switch-away', 'away', 'too-short', 'too-short', 'gave-up']);
+  });
+});
+
+describe('isIosWebview', () => {
+  it('an iPhone, and an iPad that names itself a Mac, but not a Mac or Android', () => {
+    expect(isIosWebview({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)' })).toBe(true);
+    expect(isIosWebview({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 5 })).toBe(true);
+    expect(isIosWebview({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', maxTouchPoints: 0 })).toBe(false);
+    expect(isIosWebview({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Pro)', maxTouchPoints: 5 })).toBe(false);
+  });
+});
+
 describe('decideBackgroundTestStep', () => {
   it.each([
     [{ supported: false, mode: 'normal', hasPart1: false }, 'single'],
@@ -259,7 +336,9 @@ describe('<background-audio-test>', () => {
     const el = await mount({ start, copy, version: '0.17.6', build: '121' });
     expect($(el, '#bg-title')!.textContent).toBe('Background audio test');
     $(el, '#bg-start')!.click();
-    await vi.waitFor(() => expect($(el, '#bg-note')!.textContent).toBe(BACKGROUND_TEST_INSTRUCTION));
+    await vi.waitFor(() => expect($(el, '#bg-status')!.textContent).toBe(BACKGROUND_TEST_PHASE_COPY['switch-away']));
+    // No Stop button and no Run button while it runs: the run ends by itself.
+    expect($(el, 'button')).toBeNull();
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ version: '0.17.6', build: '121', mode: 'normal' }));
     finish(visible());
     await vi.waitFor(() => expect($(el, '#bg-report')!.textContent).toContain('mode: normal'));
@@ -346,9 +425,91 @@ describe('<background-audio-test>', () => {
     const start = vi.fn(async () => ({ done: new Promise<BackgroundTestData>(() => undefined), stop }));
     const el = await mount({ start });
     $(el, '#bg-start')!.click();
-    await vi.waitFor(() => expect($(el, '#bg-stop')).not.toBeNull());
+    await vi.waitFor(() => expect($(el, '#bg-status')).not.toBeNull());
     el.remove();
     expect(stop).toHaveBeenCalled();
+  });
+
+  it('a run that ended without a long enough time away shows why and no report', async () => {
+    const start = vi.fn(async () => ({ done: Promise.resolve({ ...visible(), complete: false }), stop: vi.fn() }));
+    const storage = memory();
+    const el = await mount({ start, storage, throttling: control({ disabled: false, supported: true }) });
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect($(el, '#bg-error')!.textContent).toBe(BACKGROUND_TEST_NEVER_HIDDEN_COPY));
+    expect($(el, '#bg-report')).toBeNull();
+    // Part 1 is not counted: the same step is offered again.
+    expect(readBackgroundTestStored(storage)).toBeNull();
+    expect($(el, '#bg-start')).not.toBeNull();
+    expect($(el, '#bg-restart')).toBeNull();
+    el.remove();
+  });
+
+  it('the status follows the phase the run reports', async () => {
+    let progress!: (phase: BackgroundRunPhase) => void;
+    const start = vi.fn(async (opts: { onProgress?: (phase: BackgroundRunPhase, sample: BackgroundSample) => void }) => {
+      progress = phase => opts.onProgress!(phase, {} as BackgroundSample);
+      return { done: new Promise<BackgroundTestData>(() => undefined), stop: vi.fn() };
+    });
+    const el = await mount({ start });
+    $(el, '#bg-start')!.click();
+    await vi.waitFor(() => expect($(el, '#bg-status')).not.toBeNull());
+    for (const phase of ['too-short', 'wrap-up'] as const) {
+      progress(phase);
+      await el.updateComplete;
+      expect($(el, '#bg-status')!.textContent).toBe(BACKGROUND_TEST_PHASE_COPY[phase]);
+    }
+    el.remove();
+  });
+
+  describe('on iOS', () => {
+    const ios = { ios: true, audioSessionSupported: true };
+
+    it('two runs, auto then play-and-record, with no choice, no restart and one report', async () => {
+      const start = instant();
+      const copy = vi.fn(async () => undefined);
+      // A throttling policy exists on iOS. The flow does not use it.
+      const throttling = control({ disabled: false, supported: true });
+      const el = await mount({ ...ios, start, copy, throttling });
+      expect($(el, '#bg-title')!.textContent).toBe('Background audio test, step 1 of 2');
+      expect($(el, '#bg-session')).toBeNull();
+      expect($(el, '#bg-start')!.textContent).toBe('Run');
+      $(el, '#bg-start')!.click();
+      await vi.waitFor(() => expect($(el, '#bg-start')?.textContent).toBe('Run step 2'));
+      expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ audioSession: 'auto' }));
+      // One step alone is not a report to send.
+      expect($(el, '#bg-report')).toBeNull();
+      expect($(el, '#bg-restart')).toBeNull();
+      expect($(el, '#bg-title')!.textContent).toBe('Background audio test, step 2 of 2');
+      $(el, '#bg-start')!.click();
+      await vi.waitFor(() => expect($(el, '#bg-note')?.textContent).toBe(BACKGROUND_TEST_IOS_DONE_COPY));
+      expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ audioSession: 'play-and-record' }));
+      const report = $(el, '#bg-report')!.textContent!;
+      expect(report.indexOf('=== AUTO ===')).toBe(0);
+      expect(report).toContain('=== PLAY-AND-RECORD ===');
+      expect($(el, '#bg-start')).toBeNull();
+      expect($(el, '#bg-restart')).toBeNull();
+      $(el, '#bg-copy')!.click();
+      await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(report));
+      expect(throttling.restart).not.toHaveBeenCalled();
+      $(el, '#bg-again')!.click();
+      await vi.waitFor(() => expect($(el, '#bg-start')?.textContent).toBe('Run'));
+      el.remove();
+    });
+
+    it('a step that ended without a time away is repeated, not counted', async () => {
+      const start = vi.fn(async () => ({ done: Promise.resolve({ ...visible(), complete: false }), stop: vi.fn() }));
+      const el = await mount({ ...ios, start });
+      $(el, '#bg-start')!.click();
+      await vi.waitFor(() => expect($(el, '#bg-error')!.textContent).toBe(BACKGROUND_TEST_NEVER_HIDDEN_COPY));
+      expect($(el, '#bg-start')!.textContent).toBe('Run');
+      el.remove();
+    });
+
+    it('without the audio session API the iOS flow does not apply', async () => {
+      const el = await mount({ ios: true, audioSessionSupported: false, start: instant() });
+      expect($(el, '#bg-title')!.textContent).toBe('Background audio test');
+      el.remove();
+    });
   });
 
   it('a start that fails shows why', async () => {

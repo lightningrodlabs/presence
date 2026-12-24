@@ -19,8 +19,78 @@
 import { VoiceCapture, voiceCaptureWorkletUrl, VOICE_SAMPLE_RATE } from '@lightningrodlabs/signals-media';
 import { startRtcLoopback, type RtcAudioTotals, type RtcLoopback } from './webrtc-loopback-probe';
 
-/** How long one run lasts. A measurement length, not liveness. */
-export const BACKGROUND_TEST_DURATION_MS = 40_000;
+/**
+ * A run ends by what the tester did, not by a countdown: it waits until the
+ * page was hidden for `BACKGROUND_TEST_MIN_HIDDEN_MS` in one stretch, then
+ * measures `BACKGROUND_TEST_TAIL_MS` more after the return. A run nobody
+ * switches away from is given up after `BACKGROUND_TEST_GIVE_UP_MS`, so the
+ * microphone is not held. Measurement lengths, not liveness.
+ */
+export const BACKGROUND_TEST_MIN_HIDDEN_MS = 10_000;
+export const BACKGROUND_TEST_TAIL_MS = 5_000;
+export const BACKGROUND_TEST_GIVE_UP_MS = 120_000;
+
+/** Where a run is. `done` and `gave-up` end it. */
+export type BackgroundRunPhase = 'switch-away' | 'away' | 'too-short' | 'wrap-up' | 'done' | 'gave-up';
+
+export interface BackgroundRunState {
+  /** When the current hidden stretch began; null while visible. */
+  hiddenSince: number | null;
+  /** When the page came back from a stretch that was long enough. */
+  returnedAt: number | null;
+  /** The last return came too early. */
+  tooShort: boolean;
+  /** Since when the run waits for the tester to switch away. */
+  waitingSince: number;
+}
+
+export const initialBackgroundRun = (): BackgroundRunState => ({
+  hiddenSince: null,
+  returnedAt: null,
+  tooShort: false,
+  waitingSince: 0,
+});
+
+/** The one decision of a run's phase, from one reading of the page. */
+export function stepBackgroundRun(
+  prev: BackgroundRunState,
+  t: number,
+  visible: boolean
+): { state: BackgroundRunState; phase: BackgroundRunPhase } {
+  const state = { ...prev };
+  if (!visible) {
+    // Never end while hidden: the return to the foreground is part of the run.
+    if (state.hiddenSince === null) state.hiddenSince = t;
+    return { state, phase: 'away' };
+  }
+  if (state.hiddenSince !== null) {
+    const hiddenFor = t - state.hiddenSince;
+    state.hiddenSince = null;
+    if (state.returnedAt === null) {
+      if (hiddenFor >= BACKGROUND_TEST_MIN_HIDDEN_MS) state.returnedAt = t;
+      else {
+        state.tooShort = true;
+        state.waitingSince = t;
+      }
+    }
+  }
+  if (state.returnedAt !== null) {
+    return { state, phase: t - state.returnedAt >= BACKGROUND_TEST_TAIL_MS ? 'done' : 'wrap-up' };
+  }
+  if (t - state.waitingSince >= BACKGROUND_TEST_GIVE_UP_MS) return { state, phase: 'gave-up' };
+  return { state, phase: state.tooShort ? 'too-short' : 'switch-away' };
+}
+
+/**
+ * True in the iOS webview. An iPad can name itself a Mac, so a Mac with a
+ * touch screen counts too.
+ */
+export function isIosWebview(nav: { userAgent: string; maxTouchPoints?: number } = navigator): boolean {
+  return /iPhone|iPad|iPod/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && (nav.maxTouchPoints ?? 0) > 1);
+}
+
+/** The audio sessions the iOS run goes through, one background trip each. */
+export const IOS_SESSION_STEPS: readonly AudioSessionChoice[] = ['auto', 'play-and-record'];
 /** How often the probe reads the page, the track and the context. */
 export const BACKGROUND_TEST_SAMPLE_MS = 250;
 /** One capture block is 20 ms of audio. */
@@ -57,6 +127,8 @@ export interface BackgroundTestData {
   rtcUnavailable?: string;
   /** The audio session the run asked for; `got` is null where the webview has none. */
   audioSession?: { asked: AudioSessionChoice; got: string | null };
+  /** False when the run ended before the page was hidden long enough. Absent is true. */
+  complete?: boolean;
 }
 
 /**
@@ -338,7 +410,7 @@ export function describeBackgroundTest(data: BackgroundTestData): string {
 }
 
 export interface BackgroundTestRun {
-  /** Resolves with the data when the run ends or `stop` is called. */
+  /** Resolves with the data when the run ends (`stepBackgroundRun`) or `stop` is called. */
   done: Promise<BackgroundTestData>;
   stop(): void;
 }
@@ -349,8 +421,8 @@ export interface BackgroundTestOptions {
   mode: BackgroundTestMode;
   /** The audio session type to run under. Absent is `auto`. */
   audioSession?: AudioSessionChoice;
-  /** Called on every sample with the milliseconds left. */
-  onProgress?: (remainingMs: number, sample: BackgroundSample) => void;
+  /** Called on every sample with the run's phase. */
+  onProgress?: (phase: BackgroundRunPhase, sample: BackgroundSample) => void;
 }
 
 /**
@@ -453,7 +525,7 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
   // says it does and not at the next (possibly throttled) timer tick.
   const onVisibility = () => {
     event(`visibility ${document.visibilityState}`);
-    samples.push(read());
+    take();
   };
   document.addEventListener('visibilitychange', onVisibility);
   listeners.push(() => document.removeEventListener('visibilitychange', onVisibility));
@@ -468,11 +540,24 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
   listen(document, 'freeze', () => 'freeze');
   listen(document, 'resume', () => 'resume');
   const pageSession = (navigator as { audioSession?: EventTarget & { state?: string } }).audioSession;
-  if (pageSession) listen(pageSession, 'statechange', () => `audio session ${pageSession.state}`);
+  if (pageSession) listen(pageSession, 'statechange', () => `audio session ${pageSession.state ?? 'changed'}`);
 
   let finish!: (data: BackgroundTestData) => void;
   const done = new Promise<BackgroundTestData>(resolve => (finish = resolve));
   let ended = false;
+  let phaseState = initialBackgroundRun();
+  let complete = false;
+  /** One reading: a sample, the phase it puts the run in, and the end where that is due. */
+  const take = () => {
+    if (ended) return;
+    const sample = read();
+    samples.push(sample);
+    const step = stepBackgroundRun(phaseState, sample.t, sample.visibility === 'visible');
+    phaseState = step.state;
+    opts.onProgress?.(step.phase, sample);
+    if (step.phase === 'done') complete = true;
+    if (step.phase === 'done' || step.phase === 'gave-up') end();
+  };
   const end = () => {
     if (ended) return;
     ended = true;
@@ -490,18 +575,14 @@ export async function startBackgroundAudioTest(opts: BackgroundTestOptions): Pro
       mode: opts.mode,
       rtcUnavailable,
       audioSession: { asked, got: session.got },
+      complete,
     });
   };
-  samples.push(read());
   const timer = setInterval(() => {
     pollRtc();
-    const sample = read();
-    samples.push(sample);
-    const remaining = BACKGROUND_TEST_DURATION_MS - sample.t;
-    opts.onProgress?.(Math.max(0, remaining), sample);
-    // Never end while hidden: the return to the foreground is part of the run.
-    if (remaining <= 0 && sample.visibility === 'visible') end();
+    take();
   }, BACKGROUND_TEST_SAMPLE_MS);
+  take();
 
   return { done, stop: end };
 }
