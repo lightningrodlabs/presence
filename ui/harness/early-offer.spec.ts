@@ -127,7 +127,7 @@ test('both sides fully reconnect at once with no yield, signals reordered: 12 ru
  * stayed `connected` with no media. The library now sends an unanswered
  * offer again (`OFFER_RESEND_FIRST_MS`, rtc-peer.ts).
  */
-type MediaResult = Result & { tracksOnA: number; bSignaling: string; mediaMs: number; yields: number; repeats: number; trail?: string[] };
+type MediaResult = Result & { tracksOnA: number; bSignaling: string; mediaMs: number; yields: number; repeats: number; peersA: number; peersB: number; tracksAfterFirstPeer: number; trail?: string[] };
 const runMedia = (page: import('@playwright/test').Page, opts: object) =>
   run(page, { candidateFirst: false, holdEarlyOffer: true, ...opts }) as Promise<MediaResult>;
 const whereOf = (r: MediaResult) => `${JSON.stringify({ ...r, trail: undefined })}\n${(r.trail ?? []).slice(-30).join('\n')}`;
@@ -195,6 +195,10 @@ test('negative control, slow round trip: without the repeat rule the answering s
 /**
  * The same orders with the roles the other way round (in the app the
  * roles follow the agent keys, not who starts). Second review, 2026-12-23.
+ * These check that nothing breaks in this polarity. Only `offer-lost`
+ * needs the branch's rules here (the resend): the slow leg is on B's
+ * signals, so the second copy reaches B, which is the impolite side in
+ * these runs and would ignore it anyway.
  */
 for (const mode of ['in-order', 'offer-lost', 'slow-round-trip'] as const) {
   test(`polite starter, ${mode}: the answering side's track arrives, nothing is rolled back`, async ({ page }) => {
@@ -219,9 +223,18 @@ for (const mode of ['in-order', 'offer-lost', 'slow-round-trip'] as const) {
  * rewrite it.
  */
 test('polite starter, offer overtakes answer: rolled back, then recovered by a full reconnect (declared)', async ({ page }) => {
-  const r = await runMedia(page, { answererMedia: 'offer-overtakes-answer', starterPolite: true });
+  test.setTimeout(40_000);
+  const r = await runMedia(page, {
+    answererMedia: 'offer-overtakes-answer', starterPolite: true, untilPeerSession: 2, waitMs: 20_000,
+  });
   expect(r.ok, r.error).toBe(true);
   expect(r.yields, whereOf(r)).toBeGreaterThan(0);
+  // The rollback was not harmless: the browser refused a description and
+  // both sides built a second peer.
+  expect(r.errors.some(e => e.includes('SSL role')), whereOf(r)).toBe(true);
+  expect([r.peersA, r.peersB], whereOf(r)).toEqual([2, 2]);
+  // And the link is whole again on that peer, media included.
   expect([r.aState, r.bState, r.bSignaling], whereOf(r)).toEqual(['connected', 'connected', 'stable']);
-  expect(r.tracksOnA, whereOf(r)).toBeGreaterThan(0);
+  expect([r.aDataChannel, r.bDataChannel], whereOf(r)).toEqual(['open', 'open']);
+  expect(r.tracksAfterFirstPeer, whereOf(r)).toBeGreaterThan(0);
 });

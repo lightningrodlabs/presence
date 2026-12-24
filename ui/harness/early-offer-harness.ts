@@ -90,10 +90,13 @@ async function run(opts: {
   /** true: A, the starting side, is the polite one (in the app the roles
    *  follow the agent keys, not who starts). Default false. */
   starterPolite?: boolean;
+  /** With `answererMedia`: wait until both sides are connected on at
+   *  least this peer session (2 = after one full reconnect). */
+  untilPeerSession?: number;
   /** false: B's peers never resend an unanswered offer (the library
    *  before the fix). Default true. */
   offerResend?: boolean;
-}): Promise<Result & { reconnectMs?: number; peersA?: number; peersB?: number; tracksOnA?: number; bSignaling?: string; mediaMs?: number; yields?: number; repeats?: number }> {
+}): Promise<Result & { reconnectMs?: number; peersA?: number; peersB?: number; tracksOnA?: number; bSignaling?: string; mediaMs?: number; yields?: number; repeats?: number; tracksAfterFirstPeer?: number }> {
   const errors: string[] = [];
   const trail: string[] = [];
   let offersFromA = 0;
@@ -204,7 +207,10 @@ async function run(opts: {
   }
 
   let tracksOnA = 0;
-  a.on('remote-track', () => { tracksOnA++; });
+  // Tracks that arrived on A's first peer: one counted beyond these came
+  // on a later peer.
+  let tracksAtSession1 = 0;
+  a.on('remote-track', () => { tracksOnA++; if (a.peerSessionId <= 1) tracksAtSession1 = tracksOnA; });
   const watch = (RTCPeer.prototype as never as { _watchUnansweredOffer: unknown })._watchUnansweredOffer;
   try {
     const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -216,7 +222,10 @@ async function run(opts: {
       const t0 = performance.now();
       a.connect();
       const until = t0 + (opts.waitMs ?? 6000);
-      const done = () => tracksOnA > 0 && b.transportSnapshot?.signaling === 'stable';
+      const n = opts.untilPeerSession;
+      const done = () => tracksOnA > 0 && b.transportSnapshot?.signaling === 'stable' &&
+        (n === undefined || (a.peerSessionId >= n && b.peerSessionId >= n &&
+          a.state === 'connected' && b.state === 'connected' && tracksOnA > tracksAtSession1));
       while (performance.now() < until && !done()) await new Promise(r => setTimeout(r, 25));
       const mediaMs = Math.round(performance.now() - t0);
       // Let a late duplicate answer land before the states are read.
@@ -226,6 +235,7 @@ async function run(opts: {
         aDataChannel: a.transportSnapshot?.dataChannel ?? null,
         bDataChannel: b.transportSnapshot?.dataChannel ?? null,
         offersFromA, offersFromB, errors, tracksOnA, mediaMs,
+        peersA: a.peerSessionId, peersB: b.peerSessionId, tracksAfterFirstPeer: tracksOnA - tracksAtSession1,
         yields: trail.filter(l => l.includes('Yielded to colliding offer')).length,
         repeats: trail.filter(l => l.includes('Answered a repeated offer again')).length,
         bSignaling: b.transportSnapshot?.signaling, trail,

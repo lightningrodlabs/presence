@@ -39,6 +39,11 @@
   (`(remoteAgent) => boolean`), asked at each resend time; absent means
   always. A remote on 0.5.1 or earlier has no repeat rule, so a host that
   can still meet one should answer from what the remote declares.
+- **Fixed:** a send that throws does not end the resend. An offer whose
+  first send threw is watched like any other, and a resend that throws is
+  reported as an `error` event, not logged as sent, and tried again at the
+  next wait. A host `offerResend` that throws counts as no, is reported as
+  one `error` event per peer, and is asked again at the next resend time.
 - **Added:** the FSM's transition log records, as same-state entries, an
   ignored colliding offer, a polite yield, each resend (`Resent unanswered
   offer`), a repeated offer answered again, a dropped old offer and a
@@ -64,8 +69,7 @@
   observed in Chromium, the link then fails DTLS and comes back by a full
   reconnect (older than this release). An offer that was applied but whose
   answer could not be made is ignored by an impolite peer on every later
-  copy. An offer whose send threw, and a host `offerResend` that throws,
-  no longer end the resend.
+  copy.
 - **Fixed:** a late `leave` no longer closes an FSM it was not meant for.
   `ConnectionManager` closes the FSM on a `leave` only when the leave comes
   from the remote FSM this FSM latched (`remoteConnectionId`), or when there

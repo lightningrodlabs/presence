@@ -1338,7 +1338,7 @@ describe('an offer that gets no answer', () => {
     }
   });
 
-  it('an offer whose send threw is still watched, and sent again', async () => {
+  it('an offer whose send threw is still watched, and sent again; the failure is reported once', async () => {
     vi.useFakeTimers();
     try {
       let fail = true;
@@ -1348,29 +1348,64 @@ describe('an offer that gets no answer', () => {
         sent.push(d);
       });
       const { peer } = createPeer({ polite: false, onSignal });
-      peer.on('error', () => {});
+      const errors: string[] = [];
+      peer.on('error', e => errors.push((e.data as Error).message));
       await vi.advanceTimersByTimeAsync(5);
       expect(offersIn(sent.map(d => [d]))).toHaveLength(0);
+      expect(errors).toEqual(['channel down']);
       await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
       expect(offersIn(sent.map(d => [d]))).toHaveLength(1);
+      expect(errors).toEqual(['channel down']);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('a host switch that throws counts as no, and the watch goes on', async () => {
+  it('a resend whose send threw is reported, not counted as sent, and the watch goes on', async () => {
     vi.useFakeTimers();
     try {
       let calls = 0;
+      const sent: any[] = [];
+      const onSignal = vi.fn((d: any) => {
+        if (d.type !== 'offer') return;
+        if (++calls === 2) throw new Error('down at the resend');
+        sent.push(d);
+      });
+      const { peer } = createPeer({ polite: false, onSignal });
+      const errors: string[] = [];
+      const notes: any[] = [];
+      peer.on('error', e => errors.push((e.data as Error).message));
+      peer.on('signal', e => notes.push(e.data));
+      await vi.advanceTimersByTimeAsync(5);
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
+      expect(sent).toHaveLength(1); // the resend threw
+      expect(errors).toEqual(['down at the resend']);
+      expect(notes.filter(n => n.resent)).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(2 * OFFER_RESEND_FIRST_MS);
+      expect(sent).toHaveLength(2);
+      expect(notes.filter(n => n.resent)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a host switch that throws counts as no, is reported once, and the watch goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      let broken = true;
       const onSignal = vi.fn();
       const { peer } = createPeer({
         polite: false, onSignal,
-        offerResend: () => { if (++calls === 1) throw new Error('host bug'); return true; },
+        offerResend: () => { if (broken) throw new Error('host bug'); return true; },
       });
-      peer.on('error', () => {});
+      const errors: string[] = [];
+      peer.on('error', e => errors.push((e.data as Error).message));
       await vi.advanceTimersByTimeAsync(5);
-      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
+      await vi.advanceTimersByTimeAsync(10 * OFFER_RESEND_FIRST_MS);
       expect(offersIn(onSignal.mock.calls)).toHaveLength(1);
+      expect(errors).toEqual(['host bug']); // once, not at every ask
+      broken = false;
       await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
       expect(offersIn(onSignal.mock.calls)).toHaveLength(2);
     } finally {
