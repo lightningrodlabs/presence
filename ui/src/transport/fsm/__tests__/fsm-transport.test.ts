@@ -897,3 +897,36 @@ describe('FsmTransport — setVideoSending (a peer that wants no video)', () => 
     expect(await transport.setVideoSending(PEER_B, false)).toBe(false);
   });
 });
+
+describe('offerResend reaches the library, per peer', () => {
+  const offers = (outgoing: OutgoingSignal[]) =>
+    outgoing.filter(o => (o.data as any).payload?.type === 'offer');
+
+  it('an unanswered offer is resent only while the option says yes for that peer', async () => {
+    vi.useFakeTimers();
+    try {
+      const outgoing: OutgoingSignal[] = [];
+      const asked: string[] = [];
+      let allowed = false;
+      const transport = new FsmTransport({
+        myAgentId: PEER_B,
+        onOutgoingSignal: signal => outgoing.push(signal),
+        createPeerConnection: config => new MockRTCPeerConnection(config) as unknown as RTCPeerConnection,
+        offerResend: peer => { asked.push(peer); return allowed; },
+      });
+      transport.ensureConnection(PEER_A);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(offers(outgoing)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(offers(outgoing)).toHaveLength(1);
+      expect(asked).toEqual([PEER_A]);
+      allowed = true;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(offers(outgoing)).toHaveLength(2);
+      transport.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+

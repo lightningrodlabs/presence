@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { PeerConnectionFSM } from '../peer-connection-fsm';
+import { PeerConnectionFSM, NEGOTIATION_NOTE_FIRST, NEGOTIATION_NOTE_EVERY } from '../peer-connection-fsm';
 import type { PeerConnectionFSMOptions } from '../peer-connection-fsm';
 import { DefaultReconnectPolicy } from '../reconnect-policy';
 import { DEFAULT_CONFIG } from '../types';
@@ -1667,3 +1667,73 @@ describe('PeerConnectionFSM', () => {
     });
   });
 });
+
+describe('negotiation notes in the transition log', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const sdp = (id: string, version: number) => `v=0\r\no=- ${id} ${version} IN IP4 127.0.0.1\r\ns=-\r\n`;
+  const triggers = (log: FSMTransitionEntry[], text: string) =>
+    log.filter(e => e.fromState === e.toState && e.trigger.includes(text)).map(e => e.trigger);
+  const offers = (onSignal: ReturnType<typeof vi.fn>) =>
+    onSignal.mock.calls.map(c => c[0]).filter((d: any) => d?.type === 'offer');
+
+  it('an unanswered offer is resent and each resend is logged', async () => {
+    const ctx = createFSM({ polite: false });
+    ctx.fsm.connect();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(offers(ctx.onSignal)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000 + 4000);
+    expect(offers(ctx.onSignal)).toHaveLength(3);
+    expect(triggers(ctx.transitionLog, 'Resent')).toEqual([
+      'Resent unanswered offer (resend 1)',
+      'Resent unanswered offer (resend 2)',
+    ]);
+    ctx.fsm.destroy();
+  });
+
+  it('the host switch reaches the peer: no resend while it says no', async () => {
+    let allowed = false;
+    const ctx = createFSM({ polite: false, offerResend: () => allowed });
+    ctx.fsm.connect();
+    await vi.advanceTimersByTimeAsync(5);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(offers(ctx.onSignal)).toHaveLength(1);
+    expect(triggers(ctx.transitionLog, 'Resent')).toEqual([]);
+    allowed = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(offers(ctx.onSignal)).toHaveLength(2);
+    ctx.fsm.destroy();
+  });
+
+  it('old offers, a repeated offer and a misdirected answer each get their line, and a flood of one kind is thinned', async () => {
+    const ctx = createFSM({ polite: true });
+    await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp('77', 2) });
+    await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp('77', 4) });
+    const applied = ctx.mockPc.setRemoteDescription.mock.calls.length;
+
+    await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp('77', 4) });
+    expect(triggers(ctx.transitionLog, 'repeated')).toEqual(['Answered a repeated offer again (1)']);
+
+    const flood = NEGOTIATION_NOTE_EVERY + 2;
+    for (let i = 0; i < flood; i++) await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp('77', 3) });
+    const dropped = triggers(ctx.transitionLog, 'Dropped old offer');
+    expect(dropped).toHaveLength(NEGOTIATION_NOTE_FIRST + 1); // the first few, then the sixteenth
+    expect(dropped[0]).toBe('Dropped old offer (version 3, applied 4)');
+    expect(ctx.mockPc.setRemoteDescription).toHaveBeenCalledTimes(applied);
+    // One kind's flood does not silence another kind.
+    expect(triggers(ctx.transitionLog, 'repeated')).toHaveLength(1);
+    await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp('77', 4) });
+    expect(triggers(ctx.transitionLog, 'repeated')).toHaveLength(2);
+    ctx.fsm.destroy();
+
+    const other = createFSM({ polite: false });
+    other.fsm.connect();
+    await vi.advanceTimersByTimeAsync(5);
+    await other.fsm.handleRemoteSignal({ type: 'answer', sdp: sdp('77', 2), re: 'not ours 0' } as any);
+    expect(triggers(other.transitionLog, 'Dropped answer')).toEqual(['Dropped answer to another offer']);
+    expect(other.mockPc.signalingState).toBe('have-local-offer');
+    other.fsm.destroy();
+  });
+});
+
