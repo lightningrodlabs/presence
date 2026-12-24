@@ -48,6 +48,13 @@ export type ConnectionManagerOptions = {
   role?: ConnectionRole;
   /** Reconnect policy */
   reconnectPolicy?: ReconnectPolicy;
+  /**
+   * Whether an unanswered offer may be sent again to this remote
+   * (`RTCPeerOptions.offerResend`). Defaults to always. A host whose
+   * peers may run a build before the repeat rule answers from what the
+   * remote declares.
+   */
+  offerResend?: (remoteAgent: string) => boolean;
   /** Transition log callback */
   onTransition?: (entry: FSMTransitionEntry) => void;
   /** Factory for RTCPeerConnection (for testing) */
@@ -69,6 +76,7 @@ export class ConnectionManager {
   private _config: ConnectionConfig;
   private _role: ConnectionRole;
   private _reconnectPolicy: ReconnectPolicy;
+  private _offerResend: ((remoteAgent: string) => boolean) | undefined;
   private _onTransition: ((entry: FSMTransitionEntry) => void) | undefined;
   private _createPeerConnection: ((config: RTCConfiguration) => RTCPeerConnection) | undefined;
   private _onPeerCreated: ((ctx: PeerCreatedContext) => void) | undefined;
@@ -92,6 +100,7 @@ export class ConnectionManager {
     this._config = options.config ?? DEFAULT_CONFIG;
     this._role = options.role ?? 'mesh';
     this._reconnectPolicy = options.reconnectPolicy ?? new DefaultReconnectPolicy();
+    this._offerResend = options.offerResend;
     this._onTransition = options.onTransition;
     this._createPeerConnection = options.createPeerConnection;
     this._onPeerCreated = options.onPeerCreated;
@@ -491,6 +500,7 @@ export class ConnectionManager {
       sdpExchangeTimeoutMs: this._sdpTimeoutOverrides.get(remoteAgent),
       role: this._role,
       reconnectPolicy: this._reconnectPolicy,
+      offerResend: this._offerResend ? () => this._offerResend!(remoteAgent) : undefined,
       onSignal: (data) => {
         // Determine signal type
         let type: 'offer' | 'answer' | 'candidate';

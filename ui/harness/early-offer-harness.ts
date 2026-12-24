@@ -41,6 +41,10 @@ async function settled(a: PeerConnectionFSM, b: PeerConnectionFSM, ms: number): 
   while (performance.now() < until && !(up(a) && up(b))) await new Promise(r => setTimeout(r, 50));
 }
 
+/** B's signals take this long in `slow-round-trip`: above the library's
+ *  first resend wait (OFFER_RESEND_FIRST_MS, 2 s). */
+const SLOW_LEG_MS = 2300;
+
 async function run(opts: {
   candidateFirst: boolean;
   holdEarlyOffer: boolean;
@@ -73,13 +77,20 @@ async function run(opts: {
    * Only B (the answering side) has media; A connects with none. What
    * happens to B's first offer of its own: delivered after B's answer
    * (`in-order`), ahead of it (`offer-overtakes-answer`, the field
-   * order), or never (`offer-lost`).
+   * order), or never (`offer-lost`). `slow-round-trip`: everything is in
+   * order, but B's signals take `SLOW_LEG_MS`, longer than the first
+   * resend wait, so A's second copy of its first offer reaches B while
+   * B's own offer is out (review of the first cut, 2026-12-23).
    */
-  answererMedia?: 'in-order' | 'offer-overtakes-answer' | 'offer-lost';
+  answererMedia?: 'in-order' | 'offer-overtakes-answer' | 'offer-lost' | 'slow-round-trip';
+  /** false: B forgets which offer it answered, so a second copy of an
+   *  offer is handled as a new one (the library before the repeat
+   *  rule). Default true. */
+  repeatRule?: boolean;
   /** false: B's peers never resend an unanswered offer (the library
    *  before the fix). Default true. */
   offerResend?: boolean;
-}): Promise<Result & { reconnectMs?: number; peersA?: number; peersB?: number; tracksOnA?: number; bSignaling?: string; mediaMs?: number }> {
+}): Promise<Result & { reconnectMs?: number; peersA?: number; peersB?: number; tracksOnA?: number; bSignaling?: string; mediaMs?: number; yields?: number; repeats?: number }> {
   const errors: string[] = [];
   const trail: string[] = [];
   let offersFromA = 0;
@@ -132,6 +143,14 @@ async function run(opts: {
     const session = b.peerSessionId;
     trail.push(`  B->A ${kind(s)} s=${session} Astate=${a.state}`);
     const mode = opts.answererMedia;
+    if (opts.repeatRule === false) {
+      const peer = (b as never as { peer: { _answered: unknown } | null }).peer;
+      if (peer) peer._answered = null;
+    }
+    if (mode === 'slow-round-trip') {
+      setTimeout(() => void a.handleRemoteSignal(s, 'conn-b', session), SLOW_LEG_MS);
+      return;
+    }
     if (mode && mode !== 'in-order' && 'type' in s) {
       const send = () => void a.handleRemoteSignal(s, 'conn-b', session);
       if (s.type === 'answer' && !firstOfferSeen && mode === 'offer-overtakes-answer') {
@@ -198,12 +217,14 @@ async function run(opts: {
       while (performance.now() < until && !done()) await new Promise(r => setTimeout(r, 25));
       const mediaMs = Math.round(performance.now() - t0);
       // Let a late duplicate answer land before the states are read.
-      await new Promise(r => setTimeout(r, 300));
+      await new Promise(r => setTimeout(r, opts.answererMedia === 'slow-round-trip' ? SLOW_LEG_MS + 2500 : 300));
       const result = {
         ok: true, aState: a.state, bState: b.state,
         aDataChannel: a.transportSnapshot?.dataChannel ?? null,
         bDataChannel: b.transportSnapshot?.dataChannel ?? null,
         offersFromA, offersFromB, errors, tracksOnA, mediaMs,
+        yields: trail.filter(l => l.includes('Yielded to colliding offer')).length,
+        repeats: trail.filter(l => l.includes('Answered a repeated offer again')).length,
         bSignaling: b.transportSnapshot?.signaling, trail,
       } as never;
       a.destroy();

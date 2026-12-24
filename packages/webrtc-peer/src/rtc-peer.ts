@@ -49,6 +49,16 @@ export type RTCPeerOptions = {
   awaitRemoteOffer?: boolean;
   /** Clock for the negotiation-loop budget (testing). Defaults to Date.now. */
   now?: () => number;
+  /**
+   * Whether an unanswered offer may be sent again (`OFFER_RESEND_FIRST_MS`).
+   * Read each time a resend is due, so an answer that becomes true later
+   * starts the resends. Defaults to always. A host answers false for a
+   * remote that runs a build before the repeat rule (`_answered`): such a
+   * remote takes a second copy of an offer it already answered for a new
+   * offer, and when it has an offer of its own out by then, the polite
+   * side rolls that offer back although we may have applied it.
+   */
+  offerResend?: () => boolean;
 };
 
 /**
@@ -86,12 +96,17 @@ export function decideOfferBudget(
  * answering side waited in `have-local-offer` for good: `connected`, no
  * media. A lost offer ends the same way.
  *
- * The SAME description, never a rollback and a new offer: in Chromium 156
- * and WebKit 27.2 (probed 2026-12-23) a remote that takes the same offer
- * twice answers twice and the second answer is the stale answer
- * `_handleRemoteDescription` already swallows, while an offer made after a
- * rollback orders its media sections differently, so the answer to the
- * old one is rejected and the next offer fails on both sides.
+ * The SAME description, never a rollback and a new offer: an offer made
+ * after a rollback orders its media sections differently (probed
+ * 2026-12-23, Chromium 156 and WebKit 27.2), so the answer to the old
+ * one is rejected and the next offer fails on both sides.
+ *
+ * What the receiver does with the second copy is the repeat rule
+ * (`_answered` in `_handleRemoteDescription`): an offer it has already
+ * answered gets the same answer again and touches nothing, whatever
+ * state the receiver is in. A receiver without that rule would take the
+ * copy for a new offer, which is why a host can switch the resend off
+ * per remote (`RTCPeerOptions.offerResend`).
  *
  * There is no give-up: tearing down a link whose media flows because a
  * renegotiation went unanswered would cost more than one message per
@@ -99,10 +114,11 @@ export function decideOfferBudget(
  * when a rebuilt link could not be negotiated either. During the first
  * exchange the owner's SDP timeout still bounds the wait.
  *
- * The first wait is far above an answer's usual round trip (tens of ms in
- * the field logs) so that a resend is rare on a working channel. Both
- * constants serve negotiation health only; neither is a liveness
- * threshold.
+ * The first wait is far above an answer's round trip on a working
+ * channel (tens of ms in the 2026-12-23 log). On a stalled one (round
+ * trips of seconds, recorded in the field) the resend crosses its own
+ * answer, and the repeat rule is what makes that harmless. Both constants
+ * serve negotiation health only; neither is a liveness threshold.
  */
 export const OFFER_RESEND_FIRST_MS = 2000;
 export const OFFER_RESEND_MAX_MS = 16000;
@@ -110,6 +126,60 @@ export const OFFER_RESEND_MAX_MS = 16000;
 /** The wait before resend number `resends + 1` of one unanswered offer. */
 export function offerResendDelayMs(resends: number): number {
   return Math.min(OFFER_RESEND_MAX_MS, OFFER_RESEND_FIRST_MS * 2 ** Math.max(0, resends));
+}
+
+/**
+ * The origin of a session description: the `<sess-id> <sess-version>` of
+ * its `o=` line (RFC 8829 section 5.2.1). A browser keeps the id for the
+ * life of one RTCPeerConnection and raises the version with every new
+ * offer or answer it makes; the copy of a description that has gathered
+ * candidates keeps both (probed 2026-12-23, Chromium 156 and WebKit
+ * 27.2). So the version orders the descriptions of one remote connection
+ * without any field of our own. Null when the text has no such line.
+ */
+export type SdpOrigin = { id: string; version: number };
+export function sdpOrigin(sdp: string | undefined | null): SdpOrigin | null {
+  const m = /^o=\S+ (\S+) (\d+) /m.exec(sdp ?? '');
+  if (!m) return null;
+  const version = Number(m[2]);
+  return Number.isSafeInteger(version) ? { id: m[1], version } : null;
+}
+
+/** What an answer names as the offer it answers (`AnswerInit.re`). */
+export function originKey(origin: SdpOrigin): string {
+  return `${origin.id} ${origin.version}`;
+}
+
+/**
+ * An answer as this library sends it: `re` names the offer it answers
+ * (`originKey` of that offer). Additive: a receiver that does not know
+ * the member ignores it, and an answer without it is taken as before.
+ */
+export type AnswerInit = RTCSessionDescriptionInit & { re?: string };
+
+/**
+ * Whether a remote offer is an old one: from the same remote connection
+ * as a description we already applied, with a lower version. Such an
+ * offer is a late copy (a resend, or the channel's own duplicate) of an
+ * offer that a newer description has replaced. Applied, it silently
+ * undoes the newer one: in both engines a track negotiated `inactive`
+ * went back to `sendrecv` (probe 2026-12-23). An equal version is the
+ * same offer again and must be answered again: its answer may be what
+ * was lost. An unknown origin on either side decides nothing.
+ */
+export function isStaleRemoteOffer(applied: SdpOrigin | null, incoming: SdpOrigin | null): boolean {
+  return !!applied && !!incoming && applied.id === incoming.id && incoming.version < applied.version;
+}
+
+/**
+ * Whether a remote answer answers another offer than the one we wait on.
+ * A duplicate of our offer is answered twice; if the second answer comes
+ * after we made our NEXT offer, the browser would take it for that one.
+ * Decided only when the answer says what it answers and our pending
+ * offer's origin is known; otherwise the answer is taken as before.
+ */
+export function isAnswerToAnotherOffer(re: unknown, pendingOffer: SdpOrigin | null): boolean {
+  return typeof re === 'string' && !!pendingOffer && re !== originKey(pendingOffer);
 }
 
 /**
@@ -188,6 +258,20 @@ export class RTCPeer {
    *  gathered candidate to it (found in Chromium by
    *  ui/harness/early-offer.spec.ts; the unit mock's text never changes). */
   private _offersMade = 0;
+  /** Origin of the newest remote description applied. See `isStaleRemoteOffer`. */
+  private _remoteOrigin: SdpOrigin | null = null;
+  /**
+   * The remote offer we answered last (by `originKey`) and the answer we
+   * sent. The repeat rule: that offer arriving again is a second copy (the
+   * remote resent it, or the channel duplicated it), not a new offer and
+   * not a collision. It gets the same answer again, because the first
+   * may be what was lost, and the connection is not touched. Before this
+   * rule a copy that crossed its own answer met the polite side with an
+   * offer of its own out and made it roll that offer back, after the
+   * remote had applied it (review of the first cut, 2026-12-23).
+   */
+  private _answered: { offerKey: string; answer: AnswerInit } | null = null;
+  private _offerResend: () => boolean;
   private _ignoreOffer = false;
   private _isSettingRemoteAnswerPending = false;
 
@@ -217,6 +301,7 @@ export class RTCPeer {
     this._polite = options.polite;
     this._awaitingRemoteOffer = options.awaitRemoteOffer ?? false;
     this._now = options.now ?? Date.now;
+    this._offerResend = options.offerResend ?? (() => true);
     this._trickleICE = options.trickleICE ?? true;
     this._onSignal = options.onSignal;
     this._logger = options.logger ?? NOOP_LOGGER;
@@ -331,14 +416,16 @@ export class RTCPeer {
     const watched = this._unansweredOffer;
     if (this._destroyed || !watched || watched.offer !== offer) return;
     const local = this.pc.localDescription;
-    // Answered, rolled back for the remote's offer, or replaced by a
-    // newer offer of ours (which armed its own watch) since the timer
-    // was set: nothing to resend.
-    if (
-      this.pc.signalingState !== 'have-local-offer' || !local || local.type !== 'offer' ||
-      this._offersMade !== offer
-    ) {
+    // No offer of ours is out any more. (An answer or a rollback that
+    // the browser applied has cleared the watch already; a newer offer
+    // of ours armed its own, which the identity check above tells apart.)
+    if (this.pc.signalingState !== 'have-local-offer' || !local || local.type !== 'offer') {
       this._clearUnansweredOffer();
+      return;
+    }
+    if (!this._offerResend()) {
+      // Not to this remote, for now: keep watching at the same wait.
+      this._watchUnansweredOffer(watched.resends);
       return;
     }
     const resends = watched.resends + 1;
@@ -530,12 +617,22 @@ export class RTCPeer {
    * immediately. In non-trickle mode, waits for ICE gathering to complete
    * so the SDP contains all candidates, then sends the complete description.
    */
-  private async _sendLocalDescription(): Promise<void> {
+  private async _sendLocalDescription(re?: string): Promise<void> {
+    // An answer names the offer it answers (`AnswerInit.re`).
+    const send = () => {
+      const local = this.pc.localDescription;
+      if (!local) return;
+      if (re !== undefined && local.type === 'answer') {
+        const answer: AnswerInit = { type: 'answer', sdp: local.sdp, re };
+        this._answered = { offerKey: re, answer };
+        this._onSignal(answer);
+      } else {
+        this._onSignal(local);
+      }
+    };
     if (this._trickleICE) {
       // Trickle: send SDP immediately; candidates trickle separately
-      if (this.pc.localDescription) {
-        this._onSignal(this.pc.localDescription);
-      }
+      send();
       return;
     }
 
@@ -543,9 +640,7 @@ export class RTCPeer {
     // After gathering, pc.localDescription contains all candidates in the SDP.
     if (this.pc.iceGatheringState === 'complete') {
       // Already gathered (can happen if reusing descriptions or no network)
-      if (this.pc.localDescription) {
-        this._onSignal(this.pc.localDescription);
-      }
+      send();
       return;
     }
 
@@ -556,16 +651,47 @@ export class RTCPeer {
 
     if (this._destroyed) return;
 
-    if (this.pc.localDescription) {
-      this._onSignal(this.pc.localDescription);
-    }
+    send();
   }
 
   // ---------------------------------------------------------------------------
   // Perfect Negotiation — handling remote descriptions
   // ---------------------------------------------------------------------------
 
-  private async _handleRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+  private async _handleRemoteDescription(received: RTCSessionDescriptionInit): Promise<void> {
+    // Only what the browser knows goes to the browser.
+    const description: RTCSessionDescriptionInit = { type: received.type, sdp: received.sdp };
+    const origin = sdpOrigin(description.sdp);
+
+    // Before the collision rules: an old offer must neither be applied
+    // nor make the polite side roll back the offer it has out. The
+    // candidate filter (`_ignoreOffer`) is left as it was: this offer's
+    // candidates are those of a description we already hold.
+    if (description.type === 'offer' && isStaleRemoteOffer(this._remoteOrigin, origin)) {
+      this._emit({
+        type: 'signal',
+        data: { stale: true, sdpType: 'offer', version: origin!.version, applied: this._remoteOrigin!.version },
+      });
+      return;
+    }
+    const answered = this._answered;
+    if (description.type === 'offer' && origin && answered && answered.offerKey === originKey(origin)) {
+      // The repeat rule. The answer as the browser holds it now carries
+      // the candidates gathered since; fall back to what was sent.
+      const current = this.pc.currentLocalDescription;
+      const same = current?.type === 'answer' &&
+        sdpOrigin(current.sdp)?.version === sdpOrigin(answered.answer.sdp)?.version;
+      this._emit({ type: 'signal', data: { repeat: true, sdpType: 'offer' } });
+      this._onSignal(same ? { ...answered.answer, sdp: current!.sdp } : answered.answer);
+      return;
+    }
+    if (
+      description.type === 'answer' && this.pc.signalingState === 'have-local-offer' &&
+      isAnswerToAnotherOffer((received as AnswerInit).re, sdpOrigin(this.pc.localDescription?.sdp))
+    ) {
+      this._emit({ type: 'signal', data: { stale: true, sdpType: 'answer' } });
+      return;
+    }
 
     const readyForOffer = !this._makingOffer &&
       (this.pc.signalingState === 'stable' || this._isSettingRemoteAnswerPending);
@@ -616,10 +742,15 @@ export class RTCPeer {
     // (we are the polite side), and the browser asks for negotiation
     // again once stable. A swallowed stale answer changes nothing.
     if (applied) this._clearUnansweredOffer();
+    if (applied && origin) {
+      // Never lowered within one remote connection; a new id is a new one.
+      const held = this._remoteOrigin;
+      if (!held || held.id !== origin.id || origin.version > held.version) this._remoteOrigin = origin;
+    }
 
     if (description.type === 'offer') {
       await this.pc.setLocalDescription();
-      await this._sendLocalDescription();
+      await this._sendLocalDescription(origin ? originKey(origin) : undefined);
     }
   }
 

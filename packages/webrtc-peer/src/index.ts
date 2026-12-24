@@ -13,8 +13,9 @@
 export {
   RTCPeer, decideOfferBudget, NEGOTIATION_LOOP_MAX_OFFERS, NEGOTIATION_LOOP_WINDOW_MS,
   offerResendDelayMs, OFFER_RESEND_FIRST_MS, OFFER_RESEND_MAX_MS,
+  sdpOrigin, originKey, isStaleRemoteOffer, isAnswerToAnotherOffer,
 } from './rtc-peer.js';
-export type { RTCPeerOptions } from './rtc-peer.js';
+export type { RTCPeerOptions, SdpOrigin, AnswerInit } from './rtc-peer.js';
 
 export { PeerConnectionFSM, SYMMETRIC_RECONNECT_YIELD_MS } from './peer-connection-fsm.js';
 export type { PeerConnectionFSMOptions, PeerCreatedContext } from './peer-connection-fsm.js';

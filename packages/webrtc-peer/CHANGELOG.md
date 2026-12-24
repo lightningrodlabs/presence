@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+- **Fixed:** an offer that gets no answer is sent again. `RTCPeer` resends
+  its unanswered offer, the same description, after `OFFER_RESEND_FIRST_MS`
+  (2 s) and then at doubling waits up to `OFFER_RESEND_MAX_MS` (16 s), for
+  as long as it still waits for that answer (`offerResendDelayMs`, all three
+  exported). Field log 2026-12-23: the starting side had no local media, so
+  the answering side's tracks travelled in an offer of its own, sent right
+  after its answer; that offer arrived 5 ms ahead of the answer, the
+  starting side (impolite, still waiting for the answer) ignored it as a
+  collision, and the answering side stayed in `have-local-offer`:
+  `connected`, no media, with no recovery. A lost offer ended the same way.
+  The same description and not a rollback with a new offer: probed
+  2026-12-23 in Chromium 156 and WebKit 27.2, the new offer orders its
+  media sections differently and fails against the late original.
+- **Added:** the repeat rule. A peer that receives an offer it has already
+  answered sends that answer again and changes nothing, whatever state it
+  is in. Without it, a second copy that reached a polite peer while its own
+  offer was out was taken for a collision: the peer rolled back an offer
+  the remote had already applied, and the link stuck with media-section
+  order errors (reproduced in Chromium, `ui/harness/early-offer.spec.ts`,
+  the slow round trip control). An offer is identified by the session id
+  and version of its SDP origin line (`sdpOrigin`, `originKey`, exported),
+  which the copy with gathered candidates keeps.
+- **Added:** two guards on the same origin line. An offer of a lower
+  version than a description already applied from the same remote
+  connection is dropped before the collision rules (`isStaleRemoteOffer`):
+  applied late, such an offer silently undid a newer one in the probe. An
+  answer carries `re`, the origin of the offer it answers (`AnswerInit`),
+  and an answer to another offer than the one out is dropped
+  (`isAnswerToAnotherOffer`). `re` is removed before the browser sees the
+  description. An answer without `re`, and a description without an origin
+  line, are handled as before.
+- **Added:** `offerResend` on `RTCPeerOptions`, `PeerConnectionFSMOptions`
+  (`() => boolean`) and `ConnectionManagerOptions`
+  (`(remoteAgent) => boolean`), asked at each resend time; absent means
+  always. A remote on 0.5.1 or earlier has no repeat rule, so a host that
+  can still meet one should answer from what the remote declares.
+- **Added:** the FSM's transition log records, as same-state entries, an
+  ignored colliding offer, a polite yield, each resend (`Resent unanswered
+  offer`), a repeated offer answered again, a dropped old offer and a
+  dropped answer to another offer. Of each kind the first
+  `NEGOTIATION_NOTE_FIRST` (3) per peer session are logged, then one in
+  `NEGOTIATION_NOTE_EVERY` (16). The 2026-12-23 export could not say an
+  offer had been ignored.
+- **Declared:** there is no give-up and no teardown: a peer whose offer is
+  never answered sends one message per 16 s for the life of that
+  `RTCPeerConnection`, in FSM states `disconnected` and `failed` too, until
+  the peer is replaced or destroyed. A resend that arrives after the remote
+  closed its side (its `leave` lost) is taken there for a new connection,
+  as a late first copy already was. Only the offer answered last is
+  remembered, so a copy of an older answered offer is dropped as old and
+  gets no answer. The origin line's behaviour (constant id per connection,
+  version rising with each description made) was probed in Chromium and
+  WebKit only. There is still no per-signal sequence number.
 - **Fixed:** a late `leave` no longer closes an FSM it was not meant for.
   `ConnectionManager` closes the FSM on a `leave` only when the leave comes
   from the remote FSM this FSM latched (`remoteConnectionId`), or when there

@@ -127,7 +127,7 @@ test('both sides fully reconnect at once with no yield, signals reordered: 12 ru
  * stayed `connected` with no media. The library now sends an unanswered
  * offer again (`OFFER_RESEND_FIRST_MS`, rtc-peer.ts).
  */
-type MediaResult = Result & { tracksOnA: number; bSignaling: string; mediaMs: number; trail?: string[] };
+type MediaResult = Result & { tracksOnA: number; bSignaling: string; mediaMs: number; yields: number; repeats: number; trail?: string[] };
 const runMedia = (page: import('@playwright/test').Page, opts: object) =>
   run(page, { candidateFirst: false, holdEarlyOffer: true, ...opts }) as Promise<MediaResult>;
 const whereOf = (r: MediaResult) => `${JSON.stringify({ ...r, trail: undefined })}\n${(r.trail ?? []).slice(-30).join('\n')}`;
@@ -161,3 +161,34 @@ for (const mode of ['offer-overtakes-answer', 'offer-lost'] as const) {
     expect(r.tracksOnA, whereOf(r)).toBe(0);
   });
 }
+
+/**
+ * Review of the first cut, 2026-12-23. Nothing is lost or out of order,
+ * but the answering side's signals take longer than the first resend
+ * wait. The starting side's second copy of its first offer then reaches
+ * the answering side (polite) while its own offer for its tracks is out.
+ * It must get the answer it already got and roll nothing back.
+ */
+test('a slow round trip: the second copy of an answered offer is answered again and rolls nothing back', async ({ page }) => {
+  test.setTimeout(40_000);
+  const r = await runMedia(page, { answererMedia: 'slow-round-trip', waitMs: 15_000 });
+  expect(r.ok, r.error).toBe(true);
+  expect([r.aState, r.bState, r.bSignaling], whereOf(r)).toEqual(['connected', 'connected', 'stable']);
+  expect(r.tracksOnA, whereOf(r)).toBeGreaterThan(0);
+  expect([r.aDataChannel, r.bDataChannel], whereOf(r)).toEqual(['open', 'open']);
+  expect(r.yields, whereOf(r)).toBe(0);
+  expect(r.repeats, whereOf(r)).toBeGreaterThan(0);
+  expect(r.errors, whereOf(r)).toEqual([]);
+});
+
+test('negative control, slow round trip: without the repeat rule the answering side rolls its offer back', async ({ page }) => {
+  test.setTimeout(40_000);
+  const r = await runMedia(page, { answererMedia: 'slow-round-trip', repeatRule: false, waitMs: 15_000 });
+  expect(r.ok, r.error).toBe(true);
+  expect(r.yields, whereOf(r)).toBeGreaterThan(0);
+  // Observed 2026-12-23 in Chromium: the rolled-back offer was already
+  // applied on the starting side, whose later offers the browser refuses.
+  expect(r.bSignaling, whereOf(r)).toBe('have-local-offer');
+  expect(r.errors.some(e => e.includes('order of m-lines')), whereOf(r)).toBe(true);
+});
+
