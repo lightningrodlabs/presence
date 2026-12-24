@@ -932,7 +932,7 @@ describe('offerResend reaches the library, per peer', () => {
   // An answer names the offer it answers (`re`, webrtc-peer). Nothing on
   // the way to the wire and back may strip it: the store sends the
   // envelope as JSON.
-  it('the answer\'s `re` member survives the envelope and a JSON round trip', async () => {
+  it('an answer leaves the transport with its `re` member, and the envelope keeps it through JSON', async () => {
     const outgoing: OutgoingSignal[] = [];
     const transport = new FsmTransport({
       myAgentId: PEER_A,

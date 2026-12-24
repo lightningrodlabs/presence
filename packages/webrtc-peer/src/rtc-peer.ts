@@ -272,6 +272,8 @@ export class RTCPeer {
    */
   private _answered: { offerKey: string; answer: AnswerInit } | null = null;
   private _offerResend: () => boolean;
+  /** A throwing `offerResend` was reported already. */
+  private _offerResendThrew = false;
   private _ignoreOffer = false;
   private _isSettingRemoteAnswerPending = false;
 
@@ -429,22 +431,31 @@ export class RTCPeer {
       return;
     }
     let allowed = false;
-    let failure: unknown;
     try {
       allowed = this._offerResend();
     } catch (e) {
-      failure = e; // a host that throws is asked again next time
+      // A host that throws is asked again next time, and reported once
+      // per peer: it is asked every `OFFER_RESEND_FIRST_MS`.
+      if (!this._offerResendThrew) {
+        this._offerResendThrew = true;
+        this._emit({ type: 'error', data: e });
+      }
     }
-    if (failure !== undefined) this._emit({ type: 'error', data: failure });
     if (!allowed) {
       // Not to this remote, for now: keep watching at the same wait.
       this._watchUnansweredOffer(watched.resends);
       return;
     }
     const resends = watched.resends + 1;
-    this._emit({ type: 'signal', data: { resent: true, sdpType: 'offer', resends } });
-    this._onSignal(local);
-    this._watchUnansweredOffer(resends);
+    try {
+      this._onSignal(local);
+      this._emit({ type: 'signal', data: { resent: true, sdpType: 'offer', resends } });
+    } catch (e) {
+      // The send threw: reported, and the next wait is the longer one.
+      this._emit({ type: 'error', data: e });
+    } finally {
+      this._watchUnansweredOffer(resends);
+    }
   }
 
   /** Enqueue a task and drain the queue serially */
