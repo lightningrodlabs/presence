@@ -4,6 +4,9 @@ import {
   shouldTrickleCandidate,
   NEGOTIATION_LOOP_MAX_OFFERS,
   NEGOTIATION_LOOP_WINDOW_MS,
+  OFFER_RESEND_FIRST_MS,
+  OFFER_RESEND_MAX_MS,
+  offerResendDelayMs,
 } from '../rtc-peer';
 import type { ConnectionConfig } from '../types';
 import {
@@ -983,5 +986,245 @@ describe('shouldTrickleCandidate', () => {
       expect(loops).toHaveLength(0);
       expect(onSignal.mock.calls.filter(c => c[0].type === 'offer').length).toBe(NEGOTIATION_LOOP_MAX_OFFERS * 3 + 1);
     });
+  });
+});
+
+/**
+ * Field log 2026-12-23 (a Moss seat and a macOS stand-alone seat, the
+ * carrier toggled seven times). The starting side had no local media, so
+ * its offer carried the data channel only, and the answering side's
+ * tracks could only travel in an offer of its own, sent right after its
+ * answer. On the seventh link that offer reached the starting side 5 ms
+ * BEFORE the answer (direct signals keep no order). The starting side,
+ * still waiting for its answer, took it for a collision and, being the
+ * impolite side, ignored it. Nothing ever answered that offer: the
+ * answering side stayed in `have-local-offer`, its tracks were never
+ * negotiated, and the link read `connected` with no media.
+ *
+ * A lost offer leaves the same state, and both seats logged
+ * `send_direct_signal` timeouts through the whole session.
+ */
+describe('an offer that gets no answer', () => {
+  type Wire = { deliver: (m: any) => void; held: any[]; mode: 'hold' | 'auto' };
+
+  /** `starter` (impolite) connects to `answerer` (polite, built on the
+   *  remote offer). What each sends is held until the test delivers it,
+   *  or delivered at once in `auto` mode. */
+  function pair() {
+    const toStarter: Wire = { deliver: () => {}, held: [], mode: 'hold' };
+    const toAnswerer: Wire = { deliver: () => {}, held: [], mode: 'hold' };
+    const send = (wire: Wire) => (m: any) => {
+      if (!('type' in m)) return; // descriptions only; the mock gathers nothing
+      if (wire.mode === 'auto') wire.deliver(m);
+      else wire.held.push(m);
+    };
+    const starter = createPeer({ polite: false, onSignal: send(toAnswerer) });
+    const answerer = createPeer({ polite: true, awaitRemoteOffer: true, onSignal: send(toStarter) });
+    toStarter.deliver = m => { void starter.peer.handleSignal(m); };
+    toAnswerer.deliver = m => { void answerer.peer.handleSignal(m); };
+    return { starter, answerer, toStarter, toAnswerer };
+  }
+
+  /** Up to the point of the field log: the starter's offer is answered,
+   *  and the answerer has made the offer that carries its tracks. Returns
+   *  the answerer's two messages, in the order it sent them. */
+  async function untilAnswererOffers(p: ReturnType<typeof pair>) {
+    await vi.advanceTimersByTimeAsync(5); // the starter's constructor offer
+    expect(p.toAnswerer.held.map(m => m.type)).toEqual(['offer']);
+    await p.answerer.peer.handleSignal(p.toAnswerer.held.shift());
+    // The answerer's tracks did not fit the answer (the starter's offer
+    // had no media sections), so they need an offer of its own.
+    p.answerer.peer.addTrack(createMockTrack('audio'), createMockStream());
+    await vi.advanceTimersByTimeAsync(5);
+    expect(p.toStarter.held.map(m => m.type)).toEqual(['answer', 'offer']);
+    expect(p.answerer.mockPc.signalingState).toBe('have-local-offer');
+    const [answer, offer] = p.toStarter.held.splice(0);
+    return { answer, offer };
+  }
+
+  function expectNegotiated(p: ReturnType<typeof pair>, offer: any) {
+    expect(p.answerer.mockPc.signalingState).toBe('stable');
+    expect(p.starter.mockPc.signalingState).toBe('stable');
+    // The starter took the answerer's offer: that is what carries the tracks.
+    expect(p.starter.mockPc.remoteDescription).toMatchObject({ type: 'offer' });
+    expect(p.starter.mockPc.setRemoteDescription).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'offer', sdp: offer.sdp }),
+    );
+  }
+
+  it('is negotiated after all when it arrived ahead of the answer and was ignored', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = pair();
+      const { answer, offer } = await untilAnswererOffers(p);
+      // The field order: the offer first, then the answer.
+      await p.starter.peer.handleSignal(offer);
+      expect(p.starter.mockPc.setRemoteDescription).not.toHaveBeenCalled(); // ignored: collision
+      await p.starter.peer.handleSignal(answer);
+      expect(p.starter.mockPc.signalingState).toBe('stable');
+      expect(p.answerer.mockPc.signalingState).toBe('have-local-offer');
+
+      p.toStarter.mode = 'auto';
+      p.toAnswerer.mode = 'auto';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expectNegotiated(p, offer);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is negotiated after all when it was lost on the way', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = pair();
+      const { answer, offer } = await untilAnswererOffers(p);
+      await p.starter.peer.handleSignal(answer); // the offer never arrives
+      expect(p.starter.mockPc.signalingState).toBe('stable');
+
+      p.toStarter.mode = 'auto';
+      p.toAnswerer.mode = 'auto';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expectNegotiated(p, offer);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const offersIn = (calls: any[][]) => calls.filter(c => c[0].type === 'offer').map(c => c[0]);
+
+  it('the wait doubles from the first to the cap', () => {
+    expect([0, 1, 2, 3, 4, 9].map(offerResendDelayMs)).toEqual([
+      OFFER_RESEND_FIRST_MS, 2 * OFFER_RESEND_FIRST_MS, 4 * OFFER_RESEND_FIRST_MS,
+      OFFER_RESEND_MAX_MS, OFFER_RESEND_MAX_MS, OFFER_RESEND_MAX_MS,
+    ]);
+    expect(OFFER_RESEND_FIRST_MS * 8).toBe(OFFER_RESEND_MAX_MS);
+  });
+
+  it('is sent again, the same description, at the doubling waits, and reports each resend', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ polite: false, onSignal });
+      const resent: unknown[] = [];
+      peer.on('signal', e => { if (e.data?.resent) resent.push(e.data.resends); });
+      await vi.advanceTimersByTimeAsync(5);
+      const first = offersIn(onSignal.mock.calls);
+      expect(first).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS - 10);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(2 * OFFER_RESEND_FIRST_MS);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(3);
+      // Far past the cap: one resend per OFFER_RESEND_MAX_MS, never faster.
+      const before = offersIn(onSignal.mock.calls).length;
+      await vi.advanceTimersByTimeAsync(10 * OFFER_RESEND_MAX_MS);
+      const after = offersIn(onSignal.mock.calls);
+      expect(after.length - before).toBeGreaterThanOrEqual(9);
+      expect(after.length - before).toBeLessThanOrEqual(10);
+      // The same description every time: no new offer was made, no rollback.
+      expect(new Set(after.map(o => o.sdp)).size).toBe(1);
+      expect(mockPc.createOffer).toHaveBeenCalledTimes(1);
+      expect(mockPc.setLocalDescription).toHaveBeenCalledTimes(1);
+      expect(resent.slice(0, 3)).toEqual([1, 2, 3]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is still sent again after gathering changed the text of the local description', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSignal = vi.fn();
+      const { mockPc } = createPeer({ polite: false, onSignal });
+      await vi.advanceTimersByTimeAsync(5);
+      const sent = offersIn(onSignal.mock.calls)[0].sdp;
+      mockPc.simulateIceCandidate({ candidate: 'candidate:1 1 udp 1 192.0.2.1 5000 typ host', sdpMid: '0' });
+      expect(mockPc.localDescription!.sdp).not.toBe(sent); // the negative control of the mock
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
+      const offers = offersIn(onSignal.mock.calls);
+      expect(offers).toHaveLength(2);
+      // What goes out again is the description as it is now, candidates included.
+      expect(offers[1].sdp).toBe(mockPc.localDescription!.sdp);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('control: an offer that was answered is never sent again', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ polite: false, onSignal });
+      await vi.advanceTimersByTimeAsync(5);
+      await peer.handleSignal({ type: 'answer', sdp: 'answer-sdp' });
+      expect(mockPc.signalingState).toBe('stable');
+      expect(vi.getTimerCount()).toBe(0); // the answer disarms it
+      await vi.advanceTimersByTimeAsync(10 * OFFER_RESEND_MAX_MS);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not sent again once the polite side rolled it back for the remote offer', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSignal = vi.fn();
+      const { peer, mockPc } = createPeer({ polite: true, onSignal });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(mockPc.signalingState).toBe('have-local-offer');
+      await peer.handleSignal({ type: 'offer', sdp: 'remote-offer-sdp' }); // collision: we yield and answer
+      expect(mockPc.signalingState).toBe('stable');
+      await vi.advanceTimersByTimeAsync(10 * OFFER_RESEND_MAX_MS);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not sent again after the peer was destroyed', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSignal = vi.fn();
+      const { peer } = createPeer({ polite: false, onSignal });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(vi.getTimerCount()).toBe(1); // the armed resend
+      peer.destroy();
+      expect(vi.getTimerCount()).toBe(0); // disarmed at once, not left to fire
+      await vi.advanceTimersByTimeAsync(10 * OFFER_RESEND_MAX_MS);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a resend and the late original both arriving end stable on both sides (the second answer is the swallowed stale one)', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = pair();
+      // A browser refuses an answer in `stable`; the permissive mock would hide it.
+      p.answerer.mockPc.strictSignalingStateValidation = true;
+      const errors: unknown[] = [];
+      p.answerer.peer.on('error', e => errors.push(e.data));
+      const { answer, offer } = await untilAnswererOffers(p);
+      await p.starter.peer.handleSignal(answer);
+      p.toStarter.mode = 'auto';
+      p.toAnswerer.mode = 'auto';
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS + 5); // the resend is answered
+      expect(p.answerer.mockPc.signalingState).toBe('stable');
+      await p.starter.peer.handleSignal(offer); // the original, late
+      await vi.advanceTimersByTimeAsync(5);
+      expectNegotiated(p, offer);
+      // The starter answered twice; the answerer applied one and swallowed one.
+      const answers = p.answerer.mockPc.setRemoteDescription.mock.calls.filter(c => c[0].type === 'answer');
+      expect(answers).toHaveLength(2);
+      expect(errors).toEqual([]);
+      await vi.advanceTimersByTimeAsync(10 * OFFER_RESEND_MAX_MS);
+      expect(p.toStarter.held).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

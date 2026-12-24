@@ -243,8 +243,20 @@ export class MockRTCPeerConnection {
     this._fireEvent('icegatheringstatechange');
   }
 
-  /** Simulate receiving an ICE candidate */
+  /**
+   * Simulate receiving an ICE candidate. Like a browser, the candidate is
+   * also written into `localDescription`: its text is not stable while
+   * gathering runs. A mock whose description never changed let a resend
+   * rule that compared description text pass every unit test and never
+   * fire in Chromium (2026-12-23).
+   */
   simulateIceCandidate(candidate: RTCIceCandidateInit | null) {
+    if (candidate?.candidate && this.localDescription) {
+      this.localDescription = {
+        type: this.localDescription.type,
+        sdp: `${this.localDescription.sdp}\r\na=${candidate.candidate}`,
+      } as RTCSessionDescription;
+    }
     this._fireEvent('icecandidate', { candidate });
   }
 
