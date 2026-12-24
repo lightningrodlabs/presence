@@ -110,7 +110,11 @@ describe('formatPeerStats', () => {
     ).toContain(' | el paused=0 ready=4 src=0 | bytes');
   });
 
-  it('no el part without a mounted element (control)', () => {
+  it('a WebRTC peer with a view mounted and no element reads `el none`', () => {
+    expect(formatPeerStats({ ...base, carrier: 'webrtc', playback: 'none' })).toContain(' | el none | bytes');
+  });
+
+  it('no el part without a probe result (control)', () => {
     expect(formatPeerStats({ ...base, playback: null })).not.toContain(' el ');
     expect(formatPeerStats(base)).not.toContain(' el ');
   });
@@ -361,6 +365,11 @@ describe('CarrierStatsLog', () => {
 
   it('a WebRTC record with the audio part is no longer than the signals record the budget counts', () => {
     expect(formatPeerStats(webrtcFull).length).toBeLessThan(formatPeerStats(signalsFull).length);
+    // The `el` part rides WebRTC records only (the store sets it for no
+    // other carrier), so it is this comparison that keeps it in budget.
+    const withEl = { ...webrtcFull, playback: { paused: true, readyState: 4, hasSource: true } };
+    expect(formatPeerStats(withEl)).toContain(' | el paused=1 ready=4 src=1 | ');
+    expect(formatPeerStats(withEl).length).toBeLessThan(formatPeerStats(signalsFull).length);
     expect(
       formatPeerStats({ ...webrtcFull, screenRx: signalsWithScreen.screenRx, screenTx: signalsWithScreen.screenTx }).length,
     ).toBeLessThan(formatPeerStats(signalsWithScreen).length);
