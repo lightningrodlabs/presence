@@ -118,3 +118,46 @@ test('both sides fully reconnect at once with no yield, signals reordered: 12 ru
     expect(r.reconnectMs!, where).toBeLessThan(3000);
   }
 });
+
+/**
+ * Field log 2026-12-23: the starting side has no media, so the answering
+ * side's tracks travel in an offer of its own, sent right after its
+ * answer. That offer arrived ahead of the answer, the starting side
+ * (impolite, still waiting for the answer) ignored it, and the link
+ * stayed `connected` with no media. The library now sends an unanswered
+ * offer again (`OFFER_RESEND_FIRST_MS`, rtc-peer.ts).
+ */
+type MediaResult = Result & { tracksOnA: number; bSignaling: string; mediaMs: number; trail?: string[] };
+const runMedia = (page: import('@playwright/test').Page, opts: object) =>
+  run(page, { candidateFirst: false, holdEarlyOffer: true, ...opts }) as Promise<MediaResult>;
+const whereOf = (r: MediaResult) => `${JSON.stringify({ ...r, trail: undefined })}\n${(r.trail ?? []).slice(-30).join('\n')}`;
+
+test('only the answering side has media, signals in order: its track arrives with no resend', async ({ page }) => {
+  const r = await runMedia(page, { answererMedia: 'in-order' });
+  expect(r.ok, r.error).toBe(true);
+  expect([r.aState, r.bState, r.bSignaling], whereOf(r)).toEqual(['connected', 'connected', 'stable']);
+  expect(r.tracksOnA, whereOf(r)).toBeGreaterThan(0);
+  expect(r.offersFromB, whereOf(r)).toBe(1);
+  expect(r.mediaMs, whereOf(r)).toBeLessThan(1500);
+});
+
+for (const mode of ['offer-overtakes-answer', 'offer-lost'] as const) {
+  test(`the answering side's offer: ${mode}; resent, and its track arrives`, async ({ page }) => {
+    const r = await runMedia(page, { answererMedia: mode });
+    expect(r.ok, r.error).toBe(true);
+    expect([r.aState, r.bState, r.bSignaling], whereOf(r)).toEqual(['connected', 'connected', 'stable']);
+    expect(r.tracksOnA, whereOf(r)).toBeGreaterThan(0);
+    expect([r.aDataChannel, r.bDataChannel], whereOf(r)).toEqual(['open', 'open']);
+    // The first offer and one resend of it.
+    expect(r.offersFromB, whereOf(r)).toBe(2);
+    expect(r.errors, whereOf(r)).toEqual([]);
+  });
+
+  test(`negative control, ${mode}: without the resend the link is connected with no media`, async ({ page }) => {
+    const r = await runMedia(page, { answererMedia: mode, offerResend: false, waitMs: 4000 });
+    expect(r.ok, r.error).toBe(true);
+    expect([r.aState, r.bState], whereOf(r)).toEqual(['connected', 'connected']);
+    expect(r.bSignaling, whereOf(r)).toBe('have-local-offer');
+    expect(r.tracksOnA, whereOf(r)).toBe(0);
+  });
+}

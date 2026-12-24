@@ -75,6 +75,44 @@ export function decideOfferBudget(
 }
 
 /**
+ * An offer of ours that gets no answer is sent again, the same
+ * description, after `OFFER_RESEND_FIRST_MS`, then at twice the wait each
+ * time up to `OFFER_RESEND_MAX_MS`, for as long as the peer still waits
+ * for that answer. Why: the signal channel keeps no order and loses
+ * messages. In the field log of 2026-12-23 the answering side's second
+ * offer (the one that carries its tracks when the starting side's offer
+ * had no media sections) arrived 5 ms before its answer; the starting
+ * side, still waiting for that answer, ignored it as a collision, and the
+ * answering side waited in `have-local-offer` for good: `connected`, no
+ * media. A lost offer ends the same way.
+ *
+ * The SAME description, never a rollback and a new offer: in Chromium 156
+ * and WebKit 27.2 (probed 2026-12-23) a remote that takes the same offer
+ * twice answers twice and the second answer is the stale answer
+ * `_handleRemoteDescription` already swallows, while an offer made after a
+ * rollback orders its media sections differently, so the answer to the
+ * old one is rejected and the next offer fails on both sides.
+ *
+ * There is no give-up: tearing down a link whose media flows because a
+ * renegotiation went unanswered would cost more than one message per
+ * `OFFER_RESEND_MAX_MS`, and the conductor stalls that lose signals are
+ * when a rebuilt link could not be negotiated either. During the first
+ * exchange the owner's SDP timeout still bounds the wait.
+ *
+ * The first wait is far above an answer's usual round trip (tens of ms in
+ * the field logs) so that a resend is rare on a working channel. Both
+ * constants serve negotiation health only; neither is a liveness
+ * threshold.
+ */
+export const OFFER_RESEND_FIRST_MS = 2000;
+export const OFFER_RESEND_MAX_MS = 16000;
+
+/** The wait before resend number `resends + 1` of one unanswered offer. */
+export function offerResendDelayMs(resends: number): number {
+  return Math.min(OFFER_RESEND_MAX_MS, OFFER_RESEND_FIRST_MS * 2 ** Math.max(0, resends));
+}
+
+/**
  * Outbound trickle filter, two independent arms. Active-TCP candidates
  * advertise the discard port (9) and cannot be connected to by the
  * remote — the tcp-active arm drops them outright and does the bulk of
@@ -138,6 +176,18 @@ export class RTCPeer {
   private _offerTimes: number[] = [];
   /** Set when the offer budget ran out; this peer offers no more. */
   private _offersHalted = false;
+  /** The offer we sent and wait on, with its resend count and timer. See
+   *  `OFFER_RESEND_FIRST_MS`. */
+  private _unansweredOffer: {
+    offer: number;
+    resends: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  /** Counts the offers this peer made. It names the watched offer: the
+   *  text of `pc.localDescription` cannot, because the browser adds each
+   *  gathered candidate to it (found in Chromium by
+   *  ui/harness/early-offer.spec.ts; the unit mock's text never changes). */
+  private _offersMade = 0;
   private _ignoreOffer = false;
   private _isSettingRemoteAnswerPending = false;
 
@@ -246,13 +296,55 @@ export class RTCPeer {
       try {
         this._makingOffer = true;
         await this.pc.setLocalDescription();
+        this._offersMade++;
         await this._sendLocalDescription();
+        this._watchUnansweredOffer(0);
       } catch (e) {
         this._emit({ type: 'error', data: e });
       } finally {
         this._makingOffer = false;
       }
     });
+  }
+
+  /**
+   * Arm the resend of the offer we have just sent (or sent again). The
+   * check itself runs on the task queue, so it never interleaves with a
+   * description being applied.
+   */
+  private _watchUnansweredOffer(resends: number): void {
+    this._clearUnansweredOffer();
+    if (this._destroyed || this.pc.signalingState !== 'have-local-offer') return;
+    const offer = this._offersMade;
+    const timer = setTimeout(() => {
+      void this._enqueueTask(async () => this._resendUnansweredOffer(offer));
+    }, offerResendDelayMs(resends));
+    this._unansweredOffer = { offer, resends, timer };
+  }
+
+  private _clearUnansweredOffer(): void {
+    if (this._unansweredOffer) clearTimeout(this._unansweredOffer.timer);
+    this._unansweredOffer = null;
+  }
+
+  private _resendUnansweredOffer(offer: number): void {
+    const watched = this._unansweredOffer;
+    if (this._destroyed || !watched || watched.offer !== offer) return;
+    const local = this.pc.localDescription;
+    // Answered, rolled back for the remote's offer, or replaced by a
+    // newer offer of ours (which armed its own watch) since the timer
+    // was set: nothing to resend.
+    if (
+      this.pc.signalingState !== 'have-local-offer' || !local || local.type !== 'offer' ||
+      this._offersMade !== offer
+    ) {
+      this._clearUnansweredOffer();
+      return;
+    }
+    const resends = watched.resends + 1;
+    this._emit({ type: 'signal', data: { resent: true, sdpType: 'offer', resends } });
+    this._onSignal(local);
+    this._watchUnansweredOffer(resends);
   }
 
   /** Enqueue a task and drain the queue serially */
@@ -398,6 +490,7 @@ export class RTCPeer {
     this._handlers.clear();
     this._destroyed = true;
     this._destroying = false;
+    this._clearUnansweredOffer();
     this._pendingCandidates = [];
     // Resolve any pending task promises so they don't hang
     for (const resolve of this._taskResolvers) {
@@ -519,6 +612,10 @@ export class RTCPeer {
     // Only a description the browser took ends the wait: a swallowed
     // stale answer leaves us where we were (review L3).
     if (applied) this._awaitingRemoteOffer = false;
+    // An applied answer ends the wait; an applied offer rolled ours back
+    // (we are the polite side), and the browser asks for negotiation
+    // again once stable. A swallowed stale answer changes nothing.
+    if (applied) this._clearUnansweredOffer();
 
     if (description.type === 'offer') {
       await this.pc.setLocalDescription();

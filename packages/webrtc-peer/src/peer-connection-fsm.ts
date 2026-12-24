@@ -1441,6 +1441,20 @@ export class PeerConnectionFSM {
 
 
 
+    // Negotiation forensics. None of these changes the phase; they are in
+    // the transition log because the 2026-12-23 field export could not
+    // say that an offer had been ignored: the wedge showed only as a
+    // `connected` link whose remote stayed in `have-local-offer`.
+    peer.on('signal', (event) => {
+      if (this._destroyed) return;
+      const d = event.data as
+        | { ignored?: boolean; collision?: boolean; resent?: boolean; sdpType?: string; resends?: number }
+        | undefined;
+      if (d?.ignored) this._logTransition(`Ignored colliding ${d.sdpType ?? 'offer'} (impolite, our offer is out)`);
+      else if (d?.collision) this._logTransition('Yielded to colliding offer (polite, ours rolled back)');
+      else if (d?.resent) this._logTransition(`Resent unanswered offer (resend ${d.resends})`);
+    });
+
     // Errors
     // Every negotiation round left negotiation still needed and the peer
     // stopped offering (rtc-peer.ts, the offer budget). Only a fresh peer
