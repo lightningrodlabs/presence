@@ -151,7 +151,7 @@ import {
   LAYOUT_SWITCH_REAPPLY_DELAY_MS,
   STREAM_EVENT_DOM_SETTLE_MS,
 } from './video-bind';
-import { applyAudioSink } from '../audio-sink';
+import { applyAudioSink, audioSinkSupported } from '../audio-sink';
 import '../hearth/elements/hearth-panel';
 import type { RoomHearth, HearthUnread } from '../hearth/room-hearth';
 import { hearthEnabled, setHearthEnabledInMoss } from '../hearth/hearth-enabled';
@@ -476,6 +476,10 @@ export class RoomView extends LitElement {
   _audioMenuLayout: AudioMenuLayout = decideAudioMenuLayout(
     typeof navigator === 'undefined' ? '' : navigator.userAgent
   );
+
+  /** Whether this engine can set an output (`audioSinkSupported`); read
+   *  once, the engine does not change. False on WebKit. */
+  _audioSinkSupported: boolean = audioSinkSupported();
 
   _audioOutputDevices = new StoreSubscriber(
     this,
@@ -1567,6 +1571,7 @@ export class RoomView extends LitElement {
    */
   private _renderAudioOutputRows() {
     if (this._audioMenuLayout.kind === 'unified') return html``;
+    if (!this._audioSinkSupported) return html``;
     const devices = this._audioOutputDevices.value ?? [];
     if (devices.length === 0) return html``;
     const selectedId = this._audioOutputId.value;

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { applyAudioSink, sinkIdFor, type AudioSinkTarget } from '../audio-sink';
+import { applyAudioSink, audioSinkSupported, sinkIdFor, type AudioSinkTarget } from '../audio-sink';
 
 function target(sinkId: unknown, impl?: (id: string) => Promise<void>) {
   const calls: string[] = [];
@@ -70,5 +70,18 @@ describe('applyAudioSink', () => {
     };
     expect(() => applyAudioSink(t, 'spk-2', onError)).not.toThrow();
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('audioSinkSupported', () => {
+  const setSinkId = async () => {};
+  it('true only when media elements and the AudioContext can both set a sink', () => {
+    expect(audioSinkSupported({ mediaElement: { setSinkId }, audioContext: { setSinkId } })).toBe(true);
+  });
+  it('false when either playback target cannot (WebKit has neither)', () => {
+    expect(audioSinkSupported({ mediaElement: {}, audioContext: {} })).toBe(false);
+    expect(audioSinkSupported({ mediaElement: { setSinkId }, audioContext: {} })).toBe(false);
+    expect(audioSinkSupported({ mediaElement: {}, audioContext: { setSinkId } })).toBe(false);
+    expect(audioSinkSupported({ mediaElement: undefined, audioContext: undefined })).toBe(false);
   });
 });
