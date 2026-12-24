@@ -1338,6 +1338,46 @@ describe('an offer that gets no answer', () => {
     }
   });
 
+  it('an offer whose send threw is still watched, and sent again', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      const sent: any[] = [];
+      const onSignal = vi.fn((d: any) => {
+        if (d.type === 'offer' && fail) { fail = false; throw new Error('channel down'); }
+        sent.push(d);
+      });
+      const { peer } = createPeer({ polite: false, onSignal });
+      peer.on('error', () => {});
+      await vi.advanceTimersByTimeAsync(5);
+      expect(offersIn(sent.map(d => [d]))).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
+      expect(offersIn(sent.map(d => [d]))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a host switch that throws counts as no, and the watch goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const onSignal = vi.fn();
+      const { peer } = createPeer({
+        polite: false, onSignal,
+        offerResend: () => { if (++calls === 1) throw new Error('host bug'); return true; },
+      });
+      peer.on('error', () => {});
+      await vi.advanceTimersByTimeAsync(5);
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(OFFER_RESEND_FIRST_MS);
+      expect(offersIn(onSignal.mock.calls)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('non-trickle: nothing is resent before the first send, which waits for gathering', async () => {
     vi.useFakeTimers();
     try {
@@ -1577,6 +1617,46 @@ describe('descriptions are ordered by their origin line', () => {
     await peer.handleSignal({ type: 'answer', sdp: sdp('77', 1), re: 'x 0' } as any);
     expect(mockPc.signalingState).toBe('stable');
     expect(notes.filter(n => n.stale)).toEqual([]);
+  });
+
+  it('the repeated answer is the one the browser holds now, when that is still the same answer', async () => {
+    const onSignal = vi.fn();
+    const { peer, mockPc } = createPeer({ awaitRemoteOffer: true, onSignal });
+    await peer.handleSignal({ type: 'offer', sdp: sdp('77', 2) });
+    const first = onSignal.mock.calls.map(c => c[0]).find(d => d.type === 'answer');
+    // Candidates gathered since: same origin, more text.
+    const grown = first.sdp + '\r\na=candidate:1 1 udp 1 192.0.2.1 5 typ host';
+    (mockPc as any).currentLocalDescription = { type: 'answer', sdp: grown };
+    await peer.handleSignal({ type: 'offer', sdp: sdp('77', 2) });
+    // A later description of ours is current: the answer as it was sent.
+    const v = sdpOrigin(first.sdp)!;
+    (mockPc as any).currentLocalDescription = {
+      type: 'answer', sdp: first.sdp.replace(`${v.id} ${v.version}`, `${v.id} ${v.version + 2}`) + 'other',
+    };
+    await peer.handleSignal({ type: 'offer', sdp: sdp('77', 2) });
+    const answers = onSignal.mock.calls.map(c => c[0]).filter(d => d.type === 'answer');
+    expect(answers.map(a => a.sdp)).toEqual([first.sdp, grown, first.sdp]);
+    expect(answers.every(a => a.re === '77 2')).toBe(true);
+  });
+
+  it('an offer of the answered version from another remote connection is a new offer', async () => {
+    const { peer, mockPc } = createPeer({ awaitRemoteOffer: true });
+    await peer.handleSignal({ type: 'offer', sdp: sdp('77', 2) });
+    await peer.handleSignal({ type: 'offer', sdp: sdp('88', 2) });
+    expect(mockPc.setRemoteDescription).toHaveBeenCalledTimes(2);
+    expect(mockPc.remoteDescription!.sdp).toBe(sdp('88', 2));
+  });
+
+  it('a description the browser refused does not count as applied', async () => {
+    const { peer, mockPc } = createPeer({ polite: false });
+    mockPc.strictSignalingStateValidation = true;
+    await settle();
+    await peer.handleSignal({ type: 'answer', sdp: sdp('77', 2) });
+    await peer.handleSignal({ type: 'answer', sdp: sdp('77', 9) }); // in `stable`: refused, swallowed
+    const before = mockPc.setRemoteDescription.mock.calls.length;
+    await peer.handleSignal({ type: 'offer', sdp: sdp('77', 5) }); // not old: 9 was never applied
+    expect(mockPc.setRemoteDescription).toHaveBeenCalledTimes(before + 1);
+    expect(mockPc.remoteDescription!.sdp).toBe(sdp('77', 5));
   });
 
   it('the repeat rule in `stable`: the offer answered last gets the same answer, and is not applied again', async () => {

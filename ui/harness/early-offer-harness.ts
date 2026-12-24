@@ -87,6 +87,9 @@ async function run(opts: {
    *  offer is handled as a new one (the library before the repeat
    *  rule). Default true. */
   repeatRule?: boolean;
+  /** true: A, the starting side, is the polite one (in the app the roles
+   *  follow the agent keys, not who starts). Default false. */
+  starterPolite?: boolean;
   /** false: B's peers never resend an unanswered offer (the library
    *  before the fix). Default true. */
   offerResend?: boolean;
@@ -183,10 +186,10 @@ async function run(opts: {
   const logger = { debug: () => {}, info: () => {}, warn, error: warn };
   const note = (e: { data?: unknown }) => errors.push(String((e.data as Error)?.message ?? e.data));
   a = new PeerConnectionFSM({
-    remoteAgent: 'b', connectionId: 'conn-a', polite: false, onSignal: fromA, config, logger,
+    remoteAgent: 'b', connectionId: 'conn-a', polite: !!opts.starterPolite, onSignal: fromA, config, logger,
   });
   b = new PeerConnectionFSM({
-    remoteAgent: 'a', connectionId: 'conn-b', polite: true, onSignal: fromB, config, logger,
+    remoteAgent: 'a', connectionId: 'conn-b', polite: !opts.starterPolite, onSignal: fromB, config, logger,
   });
   a.on('error', note);
   b.on('error', note);

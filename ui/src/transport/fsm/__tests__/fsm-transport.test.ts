@@ -928,5 +928,25 @@ describe('offerResend reaches the library, per peer', () => {
       vi.useRealTimers();
     }
   });
+
+  // An answer names the offer it answers (`re`, webrtc-peer). Nothing on
+  // the way to the wire and back may strip it: the store sends the
+  // envelope as JSON.
+  it('the answer\'s `re` member survives the envelope and a JSON round trip', async () => {
+    const outgoing: OutgoingSignal[] = [];
+    const transport = new FsmTransport({
+      myAgentId: PEER_A,
+      onOutgoingSignal: signal => outgoing.push(signal),
+      createPeerConnection: config => new MockRTCPeerConnection(config) as unknown as RTCPeerConnection,
+    });
+    transport.processIncomingSignal(JSON.parse(JSON.stringify({
+      from: PEER_B, connectionId: 'remote-1', peerSessionId: 1,
+      data: { type: 'offer', payload: { type: 'offer', sdp: 'v=0\r\no=- 77 2 IN IP4 127.0.0.1\r\ns=-\r\n' } },
+    })));
+    await waitFor(() => outgoing.some(o => (o.data as any).payload?.type === 'answer'));
+    const answer = outgoing.find(o => (o.data as any).payload?.type === 'answer')!;
+    expect(JSON.parse(JSON.stringify(answer.data)).payload.re).toBe('77 2');
+    transport.destroy();
+  });
 });
 

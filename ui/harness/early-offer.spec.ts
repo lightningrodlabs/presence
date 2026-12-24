@@ -192,3 +192,36 @@ test('negative control, slow round trip: without the repeat rule the answering s
   expect(r.errors.some(e => e.includes('order of m-lines')), whereOf(r)).toBe(true);
 });
 
+/**
+ * The same orders with the roles the other way round (in the app the
+ * roles follow the agent keys, not who starts). Second review, 2026-12-23.
+ */
+for (const mode of ['in-order', 'offer-lost', 'slow-round-trip'] as const) {
+  test(`polite starter, ${mode}: the answering side's track arrives, nothing is rolled back`, async ({ page }) => {
+    test.setTimeout(40_000);
+    const r = await runMedia(page, { answererMedia: mode, starterPolite: true, waitMs: mode === 'slow-round-trip' ? 15_000 : 6000 });
+    expect(r.ok, r.error).toBe(true);
+    expect([r.aState, r.bState, r.bSignaling], whereOf(r)).toEqual(['connected', 'connected', 'stable']);
+    expect(r.tracksOnA, whereOf(r)).toBeGreaterThan(0);
+    expect(r.yields, whereOf(r)).toBe(0);
+    expect(r.errors, whereOf(r)).toEqual([]);
+  });
+}
+
+/**
+ * DECLARED, not fixed: the polite starter takes the offer that overtook
+ * its answer for a collision and rolls back an offer the other side has
+ * already answered. Observed 2026-12-23 in Chromium: the browser then
+ * refuses an answer ("Failed to set SSL role"), DTLS fails, and the link
+ * comes back by a full reconnect on both sides. Older than the resend.
+ * This case records that it does come back; a fix that makes the starter
+ * wait for its answer turns the `yields` line red, which is the cue to
+ * rewrite it.
+ */
+test('polite starter, offer overtakes answer: rolled back, then recovered by a full reconnect (declared)', async ({ page }) => {
+  const r = await runMedia(page, { answererMedia: 'offer-overtakes-answer', starterPolite: true });
+  expect(r.ok, r.error).toBe(true);
+  expect(r.yields, whereOf(r)).toBeGreaterThan(0);
+  expect([r.aState, r.bState, r.bSignaling], whereOf(r)).toEqual(['connected', 'connected', 'stable']);
+  expect(r.tracksOnA, whereOf(r)).toBeGreaterThan(0);
+});
