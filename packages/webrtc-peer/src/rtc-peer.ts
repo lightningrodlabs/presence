@@ -382,8 +382,13 @@ export class RTCPeer {
         this._makingOffer = true;
         await this.pc.setLocalDescription();
         this._offersMade++;
-        await this._sendLocalDescription();
-        this._watchUnansweredOffer(0);
+        try {
+          await this._sendLocalDescription();
+        } finally {
+          // Also when the send threw: the offer is out as far as the
+          // browser goes, and nothing else would send it again.
+          this._watchUnansweredOffer(0);
+        }
       } catch (e) {
         this._emit({ type: 'error', data: e });
       } finally {
@@ -423,7 +428,15 @@ export class RTCPeer {
       this._clearUnansweredOffer();
       return;
     }
-    if (!this._offerResend()) {
+    let allowed = false;
+    let failure: unknown;
+    try {
+      allowed = this._offerResend();
+    } catch (e) {
+      failure = e; // a host that throws is asked again next time
+    }
+    if (failure !== undefined) this._emit({ type: 'error', data: failure });
+    if (!allowed) {
       // Not to this remote, for now: keep watching at the same wait.
       this._watchUnansweredOffer(watched.resends);
       return;

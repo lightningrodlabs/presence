@@ -16,8 +16,9 @@
   2026-12-23 in Chromium 156 and WebKit 27.2, the new offer orders its
   media sections differently and fails against the late original.
 - **Added:** the repeat rule. A peer that receives an offer it has already
-  answered sends that answer again and changes nothing, whatever state it
-  is in. Without it, a second copy that reached a polite peer while its own
+  answered sends that answer again and changes nothing, whatever
+  signaling state its `RTCPeerConnection` is in. The memory belongs to that
+  one connection (see Declared). Without it, a second copy that reached a polite peer while its own
   offer was out was taken for a collision: the peer rolled back an offer
   the remote had already applied, and the link stuck with media-section
   order errors (reproduced in Chromium, `ui/harness/early-offer.spec.ts`,
@@ -54,7 +55,17 @@
   remembered, so a copy of an older answered offer is dropped as old and
   gets no answer. The origin line's behaviour (constant id per connection,
   version rising with each description made) was probed in Chromium and
-  WebKit only. There is still no per-signal sequence number.
+  WebKit only. There is still no per-signal sequence number. An FSM in
+  `disconnected` answers any offer on a fresh peer, which remembers
+  nothing, so a second copy that arrives then is answered as a new offer
+  and the offerer can receive two different answers that name the same
+  offer. A polite peer whose first offer is out still rolls it back for an
+  offer that overtook its answer, though the remote had answered it;
+  observed in Chromium, the link then fails DTLS and comes back by a full
+  reconnect (older than this release). An offer that was applied but whose
+  answer could not be made is ignored by an impolite peer on every later
+  copy. An offer whose send threw, and a host `offerResend` that throws,
+  no longer end the resend.
 - **Fixed:** a late `leave` no longer closes an FSM it was not meant for.
   `ConnectionManager` closes the FSM on a `leave` only when the leave comes
   from the remote FSM this FSM latched (`remoteConnectionId`), or when there
