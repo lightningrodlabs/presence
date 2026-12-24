@@ -909,7 +909,9 @@ export class MicSource {
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: 1,
-      ...(deviceId ? { deviceId } : {}),
+      // `exact`: Chromium takes a bare id as a preference and opened the
+      // default microphone for every other id asked (Moss, 2026-12-24).
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
     };
   }
 }

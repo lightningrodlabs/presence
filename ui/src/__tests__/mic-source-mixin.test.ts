@@ -657,6 +657,19 @@ describe('MicSource device request (WebKitGTK device choice)', () => {
       expect('sampleRate' in audio).toBe(false);
       expect(audio.echoCancellation).toBe(true);
     }
-    expect((calls[1] as { audio: MediaTrackConstraints }).audio.deviceId).toBe('other-mic');
+    expect((calls[1] as { audio: MediaTrackConstraints }).audio.deviceId).toEqual({ exact: 'other-mic' });
+  });
+
+  // A bare device id is a preference, and Chromium in Moss answered it
+  // with the default device (2026-12-24: the camera menu, then the
+  // microphone menu with a PulseAudio remap source beside the default).
+  it('asks for the chosen microphone by exact id, and names none when none is chosen', async () => {
+    const { calls } = installGlobals(async () => new FakeStream([new FakeTrack('audio', 'device')]));
+    const r = rig();
+    await r.mic.acquire({ id: 'c' });
+    expect('deviceId' in (calls[0] as { audio: MediaTrackConstraints }).audio).toBe(false);
+    await r.mic.changeDevice('other-mic');
+    await r.mic.reopen();
+    expect((calls[2] as { audio: MediaTrackConstraints }).audio.deviceId).toEqual({ exact: 'other-mic' });
   });
 });
