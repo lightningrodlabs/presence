@@ -4,6 +4,7 @@
 //! `spaces.rs` install a space and bind the window to it.
 
 mod asr;
+mod audio_output;
 mod files;
 mod logging;
 mod network;
@@ -58,6 +59,10 @@ pub fn run() {
     #[cfg(target_os = "android")]
     log_panics_to_logcat();
 
+    // Before any webview: its sound streams inherit the tag (audio_output.rs).
+    #[cfg(target_os = "linux")]
+    audio_output::tag_streams();
+
     let paths = tauri_plugin_holochain::app_paths(APP_NAME, env!("CARGO_PKG_AUTHORS"))
         .expect("could not set up the Presence data directory");
 
@@ -92,6 +97,7 @@ pub fn run() {
         .manage(spaces::SpaceNamesFile::beside(&paths.user_network_config))
         .manage(network_in_use)
         .manage(asr::AsrState::default())
+        .manage(audio_output::AudioOutputState::default())
         .plugin(tauri_plugin_holochain::init(
             vec_to_locked(vec![]),
             HolochainPluginConfig::new(paths.holochain_dir.clone(), network),
@@ -114,6 +120,8 @@ pub fn run() {
             files::save_file,
             files::can_save_files,
             logging::open_log_folder,
+            audio_output::audio_outputs,
+            audio_output::set_audio_output,
         ])
         .setup(|app| {
             log::info!("{}", logging::build_line(&app.package_info().version.to_string()));

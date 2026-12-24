@@ -24,7 +24,7 @@ import { AppWebsocket, encodeHashToBase64 } from '@holochain/client';
 import { parsePeerProfile, type PeerProfileV1 } from '../peer-profile-policy';
 import type { JoinFailure } from '../share-code';
 import { systemClock, type Clock } from '../clock';
-import type { PresenceHost } from './host';
+import type { HostAudioOutput, PresenceHost } from './host';
 import { standaloneAsr } from './standalone-asr';
 import { PeerProfiles } from './peer-profiles';
 import { peerProfilesStore } from './peer-profiles-store';
@@ -255,9 +255,18 @@ export async function connectStandaloneHost(args: {
   // has a save dialog (`can_save_files`, files.rs). With no `saveFile` the
   // Hearth disables Accept and says why.
   const canSaveFiles = (await bridge.invoke('can_save_files').catch(() => false)) === true;
+  // Null where the app cannot move its sound (not Linux, or no `pactl`;
+  // `audio_outputs`, audio_output.rs): then the host has no `audioOutputs`.
+  const routesAudio = Array.isArray(await bridge.invoke('audio_outputs').catch(() => null));
 
   return {
     kind: 'standalone',
+    audioOutputs: !routesAudio ? undefined : {
+      list: async () => ((await bridge.invoke('audio_outputs')) as HostAudioOutput[] | null) ?? [],
+      select: async id => {
+        await bridge.invoke('set_audio_output', { id: id ?? null });
+      },
+    },
     appClient,
     view: { type: 'main' },
     profiles: peerProfilesStore({

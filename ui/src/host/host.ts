@@ -56,6 +56,19 @@ export type SaveFileResult =
   | { result: 'handed-off' }
   | { result: 'cancelled' };
 
+/** One place the host can play the app's sound. */
+export interface HostAudioOutput {
+  id: string;
+  label: string;
+  isDefault: boolean;
+}
+
+export interface HostAudioOutputs {
+  list(): Promise<HostAudioOutput[]>;
+  /** Play on output `id`; undefined is the system default. */
+  select(id: string | undefined): Promise<void>;
+}
+
 export interface PresenceHost {
   kind: 'moss' | 'standalone';
   appClient: AppClient;
@@ -107,6 +120,11 @@ export interface PresenceHost {
    *  ignored). Absent: the host has no way to, and a Hearth link is plain
    *  text (the stand-alone app until it has an opener command). */
   openExternal?(url: string): void;
+  /** Where the app's sound plays, on a host that routes it itself. Present
+   *  only in the stand-alone app on Linux (`audio_output.rs`), where the
+   *  webview cannot choose an output. Absent: the page does it with
+   *  `setSinkId` where the engine has it (`audio-sink.ts`). */
+  audioOutputs?: HostAudioOutputs;
   assets?: HostAssets;
   /** The host's picker, then the capture of the chosen source. `area` is
    *  the part of it the user chose to share, null for all of it. */

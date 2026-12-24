@@ -206,6 +206,28 @@ describe('connectStandaloneHost', () => {
     mine.unsub();
   });
 
+  it('routes the sound through the app where audio_outputs answers a list', async () => {
+    const outputs = [{ id: 'usb.headset', label: 'Headset', isDefault: true }];
+    const { bridge, calls } = fakeBridge({ audio_outputs: () => outputs });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(await host.audioOutputs!.list()).toEqual(outputs);
+    await host.audioOutputs!.select('usb.headset');
+    await host.audioOutputs!.select(undefined);
+    expect(calls.filter(c => c.cmd === 'set_audio_output').map(c => c.args)).toEqual([
+      { id: 'usb.headset' },
+      { id: null },
+    ]);
+  });
+
+  it.each([
+    ['answers null (not Linux, or no pactl)', () => null],
+    ['fails', () => { throw new Error('unknown command'); }],
+  ])('has no audioOutputs where audio_outputs %s', async (_n, answer) => {
+    const { bridge } = fakeBridge({ audio_outputs: answer });
+    const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
+    expect(host.audioOutputs).toBeUndefined();
+  });
+
   it('spaceName is the listed name of the bound space', async () => {
     const { bridge } = fakeBridge({
       list_spaces: () => [
@@ -223,7 +245,7 @@ describe('connectStandaloneHost', () => {
     });
     const host = await connectStandaloneHost({ bridge, storage: storageWithProfile(), mediaDevices: noScreen });
     expect(await host.bootstrapUrl()).toBe('http://192.168.1.5:8888');
-    expect(calls.map(c => c.cmd).filter(c => c !== 'can_save_files')).toEqual(['network_in_use']);
+    expect(calls.map(c => c.cmd).filter(c => c !== 'can_save_files' && c !== 'audio_outputs')).toEqual(['network_in_use']);
   });
 
   it.each([

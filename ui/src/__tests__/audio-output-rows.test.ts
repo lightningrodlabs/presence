@@ -16,9 +16,9 @@ const DEVICES = [
   { kind: 'audiooutput', deviceId: 'spk-2', label: 'Headset' },
 ];
 
-function makeRoomView(overrides?: { devices?: unknown[]; outputId?: string; sinkSupported?: boolean }): any {
+function makeRoomView(overrides?: { devices?: unknown[]; outputId?: string; sinkSupported?: boolean; hostRoutes?: boolean }): any {
   const el = document.createElement('room-view') as any;
-  el.streamsStore = { changeAudioOutput: vi.fn() };
+  el.streamsStore = { changeAudioOutput: vi.fn(), hostRoutesAudioOutput: overrides?.hostRoutes ?? false };
   // The StoreSubscriber fields read only `.value`; overwrite them with
   // plain value holders (never mounted, so they never subscribed).
   el._audioOutputDevices = { value: overrides?.devices ?? DEVICES };
@@ -105,5 +105,17 @@ describe('_applyAudioOutput routes the chimes through the chosen sink', () => {
     el._leaveAudio = sinkTarget();
     el._applyAudioOutput();
     expect(el._joinAudio.calls).toEqual([]);
+  });
+});
+
+describe('a host that routes the sound (the stand-alone app on Linux)', () => {
+  it('renders the rows on an engine with no setSinkId', () => {
+    const { rows } = renderRows({ sinkSupported: false, hostRoutes: true });
+    expect(rows.length).toBe(2);
+  });
+
+  it('negative control: no host routing and no setSinkId renders no rows', () => {
+    const { rows } = renderRows({ sinkSupported: false, hostRoutes: false });
+    expect(rows.length).toBe(0);
   });
 });

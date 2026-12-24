@@ -1571,7 +1571,7 @@ export class RoomView extends LitElement {
    */
   private _renderAudioOutputRows() {
     if (this._audioMenuLayout.kind === 'unified') return html``;
-    if (!this._audioSinkSupported) return html``;
+    if (!this._audioSinkSupported && !this.streamsStore.hostRoutesAudioOutput) return html``;
     const devices = this._audioOutputDevices.value ?? [];
     if (devices.length === 0) return html``;
     const selectedId = this._audioOutputId.value;
