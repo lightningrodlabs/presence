@@ -964,6 +964,7 @@ export class MicSource {
           console.warn('MicSource: the output bridge element refused setSinkId', e)
         );
         if (ctx) this._attachBridge(ctx, el);
+        this._armBridgeGesture();
         return;
       }
       case 'destination':
@@ -1028,7 +1029,32 @@ export class MicSource {
     );
   }
 
+  /**
+   * While the route is the bridge, run `_syncOutputRoute` again on each
+   * user gesture (`GESTURE_EVENTS` on the gesture target). WebKit can
+   * refuse the element's `setSinkId` (a choice made outside a gesture) or
+   * its `play()` (the lazy context came up outside one, or the platform
+   * paused it); both are accepted inside a gesture. A healthy bridge costs
+   * a property read per gesture. Removed when the route leaves the bridge
+   * and in `dispose()` (`_detachBridge`).
+   */
+  private _armBridgeGesture(): void {
+    if (this._disarmBridgeGesture) return;
+    const target: EventTarget | undefined =
+      this.bindings.gestureTarget ?? (globalThis as { document?: EventTarget }).document;
+    if (!target) return;
+    const capture = { capture: true };
+    const onGesture = () => this._syncOutputRoute();
+    for (const type of GESTURE_EVENTS) target.addEventListener(type, onGesture, capture);
+    this._disarmBridgeGesture = () => {
+      for (const type of GESTURE_EVENTS) target.removeEventListener(type, onGesture, capture);
+      this._disarmBridgeGesture = null;
+    };
+  }
+  private _disarmBridgeGesture: (() => void) | null = null;
+
   private _detachBridge(): void {
+    this._disarmBridgeGesture?.();
     const el = this._bridgeEl;
     if (!this._bridge) return;
     this._bridge = null; // before the pause, so its event restarts nothing

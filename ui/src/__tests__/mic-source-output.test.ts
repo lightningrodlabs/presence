@@ -4,7 +4,7 @@
  * context's destination, so this is what moves signals-carried voice to
  * the chosen speaker.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { MicSource, type MicSourceBindings } from '../mic-source';
 
 class FakeAudioContext {
@@ -40,8 +40,10 @@ class FakeBridgeElement {
   plays = 0;
   rejectPlay = false;
   listeners = new Map<string, () => void>();
+  refuseSink = false;
   setSinkId = async (id: string) => {
     this.sinkCalls.push(id);
+    if (this.refuseSink) throw new Error('NotAllowedError: A user gesture is required');
     this.sinkId = id;
   };
   play = async () => {
@@ -49,9 +51,10 @@ class FakeBridgeElement {
     if (this.rejectPlay) throw new Error('NotAllowedError');
     this.paused = false;
   };
+  // A browser queues the pause event; it does not run inside pause().
   pause = () => {
     this.paused = true;
-    this.listeners.get('pause')?.();
+    queueMicrotask(() => this.listeners.get('pause')?.());
   };
   addEventListener = (type: string, fn: () => void) => {
     this.listeners.set(type, fn);
@@ -141,18 +144,21 @@ describe('MicSource.setOutputDevice', () => {
 });
 
 describe('MicSource output bridge (a context without setSinkId, elements with it)', () => {
-  function bridgeRig(opts: { rejectPlay?: boolean } = {}) {
+  function bridgeRig(opts: { rejectPlay?: boolean; refuseSink?: boolean } = {}) {
     (globalThis as any).AudioContext = BridgeableAudioContext;
     const elements: FakeBridgeElement[] = [];
+    const gestures = new EventTarget();
     const mic = rig({
+      gestureTarget: gestures,
       createAudioElement: () => {
         const el = new FakeBridgeElement();
         el.rejectPlay = opts.rejectPlay ?? false;
+        el.refuseSink = opts.refuseSink ?? false;
         elements.push(el);
         return el as any;
       },
     });
-    return { mic, elements };
+    return { mic, elements, gesture: () => gestures.dispatchEvent(new Event('pointerdown')) };
   }
 
   it('no output chosen: playout goes to ctx.destination and no element is made', async () => {
@@ -278,5 +284,57 @@ describe('MicSource output bridge (a context without setSinkId, elements with it
     expect(ctx.sinkCalls).toEqual(['spk-2']);
     expect(made).toBe(0);
     expect(mic.playoutDestination()).toBe(ctx.destination);
+  });
+
+  it('an element that did not play is played again on the next gesture', async () => {
+    const { mic, elements, gesture } = bridgeRig({ rejectPlay: true });
+    const ctx = (mic.ensureAudioContext() as unknown) as BridgeableAudioContext;
+    mic.setOutputDevice('spk-2');
+    await settle();
+    expect(mic.playoutDestination()).toBe(ctx.destination);
+    elements[0].rejectPlay = false; // inside a gesture WebKit lets it play
+    gesture();
+    await settle();
+    expect(elements[0].plays).toBe(2);
+    expect(mic.playoutDestination()).toBe(ctx.streamDestinations[0]);
+    // Healthy: a later gesture does nothing more.
+    gesture();
+    await settle();
+    expect(elements[0].plays).toBe(2);
+    expect(elements[0].sinkCalls).toEqual(['spk-2']);
+  });
+
+  it('a refused sink (a choice made outside a gesture) is applied again on the next gesture', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { mic, elements, gesture } = bridgeRig({ refuseSink: true });
+    mic.ensureAudioContext();
+    mic.setOutputDevice('spk-2');
+    await settle();
+    expect(elements[0].sinkId).toBe('');
+    elements[0].refuseSink = false;
+    gesture();
+    await settle();
+    expect(elements[0].sinkCalls).toEqual(['spk-2', 'spk-2']);
+    expect(elements[0].sinkId).toBe('spk-2');
+    warn.mockRestore();
+  });
+
+  it('no gesture listener without a bridge, and none after the choice is cleared or after dispose', async () => {
+    const { mic, elements, gesture } = bridgeRig({ rejectPlay: true });
+    mic.ensureAudioContext();
+    mic.setOutputDevice('spk-2');
+    await settle();
+    mic.setOutputDevice(undefined);
+    gesture();
+    await settle();
+    expect(elements[0].plays).toBe(1);
+
+    mic.setOutputDevice('spk-2');
+    await settle();
+    expect(elements[0].plays).toBe(2);
+    mic.dispose();
+    gesture();
+    await settle();
+    expect(elements[0].plays).toBe(2);
   });
 });

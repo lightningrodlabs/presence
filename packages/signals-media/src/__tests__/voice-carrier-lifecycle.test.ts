@@ -256,6 +256,20 @@ describe('VoiceCarrier bind/unbind symmetry', () => {
     expect(connected).toEqual([bridge, ctx.destination]);
     voice.unbind();
 
+    // The squelch follows too.
+    const squelch: unknown[] = [];
+    const gainNode = { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (n: unknown) => { squelch.push(n); } };
+    const sctx = {
+      ...base,
+      createBufferSource: () => ({ buffer: null, connect: () => {}, start: () => {}, stop: () => {} }),
+      createBiquadFilter: () => ({ type: '', frequency: { value: 0 }, Q: { value: 0 }, connect: () => {} }),
+      createGain: () => gainNode,
+    } as unknown as AudioContext;
+    voice.bind({ ...fake.host, audioContext: () => sctx, playoutDestination: () => bridge } as VoiceHost);
+    voice.playSquelch('up');
+    expect(squelch).toEqual([bridge]);
+    voice.unbind();
+
     // Control: a host without the member plays on ctx.destination.
     connected.length = 0;
     voice.bind({ ...fake.host, audioContext: () => ctx } as VoiceHost);

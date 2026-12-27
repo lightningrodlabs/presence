@@ -17,7 +17,7 @@
  * API; Web Audio API 1.1 for `AudioContext`). TypeScript 4.9's lib.dom
  * declares neither, so `AudioSinkTarget` is the structural type both are
  * read through. `''` is the default output on both; a platform without the
- * API (WebKitGTK, Firefox) has no `setSinkId` and the call is a no-op.
+ * API (WebKitGTK) has no `setSinkId` and the call is a no-op.
  *
  * The selection itself has one home: `MediaSettings._audioOutputId`
  * (`ui/src/media-settings.ts`), written only by `changeAudioOutput`.
@@ -70,18 +70,15 @@ export function applyAudioSink(
  * (`decideContextSinkRoute`). WebKitGTK has neither; where it still lists
  * `audiooutput` devices, output rows would move the checkmark and nothing
  * else, so the mic menu shows the output section only when this is true
- * (`room-view.ts`, `_renderAudioOutputRows`). The prototypes are parameters
+ * (`room-view.ts`, `_renderAudioOutputRows`). The prototype is a parameter
  * for the tests.
  */
 export function audioSinkSupported(
-  engine: { mediaElement: object | undefined; audioContext: object | undefined } = {
+  engine: { mediaElement: object | undefined } = {
     mediaElement: typeof HTMLMediaElement === 'undefined' ? undefined : HTMLMediaElement.prototype,
-    audioContext: typeof AudioContext === 'undefined' ? undefined : AudioContext.prototype,
   }
 ): boolean {
-  const can = (proto: object | undefined) =>
-    typeof (proto as AudioSinkTarget | undefined)?.setSinkId === 'function';
-  return can(engine.mediaElement);
+  return typeof (engine.mediaElement as AudioSinkTarget | undefined)?.setSinkId === 'function';
 }
 
 export type ContextSinkRoute =

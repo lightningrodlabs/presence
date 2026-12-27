@@ -81,15 +81,12 @@ describe('applyAudioSink', () => {
 
 describe('audioSinkSupported', () => {
   const setSinkId = async () => {};
-  it('true only when media elements and the AudioContext can both set a sink', () => {
-    expect(audioSinkSupported({ mediaElement: { setSinkId }, audioContext: { setSinkId } })).toBe(true);
+  it('true where media elements can set a sink (Chromium, and WKWebView, whose context is bridged)', () => {
+    expect(audioSinkSupported({ mediaElement: { setSinkId } })).toBe(true);
   });
-  it('false when either playback target cannot (WebKit has neither)', () => {
-    expect(audioSinkSupported({ mediaElement: {}, audioContext: {} })).toBe(false);
-    // WKWebView: the context is bridged through an element (decideContextSinkRoute).
-    expect(audioSinkSupported({ mediaElement: { setSinkId }, audioContext: {} })).toBe(true);
-    expect(audioSinkSupported({ mediaElement: {}, audioContext: { setSinkId } })).toBe(false);
-    expect(audioSinkSupported({ mediaElement: undefined, audioContext: undefined })).toBe(false);
+  it('false where they cannot (WebKitGTK) or where there is no engine', () => {
+    expect(audioSinkSupported({ mediaElement: {} })).toBe(false);
+    expect(audioSinkSupported({ mediaElement: undefined })).toBe(false);
   });
 });
 

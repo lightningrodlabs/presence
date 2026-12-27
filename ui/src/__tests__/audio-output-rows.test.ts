@@ -148,10 +148,12 @@ describe('an element that appears after the choice takes its sink at the next ge
     const late = gestureGatedElement(state);
     el._joinAudio = late;
     el._leaveAudio = undefined;
-    // What firstUpdated does: same property reference, same events.
-    for (const type of ['pointerdown', 'keydown']) {
-      document.addEventListener(type, el._onOutputGesture, { capture: true });
-    }
+    // The real connectedCallback arms the listeners. It also enables
+    // updating, which would render against this fake store, so the render
+    // is stubbed on this instance (as in room-view-quit.test.ts).
+    el.scheduleUpdate = async () => {};
+    el._syncHearthUnread = () => {};
+    el.connectedCallback();
     const gesture = (type: string) => {
       state.inGesture = true;
       document.dispatchEvent(new Event(type));
@@ -188,5 +190,18 @@ describe('an element that appears after the choice takes its sink at the next ge
     gesture('keydown');
     await Promise.resolve();
     expect(late.sinkId).toBe('spk-2'); // unchanged: removed
+  });
+
+  it('a reconnected element listens again (Lit DOM reuse), with one listener per event', async () => {
+    const { el, late, gesture } = mounted();
+    el.disconnectedCallback();
+    el.connectedCallback();
+    el.connectedCallback(); // a second arm adds nothing
+    const spy = vi.spyOn(el, '_applyAudioOutput');
+    gesture('pointerdown');
+    await Promise.resolve();
+    expect(late.sinkId).toBe('spk-2');
+    expect(spy).toHaveBeenCalledTimes(1);
+    el.disconnectedCallback();
   });
 });
