@@ -105,9 +105,25 @@ pub fn is_stream_event(line: &str) -> bool {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::process::{Child, Command, Stdio};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    /// How long one `pactl` run may take. A bound on a tool run, NOT a
+    /// liveness predicate: a sound server that does not answer must not hold
+    /// the app's start (the page asks for the outputs before it loads) or a
+    /// command.
+    const PACTL_TIMEOUT: Duration = Duration::from_secs(3);
+    /// The pause before `pactl subscribe` is started again after it ended
+    /// (the sound server restarted). Restart pacing, NOT liveness.
+    pub(super) const WATCHER_RESTART_DELAY: Duration = Duration::from_secs(2);
+
+    /// A lock that a panic in another holder does not take away.
+    fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// A system sound tool. `LD_LIBRARY_PATH` is not passed on: an AppImage
     /// and the nix dev shell both set it to their own libraries, with which
@@ -120,8 +136,32 @@ mod linux {
     }
 
     fn pactl(args: &[&str]) -> Option<String> {
-        let out = sound_tool("pactl").args(args).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        let mut child = sound_tool("pactl")
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            let mut out = String::new();
+            let _ = stdout.read_to_string(&mut out);
+            out
+        });
+        let deadline = Instant::now() + PACTL_TIMEOUT;
+        let status = loop {
+            match child.try_wait().ok()? {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let out = reader.join().ok()?;
+        status.success().then_some(out)
     }
 
     fn tag() -> String {
@@ -136,17 +176,30 @@ mod linux {
     }
 
     #[derive(Default)]
-    pub struct AudioOutputState {
+    pub struct Shared {
         /// What the user chose in this run: `None` before any choice (the
         /// app then moves nothing), `Some(None)` the system default,
-        /// `Some(Some(name))` a sink.
-        chosen: Arc<Mutex<Option<Option<String>>>>,
-        watcher: Mutex<Option<Child>>,
+        /// `Some(Some(name))` a sink. Held while a choice is applied, so
+        /// that a command and the watcher never apply two choices at once.
+        chosen: Mutex<Option<Option<String>>>,
+        pub(super) watcher: Mutex<Option<Child>>,
+        started: AtomicBool,
+        stop: AtomicBool,
+    }
+
+    #[derive(Default)]
+    pub struct AudioOutputState(Arc<Shared>);
+
+    impl AudioOutputState {
+        pub fn shared(&self) -> Arc<Shared> {
+            self.0.clone()
+        }
     }
 
     impl Drop for AudioOutputState {
         fn drop(&mut self) {
-            if let Some(mut child) = self.watcher.lock().unwrap().take() {
+            self.0.stop.store(true, Ordering::SeqCst);
+            if let Some(mut child) = locked(&self.0.watcher).take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -200,35 +253,49 @@ mod linux {
         command
     }
 
-    fn start_watcher(state: &AudioOutputState) {
-        let mut watcher = state.watcher.lock().unwrap();
-        if watcher.is_some() {
+    /// Applies the current choice, if the user made one.
+    fn apply_choice(shared: &Shared) {
+        let chosen = locked(&shared.chosen);
+        if let Some(choice) = &*chosen {
+            let _ = apply(choice);
+        }
+    }
+
+    fn start_watcher(shared: &Arc<Shared>) {
+        if shared.started.swap(true, Ordering::SeqCst) {
             return;
         }
+        let shared = shared.clone();
         // The watcher thread starts the child itself. The kernel sends the
         // parent-death signal when the THREAD that started a child ends, and
         // a command thread of the runtime can end while the app runs.
-        let chosen = state.chosen.clone();
-        let (started, child) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut command = watcher_command();
-            let Ok(mut child) = command.spawn() else { return };
-            let Some(stdout) = child.stdout.take() else { return };
-            if started.send(child).is_err() {
-                return;
-            }
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if !is_stream_event(&line) {
-                    continue;
+            while !shared.stop.load(Ordering::SeqCst) {
+                if let Ok(mut child) = watcher_command().spawn() {
+                    let stdout = child.stdout.take();
+                    *locked(&shared.watcher) = Some(child);
+                    // Streams that began while no watcher ran.
+                    apply_choice(&shared);
+                    if let Some(stdout) = stdout {
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            if is_stream_event(&line) {
+                                apply_choice(&shared);
+                            }
+                        }
+                    }
+                    // The child ended (the sound server restarted, or the
+                    // app is closing).
+                    if let Some(mut child) = locked(&shared.watcher).take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                 }
-                let choice = chosen.lock().unwrap().clone();
-                if let Some(choice) = choice {
-                    let _ = apply(&choice);
+                if shared.stop.load(Ordering::SeqCst) {
+                    break;
                 }
+                std::thread::sleep(WATCHER_RESTART_DELAY);
             }
         });
-        let Ok(child) = child.recv() else { return };
-        *watcher = Some(child);
     }
 
     pub fn outputs() -> Option<Vec<AudioOutput>> {
@@ -237,10 +304,15 @@ mod linux {
         Some(parse_outputs(&sinks, default.trim()))
     }
 
-    pub fn set(state: &AudioOutputState, id: Option<String>) -> Result<(), String> {
-        apply(&id)?;
-        *state.chosen.lock().unwrap() = Some(id);
-        start_watcher(state);
+    pub fn set(shared: &Arc<Shared>, id: Option<String>) -> Result<(), String> {
+        {
+            // Held across the apply: the watcher waits, then reads this
+            // choice, never the one before it.
+            let mut chosen = locked(&shared.chosen);
+            apply(&id)?;
+            *chosen = Some(id);
+        }
+        start_watcher(shared);
         Ok(())
     }
 }
@@ -285,6 +357,32 @@ mod live_tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         false
+    }
+
+    #[test]
+    #[ignore]
+    fn the_watcher_starts_again_after_its_child_ended() {
+        let state = AudioOutputState::default();
+        let shared = state.shared();
+        set(&shared, None).expect("the default is applied");
+        let pid = |shared: &Shared| shared.watcher.lock().unwrap().as_ref().map(|c| c.id());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid(&shared).is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let first = pid(&shared).expect("a watcher child runs");
+        // The sound server went away: its client ends.
+        sound_tool("kill").arg(first.to_string()).status().expect("kill runs");
+        let deadline = Instant::now() + WATCHER_RESTART_DELAY + Duration::from_secs(3);
+        let mut second = None;
+        while Instant::now() < deadline {
+            second = pid(&shared).filter(|p| *p != first);
+            if second.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(second.is_some(), "a new watcher child replaced the one that ended");
     }
 
     /// Helper for the test below, run in a second process: starts the
@@ -341,7 +439,7 @@ mod live_tests {
 
         let state = AudioOutputState::default();
         assert!(outputs().expect("pactl lists sinks").iter().any(|o| o.id == sink));
-        set(&state, Some(sink.clone())).expect("the choice is applied");
+        set(&state.shared(), Some(sink.clone())).expect("the choice is applied");
         assert!(all_on(&sink, 1), "a running stream moves to the chosen sink");
         // A stream that starts after the choice (a chime, a new AudioContext).
         let mut second = silence();
@@ -352,8 +450,8 @@ mod live_tests {
         let count = there.as_array().unwrap().iter().filter(|i| i["sink"].as_u64() == Some(index)).count();
         assert_eq!(count, 2, "the other program's stream stays where it was");
 
-        assert_eq!(set(&state, Some("no_such_sink".into())), Err("That output is not available".into()));
-        set(&state, None).expect("back to the default");
+        assert_eq!(set(&state.shared(), Some("no_such_sink".into())), Err("That output is not available".into()));
+        set(&state.shared(), None).expect("back to the default");
         assert!(all_on(&default, 2), "the default choice moves the streams back");
 
         for child in [&mut other, &mut first, &mut second] {
@@ -387,10 +485,14 @@ pub async fn audio_outputs() -> Option<Vec<AudioOutput>> {
 
 /// Plays the app's sound on output `id`, or on the system default for `null`.
 #[tauri::command]
-pub fn set_audio_output(state: tauri::State<'_, AudioOutputState>, id: Option<String>) -> Result<(), String> {
+pub async fn set_audio_output(state: tauri::State<'_, AudioOutputState>, id: Option<String>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        linux::set(&state, id)
+        // Off the main thread: it runs several `pactl` processes.
+        let shared = state.shared();
+        tauri::async_runtime::spawn_blocking(move || linux::set(&shared, id))
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "linux"))]
     {

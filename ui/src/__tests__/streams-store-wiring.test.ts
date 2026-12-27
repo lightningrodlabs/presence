@@ -4235,11 +4235,12 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
     const fakeLocalModels = {
       asr: { warmUp: async () => {} },
     } as unknown as LocalModelsApi;
-    const host: Pick<PresenceHost, 'kind' | 'acquireScreen' | 'captureAudioSources' | 'localModels'> = {
+    const host: Pick<PresenceHost, 'kind' | 'acquireScreen' | 'captureAudioSources' | 'localModels' | 'audioOutputs'> = {
       kind: 'standalone',
       acquireScreen: fakeAcquireScreen,
       captureAudioSources: fakeCaptureAudioSources,
       localModels: fakeLocalModels,
+      audioOutputs: { list: async () => [], select: async () => {} },
     };
 
     const store = await StreamsStore.connect(
@@ -4258,6 +4259,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       expect(store.canShareScreen).toBe(true);
       expect(store.canCaptureAudioSources).toBe(true);
       expect(store.localModels).toBe(fakeLocalModels);
+      expect(store.hostRoutesAudioOutput).toBe(true);
       expect(store.transcripts?.roomKey).toBe('room-key');
     } finally {
       // Inside the test, while the global stubs are still installed —
@@ -4358,6 +4360,7 @@ describe('StreamsStore.connect carries both host seams (release 0.16.0 Review Fo
       expect(store.canShareScreen).toBe(false);
       expect(store.canCaptureAudioSources).toBe(false);
       expect(store.localModels).toBeUndefined();
+      expect(store.hostRoutesAudioOutput).toBe(false);
       expect(store.transcripts?.roomKey).toBe('room-key');
     } finally {
       store.disconnect('wiring-test-connect-no-seams');
