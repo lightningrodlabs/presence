@@ -1,0 +1,126 @@
+<!doctype html><html><body style="margin:0">
+<button id="b" style="width:100vw;height:100vh">probe</button>
+<script>
+const post = (k, v) => webkit.messageHandlers.probe.postMessage(JSON.stringify({ k, v, t: Math.round(performance.now()) }));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const S = { outs: [], els: [], ctx: null, mic: null, bridgeEl: null, md: null };
+const FREQ = 1000;
+window.onerror = (m) => post('onerror', String(m));
+
+async function ensureCtx() {
+  if (!S.ctx) S.ctx = new AudioContext({ sampleRate: 48000 });
+  if (S.ctx.state !== 'running') { try { await S.ctx.resume(); } catch (e) { post('resumeErr', String(e)); } }
+  return S.ctx;
+}
+const phases = {
+  async caps() {
+    const el = document.createElement('audio');
+    return { ua: navigator.userAgent, elementSetSinkId: typeof el.setSinkId, contextSetSinkId: typeof AudioContext.prototype.setSinkId,
+      selectAudioOutput: typeof navigator.mediaDevices.selectAudioOutput, secure: isSecureContext };
+  },
+  async init(a) {
+    const r = {};
+    r.before = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput').length;
+    try {
+      S.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      r.gum = 'ok ' + S.mic.getAudioTracks()[0].label;
+    } catch (e) { r.gum = 'ERR ' + e; }
+    S.outs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput');
+    r.outs = S.outs.map(d => d.label + ' #' + d.deviceId.slice(0, 6));
+    if (a && a.stopMic && S.mic) { S.mic.getTracks().forEach(t => t.stop()); S.mic = null;
+      r.afterStop = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput').length; }
+    return r;
+  },
+  // n setSinkId calls on new elements, the first synchronous in this call
+  sink(a) {
+    const res = []; const ps = [];
+    const one = (i) => { const el = document.createElement('audio'); S.els.push(el);
+      const d = S.outs[(a.dev + i) % S.outs.length];
+      let p; try { p = el.setSinkId(d.deviceId).then(() => 'ok->' + d.label + ' sinkId=' + (el.sinkId === d.deviceId), e => 'REJ ' + e); } catch (e) { p = Promise.resolve('THROW ' + e); }
+      return p.then(x => { res[i] = x; }); };
+    return (async () => {
+      for (let i = 0; i < a.n; i++) { if (i && a.spacingMs) await sleep(a.spacingMs); if (a.parallel) ps.push(one(i)); else await one(i); }
+      await Promise.all(ps); return res; })();
+  },
+  // tone via ctx.destination or via the bridge element on S.outs[a.dev]
+  tone(a) {
+    let sinkP = Promise.resolve('n/a');
+    if (a.route === 'bridge') {
+      if (!S.bridgeEl) { S.bridgeEl = document.createElement('audio'); if (!a.detached) document.body.appendChild(S.bridgeEl); }
+      if (a.dev !== undefined) { const d = S.outs[a.dev];
+        try { sinkP = S.bridgeEl.setSinkId(d.deviceId).then(() => 'ok->' + d.label, e => 'REJ ' + e); } catch (e) { sinkP = Promise.resolve('THROW ' + e); } }
+    }
+    return (async () => {
+      const r = { route: a.route, sink: await sinkP };
+      const ctx = await ensureCtx(); r.ctxState = ctx.state;
+      let dest = ctx.destination;
+      if (a.route === 'bridge') {
+        if (!S.md) { S.md = ctx.createMediaStreamDestination(); S.bridgeEl.srcObject = S.md.stream; }
+        try { await S.bridgeEl.play(); r.play = 'ok'; } catch (e) { r.play = 'ERR ' + e; }
+        dest = S.md;
+      }
+      // mic listener: bandpass -> script processor, block RMS with ctx time
+      let blocks = [], sp = null, src = null, bp = null, mute = null;
+      if (S.mic) {
+        const lc = a.ownListen ? (S.lc || (S.lc = new AudioContext({ sampleRate: 48000 }))) : ctx; if (a.ownListen) { await lc.resume(); r.listen = 'own ctx'; }
+        var LC = lc;
+        src = lc.createMediaStreamSource(S.mic); bp = lc.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = FREQ; bp.Q.value = 10;
+        sp = lc.createScriptProcessor(256, 1, 1); mute = lc.createGain(); mute.gain.value = 0;
+        sp.onaudioprocess = ev => { const x = ev.inputBuffer.getChannelData(0); let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+          blocks.push([ev.playbackTime, Math.sqrt(s / x.length)]); };
+        src.connect(bp).connect(sp).connect(mute).connect(lc.destination);
+        await sleep(600);
+      }
+      const bursts = a.bursts || 1, on = a.ms || 1200, gap = 500;
+      const g = ctx.createGain(); g.gain.value = 0; g.connect(dest);
+      const o = ctx.createOscillator(); o.frequency.value = FREQ; o.connect(g);
+      const t0 = ctx.currentTime + 0.3; const onsets = [];
+      try {
+        o.start();
+        for (let i = 0; i < bursts; i++) { const t = t0 + i * (on + gap) / 1000; onsets.push(t);
+          g.gain.setValueAtTime(a.gain || 0.05, t); g.gain.setValueAtTime(0, t + on / 1000); }
+        post('toneOn', a.route);
+        await sleep(300 + bursts * (on + gap));
+      } finally { try { o.stop(); } catch (e) {} o.disconnect(); g.disconnect(); post('toneOff', a.route); }
+      if (sp) {
+        await sleep(300); sp.onaudioprocess = null; src.disconnect(); bp.disconnect(); sp.disconnect(); mute.disconnect();
+        const base = blocks.filter(b => b[0] < t0 - 0.05).map(b => b[1]); const noise = Math.max(...base, 1e-9);
+        const peak = Math.max(...blocks.filter(b => b[0] >= t0).map(b => b[1]));
+        r.micNoise = +noise.toExponential(2); r.micPeak = +peak.toExponential(2);
+        const thr = Math.max(noise * 4, peak * 0.3);
+        r.delaysMs = onsets.map(t => { const hit = blocks.find(b => b[0] >= t - 0.02 && b[0] < t + on / 1000 && b[1] > thr); return hit ? Math.round((hit[0] - t) * 1000) : null; });
+      }
+      if (a.route === 'bridge' && !a.keep) { S.bridgeEl.pause(); }
+      r.outputLatency = ctx.outputLatency; r.baseLatency = ctx.baseLatency;
+      return r;
+    })();
+  },
+  // sink set on an element that plays nothing yet (the context comes later)
+  presink(a) {
+    if (!S.bridgeEl) { S.bridgeEl = document.createElement('audio'); document.body.appendChild(S.bridgeEl); }
+    const id = a.dev === -1 ? '' : S.outs[a.dev].deviceId;
+    let p; try { p = S.bridgeEl.setSinkId(id).then(() => 'ok sinkId=' + JSON.stringify(S.bridgeEl.sinkId).slice(0, 10), e => 'REJ ' + e); } catch (e) { p = Promise.resolve('THROW ' + e); }
+    return p;
+  },
+  async wait(a) { await sleep(a.ms); return 'waited'; },
+  async cleanup() {
+    if (S.bridgeEl) { S.bridgeEl.pause(); S.bridgeEl.srcObject = null; }
+    if (S.mic) S.mic.getTracks().forEach(t => t.stop());
+    if (S.ctx) await S.ctx.close(); if (S.lc) await S.lc.close();
+    return 'closed';
+  },
+};
+function run(how, id, name, arg) {
+  let p; try { p = Promise.resolve(phases[name](arg)); } catch (e) { p = Promise.reject(e); }
+  p.then(v => post('done', { id, how, name, arg, result: v }), e => post('done', { id, how, name, arg, error: String(e) }));
+}
+// no-gesture path: a timer armed at load polls a queue
+window.q = []; setInterval(() => { const c = window.q.shift(); if (c) run('timer', c.id, c.name, c.arg); }, 30);
+// evaluateJavaScript path
+window.ev = (id, name, arg) => run('eval', id, name, arg);
+// click path
+window.clickCmd = null;
+const onEv = (type) => () => { const c = window.clickCmd; if (c && (c.arg.on || 'click') !== type) return; window.clickCmd = null; if (c) run('click', c.id, c.name, c.arg); else if (type === 'click') post('strayClick', 0); };
+for (const t of ['pointerdown', 'click']) document.getElementById('b').addEventListener(t, onEv(t), { capture: true });
+post('loaded', 0);
+</script></body></html>

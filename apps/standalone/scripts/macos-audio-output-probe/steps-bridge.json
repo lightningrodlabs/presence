@@ -1,0 +1,7 @@
+[["timer","init",{"stopMic":false}],
+ ["timer","tone",{"route":"dest","bursts":5,"ms":900}],
+ ["click","tone",{"route":"bridge","dev":1,"bursts":5,"ms":900,"keep":true}],
+ ["timer","tone",{"route":"bridge","bursts":5,"ms":900,"keep":true}],
+ ["timer","tone",{"route":"dest","bursts":5,"ms":900}],
+ ["click","tone",{"route":"bridge","dev":2,"bursts":5,"ms":900}],
+ ["timer","cleanup"]]
