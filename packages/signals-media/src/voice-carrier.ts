@@ -473,7 +473,7 @@ export class VoiceCarrier {
 
     source.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.playoutDestination(ctx));
 
     source.start(now);
     source.stop(now + dur + 0.02);
@@ -1358,6 +1358,12 @@ export class VoiceCarrier {
     return ac;
   }
 
+  /** The node playout connects to: the host's `playoutDestination`, else
+   *  the context's own destination. Read per sound, so the host can move it. */
+  private playoutDestination(ctx: AudioContext): AudioNode {
+    return this.host?.playoutDestination?.() ?? ctx.destination;
+  }
+
   private openPeer(peer: PeerId): PeerVoiceState | null {
     const codec = this.resolveCodec();
     if (!codec) {
@@ -1454,7 +1460,7 @@ export class VoiceCarrier {
       source.buffer = buffer;
       // A peer this listener muted is scheduled as usual and connected to
       // nothing, so the playout state stays what it would be unmuted.
-      if (!this._mutedPeers.has(peer)) source.connect(ctx.destination);
+      if (!this._mutedPeers.has(peer)) source.connect(this.playoutDestination(ctx));
 
       const now = ctx.currentTime;
       const jitterSec = JITTER_BUFFER_MS / 1000;

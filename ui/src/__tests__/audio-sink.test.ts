@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { applyAudioSink, audioSinkSupported, sinkIdFor, type AudioSinkTarget } from '../audio-sink';
+import {
+  applyAudioSink,
+  audioSinkSupported,
+  decideContextSinkRoute,
+  sinkIdFor,
+  type AudioSinkTarget,
+} from '../audio-sink';
 
 function target(sinkId: unknown, impl?: (id: string) => Promise<void>) {
   const calls: string[] = [];
@@ -80,8 +86,25 @@ describe('audioSinkSupported', () => {
   });
   it('false when either playback target cannot (WebKit has neither)', () => {
     expect(audioSinkSupported({ mediaElement: {}, audioContext: {} })).toBe(false);
-    expect(audioSinkSupported({ mediaElement: { setSinkId }, audioContext: {} })).toBe(false);
+    // WKWebView: the context is bridged through an element (decideContextSinkRoute).
+    expect(audioSinkSupported({ mediaElement: { setSinkId }, audioContext: {} })).toBe(true);
     expect(audioSinkSupported({ mediaElement: {}, audioContext: { setSinkId } })).toBe(false);
     expect(audioSinkSupported({ mediaElement: undefined, audioContext: undefined })).toBe(false);
+  });
+});
+
+describe('decideContextSinkRoute', () => {
+  const rows: Array<[string, boolean, boolean, boolean, string, string]> = [
+    // name, contextHas, elementHas, outputChosen, route, reason
+    ['Chromium, an output chosen', true, true, true, 'context', 'context-has-set-sink-id'],
+    ['Chromium, no output chosen (the context still takes the default)', true, true, false, 'context', 'context-has-set-sink-id'],
+    ['a context with setSinkId and elements without', true, false, true, 'context', 'context-has-set-sink-id'],
+    ['WKWebView, an output chosen', false, true, true, 'bridge', 'element-only-engine'],
+    ['WKWebView, no output chosen: no bridge, no added delay', false, true, false, 'destination', 'no-output-chosen'],
+    ['WebKitGTK, an output chosen', false, false, true, 'destination', 'engine-cannot-set-a-sink'],
+    ['WebKitGTK, no output chosen', false, false, false, 'destination', 'no-output-chosen'],
+  ];
+  it.each(rows)('%s', (_name, contextHasSetSinkId, elementHasSetSinkId, outputChosen, route, reason) => {
+    expect(decideContextSinkRoute({ contextHasSetSinkId, elementHasSetSinkId, outputChosen })).toEqual({ route, reason });
   });
 });

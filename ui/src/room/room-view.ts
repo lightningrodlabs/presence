@@ -478,7 +478,7 @@ export class RoomView extends LitElement {
   );
 
   /** Whether this engine can set an output (`audioSinkSupported`); read
-   *  once, the engine does not change. False on WebKit. */
+   *  once, the engine does not change. False on WebKitGTK. */
   _audioSinkSupported: boolean = audioSinkSupported();
 
   _audioOutputDevices = new StoreSubscriber(
@@ -1616,6 +1616,18 @@ export class RoomView extends LitElement {
    * mount and remount freely; `applyAudioSink` skips an element already
    * on the wanted sink, so the steady-state cost is a property read.
    */
+  /**
+   * WKWebView accepts `setSinkId` only inside a user gesture (probed
+   * 2026-12-26 on macOS 26.6.2: refused from a timer, also 9 s after a
+   * click). A tile that mounts after the choice (a peer who joins later) is
+   * therefore refused on the render that mounts it and plays on the default
+   * output. This applies the output again on the user's next gesture
+   * (`OUTPUT_GESTURE_EVENTS` on `document`, armed in `firstUpdated`, removed
+   * in `disconnectedCallback`). On an engine with no such rule every
+   * element is already on its sink and the call reads properties only.
+   */
+  _onOutputGesture = () => this._applyAudioOutput();
+
   private _applyAudioOutput() {
     const id = this._audioOutputId.value;
     const warn = (e: unknown) => console.warn('room-view: setSinkId failed', e);
@@ -1770,6 +1782,9 @@ export class RoomView extends LitElement {
   async firstUpdated() {
     this.addEventListener('click', this.sideClickListener);
     document.addEventListener('keydown', this.keyDownListener);
+    for (const type of OUTPUT_GESTURE_EVENTS) {
+      document.addEventListener(type, this._onOutputGesture, { capture: true });
+    }
     window.addEventListener('resize', this._onWindowResize);
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
@@ -2322,6 +2337,9 @@ export class RoomView extends LitElement {
     this._phoneQuery?.removeEventListener('change', this._onPhoneQueryChange);
     this._phoneQuery = undefined;
     document.removeEventListener('keydown', this.keyDownListener);
+    for (const type of OUTPUT_GESTURE_EVENTS) {
+      document.removeEventListener(type, this._onOutputGesture, { capture: true });
+    }
     // A teardown mid-drag must not leave the four document-level drag
     // listeners attached (item 4b(2)).
     this._releaseResizeListeners?.();
@@ -8013,6 +8031,10 @@ function deviceLabel(label: string, fallback: string): string {
 }
 
 /** A touch screen under 600px wide. See `RoomView._phone`. */
+/** The events `_onOutputGesture` listens for: WebKit accepts `setSinkId`
+ *  inside their handlers (pointerdown probed 2026-12-26). */
+const OUTPUT_GESTURE_EVENTS = ['pointerdown', 'keydown'] as const;
+
 export const PHONE_QUERY = '(pointer: coarse) and (max-width: 600px)';
 
 type SheetSection = 'audio' | 'video' | 'connection' | 'transcription' | 'settings';

@@ -230,6 +230,39 @@ describe('VoiceCarrier bind/unbind symmetry', () => {
     expect(voice.isPeerMuted(peer)).toBe(false);
   });
 
+  it('playout connects to the host\'s playoutDestination, and to ctx.destination without one', () => {
+    const clock = new ManualClock(1_000_000);
+    const fake = makeFakeHost({ targets: [peer], clock });
+    const connected: unknown[] = [];
+    const base = fakeAudioContext() as unknown as Record<string, unknown>;
+    const ctx = {
+      ...base,
+      createBufferSource: () => ({
+        buffer: null,
+        connect: (node: unknown) => { connected.push(node); },
+        start: () => {},
+        stop: () => {},
+      }),
+    } as unknown as AudioContext;
+    const bridge = { name: 'bridge' } as unknown as AudioNode;
+    let dest: AudioNode | null = bridge;
+    voice.bind({ ...fake.host, audioContext: () => ctx, playoutDestination: () => dest } as VoiceHost);
+    voice.receiveFrame(peer, framePayload(1, 4242));
+    // Once, to the bridge only: not also to ctx.destination.
+    expect(connected).toEqual([bridge]);
+    // Read per frame: the host can move playout while a peer talks.
+    dest = null;
+    voice.receiveFrame(peer, framePayload(2, 4242));
+    expect(connected).toEqual([bridge, ctx.destination]);
+    voice.unbind();
+
+    // Control: a host without the member plays on ctx.destination.
+    connected.length = 0;
+    voice.bind({ ...fake.host, audioContext: () => ctx } as VoiceHost);
+    voice.receiveFrame(peer, framePayload(1, 5252));
+    expect(connected).toEqual([ctx.destination]);
+  });
+
   it('a frame received while unbound opens no decoder', () => {
     expect(voice.isBound).toBe(false);
     voice.receiveFrame(peer, framePayload(1, 4242));

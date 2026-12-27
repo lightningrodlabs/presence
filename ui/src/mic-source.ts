@@ -1,5 +1,5 @@
 import { decideMicOutput, isLiveTrack, type MicOutputMode } from './mic-output-policy';
-import { applyAudioSink } from './audio-sink';
+import { applyAudioSink, decideContextSinkRoute, type AudioSinkTarget } from './audio-sink';
 
 /**
  * MicSource — transport-agnostic owner of the user's microphone.
@@ -166,6 +166,19 @@ export interface MicSourceBindings {
    * Defaults to `document`; tests pass an `EventTarget`.
    */
   gestureTarget?: EventTarget;
+  /**
+   * Makes the element of the output bridge (`_syncOutputRoute`). Defaults
+   * to `document.createElement('audio')`; tests pass a fake.
+   */
+  createAudioElement?: () => BridgeAudioElement;
+}
+
+/** What the output bridge needs of an `<audio>` element. */
+export interface BridgeAudioElement extends AudioSinkTarget {
+  srcObject: MediaProvider | null;
+  play(): Promise<void>;
+  pause(): void;
+  addEventListener?(type: 'pause', listener: () => void): void;
 }
 
 /** The events `_armGestureResume` treats as a user gesture: WebKit
@@ -219,6 +232,14 @@ export class MicSource {
    *  `undefined` = the default output. Held here so a context created
    *  after the choice (the context is lazy) still comes up on it. */
   private _outputDeviceId: string | undefined = undefined;
+
+  /** The output bridge's element: undefined until first needed, null when
+   *  this engine's elements cannot take a sink. Kept for the life of the
+   *  MicSource, because its sink can only be set inside a user gesture. */
+  private _bridgeEl: BridgeAudioElement | null | undefined = undefined;
+  /** The bridge's node on the current context, and whether its element
+   *  plays. Playout connects to the node only while it does. */
+  private _bridge: { ctx: AudioContext; node: AudioNode; playing: boolean } | null = null;
 
   /**
    * Guards against concurrent open attempts from multiple parallel
@@ -457,9 +478,7 @@ export class MicSource {
     if (this._audioContext) return this._audioContext;
     try {
       this._audioContext = new AudioContext({ sampleRate: 48000 });
-      applyAudioSink(this._audioContext, this._outputDeviceId, e =>
-        console.warn('MicSource: AudioContext.setSinkId failed', e)
-      );
+      this._syncOutputRoute();
       // Best-effort unlock; in Electron this normally succeeds without a
       // gesture, and the error path is harmless on browsers that require one.
       const ctx = this._audioContext;
@@ -539,6 +558,7 @@ export class MicSource {
     this._closeDevice();
     this._disarmGestureResume?.();
     const ac = this._audioContext;
+    this._detachBridge();
     this._audioContext = null;
     if (ac) {
       try { ac.close(); } catch {}
@@ -896,9 +916,127 @@ export class MicSource {
    */
   setOutputDevice(deviceId: string | undefined): void {
     this._outputDeviceId = deviceId;
-    applyAudioSink(this._audioContext, deviceId, e =>
-      console.warn('MicSource: AudioContext.setSinkId failed', e)
+    this._syncOutputRoute();
+  }
+
+  /**
+   * The node every sound of the shared context connects to: the bridge's
+   * node while the bridge element plays, else `ctx.destination`. Read it
+   * for each sound, because a choice of output moves it. Null without Web
+   * Audio. Never both: a sound connected here plays in one place.
+   */
+  playoutDestination(): AudioNode | null {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return null;
+    const b = this._bridge;
+    return b && b.ctx === ctx && b.playing ? b.node : ctx.destination;
+  }
+
+  /**
+   * Executes `decideContextSinkRoute` for the shared context: the ONE
+   * place its output is set. Runs at each choice (`setOutputDevice`, which
+   * the menu click calls synchronously) and when the lazy context is
+   * created. WebKit accepts an element's `setSinkId` only inside a user
+   * gesture (probed 2026-12-26: refused from a timer, also seconds after a
+   * click), so the bridge element takes its sink at the choice, whether or
+   * not a context exists yet, and the context is attached to it later
+   * with no further `setSinkId`.
+   */
+  private _syncOutputRoute(): void {
+    const ctx = this._audioContext;
+    const chosen = this._outputDeviceId !== undefined;
+    const proto = (globalThis as { AudioContext?: { prototype?: object } }).AudioContext?.prototype;
+    const contextHasSetSinkId =
+      typeof ((ctx ?? proto) as AudioSinkTarget | undefined)?.setSinkId === 'function';
+    // The element is made only where its answer can matter.
+    const elementHasSetSinkId = !contextHasSetSinkId && chosen && this._bridgeElement() !== null;
+    const decision = decideContextSinkRoute({ contextHasSetSinkId, elementHasSetSinkId, outputChosen: chosen });
+    switch (decision.route) {
+      case 'context':
+        this._detachBridge();
+        applyAudioSink(ctx, this._outputDeviceId, e =>
+          console.warn('MicSource: AudioContext.setSinkId failed', e)
+        );
+        return;
+      case 'bridge': {
+        const el = this._bridgeEl!;
+        applyAudioSink(el, this._outputDeviceId, e =>
+          console.warn('MicSource: the output bridge element refused setSinkId', e)
+        );
+        if (ctx) this._attachBridge(ctx, el);
+        return;
+      }
+      case 'destination':
+        this._detachBridge();
+        return;
+      default: {
+        const never: never = decision;
+        return never;
+      }
+    }
+  }
+
+  private _bridgeElement(): BridgeAudioElement | null {
+    if (this._bridgeEl !== undefined) return this._bridgeEl;
+    let el: BridgeAudioElement | null = null;
+    try {
+      const doc = (globalThis as { document?: Document }).document;
+      el = this.bindings.createAudioElement
+        ? this.bindings.createAudioElement()
+        : doc
+          ? ((doc.createElement('audio') as unknown) as BridgeAudioElement)
+          : null;
+    } catch {
+      el = null;
+    }
+    this._bridgeEl = el && typeof el.setSinkId === 'function' ? el : null;
+    // A pause that is not ours (the platform's): playout falls back to
+    // `ctx.destination`, and one `play()` tries to bring the bridge back.
+    this._bridgeEl?.addEventListener?.('pause', () => {
+      const b = this._bridge;
+      if (!b) return;
+      b.playing = false;
+      this._playBridge(b, this._bridgeEl!);
+    });
+    return this._bridgeEl;
+  }
+
+  private _attachBridge(ctx: AudioContext, el: BridgeAudioElement): void {
+    let b = this._bridge;
+    if (!b || b.ctx !== ctx) {
+      this._detachBridge();
+      try {
+        const node = ctx.createMediaStreamDestination();
+        el.srcObject = node.stream;
+        b = this._bridge = { ctx, node, playing: false };
+      } catch (e) {
+        console.warn('MicSource: the output bridge could not be built', e);
+        return;
+      }
+    }
+    if (!b.playing) this._playBridge(b, el);
+  }
+
+  /** Playout moves to the bridge only once its element plays: an element
+   *  that will not play would make every peer on signals silent. */
+  private _playBridge(b: { playing: boolean }, el: BridgeAudioElement): void {
+    el.play().then(
+      () => {
+        if (this._bridge === b) b.playing = true;
+      },
+      e => console.warn('MicSource: the output bridge element did not play', e)
     );
+  }
+
+  private _detachBridge(): void {
+    const el = this._bridgeEl;
+    if (!this._bridge) return;
+    this._bridge = null; // before the pause, so its event restarts nothing
+    if (!el) return;
+    try {
+      el.pause();
+      el.srcObject = null;
+    } catch {}
   }
 
   /** Resume the shared context under a user gesture (`systemAudioOn`
