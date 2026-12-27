@@ -95,11 +95,11 @@ pub fn sink_index(sinks_json: &str, name: &str) -> Option<u64> {
         .as_u64()
 }
 
-/// Whether a line of `pactl subscribe` says that a playback stream appeared
-/// or changed. A stream that changed can be one the session manager just
-/// moved back.
+/// Whether a line of `pactl subscribe` says that a playback stream appeared.
+/// A changed stream is not acted on: volume, mute and cork changes arrive as
+/// `change` too, and each event handled costs three `pactl` runs.
 pub fn is_stream_event(line: &str) -> bool {
-    line.contains(" on sink-input #") && (line.contains("'new'") || line.contains("'change'"))
+    line.contains("'new' on sink-input #")
 }
 
 #[cfg(target_os = "linux")]
@@ -181,22 +181,42 @@ mod linux {
     /// to the choice, from the first choice on. The default is kept the same
     /// way, because the session manager can route a new stream by a saved
     /// rule (see the module comment).
+    /// `pactl subscribe`, bound to the life of the thread that starts it:
+    /// the child must not outlive the app, also when the app is killed and
+    /// `Drop` does not run. Without the signal a killed app left
+    /// `pactl subscribe` running (seen 2026-12-26).
+    pub(super) fn watcher_command() -> Command {
+        let mut command = sound_tool("pactl");
+        command.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command
+    }
+
     fn start_watcher(state: &AudioOutputState) {
         let mut watcher = state.watcher.lock().unwrap();
         if watcher.is_some() {
             return;
         }
-        let Ok(mut child) = sound_tool("pactl")
-            .arg("subscribe")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        let Some(stdout) = child.stdout.take() else { return };
+        // The watcher thread starts the child itself. The kernel sends the
+        // parent-death signal when the THREAD that started a child ends, and
+        // a command thread of the runtime can end while the app runs.
         let chosen = state.chosen.clone();
+        let (started, child) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let mut command = watcher_command();
+            let Ok(mut child) = command.spawn() else { return };
+            let Some(stdout) = child.stdout.take() else { return };
+            if started.send(child).is_err() {
+                return;
+            }
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if !is_stream_event(&line) {
                     continue;
@@ -207,6 +227,7 @@ mod linux {
                 }
             }
         });
+        let Ok(child) = child.recv() else { return };
         *watcher = Some(child);
     }
 
@@ -264,6 +285,46 @@ mod live_tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         false
+    }
+
+    /// Helper for the test below, run in a second process: starts the
+    /// watcher child, prints its pid and waits to be killed.
+    #[test]
+    #[ignore]
+    fn helper_holds_a_watcher_child() {
+        if std::env::var("PRESENCE_WATCHER_HELPER").is_err() {
+            return;
+        }
+        let child = watcher_command().spawn().expect("pactl subscribe starts");
+        println!("WATCHER_PID {}", child.id());
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    #[ignore]
+    fn the_watcher_child_dies_with_a_killed_app() {
+        use std::io::{BufRead, BufReader};
+        let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "audio_output::live_tests::helper_holds_a_watcher_child"])
+            .env("PRESENCE_WATCHER_HELPER", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the helper starts");
+        let pid = BufReader::new(helper.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|l| l.split("WATCHER_PID ").nth(1).map(|p| p.trim().to_string()))
+            .expect("the helper printed the child's pid");
+        let alive = |pid: &str| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| !s.contains(") Z "))
+                .unwrap_or(false)
+        };
+        assert!(alive(&pid), "the watcher child runs");
+        helper.kill().unwrap(); // SIGKILL: no Drop runs in the helper
+        helper.wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!alive(&pid), "the watcher child is gone after its app was killed");
     }
 
     #[test]
@@ -395,9 +456,9 @@ mod tests {
     }
 
     #[test]
-    fn stream_events_are_new_and_changed_playback_streams() {
+    fn stream_events_are_new_playback_streams() {
         assert!(is_stream_event("Event 'new' on sink-input #19398"));
-        assert!(is_stream_event("Event 'change' on sink-input #19398"));
+        assert!(!is_stream_event("Event 'change' on sink-input #19398"));
         assert!(!is_stream_event("Event 'remove' on sink-input #19398"));
         assert!(!is_stream_event("Event 'new' on source-output #5"));
         assert!(!is_stream_event("Event 'change' on sink #7"));

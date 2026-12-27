@@ -7643,6 +7643,13 @@ export class RoomView extends LitElement {
         background: #263368;
       }
 
+      /* A label that wraps: its later lines are indented, so they do not
+         read as the next row. */
+      .audio-source .row > div:last-child {
+        padding-left: 12px;
+        text-indent: -12px;
+      }
+
       .system-audio-divider {
         height: 1px;
         margin: 6px 0;
