@@ -158,7 +158,20 @@ describe('MicSource output bridge (a context without setSinkId, elements with it
         return el as any;
       },
     });
-    return { mic, elements, gesture: () => gestures.dispatchEvent(new Event('pointerdown')) };
+    // The listeners held on the gesture target, `ensureAudioContext`'s
+    // resume listeners (suspended contexts only) not among them here.
+    const held: string[] = [];
+    const add = gestures.addEventListener.bind(gestures);
+    const remove = gestures.removeEventListener.bind(gestures);
+    gestures.addEventListener = (type: string, ...rest: any[]) => {
+      held.push(type);
+      (add as any)(type, ...rest);
+    };
+    gestures.removeEventListener = (type: string, ...rest: any[]) => {
+      held.splice(held.indexOf(type), 1);
+      (remove as any)(type, ...rest);
+    };
+    return { mic, elements, held, gesture: () => gestures.dispatchEvent(new Event('pointerdown')) };
   }
 
   it('no output chosen: playout goes to ctx.destination and no element is made', async () => {
@@ -249,6 +262,29 @@ describe('MicSource output bridge (a context without setSinkId, elements with it
     expect(mic.playoutDestination()).toBe(ctx.streamDestinations[0]);
   });
 
+  it('an element the platform keeps pausing is played once more, then waits for a gesture', async () => {
+    const { mic, elements, gesture } = bridgeRig();
+    const ctx = (mic.ensureAudioContext() as unknown) as BridgeableAudioContext;
+    mic.setOutputDevice('spk-2');
+    await settle();
+    elements[0].pause();
+    await settle();
+    expect(elements[0].plays).toBe(2); // the one retry, which plays
+    expect(mic.playoutDestination()).toBe(ctx.streamDestinations[0]);
+    elements[0].pause();
+    await settle();
+    expect(elements[0].plays).toBe(2);
+    expect(mic.playoutDestination()).toBe(ctx.destination);
+    gesture();
+    await settle();
+    expect(elements[0].plays).toBe(3);
+    expect(mic.playoutDestination()).toBe(ctx.streamDestinations[0]);
+    // The gesture gives the next pause its one retry again.
+    elements[0].pause();
+    await settle();
+    expect(elements[0].plays).toBe(4);
+  });
+
   it('dispose stops the bridge; a new context gets a new one on the held choice', async () => {
     const { mic, elements } = bridgeRig();
     const ctx = (mic.ensureAudioContext() as unknown) as BridgeableAudioContext;
@@ -320,11 +356,14 @@ describe('MicSource output bridge (a context without setSinkId, elements with it
   });
 
   it('no gesture listener without a bridge, and none after the choice is cleared or after dispose', async () => {
-    const { mic, elements, gesture } = bridgeRig({ rejectPlay: true });
+    const { mic, elements, held, gesture } = bridgeRig({ rejectPlay: true });
     mic.ensureAudioContext();
+    expect(held).toEqual([]);
     mic.setOutputDevice('spk-2');
     await settle();
+    expect(held).toEqual(['pointerdown', 'keydown', 'touchend']);
     mic.setOutputDevice(undefined);
+    expect(held).toEqual([]);
     gesture();
     await settle();
     expect(elements[0].plays).toBe(1);
@@ -333,6 +372,7 @@ describe('MicSource output bridge (a context without setSinkId, elements with it
     await settle();
     expect(elements[0].plays).toBe(2);
     mic.dispose();
+    expect(held).toEqual([]);
     gesture();
     await settle();
     expect(elements[0].plays).toBe(2);

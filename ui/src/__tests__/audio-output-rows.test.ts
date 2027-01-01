@@ -178,9 +178,9 @@ describe('an element that appears after the choice takes its sink at the next ge
     warn.mockRestore();
   });
 
-  it('a keydown does the same, and disconnect removes both listeners', async () => {
+  it.each(['keydown', 'touchend'])('a %s does the same, and disconnect removes the listeners', async type => {
     const { el, late, gesture } = mounted();
-    gesture('keydown');
+    gesture(type);
     await Promise.resolve();
     expect(late.sinkId).toBe('spk-2');
 
@@ -188,6 +188,7 @@ describe('an element that appears after the choice takes its sink at the next ge
     el._audioOutputId = { value: 'spk-3' };
     gesture('pointerdown');
     gesture('keydown');
+    gesture('touchend');
     await Promise.resolve();
     expect(late.sinkId).toBe('spk-2'); // unchanged: removed
   });

@@ -152,6 +152,7 @@ import {
   STREAM_EVENT_DOM_SETTLE_MS,
 } from './video-bind';
 import { applyAudioSink, audioSinkSupported } from '../audio-sink';
+import { GESTURE_EVENTS } from '../mic-source';
 import '../hearth/elements/hearth-panel';
 import type { RoomHearth, HearthUnread } from '../hearth/room-hearth';
 import { hearthEnabled, setHearthEnabledInMoss } from '../hearth/hearth-enabled';
@@ -932,13 +933,13 @@ export class RoomView extends LitElement {
     this._listenOutputGestures();
   }
 
-  /** Holds one `_onOutputGesture` listener per `OUTPUT_GESTURE_EVENTS`
+  /** Holds one `_onOutputGesture` listener per `GESTURE_EVENTS`
    *  event on `document`; disconnectedCallback removes them. Armed in
    *  connectedCallback, so a reconnected element listens again. */
   _listenOutputGestures(): void {
     if (this._outputGesturesArmed) return;
     this._outputGesturesArmed = true;
-    for (const type of OUTPUT_GESTURE_EVENTS) {
+    for (const type of GESTURE_EVENTS) {
       document.addEventListener(type, this._onOutputGesture, { capture: true });
     }
   }
@@ -1626,7 +1627,7 @@ export class RoomView extends LitElement {
    * click). A tile that mounts after the choice (a peer who joins later) is
    * therefore refused on the render that mounts it and plays on the default
    * output. This applies the output again on the user's next gesture
-   * (`OUTPUT_GESTURE_EVENTS` on `document`, armed in `connectedCallback`, removed
+   * (`GESTURE_EVENTS` on `document`, armed in `connectedCallback`, removed
    * in `disconnectedCallback`). On an engine with no such rule every
    * element is already on its sink and the call reads properties only.
    */
@@ -2347,10 +2348,12 @@ export class RoomView extends LitElement {
     this._phoneQuery?.removeEventListener('change', this._onPhoneQueryChange);
     this._phoneQuery = undefined;
     document.removeEventListener('keydown', this.keyDownListener);
-    for (const type of OUTPUT_GESTURE_EVENTS) {
-      document.removeEventListener(type, this._onOutputGesture, { capture: true });
+    if (this._outputGesturesArmed) {
+      for (const type of GESTURE_EVENTS) {
+        document.removeEventListener(type, this._onOutputGesture, { capture: true });
+      }
+      this._outputGesturesArmed = false;
     }
-    this._outputGesturesArmed = false;
     // A teardown mid-drag must not leave the four document-level drag
     // listeners attached (item 4b(2)).
     this._releaseResizeListeners?.();
@@ -8040,10 +8043,6 @@ function deviceLabel(label: string, fallback: string): string {
   if (label === 'Default') return 'System Default';
   return label || fallback;
 }
-
-/** The events `_onOutputGesture` listens for: WebKit accepts `setSinkId`
- *  inside their handlers (pointerdown probed 2026-12-26). */
-const OUTPUT_GESTURE_EVENTS = ['pointerdown', 'keydown'] as const;
 
 /** A touch screen under 600px wide. See `RoomView._phone`. */
 export const PHONE_QUERY = '(pointer: coarse) and (max-width: 600px)';

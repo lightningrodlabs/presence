@@ -181,9 +181,12 @@ export interface BridgeAudioElement extends AudioSinkTarget {
   addEventListener?(type: 'pause', listener: () => void): void;
 }
 
-/** The events `_armGestureResume` treats as a user gesture: WebKit
- *  honours `AudioContext.resume()` inside their handlers. */
-const GESTURE_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
+/** The events treated as a user gesture, the ONE list: WebKit honours
+ *  `AudioContext.resume()` (`_armGestureResume`), and an element's
+ *  `setSinkId` and `play()` (`_armBridgeGesture`, room-view's
+ *  `_onOutputGesture`), inside their handlers. `setSinkId` was probed in
+ *  pointerdown only (2026-12-26, macOS). */
+export const GESTURE_EVENTS = ['pointerdown', 'keydown', 'touchend'] as const;
 
 export class MicSource {
   private bindings: MicSourceBindings;
@@ -238,8 +241,15 @@ export class MicSource {
    *  MicSource, because its sink can only be set inside a user gesture. */
   private _bridgeEl: BridgeAudioElement | null | undefined = undefined;
   /** The bridge's node on the current context, and whether its element
-   *  plays. Playout connects to the node only while it does. */
-  private _bridge: { ctx: AudioContext; node: AudioNode; playing: boolean } | null = null;
+   *  plays. Playout connects to the node only while it does. `retried`:
+   *  the one `play()` after a platform pause is used up until the next
+   *  choice or gesture. */
+  private _bridge: {
+    ctx: AudioContext;
+    node: AudioNode;
+    playing: boolean;
+    retried: boolean;
+  } | null = null;
 
   /**
    * Guards against concurrent open attempts from multiple parallel
@@ -993,10 +1003,15 @@ export class MicSource {
     this._bridgeEl = el && typeof el.setSinkId === 'function' ? el : null;
     // A pause that is not ours (the platform's): playout falls back to
     // `ctx.destination`, and one `play()` tries to bring the bridge back.
+    // Only one, also when it succeeds: a platform that pauses it again each
+    // time would otherwise be answered without end. The next gesture or
+    // choice plays it again (`_attachBridge`).
     this._bridgeEl?.addEventListener?.('pause', () => {
       const b = this._bridge;
       if (!b) return;
       b.playing = false;
+      if (b.retried) return;
+      b.retried = true;
       this._playBridge(b, this._bridgeEl!);
     });
     return this._bridgeEl;
@@ -1009,12 +1024,13 @@ export class MicSource {
       try {
         const node = ctx.createMediaStreamDestination();
         el.srcObject = node.stream;
-        b = this._bridge = { ctx, node, playing: false };
+        b = this._bridge = { ctx, node, playing: false, retried: false };
       } catch (e) {
         console.warn('MicSource: the output bridge could not be built', e);
         return;
       }
     }
+    b.retried = false;
     if (!b.playing) this._playBridge(b, el);
   }
 
