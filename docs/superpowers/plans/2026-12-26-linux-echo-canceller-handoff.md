@@ -1,7 +1,13 @@
 # Echo cancellation for the Linux stand-alone app: handoff
 
-Written 2026-12-26. Nothing in this document is built. It records what was
-measured, the design those measurements support, and the open decisions.
+Future work, by the owner's decision of 2027-01-01. Another session builds
+it. Nothing in this document is built. It records what was measured, the
+design those measurements support, and the open decisions. Written
+2026-12-26, updated 2027-01-01.
+
+Until it is built, a user on loudspeakers can prevent the howl with a
+headset, or with a speakerphone that cancels echo in its own hardware. The
+Jabra Speak 710 does.
 
 ## The problem
 
@@ -111,9 +117,9 @@ Not measured:
 ## What to build
 
 Branch off `main-0.7`, one intent: echo cancellation on Linux stand-alone.
-It depends on the audio output branch (`feat/standalone-audio-output`,
-commit `5c266f4`, not merged) for the chosen output's sink name. Stack on
-that branch, or wait for its merge.
+The chosen output's sink name comes from
+`apps/standalone/src-tauri/src/audio_output.rs`, which merged into
+`main-0.7` with PR #82.
 
 1. Rust, `apps/standalone/src-tauri/src/`, a new module beside
    `audio_output.rs`.
@@ -125,8 +131,14 @@ that branch, or wait for its merge.
      do not start with it.
    - Make the child die with the app. `kill -9` of the app must not leave
      it. Use `PR_SET_PDEATHSIG` in a `pre_exec`, and kill it in `Drop`.
-     The `pactl subscribe` watcher in `audio_output.rs` has this same
-     defect today. Fix both.
+     Copy the `pactl subscribe` watcher in `audio_output.rs`, which does
+     both. Linux ties that signal to the thread that started the child, not
+     to the process. Start the child from a thread that lives as long as
+     the child, or the child dies early.
+   - Run the commands off the main thread, and put a time limit on each
+     external program. The review of PR #82 found both defects there.
+   - Start the child again after it ends, for example after a sound server
+     restart. Hold one lock across "read the choice" and "apply it".
    - Wait until the source is listed before the command returns its label.
    - If the chosen microphone or output changes, restart the child.
    - Commands in `lib.rs`, `build.rs` and `capabilities/default.json`, as
@@ -158,7 +170,26 @@ that branch, or wait for its merge.
 5. A CLAUDE.md fact bullet in the closing doc-sync commit, then an
    adversarial review by a session that did not write the branch.
 
+## Lessons for the next session
+
+- The mouse freeze seen during a howl is not Presence and not CPU load. The
+  kernel log showed over-current on USB hub port `3-3`, which disconnects
+  the Logitech receiver. Move the receiver to another port before a room
+  test.
+- WirePlumber writes probe streams into
+  `~/.local/state/wireplumber/restore-stream`. Old lines there can send a
+  later run to the wrong device. Give each probe stream a unique name, and
+  remove its lines after the run with WirePlumber stopped.
+- A room run does not need a listener. The probe plays a tone and measures
+  its level in the microphone track. Measure the room's silence first,
+  because it limits the cut that a run can show.
+
 ## Decisions for the owner
+
+All three are open. The author recommends: on by default with a switch, off
+when the microphone and the output are the same device, and the plain
+microphone with a short notice when the canceller cannot start.
+
 
 - On by default, or a switch in the microphone menu. A canceller on a
   headset costs voice quality during double talk and gives nothing.
