@@ -23,7 +23,8 @@ branch, so the engine will not fix this.
 
 Linux stand-alone is the only confirmed gap. Moss (Electron) and Windows
 (WebView2) run Chromium, which cancels echo. That is not measured with a
-non-default output. macOS and Android are not measured. Build this for
+non-default output. Android is not measured. The macOS stand-alone app
+also has echo, see "macOS has echo too". Build the PipeWire design for
 Linux only.
 
 ## The design
@@ -169,6 +170,32 @@ The chosen output's sink name comes from
    measurement. It is not a gate.
 5. A CLAUDE.md fact bullet in the closing doc-sync commit, then an
    adversarial review by a session that did not write the branch.
+
+## macOS has echo too
+
+On 2027-01-01 the owner reported echo in the macOS stand-alone app. The
+echo was there on the build of PR #83, and also after a restart. The app
+forgets the output choice at a restart. Sound then plays through
+`AudioContext.destination`, as it did before PR #83. Thus the output bridge
+of PR #83 is not the cause.
+
+This is one report by ear. The devices, the level and the macOS version
+were not recorded. Nobody measured what WKWebView cancels.
+
+The app does ask for it. `MicSource._audioConstraints`
+(`ui/src/mic-source.ts`) sets `echoCancellation: true` on every platform.
+The PipeWire design does not apply to macOS. Measure these before a design:
+
+1. Read `getSettings().echoCancellation` on the microphone track.
+2. Play a tone in the page and measure its level in the microphone track,
+   with the constraint on and then off. Do this for sound from
+   `AudioContext.destination`, from the bridge and from a WebRTC `<audio>`
+   element. `apps/standalone/scripts/macos-audio-output-probe/` has the
+   parts, but its page asks for the microphone with echo cancellation off.
+3. Repeat with the output and the microphone on one device, and on two.
+
+If only the WebRTC sound is cancelled, the gap is in how signals voice
+plays. If nothing is cancelled, the gap is in the webview.
 
 ## Lessons for the next session
 
