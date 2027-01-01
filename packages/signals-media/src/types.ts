@@ -61,6 +61,13 @@ export interface VoiceHost extends MediaHost {
   acquireMic(onTrackChanged: (track: MediaStreamTrack) => void): Promise<TrackHandle | null>;
   /** Shared, user-gesture unlocked; capture AND playout use it. */
   audioContext(): AudioContext | null;
+  /**
+   * Where playout connects, read for each sound played. A node of the
+   * context `audioContext()` returns. Absent or null = `ctx.destination`.
+   * For a host that plays the context through something other than its
+   * destination (an engine whose context cannot choose an output device).
+   */
+  playoutDestination?(): AudioNode | null;
   batchEligible(): boolean;
   /** Override: where `voice-capture-worklet.js` lives. */
   workletModuleUrl?(): string;

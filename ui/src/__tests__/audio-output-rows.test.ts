@@ -62,7 +62,7 @@ describe('the mic menu offers the audio output devices', () => {
     expect(el.streamsStore.changeAudioOutput).toHaveBeenCalledWith('spk-2');
   });
 
-  // WebKit has no setSinkId. Where such an engine still lists outputs,
+  // WebKitGTK has no setSinkId. Where such an engine still lists outputs,
   // the rows would move the checkmark and nothing else.
   it('an engine that cannot set the sink → no section, even when outputs are listed', () => {
     const { host, rows } = renderRows({ sinkSupported: false });
@@ -117,5 +117,92 @@ describe('a host that routes the sound (the stand-alone app on Linux)', () => {
   it('negative control: no host routing and no setSinkId renders no rows', () => {
     const { rows } = renderRows({ sinkSupported: false, hostRoutes: false });
     expect(rows.length).toBe(0);
+  });
+});
+
+// WKWebView accepts `setSinkId` only inside a user gesture (probed
+// 2026-12-26). A tile that mounts after the choice is refused on the render
+// that mounts it, so the view applies the output again on the next gesture.
+describe('an element that appears after the choice takes its sink at the next gesture', () => {
+  /** An element as WebKit has it: the sink is taken only while `inGesture`. */
+  function gestureGatedElement(state: { inGesture: boolean }) {
+    const t = {
+      sinkId: '',
+      refused: 0,
+      setSinkId: async (id: string) => {
+        if (!state.inGesture) {
+          t.refused += 1;
+          throw new Error('NotAllowedError: A user gesture is required');
+        }
+        t.sinkId = id;
+      },
+    };
+    return t;
+  }
+
+  function mounted() {
+    const el = makeRoomView({ outputId: 'spk-2' });
+    el.streamsStore.disconnect = vi.fn();
+    el.streamsStore.setSpeakerTracking = vi.fn();
+    const state = { inGesture: false };
+    const late = gestureGatedElement(state);
+    el._joinAudio = late;
+    el._leaveAudio = undefined;
+    // The real connectedCallback arms the listeners. It also enables
+    // updating, which would render against this fake store, so the render
+    // is stubbed on this instance (as in room-view-quit.test.ts).
+    el.scheduleUpdate = async () => {};
+    el._syncHearthUnread = () => {};
+    el.connectedCallback();
+    const gesture = (type: string) => {
+      state.inGesture = true;
+      document.dispatchEvent(new Event(type));
+      state.inGesture = false;
+    };
+    return { el, late, gesture };
+  }
+
+  it('refused on the render with no gesture (the control), applied on the next pointerdown', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { el, late, gesture } = mounted();
+    el._applyAudioOutput(); // what `updated()` runs after the tile mounts
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(late.refused).toBe(1);
+    expect(late.sinkId).toBe('');
+
+    gesture('pointerdown');
+    await Promise.resolve();
+    expect(late.sinkId).toBe('spk-2');
+    el.disconnectedCallback();
+    warn.mockRestore();
+  });
+
+  it.each(['keydown', 'touchend'])('a %s does the same, and disconnect removes the listeners', async type => {
+    const { el, late, gesture } = mounted();
+    gesture(type);
+    await Promise.resolve();
+    expect(late.sinkId).toBe('spk-2');
+
+    el.disconnectedCallback();
+    el._audioOutputId = { value: 'spk-3' };
+    gesture('pointerdown');
+    gesture('keydown');
+    gesture('touchend');
+    await Promise.resolve();
+    expect(late.sinkId).toBe('spk-2'); // unchanged: removed
+  });
+
+  it('a reconnected element listens again (Lit DOM reuse), with one listener per event', async () => {
+    const { el, late, gesture } = mounted();
+    el.disconnectedCallback();
+    el.connectedCallback();
+    el.connectedCallback(); // a second arm adds nothing
+    const spy = vi.spyOn(el, '_applyAudioOutput');
+    gesture('pointerdown');
+    await Promise.resolve();
+    expect(late.sinkId).toBe('spk-2');
+    expect(spy).toHaveBeenCalledTimes(1);
+    el.disconnectedCallback();
   });
 });

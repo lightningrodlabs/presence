@@ -152,6 +152,7 @@ import {
   STREAM_EVENT_DOM_SETTLE_MS,
 } from './video-bind';
 import { applyAudioSink, audioSinkSupported } from '../audio-sink';
+import { GESTURE_EVENTS } from '../mic-source';
 import '../hearth/elements/hearth-panel';
 import type { RoomHearth, HearthUnread } from '../hearth/room-hearth';
 import { hearthEnabled, setHearthEnabledInMoss } from '../hearth/hearth-enabled';
@@ -478,7 +479,7 @@ export class RoomView extends LitElement {
   );
 
   /** Whether this engine can set an output (`audioSinkSupported`); read
-   *  once, the engine does not change. False on WebKit. */
+   *  once, the engine does not change. False on WebKitGTK. */
   _audioSinkSupported: boolean = audioSinkSupported();
 
   _audioOutputDevices = new StoreSubscriber(
@@ -929,7 +930,20 @@ export class RoomView extends LitElement {
     this._syncHearthUnread();
     // Here, not in firstUpdated, so a reconnected element listens again.
     this._listenPhoneQuery();
+    this._listenOutputGestures();
   }
+
+  /** Holds one `_onOutputGesture` listener per `GESTURE_EVENTS`
+   *  event on `document`; disconnectedCallback removes them. Armed in
+   *  connectedCallback, so a reconnected element listens again. */
+  _listenOutputGestures(): void {
+    if (this._outputGesturesArmed) return;
+    this._outputGesturesArmed = true;
+    for (const type of GESTURE_EVENTS) {
+      document.addEventListener(type, this._onOutputGesture, { capture: true });
+    }
+  }
+  private _outputGesturesArmed = false;
 
   /** Holds one listener on PHONE_QUERY; disconnectedCallback removes it. */
   _listenPhoneQuery(): void {
@@ -1606,6 +1620,18 @@ export class RoomView extends LitElement {
       })}
     `;
   }
+
+  /**
+   * WKWebView accepts `setSinkId` only inside a user gesture (probed
+   * 2026-12-26 on macOS 26.6.2: refused from a timer, also 9 s after a
+   * click). A tile that mounts after the choice (a peer who joins later) is
+   * therefore refused on the render that mounts it and plays on the default
+   * output. This applies the output again on the user's next gesture
+   * (`GESTURE_EVENTS` on `document`, armed in `connectedCallback`, removed
+   * in `disconnectedCallback`). On an engine with no such rule every
+   * element is already on its sink and the call reads properties only.
+   */
+  _onOutputGesture = () => this._applyAudioOutput();
 
   /**
    * Apply the chosen audio output to every media element this view
@@ -2322,6 +2348,12 @@ export class RoomView extends LitElement {
     this._phoneQuery?.removeEventListener('change', this._onPhoneQueryChange);
     this._phoneQuery = undefined;
     document.removeEventListener('keydown', this.keyDownListener);
+    if (this._outputGesturesArmed) {
+      for (const type of GESTURE_EVENTS) {
+        document.removeEventListener(type, this._onOutputGesture, { capture: true });
+      }
+      this._outputGesturesArmed = false;
+    }
     // A teardown mid-drag must not leave the four document-level drag
     // listeners attached (item 4b(2)).
     this._releaseResizeListeners?.();
