@@ -44,6 +44,9 @@ export function voiceHostFor(store: StreamsStore): VoiceHost {
       if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
       return ctx;
     },
+    // Where the shared context plays: the output bridge on an engine whose
+    // context cannot choose an output (`MicSource.playoutDestination`).
+    playoutDestination: () => store.micSource.playoutDestination(),
     batchEligible: () => store.voiceBatchEligible(),
   };
 }

@@ -1,0 +1,9 @@
+[["timer","caps"],["timer","init",{"stopMic":false}],
+ ["timer","sink",{"dev":0,"n":1}],
+ ["eval","sink",{"dev":0,"n":3}],
+ ["eval","sink",{"dev":0,"n":3,"spacingMs":1500}],
+ ["timer","sink",{"dev":1,"n":1}],
+ ["click","sink",{"dev":0,"n":3,"spacingMs":1500}],
+ ["click","sink",{"dev":0,"n":3,"parallel":true}],
+ ["timer","sink",{"dev":1,"n":1}],
+ ["timer","cleanup"]]

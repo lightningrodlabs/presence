@@ -5918,6 +5918,17 @@ describe('the signals-media host seam', () => {
     });
   });
 
+  it('signals voice plays where MicSource says (the output bridge on WKWebView)', () => {
+    const { store } = makeStarted();
+    const node = ({ name: 'bridge' } as unknown) as AudioNode;
+    let dest: AudioNode | null = node;
+    vi.spyOn(store.micSource, 'playoutDestination').mockImplementation(() => dest);
+    const host = voiceHostFor(store);
+    expect(host.playoutDestination?.()).toBe(node);
+    dest = null; // read per call, not captured at bind
+    expect(host.playoutDestination?.()).toBeNull();
+  });
+
   it('received module data reaches the matching carrier entry point', async () => {
     const { bus } = makeStarted();
     const calls: string[] = [];

@@ -2,7 +2,18 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
-## 0.4.0 (prepared 2026-12-15, not published)
+## Unreleased
+
+### Added
+
+- `VoiceHost.playoutDestination?()`: the node voice playout and the squelch
+  connect to, read for each sound. Absent or null is `ctx.destination`, the
+  behavior before. For a host on an engine whose `AudioContext` has no
+  `setSinkId` (WKWebView): Presence plays the context through a
+  `MediaStreamAudioDestinationNode` into an `<audio>` element that has the
+  chosen sink. The capture graph's silent sink stays on `ctx.destination`.
+
+## 0.4.0 (prepared 2026-12-15, published 2027-01-01)
 
 Screen share over the message channel: a second `FilmstripCarrier` with a
 screen profile. Design: Presence
@@ -129,7 +140,7 @@ the other parts of that seq are dropped as not newer. A camera carrier never sen
 capability gate: a screen target must declare the screen-filmstrip capability
 (spec D5).
 
-## 0.3.0 — prepared 2026-12-03, not published
+## 0.3.0 — prepared 2026-12-03, published 2026-12-10
 
 Filmstrip rate control per target.
 Design: Presence `docs/superpowers/specs/2026-12-03-filmstrip-rate-ceiling-design.md`.
