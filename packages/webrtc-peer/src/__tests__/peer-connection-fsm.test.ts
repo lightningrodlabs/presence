@@ -1735,5 +1735,24 @@ describe('negotiation notes in the transition log', () => {
     expect(other.mockPc.signalingState).toBe('have-local-offer');
     other.fsm.destroy();
   });
+
+  it('a new peer session starts its notes afresh', async () => {
+    const ctx = await getConnectedFSM();
+    const dropOld = async (id: string, times: number) => {
+      await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp(id, 4) });
+      for (let i = 0; i < times; i++) await ctx.fsm.handleRemoteSignal({ type: 'offer', sdp: sdp(id, 3) });
+    };
+    await dropOld('77', NEGOTIATION_NOTE_FIRST + 1);
+    expect(triggers(ctx.transitionLog, 'Dropped old offer')).toHaveLength(NEGOTIATION_NOTE_FIRST);
+
+    const firstPc = ctx.mockPc;
+    ctx.mockPc.simulateIceConnectionState('closed'); // full reconnect
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ctx.mockPc).not.toBe(firstPc);
+
+    await dropOld('78', 1);
+    expect(triggers(ctx.transitionLog, 'Dropped old offer')).toHaveLength(NEGOTIATION_NOTE_FIRST + 1);
+    ctx.fsm.destroy();
+  });
 });
 

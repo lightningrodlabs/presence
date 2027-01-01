@@ -2430,8 +2430,6 @@ export class StreamsStore {
     });
   }
 
-  /** The wire capabilities `peerB64`'s build declares (or, for pre-caps
-   *  builds, is inferred to hold). One read, `conversationPayloadCaps`. */
   /** May an unanswered SDP offer to this peer be sent again? Only when the
    *  peer declares `CAP_OFFER_REPEAT`; a peer whose payload has not
    *  arrived reads as no, and the library asks again at each resend
@@ -2440,6 +2438,8 @@ export class StreamsStore {
     return this._peerCaps(peerB64).has(CAP_OFFER_REPEAT);
   }
 
+  /** The wire capabilities `peerB64`'s build declares (or, for pre-caps
+   *  builds, is inferred to hold). One read, `conversationPayloadCaps`. */
   private _peerCaps(peerB64: AgentPubKeyB64): ReadonlySet<string> {
     return conversationPayloadCaps(
       get(this._peerModuleStates)[peerB64]?.['conversation'] ?? null,

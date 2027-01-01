@@ -1382,7 +1382,10 @@ describe('an offer that gets no answer', () => {
       expect(errors).toEqual(['down at the resend']);
       expect(notes.filter(n => n.resent)).toEqual([]);
       expect(vi.getTimerCount()).toBe(1);
-      await vi.advanceTimersByTimeAsync(2 * OFFER_RESEND_FIRST_MS);
+      // The throw lengthens the wait too: nothing after the first wait.
+      await vi.advanceTimersByTimeAsync(2 * OFFER_RESEND_FIRST_MS - 100);
+      expect(sent).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(100);
       expect(sent).toHaveLength(2);
       expect(notes.filter(n => n.resent)).toHaveLength(1);
     } finally {
