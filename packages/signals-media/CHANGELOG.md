@@ -2,6 +2,17 @@
 
 All notable changes to `@lightningrodlabs/signals-media`.
 
+## Unreleased
+
+### Added
+
+- `VoiceHost.playoutDestination?()`: the node voice playout and the squelch
+  connect to, read for each sound. Absent or null is `ctx.destination`, the
+  behavior before. For a host on an engine whose `AudioContext` has no
+  `setSinkId` (WKWebView): Presence plays the context through a
+  `MediaStreamAudioDestinationNode` into an `<audio>` element that has the
+  chosen sink. The capture graph's silent sink stays on `ctx.destination`.
+
 ## 0.4.0 (prepared 2026-12-15, not published)
 
 Screen share over the message channel: a second `FilmstripCarrier` with a
@@ -20,15 +31,6 @@ writing.
   maxSide: number }` and `{ mode: 'fixed'; fps: number; side: number }`, so a
   profile's own ladders fit (the screen's 0.5 fps, its 1280 px side). The
   camera's `FilmstripFps`/`FilmstripCaptureSize` literals are still assignable.
-
-### Added
-
-- `VoiceHost.playoutDestination?()`: the node voice playout and the squelch
-  connect to, read for each sound. Absent or null is `ctx.destination`, the
-  behavior before. For a host on an engine whose `AudioContext` has no
-  `setSinkId` (WKWebView): Presence plays the context through a
-  `MediaStreamAudioDestinationNode` into an `<audio>` element that has the
-  chosen sink. The capture graph's silent sink stays on `ctx.destination`.
 
 ### Fixed
 
