@@ -122,7 +122,7 @@ import { CameraSource } from './camera-source';
 import { awaitFirstFrame, CAMERA_NO_FRAMES_ERROR, CAMERA_NO_PICTURE_COPY } from './camera-first-frame';
 import { CaptureReconciler } from './capture-reconciler';
 import { PeerAudioLevels } from './peer-audio-levels';
-import { MediaSettings } from './media-settings';
+import { MediaSettings, type AudioOutputChoice } from './media-settings';
 import { DiagnosticsHub } from './diagnostics-hub';
 import { TrackHealthMonitor } from './track-health';
 import { ScreenShareLinks } from './screen-share-links';
@@ -717,6 +717,7 @@ export class StreamsStore {
       changeCameraDevice: id => this.cameraSource.changeDevice(id),
       flipCamera: () => this.cameraSource.flipFacing(),
       setPlayoutSink: id => this.micSource.setOutputDevice(id),
+      hostAudioOutputs: this.deps.audioOutputs,
       broadcastRtcAction: a => this._broadcastRtcAction(a),
       logAgentEvent: e => this.logger.logAgentEvent(e),
       now: () => this.clock.now(),
@@ -1694,6 +1695,7 @@ export class StreamsStore {
       | 'kind'
       | 'acquireScreen'
       | 'captureAudioSources'
+      | 'audioOutputs'
       | 'localModels'
       | 'ownProfile'
       | 'peerProfiles'
@@ -1730,6 +1732,7 @@ export class StreamsStore {
       captureAudioSources: host.captureAudioSources
         ? opts => host.captureAudioSources!(opts)
         : undefined,
+      audioOutputs: host.audioOutputs,
       localModels: host.localModels,
       ownProfile: host.ownProfile ? () => host.ownProfile!() : undefined,
       peerProfiles: host.peerProfiles,
@@ -2313,6 +2316,12 @@ export class StreamsStore {
     return this.mediaSettings.changeAudioInput(deviceId);
   }
 
+  /** True iff the host routes the app's sound itself (`deps.audioOutputs`):
+   *  the output rows then render whatever the engine can do. */
+  get hostRoutesAudioOutput(): boolean {
+    return this.deps.audioOutputs !== undefined;
+  }
+
   changeAudioOutput(deviceId: string | undefined) {
     this.mediaSettings.changeAudioOutput(deviceId);
   }
@@ -2860,7 +2869,7 @@ export class StreamsStore {
     return this.mediaSettings.videoInputDevices();
   }
 
-  audioOutputDevices(): Readable<MediaDeviceInfo[]> {
+  audioOutputDevices(): Readable<AudioOutputChoice[]> {
     return this.mediaSettings.audioOutputDevices();
   }
 

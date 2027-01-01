@@ -5,11 +5,12 @@
  * reads stay LIVE (per-call), matching the Phase 6 live-closure pin in
  * the wiring suite.
  */
-import { derived, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
+import { derived, get, writable, type Readable, type Writable } from '@holochain-open-dev/stores';
 import type { AgentPubKeyB64 } from '@holochain/client';
 import type { StreamsStoreDeps } from './store-deps';
 import { DEFAULT_ICE_SERVERS } from './transport';
 import type { SimpleEvent } from './logging';
+import type { HostAudioOutput, HostAudioOutputs } from './host/host';
 
 export type MediaSettingsBindings = {
   /** deps.storage.local — live handle. */
@@ -25,6 +26,10 @@ export type MediaSettingsBindings = {
    *  the shared AudioContext (signals voice playout). The view applies
    *  it to its own media elements by subscribing to `audioOutputId()`. */
   setPlayoutSink: (deviceId: string | undefined) => void;
+  /** deps.audioOutputs: the host's own output routing. With it the list
+   *  and the selection go through the host, and `setPlayoutSink` is not
+   *  called (the engine has no `setSinkId` there). */
+  hostAudioOutputs?: HostAudioOutputs;
   /** StreamsStore._broadcastRtcAction, late-bound. */
   broadcastRtcAction: (action: 'change-audio-input' | 'change-video-input') => void;
   logAgentEvent: (e: SimpleEvent) => void;
@@ -32,7 +37,25 @@ export type MediaSettingsBindings = {
   myPubKeyB64: () => AgentPubKeyB64;
 };
 
+/** One row of the output menu. A `MediaDeviceInfo` has both members. */
+export type AudioOutputChoice = { deviceId: string; label: string };
+
+/** The id of the row that stands for the system default output. */
+export const DEFAULT_OUTPUT_ID = 'default';
+
+/** The host's outputs as menu rows: the system default first, named after
+ *  the output it is now, then each output. */
+export function hostOutputChoices(outputs: HostAudioOutput[]): AudioOutputChoice[] {
+  const current = outputs.find(o => o.isDefault);
+  return [
+    { deviceId: DEFAULT_OUTPUT_ID, label: current ? `Default - ${current.label}` : '' },
+    ...outputs.map(o => ({ deviceId: o.id, label: o.label })),
+  ];
+}
+
 export class MediaSettings {
+  /** The host's outputs, when the host routes the sound (`hostAudioOutputs`). */
+  _hostAudioOutputs: Writable<HostAudioOutput[]> = writable([]);
   mediaDevices: Writable<MediaDeviceInfo[]> = writable([]);
   _audioInputId: Writable<string | undefined> = writable(undefined); // if undefined, the default audio input source is used
   _audioOutputId: Writable<string | undefined> = writable(undefined); // if undefined, the default audio output is used
@@ -172,13 +195,30 @@ export class MediaSettings {
       timestamp: this.bindings.now(),
       event: 'ChangeMyAudioOutput',
     });
+    const host = this.bindings.hostAudioOutputs;
+    if (!host) {
+      this._audioOutputId.set(deviceId);
+      this.bindings.setPlayoutSink(deviceId);
+      return;
+    }
+    const previous = get(this._audioOutputId);
     this._audioOutputId.set(deviceId);
-    this.bindings.setPlayoutSink(deviceId);
+    host
+      .select(deviceId === DEFAULT_OUTPUT_ID ? undefined : deviceId)
+      .catch(e => {
+        console.warn('MediaSettings: the host could not select the audio output', e);
+        // Keep the menu on what plays, unless a later choice replaced this one.
+        if (get(this._audioOutputId) === deviceId) this._audioOutputId.set(previous);
+      });
   }
 
   async updateMediaDevices() {
     const mediaDevices = await this.bindings.mediaDevices.enumerateDevices();
     this.mediaDevices.set(mediaDevices);
+    const host = this.bindings.hostAudioOutputs;
+    if (host) {
+      this._hostAudioOutputs.set(await host.list().catch(() => []));
+    }
   }
 
   audioInputDevices(): Readable<MediaDeviceInfo[]> {
@@ -193,7 +233,12 @@ export class MediaSettings {
     );
   }
 
-  audioOutputDevices(): Readable<MediaDeviceInfo[]> {
+  audioOutputDevices(): Readable<AudioOutputChoice[]> {
+    if (this.bindings.hostAudioOutputs) {
+      return derived(this._hostAudioOutputs, outputs =>
+        outputs.length === 0 ? [] : hostOutputChoices(outputs)
+      );
+    }
     return derived(this.mediaDevices, devices =>
       devices.filter(device => device.kind === 'audiooutput')
     );

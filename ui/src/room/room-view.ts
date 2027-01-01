@@ -1571,7 +1571,7 @@ export class RoomView extends LitElement {
    */
   private _renderAudioOutputRows() {
     if (this._audioMenuLayout.kind === 'unified') return html``;
-    if (!this._audioSinkSupported) return html``;
+    if (!this._audioSinkSupported && !this.streamsStore.hostRoutesAudioOutput) return html``;
     const devices = this._audioOutputDevices.value ?? [];
     if (devices.length === 0) return html``;
     const selectedId = this._audioOutputId.value;
@@ -7641,6 +7641,13 @@ export class RoomView extends LitElement {
 
       .audio-source:hover {
         background: #263368;
+      }
+
+      /* A label that wraps: its later lines are indented, so they do not
+         read as the next row. */
+      .audio-source .row > div:last-child {
+        padding-left: 12px;
+        text-indent: -12px;
       }
 
       .system-audio-divider {

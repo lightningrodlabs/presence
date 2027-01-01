@@ -23,6 +23,8 @@ fn main() {
             "save_file",
             "can_save_files",
             "open_log_folder",
+            "audio_outputs",
+            "set_audio_output",
         ]),
     ))
     .expect("failed to run tauri-build");

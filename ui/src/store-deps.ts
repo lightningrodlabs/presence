@@ -1,5 +1,5 @@
 import type { LocalModelsApi } from '@theweave/api';
-import type { CaptureAudioSourcesFn } from './host/host';
+import type { CaptureAudioSourcesFn, HostAudioOutputs } from './host/host';
 import type { TranscriptStore } from './room/transcripts/store';
 import type { PeerProfileV1 } from './peer-profile-policy';
 import type { BuildIdentity } from './build-identity';
@@ -114,6 +114,10 @@ export type StreamsStoreDeps = {
    *  spec Section 4). Absent on a host without the feature;
    *  `StreamsStore.canCaptureAudioSources` reads it. */
   captureAudioSources?: CaptureAudioSourcesFn;
+  /** The host's own output routing (`PresenceHost.audioOutputs`). With it,
+   *  `MediaSettings` lists and selects outputs through the host and not
+   *  through the engine. */
+  audioOutputs?: HostAudioOutputs;
   /** Whether this browser has `RTCPeerConnection`. False in WebKitGTK (the
    *  stand-alone app on Linux), where every link is signals only. Absent
    *  reads as true; `StreamsStore.connect` sets it. */
