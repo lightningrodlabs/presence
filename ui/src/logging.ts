@@ -282,7 +282,11 @@ export type SimpleEventType =
   // nothing plays their WebRTC audio. The part appears only while WebRTC
   // carries the link and a view registered its probe. It cannot show a
   // peer this user muted for themselves (that would tell the peer), and
-  // `src=1` says the element holds a stream, not which one. Two custom
+  // `src=1` says the element holds a stream, not which one. It is read
+  // once per record, so a pause that ended before the record leaves no
+  // trace, and it does not say WHICH output plays: an element or the
+  // macOS output bridge that refused the chosen output plays on another
+  // device and reads as healthy here. Two custom
   // lines go with it. `VideoPlayRefused peer=<8 chars> site=<peer-stream|
   // ensure|restore> name= n= message=` is a rejected `play()` on a peer
   // <video> (`bindVideoStream`): `name=NotAllowedError` is a refusal,

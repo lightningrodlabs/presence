@@ -48,6 +48,20 @@ export function carrierStatsLogIntervalMs(peers: number, screenOverSignals = fal
 }
 
 /**
+ * A peer's tile <video> as the view sees it at the record: the element
+ * plays that peer's WebRTC audio, so `paused` or a low `readyState` while
+ * `rtca` shows audio arriving says the fault is in playback (macOS
+ * audio-drop handoff, 2026-12-23). Read by room-view's probe
+ * (`StreamsStore.setPlaybackProbe`).
+ */
+export type PeerPlaybackState = {
+  paused: boolean;
+  readyState: number;
+  /** Whether the element holds a srcObject. */
+  hasSource: boolean;
+};
+
+/**
  * One peer's link for one record.
  *
  * Signals sections (carrier `signals` only):
@@ -71,20 +85,6 @@ export function carrierStatsLogIntervalMs(peers: number, screenOverSignals = fal
  * `bytes`: signals characters to and from them, cumulative; pings and
  * module state ride signals on either carrier.
  */
-/**
- * A peer's tile <video> as the view sees it at the record: the element
- * plays that peer's WebRTC audio, so `paused` or a low `readyState` while
- * `rtca` shows audio arriving says the fault is in playback (macOS
- * audio-drop handoff, 2026-12-23). Read by room-view's probe
- * (`StreamsStore.setPlaybackProbe`).
- */
-export type PeerPlaybackState = {
-  paused: boolean;
-  readyState: number;
-  /** Whether the element holds a srcObject. */
-  hasSource: boolean;
-};
-
 export type PeerStatsRecord = {
   carrier: 'webrtc' | 'signals' | 'none';
   rttMs: number | null;

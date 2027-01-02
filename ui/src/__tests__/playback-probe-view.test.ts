@@ -61,6 +61,9 @@ describe('the playback probe', () => {
     });
     expect(el._peerPlaybackState(A)).toEqual({ paused: false, readyState: 4, hasSource: true });
     expect(el._peerPlaybackState(B)).toBeNull();
+    // The values are read, not assumed: an element that plays nothing.
+    const silent = makeRoomView({ [`video-${B}`]: { paused: true, readyState: 1, srcObject: null } });
+    expect(silent.el._peerPlaybackState(B)).toEqual({ paused: true, readyState: 1, hasSource: false });
   });
 
   it('firstUpdated registers that same function with the store', async () => {
@@ -135,6 +138,19 @@ describe('a rejected play() on a peer <video> is logged at each bind site', () =
     await settle();
     expect(other.lines).toHaveLength(1);
     expect(other.lines[0]).toContain(' name=AbortError n=1 ');
+  });
+
+  it('a flood from one peer at one site hides neither another peer nor another site', async () => {
+    const { el, lines } = makeRoomView({ [`video-${A}`]: video(refusal('NotAllowedError', 'no')) });
+    const refused = refusal('NotAllowedError', 'no');
+    for (let i = 0; i < PLAY_REFUSED_LOG_FIRST + 1; i++) el._peerPlayRefused(A, 'restore')(refused);
+    expect(lines).toHaveLength(PLAY_REFUSED_LOG_FIRST);
+    el._peerPlayRefused(B, 'restore')(refused);
+    el._peerPlayRefused(A, 'ensure')(refused);
+    expect(lines.slice(PLAY_REFUSED_LOG_FIRST)).toEqual([
+      `VideoPlayRefused peer=${B.slice(0, 8)} site=restore name=NotAllowedError n=1 message=no`,
+      `VideoPlayRefused peer=${A.slice(0, 8)} site=ensure name=NotAllowedError n=1 message=no`,
+    ]);
   });
 
   it('a long message is cut, and an error with no name reads `-`', async () => {
