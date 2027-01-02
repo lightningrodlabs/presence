@@ -1631,8 +1631,8 @@ export class RoomView extends LitElement {
   /**
    * WKWebView accepts `setSinkId` only inside a user gesture (probed
    * 2026-12-26 on macOS 26.6.2: refused from a timer, also 9 s after a
-   * click). A tile that mounts after the choice (a peer who joins later) is
-   * therefore refused on the render that mounts it and plays on the default
+   * click). A tile that mounts after the choice (a peer who joins later, or
+   * who crosses between the grid and the video-off strip) is therefore refused on the render that mounts it and plays on the default
    * output. This applies the output again on the user's next gesture
    * (`GESTURE_EVENTS` on `document`, armed in `connectedCallback`, removed
    * in `disconnectedCallback`). On an engine with no such rule every
@@ -4712,6 +4712,7 @@ export class RoomView extends LitElement {
             return html`
               <div class="video-off-strip-item" role="listitem" data-agent=${k}>
                 <agent-avatar .agentPubKey=${decodeHashFromBase64(k)} .size=${44} .nameTooltip=${true}></agent-avatar>
+                ${this._renderPeerVideo(k, false)}
                 <div class="row video-off-strip-meta">
                   ${this.renderModuleIconStrip(k, context, 'conversation')}
                   ${this._renderAudioLevelMeter(k, tile)}
@@ -4848,6 +4849,26 @@ export class RoomView extends LitElement {
   }
 
   /**
+   * A peer's `<video>`, while there is a link to them. It plays their
+   * WebRTC audio as well as their picture, so every place a present peer
+   * can render needs it, shown or not: the grid tile, and the video-off
+   * strip, whose peers were silent on WebRTC without it. One peer renders
+   * in one of the two, so the id is unique; the binds, the chosen output
+   * and the playback probe all find the element by it.
+   */
+  private _renderPeerVideo(pubkeyB64: AgentPubKeyB64, shown: boolean) {
+    if (!this._openConnections.value[pubkeyB64]) return html``;
+    return html`
+      <video
+        style="${shown ? '' : 'display: none;'}"
+        id="video-${pubkeyB64}"
+        class="video-el"
+        .muted=${!!this._softMutedPeers.value?.has(pubkeyB64)}
+      ></video>
+    `;
+  }
+
+  /**
    * One present peer's tile. Body lifted verbatim from the former inline
    * repeat() callback in render(); ordering lives in _orderedTiles.
    */
@@ -4910,16 +4931,7 @@ export class RoomView extends LitElement {
       ${activeReplaceModule
         ? html`<div class="module-replace-content">${activeReplaceModule.html}</div>`
         : html``}
-      ${conn
-        ? html`
-            <video
-              style="${tile.background === 'video' ? '' : 'display: none;'}"
-              id="${videoElId}"
-              class="video-el"
-              .muted=${!!this._softMutedPeers.value?.has(pubkeyB64)}
-            ></video>
-          `
-        : html``}
+      ${this._renderPeerVideo(pubkeyB64, tile.background === 'video')}
       ${this._renderTileStatusLine(tile)}
 
       <!-- Connection detail statuses (debug) -->

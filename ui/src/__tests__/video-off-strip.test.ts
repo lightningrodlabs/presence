@@ -120,6 +120,8 @@ function makeRoomView(cameraOn: Record<string, boolean>): any {
   el._presentPeers = { value: [A, B, C] };
   el._speaker = { value: undefined };
   el._agentJoinedAt = { value: undefined };
+  el._openConnections = { value: {} };
+  el._softMutedPeers = { value: new Set() };
   return el;
 }
 
@@ -199,6 +201,65 @@ describe('the video-off strip in the room', () => {
     expect(strip.querySelectorAll('audio-level-meter').length).toBe(2);
     // The own tile is never in the strip.
     expect(items.some(i => i.dataset.agent === ME)).toBe(false);
+  });
+
+  describe('the element that plays a strip peer\'s WebRTC audio', () => {
+    const mount = (el: any) => {
+      const root = el.shadowRoot ?? el.attachShadow({ mode: 'open' });
+      const host = document.createElement('div');
+      root.appendChild(host);
+      render(el._renderVideoOffStrip(), host);
+      return host;
+    };
+    const videoOf = (host: HTMLElement, k: string) =>
+      host.querySelector(`#${CSS_ESCAPE(`video-${k}`)}`) as HTMLVideoElement | null;
+    const CSS_ESCAPE = (id: string) => id.replace(/[^\w-]/g, c => `\\${c}`);
+
+    it('a peer with a link has its hidden <video>, which the room binds to their stream and plays', () => {
+      const el = stripRoom();
+      el._openConnections = { value: { [B]: { connected: true } } };
+      const stream = { id: 'b-stream' } as unknown as MediaStream;
+      el.streamsStore._peerRecord = (k: string) => (k === B ? { videoStream: stream } : undefined);
+      const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+      try {
+        const host = mount(el);
+        const video = videoOf(host, B)!;
+        expect(video).not.toBeNull();
+        expect(video.style.display).toBe('none');
+        expect(video.muted).toBe(false);
+        // Control: no link (C is on signals), no element.
+        expect(videoOf(host, C)).toBeNull();
+
+        let bound: unknown = null;
+        Object.defineProperty(video, 'srcObject', { get: () => bound, set: v => { bound = v; }, configurable: true });
+        el._ensurePeerVideoStreams();
+        expect(bound).toBe(stream);
+        expect(play).toHaveBeenCalledTimes(1);
+        // The playback probe sees it, so an export no longer says `el none`.
+        expect(el._peerPlaybackState(B)).toMatchObject({ hasSource: true });
+      } finally {
+        play.mockRestore();
+      }
+    });
+
+    it('the room binds peer elements after every render (source pin)', () => {
+      // A peer who crosses between the grid and the strip gets a new
+      // element, and no event follows: this call is what binds it.
+      const src = readFileSync(join(__dirname, '..', 'room', 'room-view.ts'), 'utf8');
+      const start = src.search(/\n  (protected |override )*updated\(/);
+      expect(start).toBeGreaterThan(-1);
+      const body = src.slice(start, src.indexOf('\n  }\n', start));
+      expect(body).toMatch(/\n    this\._ensurePeerVideoStreams\(\);/);
+    });
+
+    it('a peer this user muted for themselves stays muted in the strip', () => {
+      const el = stripRoom();
+      el._openConnections = { value: { [B]: { connected: true }, [C]: { connected: true } } };
+      el._softMutedPeers = { value: new Set([B]) };
+      const host = mount(el);
+      expect(videoOf(host, B)!.muted).toBe(true);
+      expect(videoOf(host, C)!.muted).toBe(false); // control
+    });
   });
 
   it('the grid holds only the grid peers, and _tileCount counts them', () => {
