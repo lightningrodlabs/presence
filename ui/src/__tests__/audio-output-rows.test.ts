@@ -144,6 +144,7 @@ describe('an element that appears after the choice takes its sink at the next ge
     const el = makeRoomView({ outputId: 'spk-2' });
     el.streamsStore.disconnect = vi.fn();
     el.streamsStore.setSpeakerTracking = vi.fn();
+    el.streamsStore.setPlaybackProbe = vi.fn();
     const state = { inGesture: false };
     const late = gestureGatedElement(state);
     el._joinAudio = late;

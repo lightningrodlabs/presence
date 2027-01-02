@@ -12,7 +12,7 @@ import { describe, it, expect } from 'vitest';
  * Negative controls — the mutation each pin catches:
  *   (1) replace `peerTileFor(` with an inline re-derivation in the view.
  *   (2) move `this._renderTileStatusLine(tile)` back inside the
- *       `${conn ? … : html``}` video conditional (the status line then
+ *       video's condition (`_renderPeerVideo`; the status line then
  *       vanishes whenever there is no media slot — exactly the signals-
  *       only peer the line exists for), or below the details overlay.
  *   (3) read `conn.video` / `conn?.video` in the tile (a second, raw
@@ -44,18 +44,21 @@ describe('_renderPeerTile template mapping', () => {
     expect(body).toContain('this.streamsStore.peerTileFor(');
   });
 
-  it('(2) the status line renders after the video conditional closes and before the details overlay', () => {
-    const closeConditional = body.indexOf(': html``}');
-    const call = body.indexOf('this._renderTileStatusLine(tile)');
+  it('(2) the status line renders after the peer video, outside its condition, and before the details overlay', () => {
+    const video = body.indexOf("${this._renderPeerVideo(pubkeyB64, tile.background === 'video')}");
+    const call = body.indexOf('${this._renderTileStatusLine(tile)}');
     const overlay = body.indexOf('<!-- Connection detail statuses');
-    expect(closeConditional).toBeGreaterThan(-1);
-    expect(call).toBeGreaterThan(-1);
+    expect(video).toBeGreaterThan(-1);
     expect(overlay).toBeGreaterThan(-1);
-    // The video conditional is the one that opens with `${conn`.
-    expect(body.indexOf('${conn\n')).toBeGreaterThan(-1);
-    const videoCondClose = body.indexOf(': html``}', body.indexOf('${conn\n'));
-    expect(call).toBeGreaterThan(videoCondClose);
+    // Nothing between the two calls, so no condition around the line.
+    expect(body).toMatch(
+      /\$\{this\._renderPeerVideo\([^\n]*\)\}\n\s*\$\{this\._renderTileStatusLine\(tile\)\}\n/,
+    );
     expect(call).toBeLessThan(overlay);
+    // The video's condition lives in its own method and holds no line.
+    const peerVideo = methodBody('_renderPeerVideo');
+    expect(peerVideo).toContain('if (!this._openConnections.value[pubkeyB64]) return html``;');
+    expect(peerVideo).not.toContain('_renderTileStatusLine');
   });
 
   it('(3) reads no raw video state off the slot', () => {

@@ -101,6 +101,24 @@ describe('formatPeerStats', () => {
     expect(text).not.toContain('stx');
   });
 
+  it('a peer whose tile <video> the view read carries an el part before the bytes (macOS audio drop, 2026-12-23)', () => {
+    expect(
+      formatPeerStats({ ...base, playback: { paused: true, readyState: 1, hasSource: true } }),
+    ).toBe('carrier=signals rtt=194 jit=31 miss=0.5 | el paused=1 ready=1 src=1 | bytes tx=1000 rx=2000');
+    expect(
+      formatPeerStats({ ...base, playback: { paused: false, readyState: 4, hasSource: false } }),
+    ).toContain(' | el paused=0 ready=4 src=0 | bytes');
+  });
+
+  it('a WebRTC peer with a view mounted and no element reads `el none`', () => {
+    expect(formatPeerStats({ ...base, carrier: 'webrtc', playback: 'none' })).toContain(' | el none | bytes');
+  });
+
+  it('no el part without a probe result (control)', () => {
+    expect(formatPeerStats({ ...base, playback: null })).not.toContain(' el ');
+    expect(formatPeerStats(base)).not.toContain(' el ');
+  });
+
   it('a round trip that is an unanswered ping\'s age is marked +', () => {
     expect(formatPeerStats({ ...base, rttMs: 4200, rttAtLeast: true })).toContain('rtt=4200+ ');
   });
@@ -347,6 +365,11 @@ describe('CarrierStatsLog', () => {
 
   it('a WebRTC record with the audio part is no longer than the signals record the budget counts', () => {
     expect(formatPeerStats(webrtcFull).length).toBeLessThan(formatPeerStats(signalsFull).length);
+    // The `el` part rides WebRTC records only (the store sets it for no
+    // other carrier), so it is this comparison that keeps it in budget.
+    const withEl = { ...webrtcFull, playback: { paused: true, readyState: 4, hasSource: true } };
+    expect(formatPeerStats(withEl)).toContain(' | el paused=1 ready=4 src=1 | ');
+    expect(formatPeerStats(withEl).length).toBeLessThan(formatPeerStats(signalsFull).length);
     expect(
       formatPeerStats({ ...webrtcFull, screenRx: signalsWithScreen.screenRx, screenTx: signalsWithScreen.screenTx }).length,
     ).toBeLessThan(formatPeerStats(signalsWithScreen).length);

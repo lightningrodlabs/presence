@@ -94,6 +94,7 @@ import {
   writeLocalStorage,
 } from '../utils';
 import { StreamsStore } from '../streams-store';
+import type { PeerPlaybackState } from '../carrier-stats-log';
 import { OBSERVER_FRESHNESS_MS } from '../presence-policy';
 import { AgentInfo, ConnectionStatuses, ModuleStateEnvelope, OpenConnectionInfo } from '../types';
 import {
@@ -201,6 +202,12 @@ function readSidePanelWidth(): number {
     return SIDE_PANEL_DEFAULT_WIDTH;
   }
 }
+
+/** Of one peer's rejected `play()` calls at one bind site with one error
+ *  name, the first this many are logged, then one in
+ *  `PLAY_REFUSED_LOG_EVERY`. Log volume only, NOT liveness. */
+export const PLAY_REFUSED_LOG_FIRST = 3;
+export const PLAY_REFUSED_LOG_EVERY = 16;
 
 @localized()
 @customElement('room-view')
@@ -1624,8 +1631,8 @@ export class RoomView extends LitElement {
   /**
    * WKWebView accepts `setSinkId` only inside a user gesture (probed
    * 2026-12-26 on macOS 26.6.2: refused from a timer, also 9 s after a
-   * click). A tile that mounts after the choice (a peer who joins later) is
-   * therefore refused on the render that mounts it and plays on the default
+   * click). A tile that mounts after the choice (a peer who joins later, or
+   * who crosses between the grid and the video-off strip) is therefore refused on the render that mounts it and plays on the default
    * output. This applies the output again on the user's next gesture
    * (`GESTURE_EVENTS` on `document`, armed in `connectedCallback`, removed
    * in `disconnectedCallback`). On an engine with no such rule every
@@ -1755,12 +1762,13 @@ export class RoomView extends LitElement {
           break;
         }
         case 'peer-stream': {
+          const onRefused = this._peerPlayRefused(event.pubKeyB64, 'peer-stream');
           // Wait for the tile's first render before binding.
           setTimeout(() => {
             const videoEl = this.shadowRoot?.getElementById(
               `video-${event.pubKeyB64}`
             ) as HTMLVideoElement | undefined;
-            const bound = bindVideoStream(videoEl, event.stream, 'ensure');
+            const bound = bindVideoStream(videoEl, event.stream, 'ensure', onRefused);
             if (bound.action === 'bound') {
               console.log('@peer-stream: Tracks: ', event.stream.getTracks());
             }
@@ -1799,6 +1807,7 @@ export class RoomView extends LitElement {
     window.addEventListener('resize', this._onWindowResize);
     this._updateGrid();
     this.streamsStore.onEvent(event => this._onStoreEvent(event));
+    this.streamsStore.setPlaybackProbe(this._peerPlaybackState);
     this._syncSpeakerTracking();
     this._probeAsrAvailability();
     // Relay controller-level transcription errors to the error overlay.
@@ -2044,7 +2053,8 @@ export class RoomView extends LitElement {
           `video-${pubkeyB64}`
         ) as HTMLVideoElement | null,
         this.streamsStore._peerRecord(pubkeyB64)?.videoStream,
-        'ensure'
+        'ensure',
+        this._peerPlayRefused(pubkeyB64, 'ensure')
       );
     }
     // Auto-scroll the live transcription pane to bottom on every
@@ -2245,8 +2255,9 @@ export class RoomView extends LitElement {
     // transition — the 'restore' mode of the one bind implementation.
     const restoreVideo = (
       el: HTMLVideoElement | null,
-      stream: MediaStream | undefined | null
-    ) => bindVideoStream(el, stream, 'restore');
+      stream: MediaStream | undefined | null,
+      onPlayRefused?: (error: unknown) => void
+    ) => bindVideoStream(el, stream, 'restore', onPlayRefused);
 
     // Own screen share
     restoreVideo(
@@ -2273,9 +2284,54 @@ export class RoomView extends LitElement {
       restoreVideo(
         this.shadowRoot?.getElementById(`video-${pubkeyB64}`) as HTMLVideoElement | null,
         this.streamsStore._peerRecord(pubkeyB64)?.videoStream,
+        this._peerPlayRefused(pubkeyB64, 'restore'),
       );
     }
   }
+
+  /** How many rejected `play()` calls each (peer, site, error name) has
+   *  had in this room visit. See `_peerPlayRefused`. */
+  private _playRefusedCounts = new Map<string, number>();
+
+  /**
+   * The log line for a rejected `play()` on a peer's <video>, which plays
+   * that peer's WebRTC audio: without it a refusal is silence with no
+   * trace in an export (macOS audio-drop handoff, 2026-12-23). The error
+   * name and message are the browser's; no person is named. A browser
+   * that refuses every `play()` is asked again at each layout change, so
+   * of each peer, site and name the first `PLAY_REFUSED_LOG_FIRST` are
+   * logged and then one in `PLAY_REFUSED_LOG_EVERY`.
+   */
+  _peerPlayRefused(peer: string, site: 'peer-stream' | 'ensure' | 'restore') {
+    return (error: unknown) => {
+      const rawName = (error as { name?: unknown })?.name;
+      const name = typeof rawName === 'string' ? rawName : '-';
+      const key = `${peer} ${site} ${name}`;
+      const n = (this._playRefusedCounts.get(key) ?? 0) + 1;
+      this._playRefusedCounts.set(key, n);
+      if (n > PLAY_REFUSED_LOG_FIRST && n % PLAY_REFUSED_LOG_EVERY !== 0) return;
+      const message = String((error as { message?: unknown })?.message ?? error).slice(0, 160);
+      this.streamsStore.logger.logCustomMessage(
+        `VideoPlayRefused peer=${peer.slice(0, 8)} site=${site} name=${name} n=${n} message=${message}`
+      );
+    };
+  }
+
+  /**
+   * The state of a peer's tile <video> for the stats record
+   * (`PeerStatsRecord.playback`), or null when no element is mounted.
+   * Registered with the store in firstUpdated, cleared in
+   * disconnectedCallback.
+   */
+  _peerPlaybackState = (peer: string): PeerPlaybackState | null => {
+    const el = this.shadowRoot?.getElementById(`video-${peer}`) as HTMLVideoElement | null;
+    if (!el) return null;
+    return {
+      paused: el.paused,
+      readyState: el.readyState,
+      hasSource: !!el.srcObject,
+    };
+  };
 
   _onResizeStart = (e: MouseEvent | TouchEvent) => {
     e.preventDefault();
@@ -2371,6 +2427,7 @@ export class RoomView extends LitElement {
     // Before the disconnect: setSpeakerTracking is a no-op after it.
     this.streamsStore.setSpeakerTracking('speaker-view', false);
     this.streamsStore.setSpeakerTracking('minimized', false);
+    this.streamsStore.setPlaybackProbe(null);
     this.streamsStore.disconnect('room-view-disconnectedCallback');
     // The super call is what runs hostDisconnected on the reactive
     // controllers — without it every StoreSubscriber on this element
@@ -4655,6 +4712,7 @@ export class RoomView extends LitElement {
             return html`
               <div class="video-off-strip-item" role="listitem" data-agent=${k}>
                 <agent-avatar .agentPubKey=${decodeHashFromBase64(k)} .size=${44} .nameTooltip=${true}></agent-avatar>
+                ${this._renderPeerVideo(k, false)}
                 <div class="row video-off-strip-meta">
                   ${this.renderModuleIconStrip(k, context, 'conversation')}
                   ${this._renderAudioLevelMeter(k, tile)}
@@ -4791,6 +4849,26 @@ export class RoomView extends LitElement {
   }
 
   /**
+   * A peer's `<video>`, while there is a link to them. It plays their
+   * WebRTC audio as well as their picture, so every place a present peer
+   * can render needs it, shown or not: the grid tile, and the video-off
+   * strip, whose peers were silent on WebRTC without it. One peer renders
+   * in one of the two, so the id is unique; the binds, the chosen output
+   * and the playback probe all find the element by it.
+   */
+  private _renderPeerVideo(pubkeyB64: AgentPubKeyB64, shown: boolean) {
+    if (!this._openConnections.value[pubkeyB64]) return html``;
+    return html`
+      <video
+        style="${shown ? '' : 'display: none;'}"
+        id="video-${pubkeyB64}"
+        class="video-el"
+        .muted=${!!this._softMutedPeers.value?.has(pubkeyB64)}
+      ></video>
+    `;
+  }
+
+  /**
    * One present peer's tile. Body lifted verbatim from the former inline
    * repeat() callback in render(); ordering lives in _orderedTiles.
    */
@@ -4853,16 +4931,7 @@ export class RoomView extends LitElement {
       ${activeReplaceModule
         ? html`<div class="module-replace-content">${activeReplaceModule.html}</div>`
         : html``}
-      ${conn
-        ? html`
-            <video
-              style="${tile.background === 'video' ? '' : 'display: none;'}"
-              id="${videoElId}"
-              class="video-el"
-              .muted=${!!this._softMutedPeers.value?.has(pubkeyB64)}
-            ></video>
-          `
-        : html``}
+      ${this._renderPeerVideo(pubkeyB64, tile.background === 'video')}
       ${this._renderTileStatusLine(tile)}
 
       <!-- Connection detail statuses (debug) -->

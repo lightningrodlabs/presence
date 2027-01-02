@@ -171,6 +171,11 @@ export interface MicSourceBindings {
    * to `document.createElement('audio')`; tests pass a fake.
    */
   createAudioElement?: () => BridgeAudioElement;
+  /**
+   * The shared AudioContext's state at its creation and at every
+   * `statechange` while it is the current context. Logging only.
+   */
+  onAudioContextState?: (state: AudioContextState, sampleRate: number) => void;
 }
 
 /** What the output bridge needs of an `<audio>` element. */
@@ -496,8 +501,10 @@ export class MicSource {
       // WebKit refuses that resume outside a user gesture, so also resume
       // on the next one, now and whenever the platform suspends it later.
       if (ctx.state !== 'running') this._armGestureResume(ctx);
+      this._reportContextState(ctx);
       ctx.addEventListener?.('statechange', () => {
         if (this._audioContext !== ctx) return;
+        this._reportContextState(ctx);
         if (ctx.state === 'running' || ctx.state === 'closed') this._disarmGestureResume?.();
         else this._armGestureResume(ctx);
       });
@@ -506,6 +513,12 @@ export class MicSource {
       console.error('MicSource: failed to create AudioContext', e);
       return null;
     }
+  }
+
+  private _reportContextState(ctx: AudioContext): void {
+    try {
+      this.bindings.onAudioContextState?.(ctx.state, ctx.sampleRate);
+    } catch {}
   }
 
   /**
