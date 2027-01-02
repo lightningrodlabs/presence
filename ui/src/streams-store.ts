@@ -99,6 +99,7 @@ import {
   parseConversationPayload,
 } from './room/modules/conversation';
 import {
+  CAP_OFFER_REPEAT,
   CAP_SDP_FSM,
   CAP_SDP_FSM_SCREEN,
   CAP_VOICE_BATCH,
@@ -1114,6 +1115,7 @@ export class StreamsStore {
             );
           },
           onTransition: (entry) => this._logFsmTransition(entry),
+          offerResend: peer => this._offerResendTo(peer),
         },
       );
     this.screenShareOutTransport = screenShareTransport('sharer');
@@ -1152,6 +1154,7 @@ export class StreamsStore {
         );
       },
       onTransition: (entry) => this._logFsmTransition(entry),
+      offerResend: peer => this._offerResendTo(peer),
     });
 
     // Subscribe transport events to the application-level handlers.
@@ -2425,6 +2428,14 @@ export class StreamsStore {
     this.eventCallback({
       type: 'my-audio-off',
     });
+  }
+
+  /** May an unanswered SDP offer to this peer be sent again? Only when the
+   *  peer declares `CAP_OFFER_REPEAT`; a peer whose payload has not
+   *  arrived reads as no, and the library asks again at each resend
+   *  time. The ONE read, for the media and both screen-share transports. */
+  private _offerResendTo(peerB64: AgentPubKeyB64): boolean {
+    return this._peerCaps(peerB64).has(CAP_OFFER_REPEAT);
   }
 
   /** The wire capabilities `peerB64`'s build declares (or, for pre-caps

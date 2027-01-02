@@ -72,6 +72,11 @@ export type FsmTransportOptions = PeerTransportOptions & {
    *  application layer (e.g. log as `FsmTransition` events) to make
    *  the cause of each (re)entry into signaling visible in capture. */
   onTransition?: (entry: FSMTransitionEntry) => void;
+  /** Whether an offer to this peer that got no answer may be sent again
+   *  (`ConnectionManagerOptions.offerResend`), asked at each resend.
+   *  Absent means always, the library default. The store answers from the
+   *  peer's declared `CAP_OFFER_REPEAT`. */
+  offerResend?: (peer: AgentPubKeyB64) => boolean;
 };
 
 export class FsmTransport implements PeerTransport {
@@ -154,6 +159,7 @@ export class FsmTransport implements PeerTransport {
       createPeerConnection: options.createPeerConnection,
       reconnectPolicy: options.reconnectPolicy,
       onTransition: options.onTransition,
+      offerResend: options.offerResend,
       // Fires synchronously per peer session with the fresh pc, before
       // tracks/SDP — the attach point for ICE diagnostics. This replaces
       // the application-side poll-until-pc-appears monitor that the

@@ -38,6 +38,12 @@ import { VALID_TRANSITIONS, DEFAULT_CONFIG, NOOP_LOGGER } from './types.js';
 // Types
 // ---------------------------------------------------------------------------
 
+/** How many negotiation notes of one kind (an ignored offer, a resend, a
+ *  repeat, …) a peer session logs in full, and one in how many after
+ *  that. Log volume only; not a liveness threshold. */
+export const NEGOTIATION_NOTE_FIRST = 3;
+export const NEGOTIATION_NOTE_EVERY = 16;
+
 export type PeerConnectionFSMOptions = {
   remoteAgent: string;
   connectionId: string;
@@ -66,6 +72,8 @@ export type PeerConnectionFSMOptions = {
    * falls back to the config value.
    */
   sdpExchangeTimeoutMs?: number;
+  /** See `RTCPeerOptions.offerResend`. Defaults to always. */
+  offerResend?: () => boolean;
   /** Optional sink for non-fatal diagnostics. Defaults to a no-op. */
   logger?: Logger;
   /**
@@ -131,6 +139,9 @@ export class PeerConnectionFSM {
   /** Per-connection SDP-exchange timeout override; see options. */
   private _sdpTimeoutOverrideMs: number | undefined;
   private _polite: boolean;
+  private _offerResend: (() => boolean) | undefined;
+  /** Negotiation notes logged for the current peer, by kind. */
+  private _negotiationNotes = new Map<string, number>();
   /** The remote peer session our current peer exchanged a description
    *  with; null until it has. See `remoteFullReconnect`. */
   private _negotiatedRemoteSession: number | null = null;
@@ -246,6 +257,7 @@ export class PeerConnectionFSM {
     this._config = options.config ?? DEFAULT_CONFIG;
     this._sdpTimeoutOverrideMs = options.sdpExchangeTimeoutMs;
     this._polite = options.polite;
+    this._offerResend = options.offerResend;
     this._reconnectPolicy = options.reconnectPolicy ?? new DefaultReconnectPolicy();
     this._onSignalCallback = options.onSignal;
     this._onTransition = options.onTransition;
@@ -1076,6 +1088,7 @@ export class PeerConnectionFSM {
 
   private _newPeerSession(awaitRemoteOffer = false): void {
     this._destroyPeer();
+    this._negotiationNotes.clear();
 
     this._localCandidateCount = 0;
     this._remoteCandidateCount = 0;
@@ -1096,6 +1109,7 @@ export class PeerConnectionFSM {
     const options: RTCPeerOptions = {
       polite: this._polite,
       awaitRemoteOffer,
+      offerResend: this._offerResend,
       config: this._config,
       trickleICE: this._config.trickleICE,
       onSignal: (data) => {
@@ -1440,6 +1454,41 @@ export class PeerConnectionFSM {
     });
 
 
+
+    // Negotiation forensics. None of these changes the phase; they are in
+    // the transition log because the 2026-12-23 field export could not
+    // say that an offer had been ignored: the wedge showed only as a
+    // `connected` link whose remote stayed in `have-local-offer`.
+    peer.on('signal', (event) => {
+      if (this._destroyed) return;
+      const d = event.data as
+        | { ignored?: boolean; collision?: boolean; resent?: boolean; stale?: boolean; repeat?: boolean; sdpType?: string; resends?: number; version?: number; applied?: number }
+        | undefined;
+      // A link whose offer is never answered resends for its whole life,
+      // and its remote may answer each copy: the first few of a kind are
+      // logged, then one in `NEGOTIATION_NOTE_EVERY`, so a wedged link
+      // does not fill the exported log.
+      const kind = d?.stale ? `stale-${d.sdpType}` : d?.repeat ? 'repeat' : d?.ignored ? 'ignored' : d?.collision ? 'collision' : d?.resent ? 'resent' : null;
+      if (!kind) return;
+      const seen = (this._negotiationNotes.get(kind) ?? 0) + 1;
+      this._negotiationNotes.set(kind, seen);
+      if (seen > NEGOTIATION_NOTE_FIRST && seen % NEGOTIATION_NOTE_EVERY !== 0) return;
+      if (d?.repeat) {
+        this._logTransition(`Answered a repeated offer again (${seen})`);
+        return;
+      }
+      if (d?.stale) {
+        this._logTransition(
+          d.sdpType === 'offer'
+            ? `Dropped old offer (version ${d.version}, applied ${d.applied})`
+            : 'Dropped answer to another offer',
+        );
+        return;
+      }
+      if (d?.ignored) this._logTransition(`Ignored colliding ${d.sdpType ?? 'offer'} (impolite, our offer is out)`);
+      else if (d?.collision) this._logTransition('Yielded to colliding offer (polite, ours rolled back)');
+      else if (d?.resent) this._logTransition(`Resent unanswered offer (resend ${d.resends})`);
+    });
 
     // Errors
     // Every negotiation round left negotiation still needed and the peer
